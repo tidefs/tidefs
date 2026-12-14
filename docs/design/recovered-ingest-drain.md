@@ -1929,6 +1929,18 @@ writes. A clean no-fit leaves the selected state intact; a possible
 selection fences reuse until recovery. A damaged selected body must not
 return bytes from its predecessor or read as a hole.
 
+Before closing the serial replay window, settle the predecessor's ordinary
+Store transaction under the exclusive member owner. Take the next placement
+quote and encode the selected frontier only after that drain. The mapped
+barrier does not complete serial transactions. A drain with an uncertain
+outcome requires reopen, not a second publisher. Check this on mixed files:
+zero truncate can leave a serial size-change manifest or auxiliary table
+pending at this boundary. Once mapped, prepare and fund the full change
+through the selected path. In particular, a large dirty metadata set or
+reclaim queue cannot fall back to a serial prepublication batch after
+changing EOF. If the combined change does not fit, refuse before mutation
+or settle an independently funded, already accepted prefix first.
+
 Compare unchanged Strict and Writeback six-copy and pinned mixed-tree
 gates. Keep every stock first-copy prefix, then require every replacement
 prefix and exact metadata after owner loss, successful writable continuation,

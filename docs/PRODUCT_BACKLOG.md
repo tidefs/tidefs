@@ -44981,6 +44981,24 @@ reduce the selected and staged representation while funding both the
 current request and subsequent bounded retirement; more legal holes
 alone do not establish that budget.
 
+**Mounted `generic/077` — detached bodies pass the uniform copy, not the mixed tree.**
+On VM 104, a private build using detached bodies for first fill and
+replacement accepted 257,687,552 bytes and 61 complete files on each of
+six uniform copies in Strict and Writeback. Both recovered exactly after
+owner loss. Neither profile lowered the recovery reserve.
+
+The pinned mixed tree rejected the same build. Both first copies accepted
+257,449,180 bytes but completed only 190 files and left four paths below
+their stock lengths. The replacement reached `EIO` when the placement map
+was selected with an open ordinary Store transaction. Draining the serial
+transaction before selection removed that error, but left 183 files short
+in Strict and 184 in Writeback. A later truncate hit an unsupported
+prepublication path in both profiles. Neither mixed run reached the
+owner-loss check even though the upstream stdout matched. Keep the private
+publisher off `master`. The [selected file mapping design](design/recovered-ingest-drain.md#let-the-selected-file-mapping-own-plain-singleton-body-placement)
+must handle the mixed tree's complete truncate and replacement, not just
+fit a detached body or drain the serial transaction.
+
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
 although their child directories required counts of 3 and 14. `mkdir` and
