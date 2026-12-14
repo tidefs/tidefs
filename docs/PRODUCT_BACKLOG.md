@@ -12183,6 +12183,11 @@ On Linux, a full stdout destination used to cause a panic. The command now
 returns status 1 and reports the output failure on stderr. If verification
 also fails, stderr keeps that diagnostic. Live scrub and text are unchanged.
 
+**Taken — snajpagent 326b, preserve offline snapshot scrub text on stdout failure.**
+When a file or volume snapshot verifies on an exported Pool, report the
+verification result on stderr if text stdout cannot be delivered. Keep JSON,
+scan refusals, and live routing unchanged.
+
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
 `--volume-scrub-mirror` and `--volume-scrub` through standalone ublk and
