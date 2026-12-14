@@ -2493,21 +2493,40 @@ range and retirement edits pass the single publisher. Apply the inode
 edit once. Hold the full request through verification and collection;
 never claim a partial suffix completed. Do not wait for another request.
 
-Before widening the path, prove refusal or exact recovery for a short
-or failed second placement, stale completion, pinned birth and cuts
-at the witness and normal copies. Verify that disjoint reads and a
-second Pool still make progress within the existing lane bounds. The
-first measurable result is one publication instead of two per eligible
-256 KiB request. The performance gate still requires the complete
-write-plus-`fsync` loop, the single-grain control, and matched OpenZFS
-with the same application workload. This does not predict a gain when
-an application syncs each 128 KiB write separately.
+The opt-in carrier now selects both grains in one publication. The two
+placements consume the existing two WRITE slots for the Pool. The owner
+updates the inode once, checks both payload digests, and waits for both
+selector barriers. A short second host write prevented selection and
+left both credits reusable after terminal collection. A witness-only
+process cut recovered both old grains. A first-normal-copy cut recovered
+both new grains. Disjoint reads and a second Pool's read and write still
+completed while the pair was held. A focused test also kept a retired
+birth pinned while the owner reclaimed only a different birth.
+
+In the one-client 256 KiB write-plus-`fsync` loop, the wide arm halved
+publications and guest flushes relative to fragmentation in the same
+mount binary. At 64 grains it reached 44.23 MiB/s and 6.51 ms p95, versus
+28.95 MiB/s and 10.35 ms for the fragmented arm. OpenZFS reached
+65.83 MiB/s and 4.55 ms. The 256-grain row also trailed OpenZFS, and the
+runs varied more. All 18 runs verified exact bytes on reimport. The
+member lengths and contents matched, but usable headroom did not.
+
+Keep the runtime on its experiment branch. The candidate proves a
+reduction in durable work for this request shape. It does not qualify
+concurrent wide writers in one Pool, the existing per-grain sync
+workload, power loss, or product parity. Before widening, measure how a
+complete write can retain bounded admission without starving an
+independent write on the same Pool. Preserve the same host service and
+one publication authority.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
 | Direct WRITE wire probe on `experiment/arena-live-write` | `899ee47c792c6877d317a643bd6a3314d3d68ca0` |
 | Narrow and wide Linux wire transcript | `f25ccb06ada46ba1b52dc74280141552b40cd33d8dcdabed67048622e3e91e44` |
+| Mounted candidate and tests on `experiment/arena-wide-commit` | `a2e28f9aadebf060560260d07d6df5b012921b89` |
+| Six mounted wide-write cases | `03380643f3b2558f37c5fa86f4a2e98d62f983ebab814241fa067e9ce2313ecb` |
+| 18 one-client comparison runs | `4bf927c719005fe8f799abfb3a87ee7188b349b340331cd153779737115a9c64` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
