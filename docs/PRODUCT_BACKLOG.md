@@ -15595,6 +15595,16 @@ Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
 validation `d35c15466` in the guest branch; package SHA-256
 `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
 
+**Taken — session b851, bound native record digest stack use.**
+The signed intent-selection candidate reached a kernel NULL instruction fetch
+while rejecting a selected-header fault. Its compiled native VFS module
+reserves 3,824 and 3,776 bytes in the record and payload digest helpers inside
+a 14,352-byte admission frame. Move the streaming BLAKE3 state off the kernel
+stack without changing record bytes or digest meaning. Re-run the exact
+sync-growth injected-write fault, healthy repair/handoff, selected intent
+cuts, and the module stack audit. This owns the native ordinary record hash
+state, not checkpoint hashing, digest format, selector policy or userspace.
+
 **Taken — session b851, independently select the ordinary filesystem intent head.**
 Use the existing raw receipt roster on the local singleton to bind the
 exact selected intent head and required raw end. Replace forward discovery
