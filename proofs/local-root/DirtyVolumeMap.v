@@ -1170,6 +1170,20 @@ Proof.
   apply Nat.leb_le in L, G, B, R. apply Nat.ltb_lt in S, E. lia.
 Qed.
 
+(* An offered pack can join. A private pack cannot block serial
+   publication, but it does not free the slot for a new pair. *)
+Definition flush_pair_join (offered : bool) := offered.
+Definition flush_pair_draining leader_live follower_live := leader_live || follower_live.
+
+Theorem unoffered_flush_is_not_a_publication_dependency :
+  flush_pair_join false = false.
+Proof. reflexivity. Qed.
+
+Theorem flush_pair_reopens_only_after_both_leave leader_live follower_live :
+  flush_pair_draining leader_live follower_live = false ->
+  leader_live = false /\ follower_live = false.
+Proof. now destruct leader_live, follower_live. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}

@@ -478,23 +478,39 @@ impl StandalonePoolRuntime {
 enum ReadyVolumeFlush {
     Idle,
     Open,
-    Paired(WaitingVolumeFlush),
+    Paired(Arc<VolumeFlushReply>),
     Publishing,
+    // The pair declined before the follower offered. Keep its slot charged
+    // until the follower returns its private pack and the leader finishes.
+    Draining { follower: Arc<VolumeFlushReply>, leader_live: bool },
 }
 
 // Clear the slot on leader unwind, including during private preparation.
 struct ReadyFlushLeader<'a>(&'a Mutex<ReadyVolumeFlush>);
 
 impl ReadyFlushLeader<'_> {
-    fn take(&self) -> ReadyVolumeFlush {
-        std::mem::replace(&mut *self.0.lock().unwrap(), ReadyVolumeFlush::Publishing)
+    fn take_ready(&self) -> Option<WaitingVolumeFlush> {
+        let mut ready = self.0.lock().unwrap();
+        let ReadyVolumeFlush::Paired(reply) =
+            std::mem::replace(&mut *ready, ReadyVolumeFlush::Publishing)
+        else { return None; };
+        let mut peer = WaitingVolumeFlush { volume: None, reply };
+        peer.receive_ready(&mut ready).then_some(peer)
     }
 }
 
 impl Drop for ReadyFlushLeader<'_> {
     fn drop(&mut self) {
-        let parked = std::mem::replace(&mut *self.0.lock().unwrap(), ReadyVolumeFlush::Idle);
-        drop(parked);
+        let mut ready = self.0.lock().unwrap();
+        if let ReadyVolumeFlush::Draining { leader_live, .. } = &mut *ready {
+            *leader_live = false;
+            return;
+        }
+        let parked = std::mem::replace(&mut *ready, ReadyVolumeFlush::Idle);
+        drop(ready);
+        if let ReadyVolumeFlush::Paired(reply) = parked {
+            drop(WaitingVolumeFlush { volume: None, reply });
+        }
     }
 }
 
@@ -505,6 +521,7 @@ enum VolumeFlushHandoff {
     Packing,
     Offered(ParkedLocalVolumeFlush),
     Publishing,
+    Serial,
     Abandoned,
     Returned(ParkedLocalVolumeFlush, Option<Result<(), BackendError>>),
 }
@@ -532,15 +549,24 @@ impl VolumeFlushReply {
     }
 }
 
-// A follower that unwinds during packing must wake a leader waiting to join.
-struct FollowerPacking<'a>(&'a VolumeFlushReply);
+// A follower that unwinds during packing abandons the offer. If it was
+// declined, keep the slot charged while this queue still owns its pack.
+struct FollowerPacking<'a> {
+    ready: &'a Mutex<ReadyVolumeFlush>,
+    reply: &'a Arc<VolumeFlushReply>,
+}
 
 impl Drop for FollowerPacking<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
+        let mut ready = self.ready.lock().unwrap();
+        if let ReadyVolumeFlush::Draining { follower, leader_live } = &*ready {
+            if Arc::ptr_eq(follower, self.reply) {
+                *ready = if *leader_live { ReadyVolumeFlush::Publishing } else { ReadyVolumeFlush::Idle };
+            }
+        }
+        let mut state = self.reply.state.lock().unwrap();
         if matches!(*state, VolumeFlushHandoff::Packing) {
             *state = VolumeFlushHandoff::Abandoned;
-            self.0.ready.notify_one();
         }
     }
 }
@@ -553,22 +579,24 @@ struct WaitingVolumeFlush {
 }
 
 impl WaitingVolumeFlush {
-    fn packing(&self) -> bool {
-        matches!(*self.reply.state.lock().unwrap(), VolumeFlushHandoff::Packing)
-    }
-
-    fn receive(&mut self) -> bool {
-        let mut state = self.reply.ready.wait_while(self.reply.state.lock().unwrap(), |state| {
-            matches!(state, VolumeFlushHandoff::Packing)
-        }).unwrap();
-        if matches!(*state, VolumeFlushHandoff::Abandoned) {
-            return false;
+    fn receive_ready(&mut self, ready: &mut ReadyVolumeFlush) -> bool {
+        let mut state = self.reply.state.lock().unwrap();
+        match &*state {
+            VolumeFlushHandoff::Packing => {
+                *state = VolumeFlushHandoff::Serial;
+                *ready = ReadyVolumeFlush::Draining { follower: Arc::clone(&self.reply), leader_live: true };
+                false
+            }
+            VolumeFlushHandoff::Offered(_) => {
+                let VolumeFlushHandoff::Offered(volume) =
+                    std::mem::replace(&mut *state, VolumeFlushHandoff::Publishing)
+                else { unreachable!("ready follower offer"); };
+                self.volume = Some(volume);
+                true
+            }
+            VolumeFlushHandoff::Abandoned => false,
+            _ => unreachable!("unexpected follower state at owner admission"),
         }
-        let VolumeFlushHandoff::Offered(volume) = std::mem::replace(&mut *state, VolumeFlushHandoff::Publishing) else {
-            unreachable!("joined follower has no offer");
-        };
-        self.volume = Some(volume);
-        true
     }
 
     fn complete(mut self, result: Option<Result<(), BackendError>>) {
@@ -1435,18 +1463,15 @@ fn flush_ready_volume(
     }
     let mut ready = runtime.ready.lock().unwrap();
     match &*ready {
-        ReadyVolumeFlush::Paired(..) | ReadyVolumeFlush::Publishing => {
+        ReadyVolumeFlush::Paired(..) | ReadyVolumeFlush::Publishing | ReadyVolumeFlush::Draining { .. } => {
             drop(ready);
             return flush_unpaired_volume(runtime, volume);
         }
         ReadyVolumeFlush::Open => {
             *reply.state.lock().unwrap() = VolumeFlushHandoff::Packing;
-            *ready = ReadyVolumeFlush::Paired(WaitingVolumeFlush {
-                volume: None,
-                reply: Arc::clone(reply),
-            });
+            *ready = ReadyVolumeFlush::Paired(Arc::clone(reply));
             drop(ready);
-            let packing = FollowerPacking(reply);
+            let packing = FollowerPacking { ready: &runtime.ready, reply };
             let pack = runtime.pack_before_wait;
             let volume = slot.take().expect("live export").park_standalone_flush(pack);
             {
@@ -1456,8 +1481,23 @@ fn flush_ready_volume(
                     *slot = Some(volume.into_volume());
                     return Err(poisoned_pool_owner());
                 }
+                if matches!(*state, VolumeFlushHandoff::Serial) {
+                    *state = VolumeFlushHandoff::Idle;
+                    drop(state);
+                    let prepared = volume.restore_unjoined(slot);
+                    let mut guard = lock_pool_runtime(runtime)?;
+                    if let Some(prepared) = prepared {
+                        if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                            let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
+                            guard = next;
+                            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                            }
+                        }
+                    }
+                    return slot.as_mut().expect("returned export").flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
                 *state = VolumeFlushHandoff::Offered(volume);
-                reply.ready.notify_one();
             }
             drop(packing);
             let (parked, result) = reply.take();
@@ -1484,30 +1524,8 @@ fn flush_ready_volume(
     } else {
         None
     };
-    let owner = lock_pool_runtime(runtime);
-    let joined = leader.take();
-    if let ReadyVolumeFlush::Paired(mut peer) = joined {
-        let mut guard = match owner {
-            Ok(guard) => guard,
-            Err(error) => {
-                return Err(error); // Dropping the parked export wakes the other queue.
-            }
-        };
-        // The follower only packs private bytes. Do not retain the owner
-        // while joining it, and obtain fresh authority after the handoff.
-        let joined = if peer.packing() {
-            drop(guard);
-            let joined = peer.receive();
-            guard = lock_pool_runtime(runtime)?;
-            joined
-        } else {
-            peer.receive()
-        };
-        if !joined {
-            drop(early);
-            drop(leader);
-            return flush_standalone_volume(runtime, volume, guard);
-        }
+    let mut guard = lock_pool_runtime(runtime)?;
+    if let Some(mut peer) = leader.take_ready() {
         let other = peer.volume.as_mut().expect("waiting export");
         let result = if guard.can_protect_coupled_raw_root()
             && !guard.standalone_checkpoint_closed()
@@ -1586,7 +1604,6 @@ fn flush_ready_volume(
             }
         }
     }
-    let mut guard = owner?;
     if let Some(prepared) = early {
         if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
             let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;

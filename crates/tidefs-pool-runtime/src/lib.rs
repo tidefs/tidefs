@@ -5486,6 +5486,13 @@ impl ParkedLocalVolumeFlush {
         Some(PreparedPairFollower { flush, returned: &mut self.returned })
     }
 
+    /// Reuse a private pack that never joined a pair. It has not observed
+    /// a predecessor; serial selection must still verify the live map.
+    pub fn restore_unjoined(self, slot: &mut Option<PoolVolume>) -> Option<PreparedLocalVolumeFlush<'_>> {
+        let volume = slot.insert(self.volume);
+        Some(PreparedLocalVolumeFlush { volume, prepared: self.packed?, map_predecessor: None })
+    }
+
     /// Return the exclusive export to its queue before attempting serial I/O.
     pub fn restore(self, slot: &mut Option<PoolVolume>) -> Option<PreparedLocalVolumeFlush<'_>> {
         let volume = slot.insert(self.volume);
