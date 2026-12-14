@@ -3465,7 +3465,25 @@ fn handle_send(args: SnapshotSendArgs) {
     }
 
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
-        encode_exported_pool_send(&args, &header_ids, base_key, pool, devices)
+        #[cfg(target_os = "linux")]
+        if let (SnapshotSendFormat::Vfssend1, SnapshotSendDestination::File(path)) = (args.format, &destination) {
+            let result = with_exported_send_source(&args, pool, devices, |fs| {
+                let base = base_key.map(|key| resolve_incremental_from_root(key, fs)).transpose()?;
+                fs.stage_inspected_vfssend1(path, base.as_ref())
+                    .map_err(|error| format!("stage stream for {}: {error}", path.display()))
+            }).and_then(|(stage, bytes)| {
+                // This runs only after the inspection surrendered the Pool claim.
+                stage.finish(std::io::sink())
+                    .map_err(|error| format!("failed to write stream to {}: {error}", path.display()))?;
+                Ok(bytes)
+            });
+            let bytes = result.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
+            report_snapshot_send_file(path, bytes, args.format);
+            return;
+        }
+        with_exported_send_source(&args, pool, devices, |fs| {
+            encode_snapshot_send(args.format, &header_ids, base_key, fs, true)
+        })
     } else {
         let live_args = snapshot_send_live_args(&args)
             .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
@@ -3502,11 +3520,14 @@ fn handle_send(args: SnapshotSendArgs) {
         process::exit(1);
     }
 
+    report_snapshot_send_file(output, encoded.len() as u64, args.format);
+}
+
+#[cfg(feature = "replication-io")]
+fn report_snapshot_send_file(output: &Path, bytes: u64, format: SnapshotSendFormat) {
     println!(
         "wrote stream to {} ({}, format={})",
-        output.display(),
-        crate::output::bytes(encoded.len() as u64),
-        args.format.label()
+        output.display(), crate::output::bytes(bytes), format.label()
     );
 }
 
@@ -3560,13 +3581,12 @@ fn push_snapshot_send(
 }
 
 #[cfg(feature = "replication-io")]
-fn encode_exported_pool_send(
+fn with_exported_send_source<T>(
     args: &SnapshotSendArgs,
-    header_ids: &SnapshotSendHeaderIds,
-    base_key: Option<[u8; 24]>,
     pool: &str,
     devices: &[PathBuf],
-) -> Result<Vec<u8>, String> {
+    send: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
+) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, "send");
     super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "snapshot",
@@ -3593,7 +3613,7 @@ fn encode_exported_pool_send(
             }
             let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
                 .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            encode_snapshot_send(args.format, header_ids, base_key, &mut fs, true)
+            send(&mut fs)
         },
     );
     match inspected {

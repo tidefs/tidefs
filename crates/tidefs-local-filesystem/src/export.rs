@@ -123,7 +123,7 @@ impl StagedSnapshotOutput {
         Ok((output, false))
     }
 
-    fn new(path: Option<&Path>) -> io::Result<Self> {
+    pub(crate) fn new(path: Option<&Path>) -> io::Result<Self> {
         let Some(path) = path else {
             // Use an unnamed spool: stdout has no target directory and the
             // authenticated bytes need not be visible in the host namespace.

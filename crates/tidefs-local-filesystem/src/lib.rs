@@ -10888,6 +10888,28 @@ impl PoolDatasetOwner {
         base: Option<&CommittedRootSummary>,
     ) -> Result<send_receive::SendFileSummary> {
         self.admit_mounted_send(base.is_some())?;
+        self.write_selected_vfssend1(path, stage, base)
+    }
+
+    /// Stage a VFSSEND1 file under a read-only import claim. Finish the stage
+    /// only after that claim is released. This path does not flush the Pool.
+    #[cfg(all(feature = "replication-io", target_os = "linux"))]
+    pub fn stage_inspected_vfssend1(
+        &mut self, path: &std::path::Path, base: Option<&CommittedRootSummary>,
+    ) -> Result<(StagedSnapshotOutput, u64)> {
+        self.admit_inspected_send()?;
+        let mut stage = StagedSnapshotOutput::new(Some(path)).map_err(|source| StoreError::Io {
+            operation: "create VFSSEND1 stage", path: path.to_owned(), source,
+        })?;
+        let report = self.write_selected_vfssend1(path, &mut stage, base)?;
+        Ok((stage, report.bytes))
+    }
+
+    #[cfg(all(feature = "replication-io", target_os = "linux"))]
+    fn write_selected_vfssend1(
+        &mut self, path: &std::path::Path, stage: &mut StagedSnapshotOutput,
+        base: Option<&CommittedRootSummary>,
+    ) -> Result<send_receive::SendFileSummary> {
         let root = self.selected_current_root_summary()?;
         send_receive::write_export_from_root(
             self.store.pool_mut(), &root, &self.filesystem.state, base,
@@ -10925,6 +10947,12 @@ impl PoolDatasetOwner {
         &mut self,
         from_root: Option<&CommittedRootSummary>,
     ) -> Result<ChangedRecordExport> {
+        self.admit_inspected_send()?;
+        self.export_selected_changed_records(from_root)
+    }
+
+    #[cfg(feature = "replication-io")]
+    fn admit_inspected_send(&self) -> Result<()> {
         if !self.store.pool().is_read_only()
             || self.filesystem.mounted_dataset_id != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes()
         {
@@ -10933,8 +10961,7 @@ impl PoolDatasetOwner {
                 reason: "offline send requires the root filesystem of a read-only Pool",
             });
         }
-        self.ensure_snapshot_authority_consistent()?;
-        self.export_selected_changed_records(from_root)
+        self.ensure_snapshot_authority_consistent()
     }
 
     #[cfg(feature = "replication-io")]

@@ -105,7 +105,7 @@ Adding a new envelope field requires a new envelope version and focused
 decode/round-trip coverage. Changing local record payload layout requires the
 appropriate local filesystem record format version change instead.
 
-### Live VFSSEND1 file export
+### VFSSEND1 file export on Linux
 
 Keep the current root selection, authentication, object order, and wire
 format. Visit one authenticated record at a time and write its header and
@@ -126,9 +126,10 @@ before reading retained records. Read and verify unchanged content before
 omitting it from the stream. The base manifest index uses memory proportional
 to the number of records, not the size of their payloads.
 
-Linux checks compare the staged bytes to the collecting encoder and exercise
-full and incremental memory use, same-mount publication, and refusal. VFSSEND2,
-offline file output, and transport do not use this stage.
+For offline file export, inspect the exact selected member roster read-only
+and release its import claim before syncing and publishing the stage. An
+imported Pool still routes to its live owner. VFSSEND2 and transport do not
+use this stage.
 
 ### Local record payloads
 
