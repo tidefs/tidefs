@@ -15011,10 +15011,20 @@ fn live_two_operand_snapshot_holds_require_the_visible_root() {
     };
     let root_row = b"snapshot hold 'saved' kind=snapshot holds=1\n";
     let child_row = b"snapshot hold 'child@saved' kind=snapshot holds=1\n";
+    let inventory = |pool: &Pool<'_>, explicit: bool| {
+        let mut command = ctl();
+        command.args(["snapshot", "holds", &pool.name]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        success(command.output().unwrap())
+    };
+    let both_rows = [child_row.as_slice(), root_row.as_slice()].concat();
     success(legacy(&pool, "hold", false));
     child_holds("hold");
     assert_eq!(success(legacy(&pool, "holds", true)), root_row);
     assert_eq!(child_holds("holds"), child_row);
+    assert_eq!(inventory(&pool, false), both_rows);
     let assert_root_unmounted = |pool: &Pool<'_>, explicit: bool| {
         for operation in ["holds", "hold", "release"] {
             let output = legacy(pool, operation, explicit);
@@ -15031,10 +15041,13 @@ fn live_two_operand_snapshot_holds_require_the_visible_root() {
     pool.mount_dataset_again(Some("child"), &[], &[]);
     assert_eq!(child_holds("holds"), child_row);
     for explicit in [false, true] {
+        let listed = inventory(&pool, explicit);
+        assert_eq!(listed, child_row, "{}", String::from_utf8_lossy(&listed));
         assert_root_unmounted(&pool, explicit);
         assert_eq!(child_holds("holds"), child_row);
     }
     pool.export();
+    assert_eq!(inventory(&pool, true), both_rows);
     assert_eq!(success(legacy(&pool, "holds", true)), root_row);
     pool.mount_again(&[]);
     assert_eq!(success(legacy(&pool, "holds", false)), root_row);
