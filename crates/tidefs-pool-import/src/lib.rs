@@ -1367,6 +1367,31 @@ pub fn with_exported_pool<T>(
     })
 }
 
+/// Inspect the selected ingest state of one exported raw member. The local
+/// import record lasts through the callback. This is not a native block
+/// claim; the caller must already have excluded non-importing writers.
+pub fn with_exported_ingest_inspection<T>(
+    path: &Path,
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(&Pool) -> T,
+) -> Result<T, ImportError> {
+    let path_to_claim = lock_dir.join(hex_uuid(&expected_pool));
+    let claim = acquire_import_lock(&path_to_claim, expected_pool, ImportClaim::Diagnostic)?;
+    let result = (|| {
+        let (config, members) = open_exported_members(&[path.to_path_buf()], expected_pool)?;
+        require_complete_singleton(&config)?;
+        let pool = open_retained_pool(
+            &config, &members, metadata_dir, options, AdmittedPoolOpen::IngestStartupInspection,
+        )?;
+        Ok(inspect(&pool))
+    })();
+    let release = release_exact_offline_claim(lock_dir, &path_to_claim, expected_pool, &claim);
+    result.and_then(|value| release.map(|()| value))
+}
+
 /// The operation result and claim-release result are separate: a failed
 /// release must not hide an already selected successor.
 #[must_use]
@@ -1395,19 +1420,7 @@ pub fn with_exported_singleton_rebake<T>(
         let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineRebake)?;
         Ok(operate(pool))
     })();
-    let release = (|| {
-        let _admission = lock_import_directory(lock_dir)?;
-        let current = File::open(&claim_path)
-            .map_err(|error| import_lock_error(&claim_path, "open current rebake claim", error))?;
-        let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()))
-            .map_err(|error| import_lock_error(&claim_path, "inspect exact rebake claim", error));
-        if identity(&current)? != identity(&claim)? {
-            return Err(import_lock_error(&claim_path, "release rebake claim", "claim was replaced"));
-        }
-        lock_import_record(&claim, &claim_path, expected_pool, FlockOperation::NonBlockingLockExclusive)?;
-        fs::remove_file(&claim_path)
-            .map_err(|error| import_lock_error(&claim_path, "release rebake claim", error))
-    })();
+    let release = release_exact_offline_claim(lock_dir, &claim_path, expected_pool, &claim);
     match result {
         Ok(operation) => Ok(OfflineRebakeResult { operation, release }),
         Err(error) => match release {
@@ -1417,6 +1430,19 @@ pub fn with_exported_singleton_rebake<T>(
             }),
         },
     }
+}
+
+fn release_exact_offline_claim(lock_dir: &Path, path: &Path, pool: [u8; 16], claim: &File) -> Result<(), ImportError> {
+    let _admission = lock_import_directory(lock_dir)?;
+    let (_, current) = read_import_record(path)?
+        .ok_or_else(|| import_lock_error(path, "release offline claim", "claim is missing"))?;
+    let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()))
+        .map_err(|error| import_lock_error(path, "inspect exact offline claim", error));
+    if identity(&current)? != identity(claim)? {
+        return Err(import_lock_error(path, "release offline claim", "claim was replaced"));
+    }
+    lock_import_record(claim, path, pool, FlockOperation::NonBlockingLockExclusive)?;
+    fs::remove_file(path).map_err(|error| import_lock_error(path, "release offline claim", error))
 }
 
 fn open_exported_members(

@@ -667,9 +667,23 @@ Theorem no_claim_release_while_label_io_is_in_flight :
   step LabelIoInFlight ReleaseMember = None /\ step LabelIoInFlight ReleaseImport = None.
 Proof. split; reflexivity. Qed.
 
+(* This observation uses a retained read-only handle, not TakeMember.
+   It cannot supply the writer claim used by IssueLabelIo. *)
+Definition admit_closed_inspection state retained_read_only exported_singleton :=
+  match state with
+  | ImportHeld => retained_read_only && exported_singleton
+  | _ => false
+  end.
+
+Theorem closed_inspection_requires_local_custody_without_label_io state retained exported :
+  admit_closed_inspection state retained exported = true ->
+  state = ImportHeld /\ retained = true /\ exported = true /\ step state IssueLabelIo = None.
+Proof. destruct state; simpl; try discriminate. rewrite andb_true_iff. intuition. Qed.
+
 Print Assumptions label_io_requires_both_claims.
 Print Assumptions import_release_requires_member_release.
 Print Assumptions no_claim_release_while_label_io_is_in_flight.
+Print Assumptions closed_inspection_requires_local_custody_without_label_io.
 End GuardCustody.
 
 (* Exact identities stand for authenticated references, not generations
