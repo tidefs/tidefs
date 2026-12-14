@@ -76,6 +76,7 @@ set -- "$@" expired_endpoint_keeps_pin_without_counting
 set -- "$@" preflight_expiry_after_last_valid_second expired_pair_reopens_only_the_voter \
   occupied_source_port_reopens_only_the_voter optional_source_port_cannot_bypass_required_bind \
   missing_source_state_reopens_without_releasing_grants missing_source_state_cannot_rescue_invalid_admission \
+  client_only_source_cannot_start client_only_sink_can_pair_with_valid_source \
   optional_source_cannot_bypass_voter_admission
 set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe
 set -- "$@" saved_intent_needs_exact_local_service pure_learner_without_service_cannot_nominate

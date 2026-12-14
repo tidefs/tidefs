@@ -583,6 +583,19 @@ Theorem optional_source_cannot_bypass_voter_admission strict route source sink :
   source_start strict false route source sink = RefuseVoter.
 Proof. reflexivity. Qed.
 
+(* The frame listener is a TLS server. Only the source additionally needs
+   server purpose; both still need their own client verification. *)
+Definition source_with_purpose strict voter_current route_valid server_auth source sink :=
+  source_start strict voter_current (route_valid && server_auth) source sink.
+
+Theorem client_only_source_cannot_start strict voter_current route_valid source sink :
+  source_with_purpose strict voter_current route_valid false source sink = RefuseVoter.
+Proof. now destruct voter_current, route_valid. Qed.
+
+Theorem client_only_sink_can_pair_with_valid_source :
+  source_with_purpose false true true true Current Current = VoterAndSource.
+Proof. reflexivity. Qed.
+
 Inductive source_state_directory := StatePresent | StateMissing | StateInvalid.
 
 (* Checking the source's local state never edits the applied reservation view. *)

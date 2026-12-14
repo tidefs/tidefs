@@ -843,8 +843,18 @@ impl Validated {
         now: UnixTime,
         args: &Args,
     ) -> io::Result<Option<frame_source::Binding>> {
+        use x509_parser::prelude::{FromDer, X509Certificate};
+
         let route: SourceRoute = serde_json::from_slice(&read_der(path, true)?)?;
         let (source, sink) = self.reader_rows(&route.source, &route.sink)?;
+        // The source is also a TLS server. Its peer checks the name during
+        // the handshake; this route does not supply that peer's name pin.
+        let Ok(([], leaf)) = X509Certificate::from_der(source.holder.leaf.as_ref()) else {
+            return Err(bad("invalid frame source certificate"));
+        };
+        if !leaf.extended_key_usage().is_ok_and(|usage| usage.is_some_and(|ext| ext.value.server_auth)) {
+            return Err(bad("frame source certificate must allow TLS server authentication"));
+        }
         let mut expired = None;
         for (role, enrolled) in [("source", source), ("sink", sink)] {
             let verify = |time| self.clients.verify_client_cert(&enrolled.holder.leaf, &[], time);
