@@ -346,7 +346,7 @@ impl<FS: Filesystem> Session<FS> {
             if fds[0].revents & terminal != 0 {
                 return Ok(SessionWork::Receive);
             }
-            let completion = [next_slot, 1 - next_slot].into_iter().find_map(|slot| {
+            let completion = [next_slot, 1 - next_slot].iter().copied().find_map(|slot| {
                 let ready = fds[slot + 1].revents;
                 if ready & (libc::POLLIN | terminal) == 0 {
                     return None;
