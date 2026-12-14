@@ -3796,9 +3796,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve unrecognized snapshot receive directories.**
-Establish staging ownership before opening a checkpoint or replacing stale
-staging. Leave an unrelated directory and its contents unchanged.
+**Snapshot receive preserves unrecognized staging directories.**
+The receiver checks its staging marker before opening a checkpoint or removing
+stale staging. Linux loopback preserved an unrelated directory and its contents;
+normal receives reopened exact data, and marked checkpoints still resumed.
+A directory left by an older build needs operator inspection before retry.
+The marker assumes the receiver controls the parent directory.
 
 **Full snapshot receive reports when publication precedes a failed parent sync.**
 Linux loopback injected a parent-directory sync error after rename. Both
