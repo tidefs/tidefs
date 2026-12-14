@@ -21,6 +21,10 @@ The [SSD-backed archive comparison](ssd-archive-comparison.md) uses a
 separate TideFS source archive to compare default TideFS, two detached
 allocation trials, and OpenZFS through the application sync boundary.
 
+The [full Linux archive comparison](linux-7.0-full-owner-cut-comparison.md)
+records exact verification after a forced owner and guest stop, and the
+remaining default TideFS performance gap.
+
 ## Signed default mirror versus OpenZFS
 
 On `tidefs/tidefs@9ea3b74184eefdb4915da382fa1f2bac448eba44`, TideFS took
