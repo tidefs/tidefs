@@ -4241,9 +4241,12 @@ On Linux, specifying an existing mountpoint previously sent the refusal to
 stderr even with `--json`. It now returns `created: false`. The member and
 caller-owned directory stay unchanged, and creation still mounts at a new path.
 
-**Taken — snajpagent 065d, JSON for Pool creation member-lock refusals.**
-Return `created: false` for an initial member lock refusal while keeping
-plain-text errors and leaving post-admission failures unclassified.
+**Ordinary Pool creation reports initial member-lock refusals in JSON.**
+On Linux, an externally locked member previously caused a stderr-only refusal
+even with `--json`. The CLI now reports `created: false` without changing either
+member, with or without `--zero`. The earlier lock is released, and creation
+succeeds once the external lock is removed. Later errors are not classified as
+preflight refusals.
 
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
