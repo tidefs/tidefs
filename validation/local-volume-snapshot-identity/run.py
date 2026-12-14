@@ -26,6 +26,8 @@ case.add_argument('--file-grant', choices=('balanced', 'uneven'),
                   help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
+case.add_argument('--volume-first', choices=('explicit', 'mount'),
+                  help='retain a standalone volume and clone across root filesystem creation')
 args = parser.parse_args()
 if not __debug__:
     parser.error('run without -O: assertions check the installed CLI and block I/O')
@@ -72,13 +74,16 @@ def history(root):
     if args.file_grant:
         sizes = (256, 192, 192) if args.file_grant == 'balanced' else (512, 64, 64)
     else:
-        sizes = (128, 128) if args.promote_mirror or args.equal_payload_scrub else (128,)
+        mirror = args.promote_mirror or args.equal_payload_scrub or args.volume_first
+        sizes = (128, 128) if mirror else (128,)
     images = [root / name for name in ('member', 'peer', 'third')[:len(sizes)]]
     for image, size in zip(images, sizes):
         with image.open('xb') as f:
             f.truncate(size << 20)
     members = ('--devices', *images)
     redundancy = ('--redundancy', 'replicated=2') if len(images) > 1 else ()
+    if args.volume_first:
+        root_key = env.pop('TIDEFS_ROOT_AUTHENTICATION_KEY_HEX')
     ctl('pool', 'create', pool, '--no-mount', '--file-devices', *redundancy, *members)
     source_id = json.loads(ctl('volume', 'create', source, '--size', '8M', '--json', *members).stdout)['id']
 
@@ -99,10 +104,11 @@ def history(root):
                 sp.run(['umount', mnt], check=True, timeout=10)
 
     @contextmanager
-    def attach(target):
+    def attach(target, standalone=False):
         log = root / 'attach.log'
+        cmd = ('block', 'attach', target, *members) if standalone else ('volume', 'attach', target)
         with log.open('wb') as out:
-            proc = sp.Popen([cli, 'volume', 'attach', target, '--queue-depth', '8'], env=env,
+            proc = sp.Popen([cli, *cmd, '--queue-depth', '8'], env=env,
                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
 
         def find_disk():
@@ -120,7 +126,10 @@ def history(root):
         try:
             disk = wait_until(find_disk, proc, log)
             yield disk
-            ctl('volume', 'detach', target)
+            if standalone:
+                ctl('pool', 'export', pool)
+            else:
+                ctl('volume', 'detach', target)
             assert proc.wait(timeout=20) == 0, log.read_text()
             assert not disk.exists(), disk
         finally:
@@ -154,6 +163,55 @@ def history(root):
     def catalog():
         listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
         return sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
+
+    def hashes():
+        result = []
+        for path in images:
+            with path.open('rb') as f:
+                result.append(hashlib.file_digest(f, 'sha256').digest())
+        return result
+
+    if args.volume_first:
+        clone = f'{pool}/copy'
+        nested = f'{pool}/root/copy'
+        with attach(source, standalone=True) as disk:
+            write(disk, original)
+        ctl('snapshot', 'create', snapshot, *members)
+        ctl('snapshot', 'clone', 'create', clone, snapshot, *members)
+        with attach(clone, standalone=True) as disk:
+            check(original, disk)
+            write(disk, modified)
+        before = hashes()
+        listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json', *members).stdout)
+        assert sorted(row['name'] for row in listing['items']) == sorted((source, snapshot, clone)), listing
+        refused = ctl('snapshot', 'clone', 'create', nested, snapshot, *members, expected=1)
+        assert 'parent dataset not found' in refused.stderr, refused
+        assert hashes() == before
+
+        env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = root_key
+        if args.volume_first == 'explicit':
+            ctl('filesystem', 'create', pool, '--no-mount', *members)
+        with imported('first-root'):
+            ctl('snapshot', 'clone', 'create', nested, snapshot)
+            rows = catalog()
+            captured = describe(snapshot)
+            assert captured['snapshot.source_guid'] == source_id, captured
+            ids = dict(rows)
+            assert ids[source] == source_id and ids[snapshot] == captured['identity.guid'], rows
+            assert {name for name, _ in rows} == {source, snapshot, clone, nested}, rows
+            assert len({identity for _, identity in rows}) == len(rows) == 4, rows
+            with (mnt / 'guard').open('xb') as f:
+                f.write(b'root')
+                f.flush()
+                os.fsync(f.fileno())
+        with imported('reopened'):
+            assert (mnt / 'guard').read_bytes() == b'root'
+            assert catalog() == rows and describe(snapshot) == captured
+            for name, expected in ((source, original), (clone, modified), (nested, original)):
+                with attach(name) as disk:
+                    check(expected, disk)
+        print('VOLUME-FIRST-PASS', args.volume_first, rows, flush=True)
+        return
 
     if args.file_grant:
         path = mnt / 'reserved'
@@ -245,13 +303,6 @@ def history(root):
                     positions.add(pos)
                     pos = media.find(page, pos + 1)
                 return positions
-
-        def hashes():
-            result = []
-            for path in images:
-                with path.open('rb') as f:
-                    result.append(hashlib.file_digest(f, 'sha256').digest())
-            return result
 
         @contextmanager
         def flip(index, start):

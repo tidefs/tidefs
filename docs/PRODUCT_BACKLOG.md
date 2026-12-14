@@ -1189,8 +1189,10 @@ evidence that it used combined file preparation.
      property setters with one Pool owner operation. Refuse before taking
      a mutable candidate. Never discard an existing transaction to do so.
      **Taken — session six:** specify the placement source for top-level
-     creates and clones before a Pool has a root filesystem. Check the
-     offline volume-first path through later filesystem creation and reopen.
+     creates and clones before a Pool has a root filesystem. Preserve the
+     [volume-first regression](../validation/local-volume-snapshot-identity/README.md#use-a-volume-and-clone-before-the-first-filesystem):
+     `copy` worked before root creation, `root/copy` only afterwards.
+     Standalone and mounted ublk recovered distinct data in both orders.
      The [direct
      create matrix](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
      published `replicated=2` on a singleton for both kinds, with one

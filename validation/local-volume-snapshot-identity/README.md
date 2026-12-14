@@ -17,6 +17,36 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Use a volume and clone before the first filesystem
+
+Run both modes with Python 3.11 or later in the isolated guest above:
+
+```sh
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --volume-first explicit
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --volume-first mount
+```
+
+Each starts a fresh two-member mirror (128 MiB regular files) **without**
+the filesystem authentication key. Sync the first page of an 8 MiB volume
+through standalone ublk. Export, snapshot the volume offline and clone to
+`<pool>/copy`. Read the original page and sync a different one through the
+standalone clone. After export, list exactly those three objects. Refuse
+another clone to `<pool>/root/copy` for lack of a parent. The listing and
+refusal together must leave both whole-member SHA-256 digests unchanged.
+
+Supply the key. `explicit` creates the root filesystem offline before
+import; `mount` lets the first writable FUSE mount create it. Create the
+previously refused clone through the live owner and sync a guard file.
+Export and reopen. Check all four non-root IDs, snapshot properties, the
+guard file and both pages of each ublk view. Only the first clone should
+have the changed page. The second page should still read as zeros.
+
+Both modes and the default identity case passed on Linux `7.0.0-44-generic`
+with a block-enabled development build of `tidefs/tidefs@b484b22e4`
+(CLI SHA-256 `aba8865be1e1e3a521109be9208e354cbcec1283decd88fa88dcf5af079ab691`).
+This checks names, identity and content through clean reopen. The Pool
+chose the mirror width. It does not test per-dataset placement or cuts.
+
 ## Spend a file reservation beside a named volume
 
 Run both cases in the isolated guest above. Each uses three fresh member
