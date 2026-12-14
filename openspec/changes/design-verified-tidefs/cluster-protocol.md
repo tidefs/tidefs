@@ -1600,6 +1600,22 @@ writer to mount only after grant return, or to withdraw the same attempt
 on interruption. In both cases require a third writer to mount, read the
 original bytes and return its grant.
 
+### Keep voters serving when stderr fails
+
+The foreground voter reports listener addresses before polling its
+services and reports readiness after a fresh majority. If stderr fails,
+these messages must not panic or prevent consensus and the holder listener
+from making progress. On Linux, reuse the [nonblocking pipe write](#keep-a-queued-writer-alive-when-a-diagnostic-fails)
+for these messages. Keep the text when it can be written. A full pipe
+can drop a line; it cannot change the inherited descriptor flags. For
+other destinations, ignore returned write errors. A stalled terminal,
+socket or regular file is outside this guarantee.
+
+Keep the exact-member and journal checks, bootstrap, and applied quorum
+checks. A successful diagnostic does not grant authority. A missing
+message does not mean the voter has failed; check the journal term and
+the actual holder operation. No change to election timers or network I/O.
+
 ### Queued writer and holder recall poll
 
 Use `queue_writer` when the caller needs exclusive access even if other holders

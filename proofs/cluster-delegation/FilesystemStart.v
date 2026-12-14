@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat.
 Require Import FilesystemBinding.
+Require QueueRecall.
 
 (* The recovered journal is exclusively held. The selected member is pinned
    until the voter stops. A reported replay failure cannot start a server. *)
@@ -13,6 +14,25 @@ Proof.
   unfold may_serve. intros H. apply andb_true_iff in H as [pair ->].
   split; [reflexivity|now apply no_missing_or_wrong_journal in pair].
 Qed.
+
+(* The launcher attempts a diagnostic before entering the service loop.
+   A failed sink returns OutputError instead of unwinding or waiting for
+   a Linux pipe reader. Readiness still needs a fresh pair. *)
+Definition voter_start verified mode journal replayed (output : QueueRecall.progress_result) :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError => may_serve verified mode journal replayed
+  end.
+
+Theorem full_pipe_preserves_voter_start verified mode journal replayed staged :
+  QueueRecall.pipe_progress staged false = QueueRecall.OutputError /\
+  voter_start verified mode journal replayed (QueueRecall.pipe_progress staged false) =
+  may_serve verified mode journal replayed.
+Proof. destruct staged; split; reflexivity. Qed.
+
+Theorem failed_output_does_not_authorize_voter verified mode journal replayed :
+  voter_start verified mode journal replayed QueueRecall.OutputError = true ->
+  replayed = true /\ verified = true /\ (exists e, mode = Bound e /\ journal = Some e).
+Proof. apply serve_requires_exact_pair_and_replay. Qed.
 
 Definition may_bootstrap explicit slot voted committed has_entries :=
   explicit && (slot =? 1) && negb voted && negb committed && negb has_entries.

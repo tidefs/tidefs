@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Common fixed holder-service roster, credential loading and exact control retries.
+use super::cluster::cluster_message;
 use rustls::{RootCertStore, pki_types::{CertificateDer, PrivateKeyDer}};
 use std::{
     fs, io,
@@ -269,34 +270,6 @@ pub(super) async fn route<T>(
     Err(last)
 }
 
-// A blocked pipe must not hold up the handoff timer or withdrawal. A
-// writable poll races other writers, and O_NONBLOCK on fd 2 would also
-// change the caller's descriptor. Copy one staged line without waiting.
-pub(super) fn handoff_message(message: std::fmt::Arguments<'_>) {
-    use rustix::fs::{FileType, fstat};
-    use rustix::pipe::{PIPE_BUF, PipeFlags, SpliceFlags, pipe_with, tee};
-    use std::io::Write;
-
-    let stderr = io::stderr();
-    let Ok(stat) = fstat(&stderr) else { return };
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Fifo {
-        let _ = writeln!(stderr.lock(), "{message}");
-        return;
-    }
-    let mut bytes = [0; PIPE_BUF];
-    let mut line = io::Cursor::new(&mut bytes[..]);
-    if writeln!(line, "{message}").is_err() {
-        return;
-    }
-    let len = line.position() as usize;
-    let Ok((read, write)) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) else {
-        return;
-    };
-    if rustix::io::write(&write, &bytes[..len]) == Ok(len) {
-        let _ = tee(&read, &stderr, len, SpliceFlags::NONBLOCK);
-    }
-}
-
 pub(super) async fn wait_for_handoff(
     client: &Client,
     holder: &Holder,
@@ -326,7 +299,7 @@ pub(super) async fn wait_for_handoff(
                 Ok((id, QueueResult::Waiting(t))) => {
                     slot = id;
                     if ticket.is_none() {
-                        handoff_message(format_args!(
+                        cluster_message(format_args!(
                             "{log_prefix}: queued writer ticket {t}; waiting for grant returns"
                         ));
                         ticket = Some(t);
@@ -389,7 +362,7 @@ pub(super) async fn wait_for_handoff(
             QueueResult::Cancelled => Ok("withdrawal committed"),
             QueueResult::Issued(serial) => {
                 let index = return_serial(client, holder, serial, id).await?;
-                handoff_message(format_args!(
+                cluster_message(format_args!(
                     "{log_prefix}: previously issued unused grant {serial} returned at committed index {index}"
                 ));
                 Ok("unused grant returned")

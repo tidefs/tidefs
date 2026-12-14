@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::quorum::{identity, read_der};
-use crate::commands::quorum_holder::{handoff_message, return_grant};
+use super::cluster_message;
+use crate::commands::quorum_holder::return_grant;
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
@@ -104,7 +105,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 .into_iter()
                 .flatten()
             {
-                handoff_message(format_args!("cluster filesystem-mount: {message}"));
+                cluster_message(format_args!("cluster filesystem-mount: {message}"));
             }
             match (served, returned) {
                 (Err(mount), Err(handback)) => Err(io::Error::new(

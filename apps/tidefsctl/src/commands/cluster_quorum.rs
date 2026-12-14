@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Foreground launcher for a fixed-roster voter and its authenticated holder service.
 
+use super::cluster_message;
 use rustix::fs::{open, Mode, OFlags};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
@@ -610,7 +611,7 @@ async fn serve_voter(
     } else {
         None
     };
-    eprintln!("cluster voter {}: listening on {addr}", slot);
+    cluster_message(format_args!("cluster voter {slot}: listening on {addr}"));
     let source = source.map(|prepared| prepared.spawn(v.clone()));
     let services = async {
         tokio::select! {
@@ -619,7 +620,8 @@ async fn serve_voter(
             result = watch_block_service(service_not_after) => result,
             result = async {
                 if let Some((listener, server)) = holders {
-                    eprintln!("cluster voter {}: holder service on {}", slot, listener.local_addr()?);
+                    let addr = listener.local_addr()?;
+                    cluster_message(format_args!("cluster voter {slot}: holder service on {addr}"));
                     server.serve(listener, v.clone()).await
                 } else {
                     std::future::pending().await
@@ -687,7 +689,7 @@ async fn monitor(v: &Voter, slot: u64) -> io::Result<()> {
                 .is_some_and(|id| id.leader_id.term == state.current_term)
             && v.barrier().await.is_ok()
         {
-            eprintln!("cluster voter {slot}: confirmed a fresh majority");
+            cluster_message(format_args!("cluster voter {slot}: confirmed a fresh majority"));
             reported = true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
