@@ -10421,6 +10421,34 @@ mod tests {
     }
 
     #[test]
+    fn live_rollback_resolves_existing_inode_after_uncertain_publication() {
+        let (engine, _td) = temp_fs();
+        let parent = ROOT_INODE_ID;
+        let directory = engine.mkdir(parent, b"before", 0o755, &ctx()).unwrap();
+        let (leaf, handle) = engine.create(directory.inode_id, b"leaf", 0o644, 0, &ctx()).unwrap();
+        engine.release(&handle).unwrap();
+        let snapshot = live_snapshot_admin(&engine, "create", json!({"target": "root@saved"}), false);
+        assert_eq!(snapshot["ok"], true, "{snapshot}");
+        engine.rename(parent, b"before", parent, b"after", 0, &ctx()).unwrap();
+        assert_eq!(engine.lookup(parent, b"after", &ctx()).unwrap().inode_id, directory.inode_id);
+        assert_eq!(cached_path(&engine, directory.inode_id).as_deref(), Some("/after"));
+
+        engine.fs.borrow_mut().store.fail_next_root_sync_for_test(
+            std::io::Error::from_raw_os_error(i32::from(Errno::EIO.0)),
+        );
+        let rollback = live_snapshot_admin(&engine, "rollback", json!({"target": "root@saved"}), false);
+        assert_eq!(rollback["exit_code"], 1, "{rollback}");
+        assert!(engine.fs.borrow().mutation_requires_reopen(), "{rollback}");
+        assert_eq!(engine.fs.borrow().stat("/before").unwrap().inode_id, directory.inode_id);
+        assert!(engine.fs.borrow().stat("/after").is_err());
+
+        // Use the existing directory ID, without first looking up its new path.
+        let opened = engine.opendir(directory.inode_id, &ctx()).expect("open directory by its existing inode ID");
+        let (entries, _) = engine.readdir(&opened, 0, &ctx()).unwrap();
+        assert!(entries.iter().any(|entry| entry.inode_id == leaf.inode_id));
+    }
+
+    #[test]
     fn live_noop_prune_checks_retained_snapshot_authority() {
         let (engine, _td) = temp_fs();
         let created = live_snapshot_admin(
