@@ -3951,11 +3951,13 @@ Check the selected labels on the reopened geometry handles before dispatching
 explicit filesystem or volume operations and dataset inventory to a live owner.
 Preserve offline admission and name-only routing.
 
-**Taken — snajpagent bb61, reopened member identity for explicit live Pool commands.**
-Apply the live import identity check to the shared gate for explicit Pool
-status, integrity, properties, and export. Refuse a same-size blank replacement
-without sending the operation to the owner. Leave offline and name-only paths
-unchanged.
+**Explicit live Pool commands check the reopened member identity.**
+On Linux, replacing a discovered member with a same-size blank file used to
+return live status, change a Pool property, and shut down the owner through
+forced export. The shared gate for status, integrity, properties, and export
+now verifies the labels on the handles it measures. The regression confirmed
+that the property, owner claim, and blank file stayed unchanged. An intact
+copy still works. Offline and name-only paths are unchanged.
 
 **Background Pool import keeps the launcher-selected UUID.** In the Linux
 FUSE test, the previous owner mounted a replacement Pool with the same name
