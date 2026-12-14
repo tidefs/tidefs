@@ -301,6 +301,17 @@ submit only the bounded transform to the shared executor. These existing
 paths are candidates for the seam, not proof that both directions are
 already routed through a shared executor.
 
+Count codec workspace as well as payloads. In a macOS diagnostic with
+Zstd 1.5.7, a 512-byte chunk from the existing level-22 encoder used
+134,706,976 bytes of retained streaming decoder context. A bulk decode of
+the same bytes used 95,968 context bytes, excluding the input and final
+output buffers. The experimental decode path uses the manifest-sized
+output as history. It still requires the exact decoded length and rejects
+damaged or incomplete input. Calls without a manifest length keep their
+existing path and are outside this bound. Qualify the Linux build, cold
+compatibility and max concurrent workspace before charging a shared lane
+from this measurement.
+
 Hold a transform from one Pool on disposable Linux. Show that an
 already-admitted request on the same lane that needs no transform can
 run on the yielded worker. Keep all ingress entries charged when you
