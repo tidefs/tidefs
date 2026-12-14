@@ -6,8 +6,10 @@
 //! open the endpoint or issue ioctls; until the production kernel UAPI is
 //! wired, `tidefsctl` must stay an honest observer.
 
+use std::io::{self, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::process;
 
 use clap::Subcommand;
 
@@ -53,10 +55,18 @@ pub fn handle_kernel(cmd: KernelCommand) {
 
 fn handle_status(control_dev: &Path, json: bool) {
     let report = KernelControlStatus::probe(control_dev);
-    if json {
-        println!("{}", report.to_json());
-    } else {
-        print_plain(&report);
+    let result = {
+        let mut stdout = io::stdout().lock();
+        let written = if json {
+            writeln!(stdout, "{}", report.to_json())
+        } else {
+            plain_lines(&report).into_iter().try_for_each(|line| writeln!(stdout, "{line}"))
+        };
+        written.and_then(|()| stdout.flush())
+    };
+    if let Err(error) = result {
+        let _ = writeln!(io::stderr().lock(), "tidefsctl kernel status: failed to write report to stdout: {error}");
+        process::exit(1);
     }
 }
 
@@ -340,12 +350,6 @@ impl DeviceKind {
             Self::Fifo => "fifo",
             Self::Other => "other",
         }
-    }
-}
-
-fn print_plain(report: &KernelControlStatus) {
-    for line in plain_lines(report) {
-        println!("{line}");
     }
 }
 

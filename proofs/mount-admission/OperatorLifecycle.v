@@ -250,8 +250,8 @@ Proof. unfold live_status_text_delivered. rewrite !andb_true_iff. tauto. Qed.
 Print Assumptions live_status_text_requires_complete_delivery.
 
 (* Property and scoped inventory output have no classification header.
-   Manual merge inventory reports have the same delivery contract: success
-   requires the body and flush, and error output carries no rows. *)
+   Manual merge inventories and passive kernel status have the same delivery
+   contract: success requires the body and flush, and error output carries no rows. *)
 Definition live_read_text_delivery {Row : Type} written flushed : nat * option Row :=
   (if live_status_text_delivered true written flushed then 0 else 1, None).
 
