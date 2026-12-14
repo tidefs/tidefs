@@ -578,6 +578,45 @@ the signal nor the poll reserves space or guarantees service for a
 stalled worker. Reject the change if `mirror-busy` loses a live read,
 stops short, fails FLUSH or loses the synced image on cold import.
 
+**Separate a shared barrier from a funded publication.** On `4a14890e5`,
+[the 256 KiB delayed overwrite](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+left 884,736 file bytes reserved at `ENOSPC`. The later volume FLUSH
+succeeded. The four payload objects alone fill the shared prepare limit.
+The claim also pays for maps and roots, so the poll skipped this export.
+A pending claim blocks the inventory. Increasing the shared barrier limit
+would move the same failure to the next size and lengthen its readback.
+Splitting a dirty image would expose a prefix and require another root.
+
+Bound the **work** of one guarded pass separately. Keep the existing
+small cases. For a larger claim allow at most one allocation unit of
+edits (256 blocks across at most eight leaves). Charge a payload object
+for each group of 16 edits within each leaf, rounding up even for holes.
+Count one leaf per touched slot, eight descendants, the map root and
+the volume root. Decline above 32 dependencies. Check only leaf counts
+and ancestor prefixes, never the dirty bytes, on a poll. No extra worker,
+permit or partial commit. This trades an earlier owner hold for a chance
+to retire history. A small machine can still stall on member sync. Many
+exports serialize at the owner; the bound is per turn, not per Pool.
+
+A large publication cannot append loose dependencies and hope the
+selector fits. Under the owner, keep the same predecessor, authority and
+claim checks. Give Pool the complete graph and selector with the other
+writers' claims and file floor. Pool can decline the shared prepare
+without writing. Its ordinary coupled append then prices each member
+before staging, seals dependencies before selection and fences uncertain
+selection. Never retry a failed write as an unprotected append. Only a
+confirmed selector releases the claim. The client still owns the later
+barrier. No format or placement policy changes.
+
+[GuardedWriteback](../../proofs/local-root/DirtyVolumeMap.v) checks the
+work bound and remaining member credit given correct prices. It cannot
+establish the prices or schedule a worker. Test the object and edit
+boundaries and require refusal to preserve every claim. Reject if the
+same 20 MiB grant stops short, either sync fails, the first export fails,
+or cold import loses any file, source or clone bytes. Keep the larger
+and many-writer cases open until they can drain without relying on an
+explicit FLUSH or the timing of a quiet poll.
+
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of
 independent rows instead. The owner controls the order, prices cannot

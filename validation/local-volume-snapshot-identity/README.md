@@ -483,6 +483,14 @@ verified the whole file, zero outstanding bytes, the updated source and
 the saved clone. Both members had nonempty inventories after export.
 This does not show that a larger flush can run without delaying FUSE.
 
+**Beyond the shared barrier.** On the [optimized `4a14890e5` build](#wake-a-reader-during-the-first-owner-wait),
+repeat `mirror-wide` with 256 KiB instead of 128 KiB for both images.
+FUSE returned `ENOSPC` on the next write after 20,086,784 bytes synced.
+The delayed block FLUSH succeeded. Cold import found `EXPORTED`, the new
+volume data and unchanged clone, the exact synced prefix and 884,736
+reserved zero bytes. Neither final selector named an inventory. This is
+a failed reservation spend, not a failed block barrier.
+
 **One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
 returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
 The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,

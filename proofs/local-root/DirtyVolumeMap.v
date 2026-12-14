@@ -112,7 +112,39 @@ Theorem guarded_graph_fits_object_limit blocks descendants claim :
   total blocks <= claim -> claim <= 64 ->
   objects blocks + length blocks + descendants + 2 <= 29.
 Proof. pose proof (leaf_rounding blocks). lia. Qed.
+(* Dirty edits include holes. Charge one payload slot per 16 edits,
+   rounded up separately at each leaf, without walking individual edits.
+   The guarded publisher can stage at most 32 dependencies; reserve the
+   full descendant allowance even if this map needs fewer nodes. *)
+Lemma holes_only_lower_cost payloads edits :
+  Forall2 le payloads edits ->
+  total payloads <= total edits /\ objects payloads <= objects edits /\
+  length payloads = length edits.
+Proof.
+  unfold objects, total. induction 1; cbn [map fold_right length]; [lia|].
+  pose proof (Nat.Div0.div_le_mono (x + 15) (y + 15) 16 ltac:(lia)). lia.
+Qed.
+
+Theorem one_chunk_fits_guarded_plan payloads edits descendants :
+  Forall2 le payloads edits -> total edits <= 256 ->
+  objects edits + length edits + 10 <= 32 -> descendants <= 8 ->
+  total payloads <= 256 /\
+  objects payloads + length payloads + descendants + 2 <= 32.
+Proof. intro H. pose proof (holes_only_lower_cost _ _ H). lia. Qed.
+
+(* A whole file grant and every other pending writer stay protected on
+   each member. Passing the work bound alone cannot authorize an append. *)
+Definition fits_member free dependencies selector pending this files :=
+  (this <=? pending) &&
+  (dependencies + selector + (pending - this) + files <=? free).
+Theorem coupled_preserves_peers free dependencies selector pending this files :
+  fits_member free dependencies selector pending this files = true ->
+  this <= pending /\ dependencies + selector <= free /\
+  pending - this + files <= free - (dependencies + selector).
+Proof. unfold fits_member. rewrite andb_true_iff, !Nat.leb_le. lia. Qed.
 End GuardedWriteback.
+Print Assumptions GuardedWriteback.one_chunk_fits_guarded_plan.
+Print Assumptions GuardedWriteback.coupled_preserves_peers.
 
 Print Assumptions GuardedWriteback.guarded_graph_fits_object_limit.
 
