@@ -51804,9 +51804,11 @@ reported an unconfirmed return. After a second voter rejoined, the pair
 refused a successor and identified the original grant. Neither a recall
 nor a release committed, and the member bytes were unchanged.
 
-**Taken — session 6952, verify the first clustered FUSE status after a cold recall.**
-Stop the holder with only a recall committed. Check the first successor
-refusal and repeat the same denied attempt without changing custody.
+**Clustered FUSE status after a cold recall.** After holder death and a
+[two-voter restart](../validation/clustered-filesystem/README.md#identify-the-recalled-grant-after-a-cold-restart),
+the first successor refusal and its exact retry both named the recalled
+grant. Only the first denied acquisition committed. No release or
+member change occurred. The earlier `unknown` diagnostic did not recur.
 
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)

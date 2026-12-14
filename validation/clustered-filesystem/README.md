@@ -1510,6 +1510,25 @@ defaults changed.
 | Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
 | Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
 
+#### Identify the recalled grant after a cold restart
+
+With OpenRaft `0.10.2`, the fixture withheld the recall reply and stopped
+the holder and all three voters before any release for grant 2 committed.
+Only voters 2 and 3 restarted. They committed term 5 and retained the
+exact recall from the stopped leader's journal.
+
+Both the first successor attempt and a repeat of that same attempt
+returned the verified blocker: write grant 2 with
+`recall-requested=true` at applied index 12. The pair added only the
+first denied acquisition. It recorded no release and did not change
+the member bytes. This run did not reproduce the earlier `unknown`
+diagnostic and does not explain that failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Cold recall and first status log | `59dcddb276e2755663e213086729c7682888bf799693f91430dd7e2980c69a3a` |
+
 #### Refuse grant return with only one voter
 
 With OpenRaft `0.10.2`, the fixture stopped voter 1 and voter 3 before
