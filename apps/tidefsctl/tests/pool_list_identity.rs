@@ -156,6 +156,56 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_volume_resize_checks_exact_pool_volume_and_geometry() {
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetResize,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["volume", "resize", "exact/child/vol", "--size", "8MiB"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    let resized = json!({
+        "ok": true, "operation": "resize", "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "name": "child/vol", "type": "volume", "size": 8 << 20, "block_size": 4096,
+        "generation": 7, "resize_generation": 2,
+    });
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("name", json!("vol"), "requested volume and operation"),
+        ("type", json!("filesystem"), "requested volume and operation"),
+        ("operation", json!("create"), "requested volume and operation"),
+        ("size", json!(4 << 20), "requested geometry and valid generations"),
+        ("block_size", json!(512), "requested geometry and valid generations"),
+        ("resize_generation", json!(8), "requested geometry and valid generations"),
+    ] {
+        let mut reply = resized.clone();
+        reply[field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("size").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::ok_machine_json(resized.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, resized);
+    for response in [
+        LivePoolAdminResponse::command_report_machine_json(1, resized.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "resize failed", resized.to_string()),
+    ] {
+        let (output, report) = run(response);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("resize_generation").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error(1, "volume is read-only"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "volume is read-only", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_creation_requires_exact_pool_object_and_shape() {
     let run = |args: &[&str], response| {
         let root = tempfile::tempdir().unwrap();

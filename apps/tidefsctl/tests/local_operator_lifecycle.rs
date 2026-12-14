@@ -11453,7 +11453,12 @@ fn ordinary_volume_rollback_respects_readonly_source() {
     let target = format!("{volume}@saved");
     success(ctl().args(["volume", "create", &volume, "--size", "4MiB"]).output().unwrap());
     success(ctl().args(["snapshot", "create", &target]).output().unwrap());
-    success(ctl().args(["volume", "resize", &volume, "--size", "8MiB"]).output().unwrap());
+    let resized = json(ctl().args(["volume", "resize", &volume, "--size", "8MiB"]));
+    assert_eq!(resized["pool_uuid"], ready_pool_status(&pool.name)["pool_uuid"], "{resized}");
+    assert_eq!(resized["pool_name"], pool.name, "{resized}");
+    assert_eq!(resized["name"], "data", "{resized}");
+    assert_eq!(resized["size"], 8 << 20, "{resized}");
+    assert_eq!(resized["block_size"], 4096, "{resized}");
     pool.export();
 
     let offline = |args: &[&str], member: &Path| ctl().args(args).arg("--devices").arg(member).output().unwrap();

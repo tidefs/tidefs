@@ -5368,6 +5368,43 @@ mod tests {
 
     #[cfg(feature = "block-volume")]
     #[test]
+    fn standalone_block_resize_reports_the_open_pool_and_new_geometry() {
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path().join("member.img");
+        fs::File::create(&device).unwrap().set_len(64 << 20).unwrap();
+        let mut runtime = tidefs_pool_runtime::PoolRuntime::open_block_devices(
+            dir.path(), &[device], "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        runtime.create_volume("vol", DatasetId::from_bytes([7; 16]), 4 << 20,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let pool_uuid = hex_uuid(&runtime.pool().pool_guid());
+        let runtime = Arc::new(tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime));
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetResize, "not-serving-pool");
+        request.output = LivePoolAdminOutput::MachineJson;
+        request.args = LivePoolAdminArgs([
+            ("name".into(), LivePoolAdminArg::String("vol".into())),
+            ("type".into(), LivePoolAdminArg::String("volume".into())),
+            ("size".into(), LivePoolAdminArg::U64(8 << 20)),
+        ].into_iter().collect());
+        let response = standalone_block_admin_request(&request, &runtime);
+        assert_eq!(response.exit_code, 0, "{response:?}");
+        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+            panic!("expected a volume resize receipt: {response:?}");
+        };
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["pool_name"], "tank", "{value}");
+        assert_eq!(value["pool_uuid"], pool_uuid, "{value}");
+        assert_eq!(value["name"], "vol", "{value}");
+        assert_eq!(value["size"], 8 << 20, "{value}");
+        assert_eq!(value["block_size"], 4096, "{value}");
+        assert_eq!(runtime.lock().unwrap().open_volume("vol").unwrap().geometry().capacity_bytes, 8 << 20);
+    }
+
+    #[cfg(feature = "block-volume")]
+    #[test]
     fn standalone_block_owner_routes_volume_clone_and_snapshot_to_active_export_admission() {
         use std::fs::OpenOptions;
 
