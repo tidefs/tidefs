@@ -7156,9 +7156,10 @@ does not change the 512-byte sector unit used for capacity, and raw output
 preserves capacities above `u64::MAX`. The list does not identify a TideFS
 owner or grant authority for later I/O.
 
-**Taken — snajpagent 841f, `block list` stdout completion.**
-Return a write error without panicking when the checked inventory or empty
-message cannot be delivered. Keep the existing inventory checks and text.
+**`block list` reports failed stdout delivery without panicking.**
+On Linux, sending either the checked inventory or the empty message to
+`/dev/full` exited nonzero with a write error. Normal output, exact raw
+capacity above `u64::MAX`, and malformed-row refusal are unchanged.
 
 **Explicit block attach checks the reopened member identity before routing.**
 On Linux, replacing a discovered member path with a same-size blank image
