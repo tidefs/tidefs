@@ -968,6 +968,8 @@ evidence that it used combined file preparation.
      quiet peer before either omission. No missing live receipt, stale
      deletion or lost grant is acceptable. Keep the healthy and rebuilt
      [mixed-grant runs](#mixed-file-grants-after-mirror-rebuild) distinct.
+     The [signed first-cut baseline](../validation/power-cut/README.md#exact-reclaim-page-split-on-a-signed-receiver)
+     verifies 1,490 exact split page-and-receipt pairs in one member order.
      **Taken — session four, recurring mirror reclaim page:** reproduce
      the split inventory cut on the mounted raw mirror, then request the
      same immutable page key. Check both member orders, exact peer receipt,

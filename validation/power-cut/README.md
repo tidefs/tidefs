@@ -562,6 +562,35 @@ build, not throughput, physical power loss, or independent failure domains.
 | Before-first-write cut and cold recovery | `1489a19a2900313fd53836dbddfc7c2c33f6819b11fe2583c6aa99f990e74504` |
 | After-first-sync cut and cold recovery | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
 
+##### Exact reclaim-page split on a signed receiver
+
+A disconnected receiver on `tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03`
+with packaged Linux 7.3.8 repeated the `first` cut on December 14, 2026.
+The fresh guest recovered the exact acknowledged FUSE and ublk prefix
+(809 syncs, one more issued), then checked the live data, saved file,
+volume clone and rollback. This run copied the two stopped member images
+before the cold boot so recovery could not change the evidence.
+
+Read-only inspection verified the identity-bound selector and descriptor
+on each member and the selected inventory digest on A. The selectors
+were `2/3` on A and `2/2` on B. A's inventory omitted both object slots
+for 1,490 immutable root-filesystem reclaim pages. For each page the
+peer's current page and receipt frames passed the record digests, the
+receipt bound both members and the full page digest, and the digest of
+its complete encoding matched A's selected omission. For example, page
+`0055f75494558f3e0a5f26859c11d3dd5c8a15538bae6d68dcdc50167c08eeab`
+retained receipt generation 9,626 on B.
+
+This establishes the split on the mounted carrier in one member order.
+It does not test requesting the same page, a cut during recreation, or
+whether a stale retirement can affect the new birth.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed CLI | `4df7a8e9bb0a18ad41adfe62b2ca1a2ac54547b46d60120b51b20d7cdb87aa4b` |
+| Cut and cold recovery | `bff9da4bbcae414e75d3d3eb2a9953eaf280d787f69b31abd9c14bcee9aa08c2` |
+| Read-only page and receipt inspection | `b661ee519d0a79a30cba2cd0c366cec2c26bc1e82685929558ac7ab428b3f165` |
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
