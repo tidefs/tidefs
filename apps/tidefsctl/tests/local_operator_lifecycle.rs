@@ -16170,9 +16170,22 @@ fn offline_mirror_snapshot_prune_refuses_an_unreadable_kept_primary_manifest() {
 #[derive(Clone, Copy)]
 enum MirrorSnapshotManifestCase {
     Destroy,
+    DestroyKeptLive,
+    DestroyKeptOffline,
     LaterTarget,
     KeptLive,
     KeptOffline,
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_mirror_snapshot_destroy_refuses_an_unreadable_kept_primary_manifest() {
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::DestroyKeptLive);
+}
+
+#[test]
+fn offline_mirror_snapshot_destroy_refuses_an_unreadable_kept_primary_manifest() {
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::DestroyKeptOffline);
 }
 
 fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
@@ -16184,9 +16197,10 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
 
     let work = tempfile::tempdir().unwrap();
-    let prune = !matches!(case, MirrorSnapshotManifestCase::Destroy);
-    let offline = matches!(case, MirrorSnapshotManifestCase::KeptOffline);
-    let kept = matches!(case, MirrorSnapshotManifestCase::KeptLive | MirrorSnapshotManifestCase::KeptOffline);
+    use MirrorSnapshotManifestCase::*;
+    let prune = matches!(case, LaterTarget | KeptLive | KeptOffline);
+    let offline = matches!(case, KeptOffline | DestroyKeptOffline);
+    let kept = !matches!(case, Destroy | LaterTarget);
     let mut pool = Pool::new(work.path(), "live-snapshot-manifest");
     let secondary = work.path().join("member-1");
     File::create(&secondary).unwrap().set_len(64 << 20).unwrap();
@@ -16265,11 +16279,11 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
         let mut command = ctl();
         if prune {
             command.args(["snapshot", "prune", &pool_name, "--keep-latest", "1"]);
-            if offline {
-                command.arg("--devices").args(&members);
-            }
         } else {
             command.args(["snapshot", "destroy", &target]);
+        }
+        if offline {
+            command.arg("--devices").args(&members);
         }
         command.output().unwrap()
     };
@@ -16306,8 +16320,10 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
         }
     }
     let error = String::from_utf8_lossy(&refused.stderr);
-    if kept {
+    if kept && prune {
         assert!(error.contains("stopped at snapshot 'newest'") && error.contains("completed deletions: none"), "{error}");
+    } else if kept {
+        assert!(error.contains("no snapshot deleted: cannot read the primary manifest for retained snapshot 'newest'"), "{error}");
     } else {
         assert!(error.contains("strict read"), "{error}");
     }
