@@ -5319,6 +5319,10 @@ same-named live Pools and verified that exported property reads did not write
 members. The CLI rejects live reports for another Pool or snapshot. Text and
 property values are unchanged.
 
+**Taken — snajpagent 326b, exact property selection for live snapshot get JSON.**
+Reject answers for a different property, or an `all` report in place of a
+single property (and vice versa). Leave text and exported inspection unchanged.
+
 **Live snapshot properties require a readable captured filesystem root.**
 On Linux FUSE, damaging only the captured root left the current file readable
 but previously returned `ok: true` and six property rows. The fixed query
