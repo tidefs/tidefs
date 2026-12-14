@@ -799,6 +799,73 @@ fn pool_status_refuses_a_mismatched_live_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_rebuild_json_checks_member_path_and_recovery_outcome() {
+    let missing = "aabbccdd00112233aabbccdd00112233";
+    let path = "/dev/rebuild-test-member";
+    let completed = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "operation": "rebuild",
+        "status": "completed", "missing_device_guid": missing, "new_device_path": path,
+        "new_device_guid": "22222222222222222222222222222222", "objects_failed": 0,
+        "recovery_mode": "device-rebuild-only", "namespace_read_only": true,
+        "topology_committed": true,
+    });
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(
+            root.path(), "exact", EXACT, LivePoolAdminCommand::DeviceRebuild,
+            LivePoolAdminOutput::MachineJson, response,
+        );
+        let output = run_command(root.path(), &["device", "rebuild", "exact", &missing.to_uppercase(), path], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("missing_device_guid", completed["new_device_guid"].clone(), "requested missing member and replacement path"),
+        ("new_device_path", json!("/dev/other-member"), "requested missing member and replacement path"),
+        ("new_device_guid", json!(missing), "outcome matching the exit code"),
+        ("recovery_mode", json!("ordinary"), "rebuild-only, read-only namespace"),
+        ("namespace_read_only", json!(false), "rebuild-only, read-only namespace"),
+        ("topology_committed", json!(false), "outcome matching the exit code"),
+    ] {
+        let mut reply = completed.clone();
+        reply[field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("topology_committed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::ok_machine_json(completed.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, completed);
+
+    let mut incomplete = completed.clone();
+    incomplete["status"] = json!("incomplete");
+    incomplete["topology_committed"] = json!(false);
+    incomplete["objects_failed"] = json!(2);
+    let (output, report) = run(LivePoolAdminResponse::error_machine_json(1, "rebuild did not finish", incomplete.to_string()));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "rebuild did not finish", "{report}");
+    for (field, expected) in incomplete.as_object().unwrap() {
+        assert_eq!(&report[field], expected, "{report}");
+    }
+    for failed in [
+        LivePoolAdminResponse::command_report_machine_json(1, completed.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "rebuild did not finish", completed.to_string()),
+    ] {
+        let (output, report) = run(failed);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("topology_committed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error(1, "no recovery owner"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "no recovery owner", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_replacement_json_checks_both_paths_and_detach() {
     let old = "/dev/old-test-member";
     let new = "/dev/new-test-member";

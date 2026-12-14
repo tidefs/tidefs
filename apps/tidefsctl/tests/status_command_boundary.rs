@@ -1609,6 +1609,9 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
         serde_json::from_slice(&refused.stdout).expect("parse rebuild refusal JSON");
     assert_eq!(refusal["ok"], false, "{refusal}");
     assert_eq!(refusal["status"], "refused", "{refusal}");
+    assert_eq!(refusal["pool_name"], pool_name, "{refusal}");
+    assert_eq!(refusal["pool_uuid"], hex_guid(&pool_uuid), "{refusal}");
+    assert_eq!(refusal["operation"], "rebuild", "{refusal}");
     assert_eq!(refusal["recovery_mode"], "device-rebuild-only");
     assert_eq!(refusal["namespace_read_only"], true);
     assert_eq!(refusal["topology_committed"], false);
@@ -1695,6 +1698,9 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
     let result: serde_json::Value =
         serde_json::from_slice(&rebuilt.stdout).expect("parse rebuild result JSON");
     assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["pool_name"], pool_name, "{result}");
+    assert_eq!(result["pool_uuid"], hex_guid(&pool_uuid), "{result}");
+    assert_eq!(result["operation"], "rebuild", "{result}");
     assert_eq!(
         result["new_device_path"],
         replacement.to_str().unwrap(),
@@ -1707,6 +1713,22 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
     assert_eq!(result["objects_failed"], 0);
     assert_eq!(result["topology_committed"], true);
     assert_legacy_device_lifecycle_files_absent(&metadata_dir);
+
+    let other = fixture.path().join("different-rebuild-destination.img");
+    let refused = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["device", "rebuild", &pool_name, &hex_guid(&missing_guid)])
+        .arg(&other).arg("--json")
+        .output().expect("run a rebuild for a different destination");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refusal: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refusal["pool_uuid"], hex_guid(&pool_uuid), "{refusal}");
+    assert_eq!(refusal["status"], "refused", "{refusal}");
+    assert_eq!(refusal["new_device_path"], other.to_str().unwrap(), "{refusal}");
+    assert!(refusal["new_device_guid"].is_null(), "{refusal}");
+    assert!(refusal["topology_generation"].is_null(), "{refusal}");
+    assert_eq!(refusal["topology_committed"], false, "{refusal}");
+    assert!(!other.exists());
     {
         let filesystem = recovery_shared_owner.borrow();
         assert_eq!(filesystem.pool_topology_status().missing_members, 0);
