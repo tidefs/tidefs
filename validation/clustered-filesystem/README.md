@@ -631,6 +631,26 @@ it refused an ordinary write. Linux could have missed the new file
 size. After all voters restarted and the holder returned its
 grant, a second holder verified the inode, length and contents.
 
+#### Fail a local write reply after commit
+
+A QA shim replaced one successful FUSE `WRITE` reply with `EIO` for
+the caller and reported `ENOENT` to the holder. This tests the holder's
+reply-error path after the voters commit. It does not simulate a real
+kernel interruption or a lost voter reply.
+
+After the extending write, a retained descriptor read the exact committed
+bytes, but `fsync` did not clear the write block. A subsequent write and
+truncate returned `EIO` without changing the journals or members. The
+same-size write control did not block the next write on the same mount.
+In both runs the first holder returned its grant, a fresh holder reopened
+the exact bytes after voter restart, and a new write and grant return
+succeeded. The stopped journals matched across all three voters.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Extending write | `db3d986583657da1db1c836628a0bde7af205e9bfb49851c7a0e5612c1aaa1a2` |
+| Same-size write | `6472fec93aa4ea8c3dd1989c812b367b10e0851473558b4aa8870e0eae156d1e` |
+
 <a id="lose-the-truncating-open-reply"></a>
 **Lose the truncating open reply.** If `open` with `O_TRUNC` returns
 `EIO`, the voters may already have truncated the file. Keep the original

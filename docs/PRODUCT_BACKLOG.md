@@ -54679,9 +54679,11 @@ reached FUSE as the same write at EOF as a plain positional write. Both
 committed. The `O_APPEND` refusal does not establish a rejection of
 per-write append or a guarantee of atomic append.
 
-**Taken — session 6952, verify the clustered FUSE fence after a local reply failure.**
-Inject a failed FUSE write reply after commit, and compare writes that
-extend the file with an in-range control.
+**Clustered FUSE local write reply failure.** An [injected reply error
+after commit](../validation/clustered-filesystem/README.md#fail-a-local-write-reply-after-commit)
+blocked further writes when the committed write changed file length.
+`fsync` did not clear the block. The same-size control could write again
+without remounting. Both runs passed exact cold readback and grant return.
 
 **Clustered FUSE payload boundary.** The mounted resize fixture accepts
 a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
