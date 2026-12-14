@@ -20270,9 +20270,10 @@ On Linux with stdout redirected to `/dev/full`, unsupported limits reported
 the original refusal and the output error on stderr. The CLI refused before
 device discovery or owner routing.
 
-**Taken — snajpagent bb61, preserve the Pool integrity refusal when no owner or devices are available and JSON delivery fails.**
-Retain the refusal and the recovery guidance on stderr. Do not change owner
-routing or explicit-device checks.
+**Pool integrity checks retain the no-input refusal when JSON delivery fails.**
+On Linux with stdout redirected to `/dev/full`, the CLI exited with status 1
+and reported that no owner or offline input was available. Stderr retained
+the recovery guidance. Live routing and explicit-device checks are unchanged.
 
 **The cold filesystem recovery probe reports the selected canonical root.**
 It opens the development Pool read-only. In the Linux fixture, a newer
