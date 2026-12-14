@@ -6717,6 +6717,10 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
+**Taken — snajpagent deeb, preserve live snapshot destroy confirmations on stdout failure.**
+Check the text write and flush after a live filesystem or volume snapshot
+destroy. Keep the owner confirmation and reclaim details on stderr.
+
 **Live snapshot rollback preserves its confirmation when stdout fails.**
 If writing or flushing the text confirmation fails, the CLI exits 1 and
 preserves the owner's confirmation on stderr. Linux verified that the restored
