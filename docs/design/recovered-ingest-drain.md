@@ -801,7 +801,17 @@ rules given an authenticated root and verified inventory. The first
 carrier test must compare relocation with replacement at equal content,
 and refuse an assignment copied to a new root birth or redirected to an
 equally large range. Refusal must leave the image and both queues
-unchanged. This is not yet a carrier result.
+unchanged.
+
+The closed Pool can now verify one plain receipted dependency. It
+compares both record births and the expected digest of the receipt wire,
+then checks that receipt against the payload. On a 64 MiB Linux
+file-backed singleton, it accepted a relocated frame at the original
+birth and refused the original identity after an equal-content
+replacement. It also refused a mismatched receipt digest. Inspection
+left the member images unchanged. The test did not verify a whole
+descriptor, its closure, or its workspace. Linux log SHA-256:
+`40caa3948a71fb403831f7bdc47e920ee5f0790269d756ab394625ecf40c8fa9`.
 
 #### Retry in a range excluded from ordinary replay
 

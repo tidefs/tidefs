@@ -26599,6 +26599,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closed_ingest_dependency_follows_relocation_but_not_equal_bytes_at_new_births() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "ingest-dependency", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let member = &config.devices[0];
+        let closed = || {
+            let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let mut selected_label = vec![0; pool_label::POOL_LABEL_SIZE];
+            file.read_exact_at(&mut selected_label, 0).unwrap();
+            Pool::open_admitted(
+                config.clone(), properties.clone(), &options, AdmittedPoolOpen::IngestStartupInspection,
+                [(member.path.clone(), AdmittedPoolMember { file, selected_label })].into(),
+            ).unwrap()
+        };
+        let image = || blake3::hash(&fs::read(&member.path).unwrap());
+        let key = ObjectKey::from_name(b"ingest dependency subject");
+        let body = b"equal content does not transfer an assignment";
+        let expected = |pool: &Pool| {
+            let birth = pool.raw_receipt_identity(IoClass::Data, key).unwrap();
+            let wire = pool.raw_primary_store().read_raw_plain_frame_once(birth.receipt).unwrap().unwrap();
+            IngestDependencyIdentity {
+                pool: pool.pool_guid, member: birth.member, topology: birth.topology, key,
+                payload_birth: birth.payload.sequence, receipt_birth: birth.receipt.sequence,
+                receipt_digest: digest32(&wire),
+            }
+        };
+
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, Pool::canonical_root_key(), b"selected composition").unwrap();
+        pool.put(IoClass::Data, key, body).unwrap();
+        pool.sync_all().unwrap();
+        let original = expected(&pool);
+        let old_location = pool.raw_primary_store().location_of(key).unwrap();
+        assert!(pool.verify_ingest_startup_dependency(&original).is_err());
+        let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(key);
+        assert_eq!(moved.sequence, old_location.sequence);
+        assert_ne!(moved.record_offset, old_location.record_offset);
+        drop(pool);
+
+        let before = image();
+        let inspect = closed();
+        inspect.read_ingest_startup_root().unwrap();
+        assert_eq!(inspect.raw_primary_store().location_of(key), Some(moved));
+        assert_eq!(expected(&inspect), original);
+        inspect.verify_ingest_startup_dependency(&original).unwrap();
+        let mut wrong_receipt = original;
+        wrong_receipt.receipt_digest[0] ^= 1;
+        assert_invalid_options_reason_contains(inspect.verify_ingest_startup_dependency(&wrong_receipt),
+            "exact receipted dependency");
+        drop(inspect);
+        assert_eq!(image(), before);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, key, body).unwrap();
+        pool.sync_all().unwrap();
+        let replacement = expected(&pool);
+        assert!(replacement.payload_birth > original.payload_birth);
+        assert!(replacement.receipt_birth > original.receipt_birth);
+        drop(pool);
+
+        let before = image();
+        let inspect = closed();
+        inspect.read_ingest_startup_root().unwrap();
+        assert_eq!(inspect.get(IoClass::Data, key).unwrap().as_deref(), Some(body.as_slice()));
+        inspect.verify_ingest_startup_dependency(&replacement).unwrap();
+        assert_invalid_options_reason_contains(inspect.verify_ingest_startup_dependency(&original),
+            "exact receipted dependency");
+        drop(inspect);
+        assert_eq!(image(), before);
+    }
+
     #[test]
     fn raw_pool_open_spends_append_space_before_runtime_can_restore_ingest_hold() {
         let dir = tempfile::tempdir().unwrap();
