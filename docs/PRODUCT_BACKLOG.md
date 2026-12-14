@@ -54978,17 +54978,16 @@ passed in the combined run. The added read-only check leaves the wait for
 reads and sync unchanged and never retries a submitted edit. This result
 does not qualify separate failure domains or sustained throughput.
 
-**Taken — session 6952, distinguish clustered FUSE read failure stages.**
-Report the first failed range read after unmount. Distinguish a pending
-edit from observation failure without changing the observation path.
-
 **Clustered FUSE read after leader loss.** An open file can now
 [wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
 when the preferred voter refuses the connection and both other routes
 close. In [three mounted trials](../validation/clustered-filesystem/README.md#read-during-a-leader-election),
 the first `pread` returned the acknowledged overwrite without a second
 call. A lone voter still refused the read. Longer elections can exhaust
-the wait. Initial quorum formation is unchanged.
+the wait. Initial quorum formation is unchanged. The [stopped-holder read
+report](../validation/clustered-filesystem/README.md#identify-the-first-failed-range-read)
+distinguishes a failed range observation from a read blocked by a pending
+edit. Both cases passed exact cold readback and grant return.
 
 **Clustered FUSE sync through an election.** The holder can now
 [recheck the final barrier](../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears)

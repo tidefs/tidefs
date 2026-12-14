@@ -2461,6 +2461,22 @@ does not establish a speedup or a failover time bound. The
 [partial reply](#partial-observation-replies) and lost overwrite reply
 (`--reply-cut retry`) controls also passed.
 
+#### Identify the first failed range read
+
+After unmount and the grant-return attempt, the holder reports the first
+failed `READ`. If an earlier edit is still pending, the report names that
+condition without a voter route. If the range observation fails, the
+report includes the error kind and the first failed route when available.
+It does not include the filename, offset, or file contents. A read that
+recovers on another route does not record an error.
+
+Run `--mounted --overwrite --check-read-report` with `--observe-stream`
+to test an interrupted range observation, or with `--reply-cut retry`
+to test a read blocked by a pending edit. Both runs recovered exact bytes
+on the original descriptor and returned both writer grants. The pending
+edit was not published a second time. Neither run printed the report
+while mounted.
+
 #### Independent signed first-read repeat
 
 On the [disconnected install of `tidefs/tidefs@b484b22e4`](../offline-transfer/README.md#offline-verified-b484b22e4),

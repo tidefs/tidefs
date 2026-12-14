@@ -247,6 +247,8 @@ def main():
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
+    p.add_argument('--check-read-report', action='store_true',
+                   help='check the stopped holder reports the first failed range read')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -393,6 +395,10 @@ def main():
     if args.check_sync_report and not (args.mounted and args.sync_minority
                                        and (args.overwrite or pending_rename_sync)):
         p.error('--check-sync-report needs --mounted --sync-minority and either --overwrite or --reply-cut retry')
+    if args.check_read_report and not (args.mounted and args.overwrite and not cut_leader
+                                       and ((args.observe_stream and not args.reply_cut)
+                                            or (args.reply_cut == 'retry' and not args.observe_stream))):
+        p.error('--check-read-report needs a mounted overwrite with --observe-stream or --reply-cut retry')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
     unsent_resize = args.cut_edit_connect and args.resize and not args.reply_cut
@@ -3127,8 +3133,18 @@ def main():
             directory.close()
             wait_for(lambda: not mixed.locks(), 'last directory close did not release its cell')
         check_size_warning(log)
+        if args.check_read_report:
+            require('first read EIO' not in log.read_text(), 'read diagnostic written while mounted')
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        if args.check_read_report:
+            lines = [line for line in log.read_text().splitlines() if 'first read EIO' in line]
+            prefix = 'cluster filesystem-mount: first read EIO during READ '
+            detail = (r'\(pending edit: WouldBlock\)' if args.reply_cut else
+                      r'\(range observation: UnexpectedEof\); first failed route: voter [123] \(UnexpectedEof\)')
+            require(len(lines) == 1 and re.fullmatch(re.escape(prefix) + detail, lines[0]),
+                    f'missing or incorrect first read report: {lines!r}')
+            print(lines[0], flush=True)
         if args.check_sync_report:
             lines = [line for line in log.read_text().splitlines() if 'first sync EIO' in line]
             phase = 'pending edit confirmation' if pending_sync else 'quorum barrier'
@@ -3169,6 +3185,8 @@ def main():
             print('cluster FUSE retained write and cold resize followed the inode after name reuse', flush=True)
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
+        if args.check_read_report:
+            require('first read EIO' not in log2.read_text(), 'healthy successor emitted a read error')
         if args.check_sync_report:
             require('first sync EIO' not in log2.read_text(), 'healthy successor emitted a sync error')
         check_size_warning(log2)
