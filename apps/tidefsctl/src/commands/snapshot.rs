@@ -3237,6 +3237,8 @@ fn handle_rollback(args: SnapshotRollbackArgs) {
 }
 
 fn handle_export(args: SnapshotExportArgs) {
+    use tidefs_pool_import::ImportError;
+
     let _guard = super::authz::require_local_only("snapshot export");
 
     let NamedSnapshotTarget { pool: pool_name, target, source } =
@@ -3291,20 +3293,28 @@ fn handle_export(args: SnapshotExportArgs) {
         runtime: tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default(),
     };
 
-    let exported = tidefs_pool_import::with_exported_pool(
+    let exported = tidefs_pool_import::try_with_exported_pool(
         &members, std::path::Path::new("/run/tidefs/import"), selected.pool_uuid, &metadata_dir, &StoreOptions::default(),
         |pool| {
             if pool.config().name != pool_name {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
             if pool.topology_status().missing_members != 0 {
-                return Err("snapshot export requires the complete exported Pool roster".into());
+                return Err(ImportError::Inspection {
+                    msg: "snapshot export requires the complete exported Pool roster".into(),
+                });
             }
             tidefs_posix_filesystem_adapter_daemon::run_claimed_snapshot_export(config, pool)
+                .map_err(|msg| ImportError::Inspection { msg })
         },
-    ).map_err(|error| format!("offline Pool inspection refused: {error}")).and_then(|result| result);
-    if let Err(err) = exported {
-        eprintln!("tidefsctl snapshot export: {err}");
+    );
+    if let Err(error) = exported {
+        match error {
+            ImportError::Inspection { msg } => eprintln!("tidefsctl snapshot export: {msg}"),
+            error => eprintln!("tidefsctl snapshot export: offline Pool inspection refused: {error}"),
+        }
         process::exit(1);
     }
 }
