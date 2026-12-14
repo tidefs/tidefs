@@ -51930,9 +51930,11 @@ the first `fstat` reported the acknowledged size on the original
 descriptor. A lone voter still returned `EIO`. This does not change
 opens, resize retries, the pending-edit gate, or election timers.
 
-**Taken — session 6952, verify the last clustered FUSE directory slot during leader loss.**
-Retain 63 captures and cut the leader at the next `OPENDIR`. Compare
-majority success and minority refusal at the same handle limit.
+**Last clustered FUSE directory slot during leader loss.** The
+[mounted test](../validation/clustered-filesystem/README.md#open-the-last-directory-handle-during-a-leader-election)
+held 63 captures and gated the 64th open. A new majority filled that
+slot. One voter refused both the open and a retained listing. After
+quorum returned, all 64 captures were exact and a 65th open hit the limit.
 
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with

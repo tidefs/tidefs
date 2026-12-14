@@ -1995,6 +1995,31 @@ commit at cleanup and recorded newer uncommitted votes. Two baseline
 controls and one repeat with the change passed end to end. Another
 repeat timed out in the initial election check, before the mount.
 
+#### Open the last directory handle during a leader election
+
+With OpenRaft `0.10.2` on Linux `6.8.0-147-generic`, a local copy of
+the `--opendir-election` fixture retained 63 directory captures and
+gated the 64th `OPENDIR`. After stopping voter 1, the majority run
+split its first vote. The original open succeeded in 2.572 seconds
+and returned the expected names through the surviving pair.
+
+With one voter alive, the gated open returned `EIO` after 75 ms.
+Reading through an earlier capture also returned `EIO`. The next open
+could take the last slot once quorum returned. In both runs all 64
+captures then listed the expected names, a 65th open returned `EMFILE`,
+and the holder returned its grant without submitting a filesystem edit.
+
+An earlier majority trial stopped before mounting. The passing majority
+trial waited for both enrollment listeners before bootstrap. The test
+does not establish why startup stalled or explain the earlier intermittent
+directory-capture failure. The default fixture is unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Majority run log | `a293a2800d2944058ca06d4a876a98a57dd511079c638e0b69f570e390549f7f` |
+| Minority run log | `e8ec618e2996477ccd5d11acb453933af532446334e16d788e5cf8d6426c33b3` |
+
 ### Stat an open file during a leader election
 
 Run `--mounted --resize --stat-election`. Resize the file on the original
