@@ -5366,9 +5366,11 @@ new set after publication, and a later edit reused the original slots.
 The check assumes Pool recovery can select a complete pointer; it does not
 qualify physical power-loss behavior or failed members.
 
-**Taken — snajpagent deeb, preserve live filesystem upgrade reports on stdout failure.**
-Check the text write and flush after a live upgrade or an already-enabled
-result. Keep the report on stderr without changing offline upgrades.
+**Live filesystem upgrade preserves its report when stdout fails.**
+If writing or flushing the report fails, the CLI exits 1 and preserves the
+owner's report on stderr, including when all supported features were already
+enabled. Linux verified the upgraded flags after export and read-only reimport.
+Normal output, upgrade refusals, and offline upgrades are unchanged.
 
 **Live filesystem upgrade keeps confirmed flags after a write failure.**
 An injected member write failure previously left the attempted upgrade
