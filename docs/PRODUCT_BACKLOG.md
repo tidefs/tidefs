@@ -6249,6 +6249,15 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
+**Taken — session nine, first cold read between the route reply and READY.**
+After all three original voters restart, the installed Linux reader has
+returned `EIO` during initial cache seeding, before any injected fault.
+The source sent its frame route reply but received no READY. Diagnose
+the reader's TLS framing and provider setup through the first original
+ublk read. Scope: `tidefs-rdma-stage` frame control on the current source
+route; not source pair/witness routing, standby selection or Raft rejoin.
+Require exact first-read bytes and no replay after any receive or SEND.
+
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
 previously returned `EIO` on the first cold read. The source now routes
