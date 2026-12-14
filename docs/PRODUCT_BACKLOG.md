@@ -55386,10 +55386,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: bind the SUME owners to dedicated Linux Ethernet interfaces.**
-Check inherited raw frame sockets against the selected interfaces before
-starting either owner. Verify both devices through those sockets and refuse
-swapped or unbound interfaces before touching attachment history.
+**Taken — FPGA gateware maintainer: deploy SUME raw ports without a custom supervisor script.**
+Provide a repeatable platform entrypoint that opens only the selected
+Ethernet interfaces, then runs the launcher and both owners without raw
+socket creation privileges. Verify both guest devices and cold handback.
+
+The SUME launcher checked both inherited raw Ethernet bindings before
+admission. Swapped, unbound, wrong-protocol and outgoing-copy-enabled
+sockets sent no board command and changed neither Pool nor history.
+Linux synced both devices and verified the retained bytes on a cold boot
+over two dedicated virtual Ethernet pairs. The TAP bridge path also passed.
 
 The Ethernet bridge dropped both stable replies to a block write. Linux
 reported I/O errors on block but still wrote and synced a file. The file
