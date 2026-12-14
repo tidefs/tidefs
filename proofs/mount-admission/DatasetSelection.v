@@ -171,3 +171,17 @@ Theorem failed_offline_creation_receipt_preserves_created_dataset
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_offline_creation_receipt_preserves_created_dataset.
+
+(* Delivery does not change a refusal's status or reason, whether it came
+   from discovery, catalog admission, or a later failed edit. *)
+Definition deliver_dataset_refusal {Reason : Type} (reason : Reason)
+    (written flushed : bool) :=
+  (false, if written && flushed then None else Some reason).
+
+Theorem failed_dataset_refusal_delivery_preserves_reason
+    {Reason : Type} (reason : Reason) written flushed :
+  written = false \/ flushed = false ->
+  deliver_dataset_refusal reason written flushed = (false, Some reason).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_dataset_refusal_delivery_preserves_reason.
