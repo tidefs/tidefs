@@ -17888,13 +17888,15 @@ On Linux, a 113 MiB full send raised the old owner's peak RSS by about
 339 MiB and the staged writer's by about 227 MiB. The incremental file
 matched the collecting encoder, including explicit header IDs. Same-mount
 publication, no-clobber, and out-of-space cleanup passed. Record planning
-still collects payloads. Offline VFSSEND2 and transport use their existing paths.
+still collects payloads.
 
-**Taken — snajpagent a013, remove the encoded buffer from offline VFSSEND2 file sends.**
-Use the canonical VFSSEND2 frame writer for full and incremental
-`snapshot send --devices` file output after read-only inspection releases the
-Pool claim. Preserve exact owner routing, wire bytes, and no-clobber publication.
-Record planning and remote transport are unchanged.
+**Offline VFSSEND2 file sends no longer collect the encoded stream.**
+With a 160 MiB address-space limit and one allocator arena, the old CLI
+failed to export a 56 MiB payload. Full and incremental file sends now pass
+under the same limit and leave source bytes unchanged. The writer opens the
+private stage after releasing the read-only import claim. A forced write
+failure leaves no output or import claim. Record planning still collects
+payloads, and remote transport still uses the vector encoder.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
