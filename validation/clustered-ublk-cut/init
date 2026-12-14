@@ -60,11 +60,13 @@ mode=
 source=0
 successor_probe=0
 test_expiry=
+rx_route_cut=0
 for word in $(cat /proc/cmdline); do
     case "$word" in
         tfs_mode=*) mode=${word#*=};;
         tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
+        tfs_rx_route_cut=1) rx_route_cut=1;;
         tfs_successor_probe=*) successor_probe=${word#*=};;
     esac
 done
@@ -151,6 +153,30 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     info=$(ibv_devinfo -d rxe0) || fail 'open RXE provider'
     printf '%s\n' "$info" | grep PORT_ACTIVE || fail 'RXE provider inactive'
     printf 'CUT-RXE-GID %s %s\n' "$slot" "$gid"
+    if [ "$rx_route_cut" = 1 ]; then
+        # IPv4 control and Raft stay connected. Restore this one IPv6 route
+        # after the actual RDMA resolver has rejected the first setup.
+        trace=/sys/kernel/tracing
+        mount -t tracefs tracefs "$trace" || fail 'mount RXE route tracer'
+        printf 'r:route/resolve_rdma rdma_addr_find_l2_eth_by_grh rc=$retval:s32\n' >>"$trace/kprobe_events" || fail 'trace RXE route result'
+        printf 'rc < 0\n' >"$trace/events/route/resolve_rdma/filter" || fail 'filter RXE route error'
+        echo 1 >"$trace/events/route/resolve_rdma/enable" || fail 'enable RXE route trace'
+        # A trace at ioctl exit also wakes the reader after the kretprobe.
+        printf 'ret == -101\n' >"$trace/events/syscalls/sys_exit_ioctl/filter" || fail 'filter ioctl error'
+        echo 1 >"$trace/events/syscalls/sys_exit_ioctl/enable" || fail 'enable ioctl trace'
+        peer_gid="fe80::ff:fe00:c0$source"
+        ip-full -6 rule add unreachable pref 100 to "$peer_gid" || fail 'withhold the reader RXE route'
+        echo 'CUT-RXE-ROUTE-WITHHELD'
+        (
+            while IFS= read -r event; do
+                case "$event" in *resolve_rdma*'rc=-101'*) ;; *) continue;; esac
+                ip-full -6 rule del unreachable pref 100 to "$peer_gid" || fail 'restore the reader RXE route'
+                printf '%s\n' 'CUT-RXE-ROUTE-RESTORED' >/rxe-route-restored
+                cat /rxe-route-restored
+                break
+            done <"$trace/trace_pipe"
+        ) &
+    fi
 fi
 case "$mode" in
 geometry-local)
@@ -2173,7 +2199,16 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             consumer minority-reader /dev/ublkb0 "$count" ${mixed_block:+"$mixed_block"} </dev/ttyS0 || result=$?
             busybox dmesg -n 4 || fail 'restore console log level'
             busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
-            [ "$result" = 0 ] || { cat /holder.log; fail 'minority refusal or exact recovery'; }
+            if [ "$result" != 0 ]; then
+                if [ "$rx_route_cut" = 1 ]; then
+                    for _ in 1 2 3 4 5; do
+                        [ ! -f /rxe-route-restored ] || break
+                        sleep 1
+                    done
+                fi
+                cat /holder.log
+                fail 'minority refusal or exact recovery'
+            fi
         elif [ "$mode" = read-source-return ]; then
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
             busybox dmesg -n 3 || fail 'set console log level'

@@ -623,6 +623,7 @@ class Lab:
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
+                    + (' tfs_rx_route_cut=1' if self.opts.first_rx_route_cut and mode == 'read-minority' else '')
                     + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
                        if self.guest_expiry_window is not None else ''),
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
@@ -3417,6 +3418,9 @@ def run(opts, tmp, expiry_window):
             lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-MINORITY-ARM'), 60)
             before, controls, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
             require(before[source, 6] and before[6, source] and connects, 'no warm guard over RXE')
+            if opts.first_rx_route_cut:
+                require(lab.has(6, 'CUT-RXE-ROUTE-WITHHELD') and lab.has(6, 'CUT-RXE-ROUTE-RESTORED'),
+                        'first cold read did not encounter the withheld IPv6 route')
             peers = [s for s in votes if s != source]
             require(not lab.has(source, 'confirmed a fresh majority'), 'source logged readiness before the cut')
             for s in peers:
@@ -3954,6 +3958,8 @@ def main():
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
+    parser.add_argument('--first-rx-route-cut', action='store_true',
+                        help='restore the reader IPv6 route after the first real RDMA route error')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
     parser.add_argument('--peer-ram-timing', action='store_true',
@@ -4087,6 +4093,9 @@ def main():
     require(not opts.warm_witness_route_cut or (opts.minority_read and opts.blocks == 2 and
             opts.switch_trace and not opts.source_raft_split),
             '--warm-witness-route-cut requires --minority-read --blocks 2 --switch-trace without a source Raft cut')
+    require(not opts.first_rx_route_cut or (opts.minority_read and opts.blocks == 2 and opts.switch_trace and
+            not (opts.source_raft_split or opts.warm_witness_route_cut)),
+            '--first-rx-route-cut requires --minority-read --blocks 2 --switch-trace without another route cut')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
