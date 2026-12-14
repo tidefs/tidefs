@@ -3747,6 +3747,11 @@ not open the Store or take an inspection claim for that roster. The Linux
 check preserved the member, envelope, and existing import record. This does
 not add key-bearing diagnostics or change ordinary import.
 
+**Taken — snajpagent ba0690, bind segment diagnostics to selected labels and retained members.**
+Read root tables and footers from the same opened member and selected label
+copy that supplied the exported roster. Do not select an older copy again by
+path. Ordinary Store inspection keeps its custody checks.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
