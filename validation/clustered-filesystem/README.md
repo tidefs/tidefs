@@ -492,7 +492,8 @@ with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extend
 confirms a size change whose reply was lost, the attachment refuses further
 mutation because Linux can still have the old inode size. A clean remount
 obtains the committed size. The flat file profile caps size at 4,032
-bytes. Append and file creation remain outside this mounted profile.
+bytes. The holder does not provide an atomic append operation. File
+creation remains outside this mounted profile.
 
 Run `--mounted --overwrite --check-append-refusal` to verify the
 `O_APPEND` boundary. The mount returns `EOPNOTSUPP` both when opening
@@ -501,6 +502,21 @@ with `O_APPEND` (including with `O_TRUNC`) and when writing after adding
 leaves the original bytes, members, and journals unchanged. Ordinary
 overwrites on the same descriptor survive a cold restart, and both
 writers return their grants.
+
+`RWF_APPEND` on an ordinary Linux descriptor is different from
+`O_APPEND`. In one matched run on Linux `6.8.0-147-generic`, a write
+with `RWF_APPEND` and caller offset zero reached FUSE at EOF. The inode,
+handle, offset, length, and flags matched a plain positional write at
+EOF. The holder accepted both as writes at the supplied offset. Both
+writes and the intervening resize survived voter restart. This does not
+qualify atomic append under concurrent writes. The size fence after an
+unresolved resize still blocks writes regardless of how Linux chose
+their offsets.
+
+| Matched per-write append artifacts | SHA-256 |
+| --- | --- |
+| Mounted run | `c9d6672f4f37a3a5ac12138850a418884b1f73e8050e2128d704df405825c642` |
+| Two FUSE write headers | `c1baab6553197bad60e68a6c116679e9f82734eedf8ac934a758c4880231380a` |
 
 Run `--mounted --resize` without a reply cut to check the payload
 boundary. The fixture writes through the last allowed byte and verifies
@@ -610,8 +626,9 @@ to that write past the holder's deadline. The test writes bytes distinct
 from the seed through the truncating open and calls `fsync` on the
 descriptor opened before truncation. On Linux `6.8.0-147-generic`, sync
 recovered the bytes without another journal entry or member publication.
-The mount still refused `RWF_APPEND` because Linux could have missed the
-new file size. After all voters restarted and the holder returned its
+The size fence still refused a write issued with `RWF_APPEND`, just as
+it refused an ordinary write. Linux could have missed the new file
+size. After all voters restarted and the holder returned its
 grant, a second holder verified the inode, length and contents.
 
 <a id="lose-the-truncating-open-reply"></a>

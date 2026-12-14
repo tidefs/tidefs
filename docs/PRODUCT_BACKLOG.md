@@ -54609,15 +54609,15 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
-**Taken — session 6952, verify the Linux per-write append boundary.**
-Compare a write with `RWF_APPEND` on an ordinary descriptor against the
-same positional write at EOF. Check what Linux forwards to FUSE.
-
 **Clustered FUSE append refusal.** On Linux, the mounted overwrite
 fixture verified that `O_APPEND` open and a write after setting
 `O_APPEND` on a live descriptor both return `EOPNOTSUPP`. Adding
 `O_TRUNC` to the append open did not change the file. `fsync` left all
 three journals unchanged. Ordinary overwrites and cold handback passed.
+In a separate Linux 6.8 run, `RWF_APPEND` on an ordinary descriptor
+reached FUSE as the same write at EOF as a plain positional write. Both
+committed. The `O_APPEND` refusal does not establish a rejection of
+per-write append or a guarantee of atomic append.
 
 **Clustered FUSE payload boundary.** The mounted resize fixture accepts
 a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
