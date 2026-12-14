@@ -5872,10 +5872,12 @@ than keeping it. The root's control file was exact in both runs. Follow the
 for the ordinary singleton before extending to other modes. No reclaim change
 has landed.
 
-**Taken — session e384, verify detached filesystem destroy at the mirror selection and export boundaries.**
-Exercise the ordinary offline command with an injected inventory-selector
-refusal and, separately, an export-label refusal. Check the exact cold
-catalog and sibling data, the released claim, and the reported outcome.
+**Detached filesystem destroy distinguishes selection failure from export failure.**
+On a Linux mirror, refusing the first member's root-selector write left the
+exact predecessor selected. Refusing an export-label write after deletion
+left the victim absent and reported that destruction had committed. Both
+failures released the import claim, left the labels active, and preserved
+the sibling's exact root and bytes. This does not verify physical reuse.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
