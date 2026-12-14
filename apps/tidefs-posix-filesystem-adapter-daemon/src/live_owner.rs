@@ -2036,13 +2036,9 @@ fn dispatch_request(
             snapshot_inventory(&request, admin, export_completion, shutdown)
         }
         #[cfg(feature = "replication-io")]
-        LivePoolAdminCommand::SnapshotSend => match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner
-                .handle_live_snapshot_send_request(&request)
-                .unwrap_or_else(|_| unsupported_admin_command_response(&request)),
-            #[cfg(feature = "block-volume")]
-            LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
-        },
+        LivePoolAdminCommand::SnapshotSend => {
+            snapshot_send(&request, admin, export_completion, shutdown)
+        }
         #[cfg(not(feature = "replication-io"))]
         LivePoolAdminCommand::SnapshotSend => delegate_admin_request(&request, admin),
         LivePoolAdminCommand::DatasetList => match admin {
@@ -2347,6 +2343,51 @@ fn snapshot_inventory(
     }
     let _ = (completion, shutdown);
     delegate_admin_request(request, admin)
+}
+
+#[cfg(feature = "replication-io")]
+fn snapshot_send(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    let owner = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner,
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => return delegate_admin_request(request, admin),
+    };
+    let send = || owner.handle_live_snapshot_send_request(request)
+        .unwrap_or_else(|_| unsupported_admin_command_response(request));
+
+    #[cfg(target_os = "linux")]
+    if let Some(inventory) = &completion.state.secondary {
+        // Only the file destination uses the mounted source today. Leave
+        // malformed and unsupported remote requests to the existing planner.
+        if matches!(request.args.0.get("output"), Some(LivePoolAdminArg::String(_)))
+            && !matches!(request.args.0.get("target_addr"), Some(LivePoolAdminArg::String(_)))
+        {
+            let Ok(mounts) = inventory.lock() else {
+                return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+            };
+            if shutdown.load(Ordering::Acquire) {
+                return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+            }
+            let visible = if let Some(mount) = mounts.mounts.iter().find(|mount| mount.primary) {
+                !mount.session.guard.is_finished() && mount.unmount.is_visible_for_report()
+            } else {
+                mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report)
+            };
+            if !visible {
+                return filesystem_snapshot_unmounted(owner.borrow().mounted_dataset_path());
+            }
+            // Hold the registry, not the FUSE engine. A same-mount output
+            // must still be able to issue callbacks into the selected Pool.
+            return send();
+        }
+    }
+    let _ = (completion, shutdown);
+    send()
 }
 
 fn snapshot_extract(

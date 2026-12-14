@@ -60,3 +60,17 @@ Section CheckpointPrefix.
     (length (concat (prefix ++ suffix)), update initial (concat (prefix ++ suffix))).
   Proof. now rewrite concat_app, length_app, update_app. Qed.
 End CheckpointPrefix.
+
+(* This is source admission, not a Linux mount pin. The local owner checks
+   its registered attachment before admitting a file capture. *)
+Definition admit_live_capture (closing attached visible : bool) :=
+  negb closing && attached && visible.
+
+Theorem live_file_send_requires_visible_attachment closing attached visible :
+  admit_live_capture closing attached visible = true ->
+  closing = false /\ attached = true /\ visible = true.
+Proof. destruct closing, attached, visible; cbn; intuition discriminate. Qed.
+
+Theorem covered_source_cannot_publish_send closing attached complete released synced vacant :
+  admit_live_capture closing attached false && may_publish complete released synced vacant = false.
+Proof. destruct closing, attached; reflexivity. Qed.
