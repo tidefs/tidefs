@@ -5485,10 +5485,21 @@ and file bytes. Guest CPU steal reached 36%; these runs show the benefit
 of reducing publications but do not establish OpenZFS parity. Repeat on
 a quiet guest before extending manual prune to named filesystems.
 
-**Taken — snajpagent 841f, quiet baseline for grouped root pruning.**
-Repeat the mounted root comparison on a suitable session QA guest. Check
-contention for each timed prune and verify surviving data on both filesystems.
-Keep the named-filesystem feature unpublished until the comparison qualifies.
+**Guest preemption still prevents a qualified root-prune comparison.**
+On Linux 6.8.0-155, the optimized `6249a23ed` CLI and OpenZFS 2.2.2
+repeated the same ext4-backed workload in two batches of six alternating
+pairs. Both verified the exact surviving inventory and bytes. Times in ms,
+by pair (TideFS / OpenZFS):
+
+- First batch: 170/248, 139/266, 230/257, 113/1878, 149/176, 121/214.
+  Median 144/253 ms (55.6/31.7 deletions/s); nearest-rank p95 230/1878 ms.
+- Second batch: 130/165, 114/308, 95/349, 158/240, 145/347, 178/181.
+  Median 137/274 ms (58.2/29.2 deletions/s); nearest-rank p95 178/349 ms.
+
+Guest CPU steal peaked at 35.1% and 17.3% during timed OpenZFS commands,
+exceeding the predeclared 5% bound in both batches. Neither batch qualifies,
+and no samples were removed. Keep named manual pruning off the release path
+until a matched low-contention comparison passes.
 
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
