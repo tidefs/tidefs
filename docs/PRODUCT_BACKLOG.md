@@ -52202,6 +52202,10 @@ identifies the first failed directory operation and, when available,
 the first failed route. All three mounted minority controls passed
 without changing retries, the handle limit, or grant return.
 
+**Taken — session 6952, classify passive clustered FUSE directory capture.**
+Run the 64-handle workload with the stopped-holder diagnostic, without
+injecting an outage. Preserve the first failed operation if it recurs.
+
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with
 all three journals on the same committed term at cleanup. That does not
