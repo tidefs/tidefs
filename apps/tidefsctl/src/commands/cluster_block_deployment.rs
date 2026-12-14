@@ -1623,7 +1623,16 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         .block_on(async {
             let listener = TcpListener::bind(peer_addr).await?;
             let service = TcpListener::bind(service_addr).await?;
-            let source = source.map(frame_source::Binding::bind).transpose()?;
+            let source = match source.map(frame_source::Binding::bind).transpose() {
+                Err(e) if !args.create && e.kind() == io::ErrorKind::AddrInUse => {
+                    cluster_message(format_args!(
+                        "cluster voter {}: optional frame source disabled: bind: {e}; no grant returned",
+                        args.slot
+                    ));
+                    None
+                }
+                bound => bound?,
+            };
             let pool_id = domain.pool;
             let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(
                 &args.devices, Path::new(IMPORT_DIR), pool_id,
