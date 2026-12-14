@@ -1595,3 +1595,63 @@ fn native_replayable_write_handoff() {
         thread::park();
     }
 }
+
+#[test]
+#[ignore = "requires the isolated pack-power guest and its private /run"]
+fn replayable_image_ram_uses_host_cell() {
+    use tidefs_cache_core::{PeerReadReservation, initialize_mounted_ram_slots, set_mounted_ram_slots};
+    use tidefs_cache_core::governor::Governor;
+
+    assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
+    let member = Path::new("/member/image-ram");
+    let mut pool = LocalPool::create_replayable(member, ID, 8 << 20).unwrap();
+    pool.create_volume(VOL, 65536).unwrap();
+    let seed = pool.write_volume(VOL, 0, &[0x59; 4096]).unwrap();
+    drop(pool);
+    initialize_mounted_ram_slots(1).unwrap();
+
+    let check = |disk: &File, offset, expected| {
+        let mut got = Page([0; 4096]);
+        disk.read_exact_at(&mut got.0, offset).unwrap();
+        assert_eq!(got.0, [expected; 4096]);
+    };
+    let write = |disk: &File, offset, value| {
+        assert_eq!(disk.write_at(&Page([value; 4096]).0, offset).unwrap(), 4096);
+        disk.sync_all().unwrap();
+        check(disk, offset, value);
+        check(disk, 0, 0x59);
+    };
+
+    let whole = Governor::mounted_read_cache_on_host();
+    assert_eq!(whole.mounted_read_cache_host_status(), "reserved");
+    let (server, disk, _) = attach(member, seed.generation.get());
+    let disk = direct(&disk);
+    write(&disk, 4096, 0xa2);
+    drop(whole);
+    // The full policy denied the optional cache, not the live writer.
+    assert_eq!(set_mounted_ram_slots(1).unwrap(), 1);
+    drop(disk);
+    stop_export(server);
+    println!("IMAGE-RAM full node: exact writes and no retained cell");
+
+    let (server, disk, sys) = attach(member, seed.generation.get());
+    let disk = direct(&disk);
+    let seq = fs::read_to_string(sys.join("diskseq")).unwrap();
+    write(&disk, 8192, 0xb3);
+    check(&disk, 4096, 0xa2);
+    assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), seq);
+    assert!(!PeerReadReservation::for_pool_verification_on_host(ID.pool).permits_retention());
+    assert_eq!(set_mounted_ram_slots(1).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(Governor::mounted_read_cache_on_host().mounted_read_cache_host_status(), "bypassed");
+    drop(disk);
+    stop_export(server);
+    assert_eq!(set_mounted_ram_slots(1).unwrap(), 1);
+    println!("IMAGE-RAM live owner held one shared cell and released it on return");
+
+    let reader = MemberReader::open(member, ID).unwrap();
+    let cold = reader.recover_pool(seed.generation.get()).unwrap();
+    for (offset, value) in [(0, 0x59), (4096, 0xa2), (8192, 0xb3), (12288, 0)] {
+        assert_eq!(cold.read_volume(VOL, offset, 4096).unwrap(), [value; 4096]);
+    }
+    println!("IMAGE-RAM cold data and hole exact");
+}
