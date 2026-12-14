@@ -1002,22 +1002,28 @@ fn resize_exported_volume(
         Err(error) => return Err(format!("offline Pool import refused: {error}")),
     };
     let options = StoreOptions::default();
-    let mut needs_reopen = false;
-    let resized = (|| {
+    let preflight = (|| {
         let admitted = &owner.imported().config;
         if &admitted.pool_name != pool || admitted.state != PoolState::Exported || !admitted.missing_indices.is_empty() {
             return Err("offline volume resize requires the complete requested exported Pool".into());
         }
-        let source_id = {
-            let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
-                .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
-            let runtime = PoolRuntime::open(probe).map_err(|error| error.to_string())?;
-            let source_id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)?;
-            runtime.check_volume_resize(&target.dataset, size).map_err(|error| error.to_string())?;
-            source_id
-        };
+        let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+        let runtime = PoolRuntime::open(probe).map_err(|error| error.to_string())?;
+        let source_id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)?;
+        runtime.check_volume_resize(&target.dataset, size).map_err(|error| error.to_string())?;
+        Ok::<_, String>(source_id)
+    })();
+    let source_id = match preflight {
+        Ok(source_id) => source_id,
+        Err(error) => return match owner.export() {
+            Ok(()) => Err(error),
+            Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+        },
+    };
 
-        needs_reopen = true;
+    let mut needs_reopen = true;
+    let resized = (|| {
         let writable = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
             .map_err(|error| format!("writable Pool open failed: {error}"))?;
         let mut runtime = PoolRuntime::open(writable).map_err(|error| error.to_string())?;
@@ -1036,11 +1042,7 @@ fn resize_exported_volume(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    match (resized, owner.export_offline()) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(format!("resize committed but Pool export failed: {error}")),
-        (Err(resize), Err(error)) => Err(format!("{resize}; Pool export also failed: {error}")),
-    }
+    finish_offline_dataset_edit("resize", resized, owner.export_offline())
 }
 
 #[cfg(test)]
@@ -1830,11 +1832,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         if needs_reopen {
             return Err(recover(owner, created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
-        match (created, owner.export_offline()) {
-            (result, Ok(())) => result,
-            (Ok(_), Err(error)) => Err(format!("dataset creation committed but Pool export failed: {error}")),
-            (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
-        }
+        finish_offline_dataset_edit("dataset creation", created, owner.export_offline())
     })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     let created = format!("{} '{full_path}' created in pool '{}'", object_type.label(), target.pool);
@@ -2088,7 +2086,15 @@ fn edit_offline_dataset<A, T>(
     if needs_reopen {
         return Err(recover(owner, edited.err().unwrap_or_else(|| format!("{operation} requires reopen"))));
     }
-    match (edited, owner.export_offline()) {
+    finish_offline_dataset_edit(operation, edited, owner.export_offline())
+}
+
+fn finish_offline_dataset_edit<T>(
+    operation: &str,
+    edited: Result<T, String>,
+    exported: Result<(), tidefs_pool_import::ImportError>,
+) -> Result<T, String> {
+    match (edited, exported) {
         (result, Ok(())) => result,
         (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
             let edit = result.err().unwrap_or_else(|| format!("{operation} committed"));
