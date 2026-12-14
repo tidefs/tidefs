@@ -1298,6 +1298,63 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_status_reports_only_the_visible_root_mount() {
+    struct Cover<'a>(Option<&'a Path>);
+    impl Drop for Cover<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.0 {
+                let _ = Command::new("umount").arg(path).status();
+            }
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "visible-root-status");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    let payload = pool.mount.join("file");
+    fs::write(&payload, b"visible root data").unwrap();
+    let held = File::open(&payload).unwrap();
+    held.sync_all().unwrap();
+    let check = |visible: bool| {
+        let report = ready_pool_status(&pool.name);
+        assert_eq!(report["pid"], imported["pid"], "{report}");
+        assert_eq!(report["pool_uuid"], imported["pool_uuid"], "{report}");
+        assert!(report["physical_capacity"].is_object(), "{report}");
+        assert_eq!(report["mountpoint"], serde_json::json!(visible.then_some(&pool.mount)),
+            "status reported a root mount that is not visible: {report}");
+        assert_eq!(report["carrier_statfs"].is_object(), visible, "{report}");
+    };
+    check(true);
+
+    let source = work.path().join("cover");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"not TideFS data").unwrap();
+    success(Command::new("mount").arg("--bind").arg(&source).arg(&pool.mount).output().unwrap());
+    let mut cover = Cover(Some(&pool.mount));
+    assert_eq!(fs::read(&payload).unwrap(), b"not TideFS data");
+    check(false);
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    cover.0 = None;
+    check(true);
+    assert_eq!(fs::read(&payload).unwrap(), b"visible root data");
+
+    success(Command::new("umount").arg("--lazy").arg(&pool.mount).output().unwrap());
+    assert!(!payload.exists());
+    check(false);
+    drop(held);
+    pool.export();
+
+    let _ = json(ctl().args(["pool", "import", &pool.name, "--read-only", "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    assert_eq!(fs::read(&payload).unwrap(), b"visible root data");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "root-carrier");
