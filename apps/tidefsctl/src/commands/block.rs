@@ -82,6 +82,10 @@ pub struct CanonicalAttachOptions {
     /// A busy directory disables optional copying only without S3, hard ceiling checks, or a required owner marker.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
+    /// Require the node pack page policy as well as the dataset and shared disk quotas.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires_all = ["pack_follow", "pack_quota_max_kib", "require_pack_quota_owner"])]
+    require_pack_node_custody: bool,
     /// Limit logical bytes of auxiliary packs held by this attachment, including staged and retiring packs.
     #[arg(long, requires = "pack_follow")]
     pack_custody_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -563,7 +567,11 @@ fn attach_canonical(
                         None => dir,
                     };
                     #[cfg(target_os = "linux")]
-                    let dir = if canonical.pack_follow { dir.with_host_custody()? } else { dir };
+                    let dir = if canonical.pack_follow {
+                        dir.with_host_custody(canonical.require_pack_node_custody)?
+                    } else {
+                        dir
+                    };
                     Ok(Some((Arc::new(dir), target)))
                 }
                 Err(tidefs_local_member::Error::MemberBusy)
