@@ -169,7 +169,7 @@ pub enum ImportError {
         /// Pool UUID.
         pool_uuid: [u8; 16],
     },
-    /// Diagnostics cannot take over a dead owner's ordinary import record.
+    /// An inspection cannot take over a dead owner's ordinary import record.
     ImportRecoveryRequired {
         /// Pool UUID.
         pool_uuid: [u8; 16],
@@ -1212,13 +1212,14 @@ fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), Impo
 /// ranges under local import exclusion without opening the Store. An
 /// incomplete roster can still report degraded health; it does not gain
 /// runtime authority. Every supplied path must be part of the selected roster.
+/// A preexisting import record is never replaced by this inspection.
 pub fn with_exported_pool_inspection<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],
     inspect: impl FnOnce(&PoolConfig) -> T,
 ) -> Result<T, ImportError> {
-    with_offline_pool_claim(lock_dir, expected_pool, || {
+    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
         let (config, mut members) = open_exported_members(device_paths, expected_pool)?;
         // The labels and assembled roster agree, but a surviving label may
         // still describe bytes past the end of the held backing.

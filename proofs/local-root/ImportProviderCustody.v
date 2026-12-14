@@ -105,3 +105,14 @@ Print Assumptions cancelled_uncollected_reclaim_excludes_export.
 Print Assumptions collect_running_keeps_custody.
 Print Assumptions collect_cancelled_reclaim_never_returns_evidence.
 Print Assumptions collect_reclaim_evidence_is_for_the_exact_attempt.
+
+(* Label status shares the diagnostic claim rule. Recoverability of a dead
+   owner is not permission for an observation to replace its record. *)
+Definition may_observe_labels (record : option nat) :=
+  match record with None => true | Some _ => false end.
+
+Theorem label_status_requires_a_vacant_record record :
+  may_observe_labels record = true <-> record = None.
+Proof. destruct record; cbn; intuition discriminate. Qed.
+
+Print Assumptions label_status_requires_a_vacant_record.
