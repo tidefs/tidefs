@@ -643,3 +643,40 @@ issued syscall, foreground worker routing, or OpenZFS performance.
 | Linux adapter executable | `b9417c3349fa140c45d0796223f8ab951584378a401ea5e90c20e789f4b43204` |
 | Six paired runs and 74 adapter checks | `cb5fb7e5bff3f7e4391907d06e7ccab34a3c1a2a9114197e5be331cd8d05ef33` |
 | Five mounted local-provider regressions | `413e4e7b7eea5e629266bb8bf7530b7f678043fa0ed785dddd87b151a0cf4e4b` |
+
+## Fetch native read payloads through a shared service
+
+Two independent Pool processes issued 128 KiB no-atime `O_DIRECT`
+reads through their native FUSE mounts. Both owners used the same
+bounded, two-worker read service. Each owner admitted the exact open
+handle and selected a window from its existing authenticated read
+view. The owner sent a read-only member descriptor and positioned
+frame ranges. The worker returned a sealed byte image. Before replying,
+the owner checked the attempt, member custody, frame integrity,
+placement receipt, and file content.
+
+In six paired runs, the first mount served a peer read while its shared
+worker was held before the member read. With both reservations in use,
+the service refused a third reservation. The second mount finished its
+request before the first worker was released. In three runs, the second
+mount returned its expected bytes. In three others, the worker damaged
+the returned frame and the owner returned `EIO` without changing the
+caller's buffer. After the second worker finished, the service accepted
+another reservation while the first worker was still held.
+
+The trial uses a private socket and regular-file members. It routes
+only the qualified payload reads. Manifest and initial receipt reads
+still run in the owner. It does not qualify simultaneous saturation
+of the read and write services, general admission, or a performance
+improvement. The [Rocq model](../../proofs/local-root/SharedReadReply.v)
+checks the logical reply conditions and distinguishes a closed result
+stream from terminal custody. It does not verify the implementation.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `0f058c896b5aa869bbd29dc94ae3a8b94d8387fd` |
+| Linux adapter executable | `b4afd863f066907c35851bf9ea72a6e4cf7eca9fb76fee0fba9a3d53a185cb7d` |
+| Six paired runs and 89 focused adapter checks | `3aa801960f5afb79a699e5da349be226beae4f6bd87891d595910f84c087f45d` |
+| Broader read and directory sweep: 110 passed, one failed | `0f64fe8ccbf5a422fcd683b50913893dd2d5e8fef7d08127d11b190ca6eebad8` |
+| Directory `StaleCursor` failure reproduced on the preceding revision | `1cd9fb2778b4a70e1df4bf82835d988375b3885408c8d669f3e5c763434526b8` |
+| Rocq 9.3.0 assumption check | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |

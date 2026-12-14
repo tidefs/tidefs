@@ -279,6 +279,14 @@ not release the Pool with the held member. This qualifies the member
 barrier in the test carrier. It does not route ordinary reads and writes
 through separate host-wide foreground pools.
 
+The [shared read trial](../../validation/mounted-successor-ingress/README.md#fetch-native-read-payloads-through-a-shared-service)
+let two Pool processes use a separate service for positioned reads of
+already selected frames. The Pool owner kept the raw generation pin,
+verified the returned frames and receipts, and replied to FUSE.
+The trial covers one qualified direct-read shape. It leaves manifest
+and receipt preparation in the owner and does not qualify buffered
+read routing or ordinary foreground writes.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
