@@ -29253,6 +29253,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — reuse exact graph checks in fresh clustered filesystem barriers.**
+Try a bounded, authenticated placement receipt. A hit must still recheck
+the retained root set and reread and authenticate every named frame.
+
 **Measured — fresh confirmations dominate warm clustered FUSE namespace time.**
 [Two Linux traces](../validation/clustered-filesystem/README.md#attribute-warm-namespace-confirmations)
 found three confirmations for pathname `stat`, four for pathname `open`,
