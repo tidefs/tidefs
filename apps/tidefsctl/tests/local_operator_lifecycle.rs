@@ -3147,6 +3147,63 @@ fn live_incremental_vfssend1_does_not_buffer_the_stream() {
 #[cfg(feature = "replication-io")]
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_send_refuses_a_covered_root_mount() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "send-covered-root");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("root");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let file = pool.mount.join("payload");
+    let witness = b"payload from the exact selected root";
+    fs::write(&file, witness).unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+
+    let send = |format: &str, output: &Path, explicit: bool| {
+        let mut command = ctl();
+        command.args(["snapshot", "send", &pool.name, "--format", format, "--output"])
+            .arg(output);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    let formats = ["vfssend1", "vfssend2"];
+    let before: Vec<_> = formats.iter().map(|format| {
+        let path = work.path().join(format!("before-{format}"));
+        success(send(format, &path, false));
+        fs::read(path).unwrap()
+    }).collect();
+
+    let destination = work.path().join("output");
+    fs::create_dir(&destination).unwrap();
+    let output = destination.join("stream");
+    {
+        let _cover = TestTmpfs::mount(&parent, "1m");
+        assert!(!pool.mount.exists(), "ancestor cover did not hide the root");
+        for format in formats {
+            for explicit in [false, true] {
+                let refused = send(format, &output, explicit);
+                assert_eq!(refused.status.code(), Some(1), "{format} explicit={explicit}: {refused:?}");
+                assert!(refused.stdout.is_empty(), "{refused:?}");
+                assert!(String::from_utf8_lossy(&refused.stderr).contains("'root' is not mounted"), "{refused:?}");
+                assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+            }
+        }
+    }
+    assert_eq!(fs::read(&file).unwrap(), witness);
+    for (format, expected) in formats.into_iter().zip(before) {
+        success(send(format, &output, true));
+        assert_eq!(fs::read(&output).unwrap(), expected);
+        fs::remove_file(&output).unwrap();
+    }
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_send_refuses_existing_destinations() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-send-destination");
