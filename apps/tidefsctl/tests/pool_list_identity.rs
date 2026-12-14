@@ -2139,6 +2139,49 @@ fn live_device_topology_json_preserves_outcome_when_stdout_fails() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_device_topology_text_preserves_the_owner_confirmation() {
+    let old = "/dev/old-test-member";
+    let new = "/dev/new-test-member";
+    let missing = "aabbccdd00112233aabbccdd00112233";
+    for (operation, request, operands, outcome) in [
+        ("remove", LivePoolAdminCommand::DeviceRemove, vec![old], "removed member; no secure erase guarantee"),
+        ("replace", LivePoolAdminCommand::DeviceReplace, vec![old, new], "replaced member; old-device detach is allowed"),
+        ("rebuild", LivePoolAdminCommand::DeviceRebuild, vec![missing, new], "rebuilt missing member; namespace remains read-only"),
+    ] {
+        let text = format!("device {operation}: {outcome}");
+        let mut args = vec!["device", operation, "exact"];
+        args.extend(operands);
+        let run = |response, fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &args, false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        let normal = run(LivePoolAdminResponse::ok_text(&text), false);
+        assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+        assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+        let failed = run(LivePoolAdminResponse::ok_text(&text), true);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{error}");
+        assert!(error.starts_with(&format!("tidefsctl device {operation}: failed to write live {operation} text to stdout:")), "{error}");
+        assert_eq!(error.split_once('\n').unwrap().1, format!("{text}\n"));
+
+        let refused = run(LivePoolAdminResponse::error(2, "owner did not commit the topology change"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: owner did not commit the topology change"), "{error}");
+        assert!(!error.contains("failed to write") && !error.contains(outcome), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_rebuild_json_checks_member_path_and_recovery_outcome() {
     let missing = "aabbccdd00112233aabbccdd00112233";

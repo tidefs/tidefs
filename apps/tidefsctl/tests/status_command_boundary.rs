@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1314,6 +1314,16 @@ fn live_device_remove_cli_commits_survivor_topology() {
 
 #[test]
 fn live_device_replace_cli_rebuilds_and_reimports() {
+    check_live_device_replace(false);
+}
+
+#[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn live_device_replace_reimports_after_text_stdout_failure() {
+    check_live_device_replace(true);
+}
+
+fn check_live_device_replace(fail_text: bool) {
     let fixture = tempfile::tempdir().expect("create live replacement fixture");
     let metadata_dir = fixture.path().join("metadata");
     let devices = [
@@ -1423,7 +1433,8 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
         fs::symlink_metadata(Path::new(destination)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
     ));
-    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    command
         .current_dir(fixture.path())
         .args([
             "device",
@@ -1431,31 +1442,42 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
             &pool_name,
             devices[0].to_str().expect("UTF-8 old device path"),
             destination.to_str().expect("UTF-8 replacement filename"),
-            "--json",
-        ])
-        .output()
-        .expect("run tidefsctl device replace");
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    let result: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("parse replacement result JSON");
-    assert_eq!(result["status"], "completed", "{result}");
-    assert_eq!(result["pool_name"], pool_name, "{result}");
-    assert_eq!(result["pool_uuid"], hex_guid(&pool_uuid), "{result}");
-    assert_eq!(result["operation"], "replace", "{result}");
-    assert_eq!(result["old_device_path"], devices[0].to_str().unwrap(), "{result}");
-    assert_eq!(
-        result["new_device_path"],
-        replacement.to_str().unwrap(),
-        "{result}"
-    );
-    assert_eq!(result["topology_committed"], true, "{result}");
-    assert_eq!(result["objects_failed"], 0, "{result}");
-    assert_eq!(result["old_device_detach_allowed"], true, "{result}");
-    assert_eq!(result["media_privacy_claimed"], false, "{result}");
-    assert_eq!(result["secure_erase_claimed"], false, "{result}");
-    assert_eq!(result["sanitization_claimed"], false, "{result}");
-    assert_eq!(result["decommissioning_claimed"], false, "{result}");
+        ]);
+    if fail_text {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        command.stdout(Stdio::from(full));
+    } else {
+        command.arg("--json");
+    }
+    let output = command.output().expect("run tidefsctl device replace");
+    if fail_text {
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.starts_with("tidefsctl device replace: failed to write live replace text to stdout:"), "{error}");
+        let (_, receipt) = error.split_once('\n').unwrap();
+        assert!(receipt.starts_with(&format!("device replace: replaced '{}' (", devices[0].display())), "{error}");
+        assert!(receipt.contains(&format!("with '{}' (", replacement.display())), "{error}");
+        assert!(receipt.contains("durable same-cardinality topology commit") && receipt.contains("old-device detach is allowed"), "{error}");
+        assert!(receipt.contains("does not establish secure erase"), "{error}");
+    } else {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let result: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("parse replacement result JSON");
+        assert_eq!(result["status"], "completed", "{result}");
+        assert_eq!(result["pool_name"], pool_name, "{result}");
+        assert_eq!(result["pool_uuid"], hex_guid(&pool_uuid), "{result}");
+        assert_eq!(result["operation"], "replace", "{result}");
+        assert_eq!(result["old_device_path"], devices[0].to_str().unwrap(), "{result}");
+        assert_eq!(result["new_device_path"], replacement.to_str().unwrap(), "{result}");
+        assert_eq!(result["topology_committed"], true, "{result}");
+        assert_eq!(result["objects_failed"], 0, "{result}");
+        assert_eq!(result["old_device_detach_allowed"], true, "{result}");
+        assert_eq!(result["media_privacy_claimed"], false, "{result}");
+        assert_eq!(result["secure_erase_claimed"], false, "{result}");
+        assert_eq!(result["sanitization_claimed"], false, "{result}");
+        assert_eq!(result["decommissioning_claimed"], false, "{result}");
+    }
     assert_legacy_device_lifecycle_files_absent(&metadata_dir);
 
     let status_output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))

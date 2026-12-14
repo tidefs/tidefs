@@ -10928,8 +10928,18 @@ fn units_are_global_and_live_human_reports_do_not_change_json() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
+    check_missing_mirror_rebuild(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_device_rebuild_recovers_data_after_text_stdout_failure() {
+    check_missing_mirror_rebuild(false);
+}
+
+fn check_missing_mirror_rebuild(machine: bool) {
     use std::io::Write;
 
     let work = tempfile::tempdir().unwrap();
@@ -11019,8 +11029,11 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
     assert_eq!(refusal["status"], "refused");
     assert_eq!(refusal["topology_committed"], false);
     let full = File::options().write(true).open("/dev/full").unwrap();
-    let result = rebuild(missing_guid).arg("--json")
-        .stdout(Stdio::from(full)).output().unwrap();
+    let mut command = rebuild(missing_guid);
+    if machine {
+        command.arg("--json");
+    }
+    let result = command.stdout(Stdio::from(full)).output().unwrap();
     assert_eq!(fs::read(&file).unwrap(), new);
     let denied = File::create(pool.mount.join("forbidden")).unwrap_err();
     assert_eq!(denied.raw_os_error(), Some(libc::EROFS));
@@ -11043,9 +11056,18 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
     let rebuilt_guid = guids.into_iter().find(|guid| *guid != survivor_guid).unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert_eq!(result.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("failed to write live device rebuild JSON to stdout:"), "{stderr}");
-    assert!(stderr.contains(&format!("missing member \"{missing_guid}\" rebuilt onto \"{rebuilt_guid}\"")), "{stderr}");
-    assert!(stderr.contains("topology committed") && !stderr.contains("panicked"), "{stderr}");
+    if machine {
+        assert!(stderr.contains("failed to write live device rebuild JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("missing member \"{missing_guid}\" rebuilt onto \"{rebuilt_guid}\"")), "{stderr}");
+        assert!(stderr.contains("topology committed"), "{stderr}");
+    } else {
+        assert!(stderr.starts_with("tidefsctl device rebuild: failed to write live rebuild text to stdout:"), "{stderr}");
+        let (_, receipt) = stderr.split_once('\n').unwrap();
+        assert!(receipt.starts_with(&format!("device rebuild: rebuilt missing member {missing_guid} ")), "{stderr}");
+        assert!(receipt.contains(&format!("onto '{}' ({rebuilt_guid})", replacement.display())), "{stderr}");
+        assert!(receipt.contains("topology_committed=true, namespace_read_only=true"), "{stderr}");
+    }
+    assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(fs::read(&file).unwrap(), new);
     success(
         ctl()
@@ -12508,7 +12530,7 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_device_removal_requires_an_uncovered_writable_root() {
     use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
@@ -12537,11 +12559,15 @@ fn live_device_removal_requires_an_uncovered_writable_root() {
             label
         })
     });
-    let remove = || ctl().args(["device", "remove", &pool.name]).arg(&pool.member).output().unwrap();
+    let remove = || {
+        let mut command = ctl();
+        command.args(["device", "remove", &pool.name]).arg(&pool.member);
+        command
+    };
     let before = labels();
     let cover = TestTmpfs::mount(&parent, "1m");
     assert!(!payload.exists(), "parent cover did not hide the root");
-    let refused = remove();
+    let refused = remove().output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "removal admitted a covered root: {refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
     let error = String::from_utf8_lossy(&refused.stderr);
@@ -12551,7 +12577,15 @@ fn live_device_removal_requires_an_uncovered_writable_root() {
 
     drop(cover);
     assert_eq!(fs::read(&payload).unwrap(), bytes);
-    assert!(String::from_utf8_lossy(&success(remove())).contains("durable survivor topology commit"));
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = remove().stdout(Stdio::from(full)).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("tidefsctl device remove: failed to write live remove text to stdout:"), "{stderr}");
+    let (_, receipt) = stderr.split_once('\n').unwrap();
+    assert!(receipt.starts_with(&format!("device remove: removed '{}' ", pool.member.display())), "{stderr}");
+    assert!(receipt.contains("durable survivor topology commit") && receipt.contains("remaining_devices=1"), "{stderr}");
+    assert!(receipt.contains("does not establish secure erase"), "{stderr}");
     let status = ready_pool_status(&pool.name);
     assert_eq!(status["pid"], owner["pid"], "{status}");
     assert_eq!(status["members_present"], 1, "{status}");
