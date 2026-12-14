@@ -524,6 +524,25 @@ qualify independent failure domains or sustained throughput.
 | Combined carrier log | `70cdd9bb57f1cbdb32308061d8b858846c06a5c1201d5b31c81a07e9dcf40d1b` |
 | Overwrite and rename result | `76ddc0dce307d1072ace399db1cb537e36b86dfd7dd947de840acd9615dd0e85` |
 
+#### Signed `syncfs` repeat after voter pre-vote
+
+On December 14, 2026 UTC, the [offline receiver](../offline-transfer/README.md#offline-verified-0fbbd8279)
+at `tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03` passed
+both lost-reply arms on packaged Linux `7.3.8`. After a committed overwrite
+or rename lost its reply, `syncfs` resolved the pending edit on the
+same descriptor. It did not advance an apply cursor or rewrite any of
+the three members. Both arms returned `EIO` for `syncfs` in a minority,
+read exact cold bytes after all voters restarted, and returned the grant.
+The rename arm also checked directory capture. These were three voter
+processes inside one isolated KVM guest, not independent machine failures
+or a performance comparison.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Combined run | `e4002dd3808d3827dc2170b15f95c25fa281775b0dd14857e1f971e88e24496c` |
+| Overwrite console | `dc4933fb71ab344d1749642841a80df3b4b995e277146e27fceccdbd379a61c2` |
+| Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode

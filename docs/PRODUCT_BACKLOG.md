@@ -50774,12 +50774,11 @@ unmount without recovery still fenced a replacement. These were three
 voter processes on one kernel. On `6.8.0-147-generic`, `syncfs` still left
 the edit pending. Use explicit `fsync` without verified forwarding.
 
-**Taken — session four: signed clustered FUSE `syncfs` after pre-vote.**
-Repeat the packaged-kernel lost-reply overwrite and rename arms with
-native voter pre-vote. Require exact recovery on the retained descriptor
-without another edit, minority `EIO`, and exact cold read and handback.
-This covers mounted `syncfs`, not the first mount barrier or the signed
-promoted block renewal.
+**Verified — signed clustered FUSE `syncfs` after pre-vote.** The
+[packaged-kernel repeat](../validation/clustered-filesystem/README.md#signed-syncfs-repeat-after-voter-pre-vote)
+passed lost-reply overwrite and rename without republishing, refused
+minority `syncfs`, and verified exact cold bytes and grant return.
+Physical failure domains and sustained performance remain open.
 
 **Clustered FUSE after a lost growth refusal.** With three Linux voter
 processes, `voter.py --mounted --exhaust-overwrite --exhaust-reply-cut`
