@@ -119,6 +119,39 @@ pub(super) async fn serve(
 }
 
 impl Client {
+    /// Resolve a sink's fixed-view read before consulting its cache. A
+    /// complete transport-only miss can straddle an election or consume the
+    /// leader's only stream. Allow one fresh roster pass, but don't extend
+    /// the original one-pass wall-clock budget or repeat a checked refusal.
+    #[cfg(feature = "delegated-frame-sink")]
+    pub(super) async fn sink_block_witness(
+        &self,
+        first: u64,
+        holder: &Holder,
+        offer: GrantOffer,
+        block: u64,
+    ) -> io::Result<(u64, [FrameRef; 2])> {
+        let slots = self.route_slots(first)?.count() as u32;
+        let probe = || {
+            self.probe_read_roster(first, |id| {
+                self.canonical_block_witness(id, holder, offer, block)
+            })
+        };
+        timeout(LIMIT * slots, async {
+            match probe().await {
+                Err(e) if interrupted(&e) => {
+                    // Give a newly elected leader time to hear from its
+                    // peers before rechecking the same read on a new stream.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    probe().await
+                }
+                result => result,
+            }
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+
     /// Get exactly two frame references for an aligned 4 KiB block (including
     /// holes). This gives no bytes and conveys no authority for a later post.
     /// The caller must separately select a current pair and recheck the gate

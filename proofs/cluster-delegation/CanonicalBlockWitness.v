@@ -256,3 +256,34 @@ Proof. induction n; simpl; auto. Qed.
 Print Assumptions source_witness_route_checks_exact_reply.
 Print Assumptions source_witness_rejection_stops_route.
 Print Assumptions source_witness_transport_loss_alone_cannot_authorize.
+
+(* The sink may run one more roster pass after an entirely interrupted
+   pass. Both passes share the existing deadline; no earlier round gives
+   authority or contributes data to the result. *)
+Definition sink_witness q (before_deadline : bool) (first_pass second_pass : list witness_route) :=
+ if before_deadline then
+   if forallb (fun route => match route with TransportLost => true | _ => false end) first_pass
+   then route_source_witness q second_pass
+   else route_source_witness q first_pass
+ else None.
+
+Theorem sink_witness_uses_one_exact_reply q live first_pass second_pass refs :
+ sink_witness q live first_pass second_pass = Some refs ->
+ live = true /\ exists n reply,
+   In (Replied n true reply) (first_pass ++ second_pass) /\
+   answered reply = fresh_round q n /\ refs = [first reply; second reply].
+Proof.
+ destruct live; [|discriminate]. unfold sink_witness.
+ destruct (forallb _ first_pass); intros H; split; [reflexivity| |reflexivity|].
+ - apply source_witness_route_checks_exact_reply in H as (n & r & I & E & F).
+   exists n, r. split; [apply in_or_app; now right|auto].
+ - apply source_witness_route_checks_exact_reply in H as (n & r & I & E & F).
+   exists n, r. split; [apply in_or_app; now left|auto].
+Qed.
+
+Theorem sink_witness_never_rechecks_rejection q live rest alternate :
+ sink_witness q live (Rejected :: rest) alternate = None.
+Proof. now destruct live. Qed.
+
+Print Assumptions sink_witness_uses_one_exact_reply.
+Print Assumptions sink_witness_never_rechecks_rejection.

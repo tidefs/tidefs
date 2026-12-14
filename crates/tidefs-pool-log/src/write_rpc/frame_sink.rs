@@ -109,9 +109,7 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
-        let witness = rt.block_on(client.probe_read_roster(self.slot, |id| {
-            client.canonical_block_witness(id, holder, offer, block)
-        }));
+        let witness = rt.block_on(client.sink_block_witness(self.slot, holder, offer, block));
         let (slot, refs) = match witness {
             Ok(witness) => witness,
             Err(e) if interrupted(&e) => return Ok(None),
