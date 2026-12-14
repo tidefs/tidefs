@@ -20150,6 +20150,10 @@ On Linux with stdout redirected to `/dev/full`, unsupported limits reported
 the original refusal and the output error on stderr. The CLI refused before
 device discovery or owner routing.
 
+**Taken — snajpagent bb61, preserve the Pool integrity refusal when no owner or devices are available and JSON delivery fails.**
+Retain the refusal and the recovery guidance on stderr. Do not change owner
+routing or explicit-device checks.
+
 **The cold filesystem recovery probe reports the selected canonical root.**
 It opens the development Pool read-only. In the Linux fixture, a newer
 unselected raw candidate with an invalid manifest or link count no longer
