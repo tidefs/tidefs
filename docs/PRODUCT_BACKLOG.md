@@ -7777,6 +7777,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, clustered writer read refusal with full trace stderr.**
+After loss of quorum, the old writer blocked in stderr before returning the
+failed direct ublk read. Preserve the refusal and the writer pin rules without
+waiting for a trace consumer.
+
 **Fixed — clustered RDMA uses the configured local GID, not index zero.**
 The [installed Linux RXE check](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
 restarted all three voters. The previous CLI refused the first cold ublk
