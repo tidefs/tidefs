@@ -2630,14 +2630,98 @@ edits. This is a count for these schedules, not a bound for other loads
 or a grouped scheduler. Any throughput change in this probe reflects
 placement and scheduling, not batching.
 
-Do not add this grouping path for the measured workload. Move the next
-experiment to the durable representation. Keep the two-barrier carrier
-as a control. Price the bytes, metadata reads, and eventual replay for
-an alternative before changing the mount. The [cold redo floor](#keep-an-acknowledged-redo-generation-from-rolling-back)
-still applies: any faster acknowledgement must have an exact recovery
-witness that survives the same corruption and ordering cases. A
-selector-only sync and an unordered, unauthenticated retry do not
-supply that witness.
+Do not add this grouping path for the measured workload. Keep the
+current two-barrier carrier as the control for a change in the durable
+representation.
+
+#### Compact selected edits into a bounded checkpoint
+
+Test whether compact metadata can reduce work without changing the
+acknowledgment floor. Keep the two barriers on the same file-backed
+member, one Pool publisher, and separate host READ and WRITE services.
+The publisher selects a checkpoint or a delta tip instead of replacing
+several search trees for each overwrite. The in-memory maps are a cache
+of that one selected history. A checkpoint is a materialization of it,
+not a second source of commit authority.
+
+Start with a separate disposable format for at most 256 data grains,
+the existing fixed namespace, two inodes, three live mappings, and one
+retained view. Support one submitted whole-grain write or an adjacent
+two-grain write to one inode. Do not migrate a member or let an old
+carrier interpret the new format. Reserve two fixed metadata banks.
+Each holds four checkpoint pages and seven one-page deltas. A normal
+write prepares the next slot in the selected bank. When that prefix is
+full, include the next write in a complete checkpoint in the other
+bank. Do not select a separate maintenance commit for that fold.
+
+Each delta binds the format, Pool, member, dataset, generation, epoch,
+slot, and exact previous frame reference and digest. Encode the expected
+old inode and mapping state, the replacement locators and their digests,
+and any already-eligible retirements. The checkpoint binds all four
+pages and the exact immutable namespace and retained view. Its dense
+physical map carries the exact birth and lifetime of every grain.
+Derive the retirement set from this map; do not keep a second durable
+retirement index. The old bank remains protected until both normal
+selector copies converge and the owner collects the transition. A free
+slot, a valid digest on an unselected slot, or a stale same-generation
+attempt does not by itself authorize use or replay.
+
+Write the complete delta or checkpoint and the new data destinations.
+Write the witness and run the prepare barrier. Verify the prepared
+frames and exact submitted payloads against the predecessor and the
+reserved destinations, then write both normal copies and run the
+selecting barrier. Acknowledge only after exact convergence. Preserve
+old selected data, retained births, read pins, and delegated custody
+until the appropriate hold clears. In particular, do not fund a new
+placement from a retirement staged in the same commit, and do not
+reuse an old bank while a prior owner can still issue I/O.
+
+Cold import chooses the authenticated selector before checking the
+closure. Replay exactly the named prefix in order. A bad selected
+checkpoint page, missing delta, mismatched predecessor, or failed
+required data verification refuses access instead of opening the old
+checkpoint. With both old normal copies intact, a prepared witness
+alone does not select the new view. After acknowledgment, converged
+selector copies carry the [cold redo floor](#keep-an-acknowledged-redo-generation-from-rolling-back).
+This assumes known exact copies or detected damage, not arbitrary
+replay of authentic old media. Retirements can allow a historical
+mapping to name an already reused grain. Check that transition against
+the authenticated metadata history; verify payloads for the final live
+and retained views, not obsolete intermediate payloads. Complete
+writable takeover under exclusive custody and advance the epoch with a
+checkpoint. Count that extra turn in recovery results.
+
+| Cost | First fixture bound |
+| --- | ---: |
+| Packed checkpoint content, including 512 bytes for additional fields | 13,272 of 15,872 usable bytes |
+| Reserved slots in both banks | 22 pages, 88 KiB |
+| Selected mutable metadata on cold reopen | At most 11 pages, 44 KiB |
+| Mutable metadata writes per eight-write cycle | 11 pages, 44 KiB |
+| Selector writes per eight-write cycle | 24 pages, 96 KiB |
+| Barrier calls per eight-write cycle | 16 |
+
+These are format budgets, not observed I/O. The cold bound excludes the
+three selector reads, the separately bounded immutable namespace and
+retained view, and payload verification. For this fixture the final
+live and retained views reference at most six distinct 128 KiB grains.
+The write budget excludes payloads, verification reads, takeover, and
+selector repair. Measure those costs separately. Keep the baseline's
+read-side digest checks; do not use elapsed reopen time if either arm
+skips a check required of the other.
+
+The Rocq model checks slot separation, exact predecessor tokens, the
+acknowledged generation floor under its copy assumptions, retirement
+holds, and page arithmetic. It does not check the wire format, actual
+recovery, or backing-device ordering. Before a mounted performance
+trial, exercise the encoder and cold reader on a disposable image at
+every reachable persistence prefix, including partial bank switches,
+wrong attempts, committed damage, and takeover with old custody held.
+Then compare full write, fold, sync, and reopen cycles against the
+immediate-tree control and matched OpenZFS. Require exact retained and
+live bytes, no added barrier, and lower metadata I/O over complete
+cycles. Count checkpoint turns in latency and lost or refused work.
+If the design saves bytes without improving the measured bottleneck,
+keep it off the runtime path.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2659,6 +2743,8 @@ supply that witness.
 | 24 run summaries with trace digests | `8329997911354567b3eb35af1fe940a92b0f32dd5495ac963beb31b3ae5726a8` |
 | Mixed readiness probe | `9f88d59420ad6722220fad4c4c88f45ff6988e31` |
 | 12 corrected mixed readiness run summaries | `b9f81d0808edf2025978488b42265e14ce994b9e23ce0c26f994586af659a6eb` |
+| Compact checkpoint and replay model | `b72a12ac0d40c32264fb30d6a44ccb64a3da1063` |
+| Rocq compile and kernel check; 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

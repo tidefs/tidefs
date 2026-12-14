@@ -21131,9 +21131,11 @@ split path and more time in publication than in host placement. Keep
 the runtime off `master` and preserve admission with one free worker.
 With a third placement grant, the [readiness probe](design/foreground-storage-redesign.md#count-complete-writes-at-an-idle-publisher)
 found only 22 opportunities across 2,304 overwrite publications.
-Leave mixed grouping unimplemented for this workload. Compare a
-different durable representation with the two-barrier control and the
-same cold recovery contract.
+Leave mixed grouping unimplemented for this workload. Test the
+[compact checkpoint prototype](design/foreground-storage-redesign.md#compact-selected-edits-into-a-bounded-checkpoint)
+against the two-barrier control. Exercise the bounded cold replay first,
+then include checkpoint costs and the same recovery guarantees in the
+paired comparison.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
