@@ -13170,6 +13170,26 @@ fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root()
         "{root:?}"
     );
     assert_eq!(digest(), after);
+
+    let delivery = [("access.atime=-", false, true, "default"), ("access.atime=off", true, false, "local")]
+        .map(|(assignment, machine, value, source)| {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let output = offline(&["filesystem", "set", &target, assignment])
+                .args(machine.then_some("--json")).stdout(Stdio::from(full)).output().unwrap();
+            let row = json(&mut get(&target));
+            assert_eq!(row["value"], value, "{row}");
+            assert_eq!(row["source"], source, "{row}");
+            assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+            (if machine { "access.atime = off" } else { "cleared 'access.atime'" }, output)
+        });
+    for (outcome, output) in &delivery {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+        assert!(stderr.contains("filesystem set: failed to write stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("property request completed for '{target}': {outcome}")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    assert_eq!(json(&mut get(&sibling))["value"], true);
 }
 
 #[test]
@@ -22381,6 +22401,24 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         assert_eq!(member_state(), after, "repeating a volume override must not write");
         assert_eq!(json(&mut offline(&clear))["clear"], true);
         assert_eq!(property()["source"], "default");
+        let delivery = [(&set, false, true, "local"), (&clear, true, false, "default")]
+            .map(|(args, machine, value, source)| {
+                let full = File::options().write(true).open("/dev/full").unwrap();
+                let output = offline(args).args(machine.then_some("--json"))
+                    .stdout(Stdio::from(full)).output().unwrap();
+                let row = property();
+                assert_eq!(row["value"], value, "{row}");
+                assert_eq!(row["source"], source, "{row}");
+                assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+                (if machine { "cleared 'access.readonly'" } else { "access.readonly = on" }, output)
+            });
+        for (outcome, output) in &delivery {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+            assert!(stderr.contains("volume set: failed to write stdout:"), "{stderr}");
+            assert!(stderr.contains(&format!("property request completed for '{name}': {outcome}")), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+        }
         assert_eq!(geometry()["value"], 8 << 20);
         assert_eq!(
             json(&mut offline(&["pool", "status", &pool.name]))["state"],
