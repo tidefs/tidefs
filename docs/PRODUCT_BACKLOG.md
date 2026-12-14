@@ -50321,6 +50321,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
+**Taken — session 6952, four-kernel clustered FUSE recovery repeat.**
+Exercise the combined FUSE build through ordinary leader loss and a
+lost edit reply using independent Linux guests and raw members. Keep
+this distinct from the mounted opcode-specific tests and signed runs.
+
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
 below the previous allocator frontier before the first SIGKILL of the
