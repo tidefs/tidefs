@@ -549,6 +549,7 @@ class Lab:
         self.fragment_before = 0
         self.fragment_demands = set()
         self.frame_connects = 0
+        self.source_witness_cut = None
         self.frame_fault = None
         self.hold_source_recall = False
         self.held_recall = None
@@ -900,6 +901,13 @@ class Lab:
                             continue
                         if slot in self.isolated_voters or dest in self.isolated_voters:
                             self.dropped_isolated[slot, dest] += 1
+                            continue
+                        if (self.opts.source_witness_leader_cut and 6 in self.vm and
+                                slot == SOURCE_SLOT and dest <= 3 and tcp and
+                                tcp[1] == 19202 and offers_alpn(tcp[3], b'tidefs-read/1') and
+                                self.source_witness_cut is None):
+                            self.source_witness_cut = dest
+                            self.trace_forward(slot, dest, segment, frame, 'source-witness-leader-cut')
                             continue
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
@@ -3671,6 +3679,14 @@ def run(opts, tmp, expiry_window):
             require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
             check_successor(lab, 7, 'handoff', opts.blocks)
         else:
+            if opts.source_witness_leader_cut:
+                lab.wait('source witness lookup after its live pair check',
+                         lambda: lab.source_witness_cut is not None, 60, holders=(6,))
+                lost = lab.source_witness_cut
+                require(lost != source and lost == elected and not any(lab.roce.values()),
+                        'witness cut did not target the elected voter before RXE')
+                lab.take_down(lost, cut=True)
+                print(f'HOST: cut voter {lost} on the source witness lookup before RXE', flush=True)
             lab.wait('successor', lambda: 6 not in lab.vm, 900, holders=(6,))
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, f'CUT-HOLDER-DONE {mode}'),
                     'no usable successor evidence')
@@ -3762,6 +3778,8 @@ def main():
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
+    parser.add_argument('--source-witness-leader-cut', action='store_true',
+                        help='cut the elected voter on the first frame source witness after a full restart')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--reader-acquire-cut', action='store_true',
@@ -3936,6 +3954,10 @@ def main():
         parser.error('ublk must be a matching module file or builtin')
     if opts.rxe_driver == 'builtin' and not opts.rxe_root:
         parser.error('--rxe-driver builtin requires --rxe-root')
+    if opts.source_witness_leader_cut:
+        require(opts.blocks == 2 and opts.rxe_root and opts.switch_trace and
+                not any(value is True and name != 'source_witness_leader_cut' for name, value in vars(opts).items()),
+                '--source-witness-leader-cut requires RXE, --blocks 2 and --switch-trace without another scenario')
     require(not opts.peer_ram_change_count or (opts.same_dataset_peer_ram and not (
             opts.peer_ram_timing or opts.peer_ram_replace_limit or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
             '--peer-ram-change-count requires --same-dataset-peer-ram without other variants')
