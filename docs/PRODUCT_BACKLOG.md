@@ -4421,9 +4421,11 @@ now report both member paths directly in JSON without creating a mountpoint
 or claim or changing the backing image. Adjacent ranges still import and
 recover the synced file. The child still checks the handles it opens.
 
-**Taken — snajpagent bb61, check foreground import member ranges before runtime setup.**
-Use the existing Linux range check before setup and extend the loop-backed
-mirror test. Keep admission on reopened devices unchanged.
+**Foreground Pool import reports overlapping member ranges before setup.**
+On Linux, writable and read-only foreground imports now report both member
+paths without creating a runtime directory or import claim. The loop-backed
+mirror images remain unchanged, and adjacent ranges still recover the
+synced file. The importer still checks the handles it opens for custody.
 
 **Fresh writable background Pool import reports colliding replay IDs.**
 Text and JSON errors identify the collision before owner launch. Linux tests
