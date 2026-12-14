@@ -15293,6 +15293,11 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, same-size truncate timestamps.**
+Compare explicit same-size `truncate` and `ftruncate`, and empty `O_TRUNC`,
+with ext4 on Linux FUSE. Preserve the existing release of reservations and
+respect timestamps explicitly supplied by the kernel.
+
 **Explicit same-size truncation releases unwritten reservations past EOF.**
 The Linux FUSE baseline left 64 blocks charged after `ftruncate` at the
 existing 8 KiB EOF. The patched count fell to 16, matching ext4 on Linux
