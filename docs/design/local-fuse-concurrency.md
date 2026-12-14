@@ -513,6 +513,23 @@ Do not use these data to justify retaining mutable kernel pages. A change
 that does so needs a checked handoff for mutation and invalidation,
 including same-size writes, mmap, content replacement, and fresh reopen.
 
+### Test the cost of a serial round trip
+
+For the archive prefix, compare placing the verifier and the FUSE owner
+on the same guest CPU with placing them on different guest CPUs. Change
+placement only after the writable import is ready, so worker construction
+and recovery do not depend on the test. Leave the write, final sync, and
+owner cut unchanged. Alternate placement order and the client's CPU in
+fresh verification boots. Check the same path, stat, and byte oracles
+on both passes. Record client CPU time, the owner's task runtime and
+run-queue wait, and carrier reads around each byte pass. Keep OpenZFS as a
+control for the same client and oracles; it has no userspace FUSE owner.
+
+This test can show whether placement materially changes serial read time.
+It cannot attribute all residual time to scheduler latency or justify a
+production affinity change. It does not change host CPU placement, mount
+options, cache policy, or durability.
+
 ## Supporting live observation
 
 On December 7, 2026, an existing local extraction on Linux 6.8.0-147 had one

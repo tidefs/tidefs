@@ -17989,6 +17989,13 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — snajpagent, locate serial FUSE round-trip time.** Measure the
+writable archive prefix with the client and the FUSE owner on the same
+or separate guest CPUs. Preserve the normal write and owner-cut path and
+verify both read passes from a fresh mount in every arm. This is a
+[diagnostic comparison](design/local-fuse-concurrency.md#test-the-cost-of-a-serial-round-trip),
+not a proposal to pin the production daemon or drop a kernel request.
+
 **Measured — writable archive read costs on the 8,192-file prefix.**
 TideFS served exact bytes on both passes after the owner cut. The
 [read trace and counter samples](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-the-two-writable-read-passes)
