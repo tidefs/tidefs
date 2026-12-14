@@ -51765,6 +51765,10 @@ confirmed the original release after the leader stopped. The surviving
 pair did not append another release for that grant. A third writer read
 the exact bytes and returned its own grant while the leader was down.
 
+**Taken — session 6952, clustered FUSE minority unmount with pre-vote.**
+Leave only one voter alive while an idle holder unmounts. Verify an
+unconfirmed return and the retained grant after a second voter rejoins.
+
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
