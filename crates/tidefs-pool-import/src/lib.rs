@@ -1295,8 +1295,8 @@ pub fn with_exported_singleton_pool<T>(
 }
 
 /// Inspect the selected exported roster on the exact read-only handles used
-/// to select its labels. Refuse unused paths. Finish all member I/O within the
-/// inspection callback.
+/// to select its labels. Refuse unused paths and never replace an existing
+/// import record. Finish all member I/O within the inspection callback.
 pub fn with_exported_pool<T>(
     paths: &[PathBuf],
     lock_dir: &Path,
@@ -1305,37 +1305,7 @@ pub fn with_exported_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
-    inspect_exported_pool(
-        paths, lock_dir, expected_pool, metadata_dir, options, ImportClaim::Ordinary, inspect,
-    )
-}
-
-/// Observe an exported Pool without replacing a preexisting import record.
-/// A claim is published only into a vacant slot under the import-directory
-/// lock. Finish all reads within the callback; this cannot recover the Pool.
-pub fn with_exported_pool_diagnostics<T>(
-    paths: &[PathBuf],
-    lock_dir: &Path,
-    expected_pool: [u8; 16],
-    metadata_dir: &Path,
-    options: &StoreOptions,
-    inspect: impl FnOnce(Pool) -> T,
-) -> Result<T, ImportError> {
-    inspect_exported_pool(
-        paths, lock_dir, expected_pool, metadata_dir, options, ImportClaim::Diagnostic, inspect,
-    )
-}
-
-fn inspect_exported_pool<T>(
-    paths: &[PathBuf],
-    lock_dir: &Path,
-    expected_pool: [u8; 16],
-    metadata_dir: &Path,
-    options: &StoreOptions,
-    claim: ImportClaim,
-    inspect: impl FnOnce(Pool) -> T,
-) -> Result<T, ImportError> {
-    with_scoped_import_claim(lock_dir, expected_pool, claim, || {
+    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
         if members.len() == 1 {
             require_complete_singleton(&config)?;

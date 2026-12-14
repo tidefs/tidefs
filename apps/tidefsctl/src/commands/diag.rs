@@ -325,7 +325,7 @@ fn inspect_selected_composition(
     let Ok(scratch) = tempfile::tempdir() else {
         return CompositionEvidence::Unavailable;
     };
-    let observed = tidefs_pool_import::with_exported_pool_diagnostics(
+    let observed = tidefs_pool_import::with_exported_pool(
         paths,
         Path::new("/run/tidefs/import"),
         pool_guid,

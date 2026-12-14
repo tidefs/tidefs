@@ -1867,7 +1867,7 @@ fn handle_pool_integrity_check(
         super::offline_pool::metadata_dir("pool", "integrity-check", &config.pool_uuid);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
-    let report = tidefs_pool_import::with_exported_pool_diagnostics(
+    let report = tidefs_pool_import::with_exported_pool(
         &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
             let admitted_name = &admitted.config().name;
