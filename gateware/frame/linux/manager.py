@@ -14,6 +14,7 @@ from pathlib import Path
 
 
 STATE = struct.Struct('<QQB')  # last session, generation, unresolved
+ROOT = struct.Struct('<Q32s')  # exact selected generation and canonical root digest
 REPORT = struct.Struct('<8Q')  # session, opened, closed, five dispatch counts
 
 
@@ -59,20 +60,25 @@ def enroll(path, selection, last):
             os.close(directory)
 
 
-def resume(fd, identity):
+def resume(fd, identity, retired):
     record = os.pread(fd, STATE.size + 33, 0)
     body = record[:STATE.size]
     if len(record) != STATE.size + 32 or record[STATE.size:] != hashlib.sha256(identity + body).digest():
         raise ValueError('damaged or mismatched attachment history')
     last, floor, busy = STATE.unpack(body)
-    if busy:
+    if busy and retired is None:
         raise ValueError('unresolved attachment handback')
+    if retired is not None and (busy != 1 or type(retired) is not int or retired != last):
+        raise ValueError('recovery requires the exact retired session')
     if last == (1 << 64) - 1:
         raise ValueError('attachment sessions exhausted')
     return last + 1, floor
 
 
-def serve(peer, path, board, selection, root):
+def serve(peer, path, board, setup, selection, root):
+    # The trusted supervisor certifies the prior card and DMA are isolated.
+    # Never accept a default session or a hint from a guest or the MAC.
+    retired = selection.pop('retired_session', None)
     identity = binding(selection)
     with path.open('r+b') as state:
         try:
@@ -80,9 +86,10 @@ def serve(peer, path, board, selection, root):
         except BlockingIOError:
             raise OSError('attachment already managed') from None
         fd = state.fileno()
-        session, saved = resume(fd, identity)
+        session, saved = resume(fd, identity, retired)
         floor = max(saved, selection['minimum_generation'])
-        message = json.dumps(dict(selection, session=session, minimum_generation=floor)).encode()
+        message = json.dumps(dict(selection, session=session, minimum_generation=floor,
+                                  recovery=retired is not None)).encode()
         if len(message) > 65536:
             raise ValueError('oversized selection')
         key = os.urandom(32)
@@ -92,6 +99,17 @@ def serve(peer, path, board, selection, root):
             control.settimeout(120)
             try:
                 control.sendall(struct.pack('<I', len(message)) + message + key + root)
+                if retired is not None:
+                    candidate = receive(control, ROOT.size)
+                    selected, _ = ROOT.unpack(candidate)
+                    if selected < floor:
+                        raise ValueError('regressed recovery root')
+                    setup.settimeout(120)
+                    setup.sendall(candidate)
+                    if receive(setup, ROOT.size) != candidate:
+                        raise ValueError('recovery root not confirmed')
+                    control.sendall(candidate)
+                    floor = selected
                 ready = receive(control, 37)
                 opened, = struct.unpack_from('<Q', ready)
                 if opened < floor:
@@ -130,6 +148,6 @@ if __name__ == '__main__':
                 raise ValueError('invalid selection length')
             selection = json.loads(receive(setup, size))
             root = receive(setup, 32) if 'Filesystem' in selection['export'] else b''
-            setup.sendall(serve(sys.argv[1], Path(sys.argv[2]), board, selection, root))
+            setup.sendall(serve(sys.argv[1], Path(sys.argv[2]), board, setup, selection, root))
     except (OSError, EOFError, ValueError, sp.TimeoutExpired) as error:
         raise SystemExit(f'card manager: {error}') from None

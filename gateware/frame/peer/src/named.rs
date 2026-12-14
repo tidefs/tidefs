@@ -29,6 +29,7 @@ pub struct Target<'a> {
     pub name: &'a str,
     pub dataset: [u8; 16],
     pub minimum_generation: u64,
+    pub confirm_root: Option<&'a dyn Fn([u8; 40]) -> io::Result<()>>,
 }
 
 /// Delivered to local management only after checking the actual pin.
@@ -121,6 +122,23 @@ impl Target<'_> {
         Ok(generation)
     }
 
+    fn confirm_recovery(&self, runtime: &PoolRuntime) -> io::Result<()> {
+        let Some(confirm) = self.confirm_root else {
+            return Ok(());
+        };
+        // This is the verified read-only admission view, on the same
+        // retained member handles used for the subsequent serving open.
+        let (root, _) = runtime
+            .pool()
+            .read_canonical_root_for_open()
+            .map_err(error)?;
+        let root = root.ok_or_else(|| error("missing recovery root"))?;
+        let mut token = [0; 40];
+        token[..8].copy_from_slice(&runtime.generation().to_le_bytes());
+        token[8..].copy_from_slice(blake3::hash(&root).as_bytes());
+        confirm(token)
+    }
+
     fn disk(&self, owner: &mut PoolImportOwner, view: AdmittedPoolOpen) -> io::Result<Disk> {
         let pool = owner
             .open_fixed_roster_pool(self.metadata, &StoreOptions::default(), view)
@@ -160,6 +178,7 @@ impl Target<'_> {
             }
             let capacity = probe.capacity();
             let floor = probe.generation();
+            self.confirm_recovery(&probe.runtime)?;
             drop(probe);
             let view = if read_only {
                 AdmittedPoolOpen::ReadOnly
@@ -241,7 +260,11 @@ impl Target<'_> {
             .open_mounted_pool(self.metadata, &StoreOptions::default(), view)
             .map_err(error)
             .and_then(|pool| PoolRuntime::open(pool).map_err(error))
-            .and_then(|runtime| self.check(&runtime));
+            .and_then(|runtime| {
+                let generation = self.check(&runtime)?;
+                self.confirm_recovery(&runtime)?;
+                Ok(generation)
+            });
         let floor = match probe {
             Ok(generation) => generation,
             Err(e) => {

@@ -535,6 +535,38 @@ or authorize takeover. This requires local locking, reliable sync and a
 single history. The Linux test uses disposable storage and tests process
 replacement, not power loss.
 
+### Recover a busy attachment
+
+Do not remove or edit the history file. An owner that dies before
+positive drain leaves the record busy. Ordinary restart must refuse it.
+The trusted supervisor can ask for explicit recovery only after it has
+retired the prior card session, or reset the card and stopped its DMA,
+and confirmed the old worker cannot access the Pool. The local import
+lock and retained member checks still apply. The manager can't observe
+the physical link or DMA gate; the supervisor owns that check.
+
+1. On the existing private setup stream, add `retired_session` to the
+   selection. Give the exact number of the fenced session from the busy
+   record. This request is not allowed on a clean record.
+2. Before supplying a new grant, the manager sends 40 bytes on setup:
+   the selected Pool generation (8 bytes, little-endian) and the
+   BLAKE3 digest of the canonical Pool root (32 bytes). Compare these
+   to the root authorized for recovery. Send the exact 40 bytes to
+   confirm, or close the stream without approving it. Never approve
+   blindly based on the generation alone. The offer is not an export
+   result. The ordinary filesystem root-key check still applies.
+3. Only after a verified serving view opens does the manager sync a
+   new busy record and send the usual 77-byte grant to the card. The
+   successor uses a higher session and fresh key. Resolve any prior
+   uncertain operation from the recovered data, not by resending it
+   on this attachment. The normal `D` and report close the new session.
+
+`linux/check.sh --recovery` runs two Linux guests on the generated card.
+The first syncs data to both real TideFS owners, which the supervisor
+then kills before handback. The second reads the exact synced bytes on
+new sessions after the refusals and explicit root confirmation. The
+run does not emulate drive power loss or qualify a physical board.
+
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an

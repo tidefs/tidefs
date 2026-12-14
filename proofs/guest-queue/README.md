@@ -355,6 +355,13 @@ also checks a two-word capacity increase and rejects shrink and live
 growth. The proof assumes the manager uses the actual pinned geometry.
 It doesn't cover manager isolation or the external address decoder.
 
+`Handoff.recovered_grant` covers an explicit replacement for a busy
+record. Approval must name the exact fenced session and the offered
+root's generation and digest. A new durable busy session follows;
+recovery never reports the prior session clean. The theorem assumes
+fencing and a pinned root; it does not prove a supervisor fenced a board
+or a file-backed test survived drive power loss.
+
 `CardPeer.Board.cold_release` and `Board.isolated_release` model the
 [firmware driver's](../../gateware/frame/firmware/card.c) release decision.
 A grant with uncertain acknowledgement, incomplete or incorrect generation

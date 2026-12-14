@@ -711,6 +711,36 @@ fresh manager per session on both Linux devices, try pre-write copies,
 and disconnect management with the MAC still live. Any grant on lost
 return, or either device needing in-memory session history, fails the test.
 
+### Recover a busy history without inventing a handback
+
+At `9e77c84e7` a busy record has no supported successor. Keep the
+ordinary path unchanged. An explicit recovery request names the exact
+prior session. The trusted supervisor must first exclude the prior card
+and its DMA (confirmed retirement, or reset and drained endpoint), stop
+the old owner, and exclude other writers. The manager checks the request
+under the history lock. Pool import separately checks exclusive custody
+and matches the Pool UUID and name on the retained resources.
+
+Offer the generation and BLAKE3 digest of the selected canonical Pool
+root after the read-only admission probe has validated the named dataset.
+Confirm those exact bytes over the private setup channel. Don't select
+an older image because its generation meets the floor. Keep the same
+exclusive claim and descriptors through the ordinary serving open. The
+filesystem still requires its external root key before ready. Neither
+this confirmation nor an unkeyed digest can override Pool recovery and
+filesystem authentication. No grant on stale, mismatched or unconfirmed
+selection. Recovery does not execute or replay any prior guest request.
+
+Advance directly from busy to a newer durable busy record before issuing
+bytes, with a new session key. Do not synthesize a drained report or write
+clean in between. Clean still requires the new session's positive return.
+Cut a real owner after acknowledged writes, prove ordinary restart
+refuses, try a wrong digest and a prior-session approval, and check the
+known contents through a fresh Linux device. An operator must resolve
+uncertain operations against the recovered storage before resuming the
+application. A lost history, nonexclusive ownership or an unverifiable
+root still stops admission.
+
 ### Admit a read-only named volume
 
 The Pool decides whether the named export is writable. Require the manager's

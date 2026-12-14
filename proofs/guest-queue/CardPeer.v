@@ -175,6 +175,36 @@ Proof.
   apply successor_requires_return in R. intros G. apply grant_is_durable in G.
   exists closed. intuition.
 Qed.
+(* Explicit recovery advances directly to busy: the old owner did not
+   return cleanly. The confirmed token names the root selected under the
+   new owner's exclusive probe, not any other root at the same floor. *)
+Definition recover record retired fenced same synced limit floor selected digest
+    approved_generation approved_digest opened :=
+  match record with
+  | Busy last lower =>
+      if fenced && (last =? retired) && (selected =? approved_generation) &&
+         (digest =? approved_digest)
+      then issue (Clean last (Nat.max lower floor)) same synced limit selected opened
+      else None
+  | Clean _ _ => None
+  end.
+
+Theorem recovered_grant last lower retired fenced same synced limit floor selected digest
+    approved_generation approved_digest opened issued :
+  recover (Busy last lower) retired fenced same synced limit floor selected digest
+    approved_generation approved_digest opened = Some issued ->
+  fenced = true /\ retired = last /\ selected = approved_generation /\
+  digest = approved_digest /\ lower <= selected /\ floor <= selected /\
+  selected <= opened /\ same = true /\ synced = true /\ issued = Busy (S last) opened.
+Proof.
+  cbn. destruct (fenced && (last =? retired) && (selected =? approved_generation) &&
+    (digest =? approved_digest)) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. repeat rewrite Nat.eqb_eq in E.
+  intros H. apply grant_is_durable in H.
+  destruct H as (I & S & L & F & G & B).
+  apply Nat.max_lub_iff in F. intuition.
+Qed.
+
 End Handoff.
 
 (* The card names a dataset, not a FUSE opcode allowlist. The ordinary

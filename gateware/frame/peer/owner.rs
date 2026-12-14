@@ -36,6 +36,8 @@ fn main() -> std::io::Result<()> {
         owner: [u8; 6],
         attachment: u64,
         session: u64,
+        #[serde(default)]
+        recovery: bool,
         export: Export,
     }
     #[derive(Deserialize)]
@@ -68,7 +70,21 @@ fn main() -> std::io::Result<()> {
     manager.read_exact(&mut key)?;
     let grant = |generation| Grant::new(s.card, s.owner, s.attachment, s.session, generation, key);
     grant(s.minimum_generation)?;
-    let ready = |manager: &mut UnixStream, generation: u64, geometry: Option<Geometry>| {
+    let mut root = [0; 32];
+    if matches!(&s.export, Export::Filesystem { .. }) {
+        manager.read_exact(&mut root)?;
+    }
+    let confirm_root = |token: [u8; 40]| {
+        let mut control = &manager;
+        control.write_all(&token)?;
+        let mut reply = [0; 40];
+        control.read_exact(&mut reply)?;
+        if token != reply {
+            return Err(io::Error::other("recovery root not confirmed"));
+        }
+        Ok(())
+    };
+    let ready = |mut manager: &UnixStream, generation: u64, geometry: Option<Geometry>| {
         let admitted = grant(generation)?;
         let mut reply = [0; 37];
         reply[..8].copy_from_slice(&generation.to_le_bytes());
@@ -94,6 +110,7 @@ fn main() -> std::io::Result<()> {
         name: &s.name,
         dataset: s.dataset,
         minimum_generation: s.minimum_generation,
+        confirm_root: s.recovery.then_some(&confirm_root),
     };
     // Count actual dispatches, not cached replies. Bound the report by
     // operation classes, independent of the lifetime of the attachment.
@@ -102,34 +119,29 @@ fn main() -> std::io::Result<()> {
         Export::Volume { read_only } => target.serve_volume(
             link,
             read_only,
-            |geometry, generation| ready(&mut manager, generation, Some(geometry)),
+            |geometry, generation| ready(&manager, generation, Some(geometry)),
             |op, _, _| counts[op as usize] += 1,
         )?,
         Export::Filesystem {
             uid,
             gid,
             read_only,
-        } => {
-            let mut root = [0; 32];
-            // Read only from this worker's private socket, never the MAC.
-            manager.read_exact(&mut root)?;
-            target.serve_filesystem(
-                link,
-                RootAuthenticationKey::from_bytes32(root),
-                (uid, gid),
-                read_only,
-                |generation| ready(&mut manager, generation, None),
-                |op, priority, success| {
-                    if priority {
-                        counts[4] += 1;
-                    } else if success {
-                        if let Some(index) = [16, 20, 30, 50].iter().position(|&n| op == n) {
-                            counts[index] += 1;
-                        }
+        } => target.serve_filesystem(
+            link,
+            RootAuthenticationKey::from_bytes32(root),
+            (uid, gid),
+            read_only,
+            |generation| ready(&manager, generation, None),
+            |op, priority, success| {
+                if priority {
+                    counts[4] += 1;
+                } else if success {
+                    if let Some(index) = [16, 20, 30, 50].iter().position(|&n| op == n) {
+                        counts[index] += 1;
                     }
-                },
-            )?
-        }
+                }
+            },
+        )?,
     };
     // This point is unreachable on EOF, failed drain, or failed export.
     manager.write_all(&closed.to_le_bytes())?;
