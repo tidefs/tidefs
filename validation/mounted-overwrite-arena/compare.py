@@ -301,7 +301,7 @@ def publication_phases(path, window, count):
 
 def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False):
     size = DATA + grains * GRAIN + 256 * 1024
-    arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed")
+    arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
     live_grains = 3 if wide else 2
     write_size = (2 if wide else 1) * GRAIN
     sizes = (write_size, GRAIN)[:clients]
@@ -338,10 +338,12 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             options = dict(env)
             if kind == "arena-live":
                 options["TIDEFS_ARENA_QA_LIVE_WRITE"] = "1"
-            if kind in ("arena-wide", "arena-mixed"):
+            if kind in ("arena-wide", "arena-mixed", "arena-whole"):
                 options["TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE"] = "1"
-            if kind == "arena-mixed":
+            if kind in ("arena-mixed", "arena-whole"):
                 options["TIDEFS_ARENA_QA_MIXED_ADMISSION"] = "1"
+            if kind == "arena-whole":
+                options["TIDEFS_ARENA_QA_WHOLE_HOST_POST"] = "1"
             if trace_owner:
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
             owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids,
@@ -457,7 +459,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 row.update(reused_grains=reused, publications=final_use["generation"] - timing_use["generation"])
                 assert row["publications"] >= clients * STEPS
                 if wide:
-                    words = clients if kind in ("arena-wide", "arena-mixed") else clients + 1
+                    words = clients if kind in ("arena-wide", "arena-mixed", "arena-whole") else clients + 1
                     assert row["publications"] == STEPS * words
             assert initial_use["retired_bytes"] == 0
             assert initial_use["free_bytes"] == (grains - live_grains) * GRAIN
@@ -570,8 +572,9 @@ def main():
                        help="trace the selected publisher on the capacity sweep")
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
+    modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
     args = parser.parse_args()
-    wide = args.compare_wide or args.compare_mixed
+    wide = args.compare_wide or args.compare_mixed or args.compare_whole
     grids = (64, 256) if wide else CAPACITY_GRIDS
     capacity = wide or args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
@@ -605,6 +608,8 @@ def main():
         workloads = {"sync": ("arena", "arena-wide", "zfs")}
     if args.compare_mixed:
         workloads = {"sync": ("arena-wide", "arena-mixed", "zfs")}
+    if args.compare_whole:
+        workloads = {"sync": ("arena-mixed", "arena-whole", "zfs")}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():

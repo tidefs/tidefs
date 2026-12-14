@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None, wide_wire=False, wide_commit=False, mixed_admission=None, split_post=False):
+def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None, wide_wire=False, wide_commit=False, mixed_admission=None, split_post=False, whole_post=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -524,7 +524,7 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             unmount(peer_target, other)
             print(f"PASS: full retirement rows with free grains, {stage} {outcome}, exact recovery", flush=True)
 
-    def check_wide_commit(shim):
+    def check_wide_commit(shim, whole=False):
         stages = ("before-witness", "witness", "one-normal", "second-body", "short-second", "damaged-second")
         for index, stage in enumerate(stages):
             member, target, peer_member, peer_target = (scratch / f"pair-{index}-{name}" for name in ("member", "target", "peer", "peer-target"))
@@ -542,7 +542,8 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             host_cut = stage in ("second-body", "short-second")
             worker = spawn("tidefs-arena-host", ["write", sockets, locks, 3, 2], env=cut if host_cut else env)
             until((sockets / "arena-write.sock").is_socket, "pair WRITE service")
-            owner = mount(*primary, env=dict(env if host_cut else cut, TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE="1"))
+            owner = mount(*primary, env=dict(env if host_cut else cut, TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE="1",
+                                              TIDEFS_ARENA_QA_WHOLE_HOST_POST="1" if whole else "0"))
             other = mount(*peer, env=env)
             prior = pread(member, COPIES[0], FRAME)
             path = target / "alpha"
@@ -844,6 +845,117 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             (sockets / "arena-write.sock").unlink(missing_ok=True)
             print(f"PASS: split host post {mode}, exact custody and reimport", flush=True)
 
+    def check_whole_post():
+        shim = scratch / "whole-post.so"
+        subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
+                        pathlib.Path(__file__).with_name("split-post.c"), "-ldl"], check=True, timeout=6)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TIDEFS_") and k != "LD_PRELOAD"}
+        for case, occupied in (("one-worker", 1), ("no-worker", 2), ("owner-death", 1)):
+            crash = case == "owner-death"
+            root = scratch / case
+            root.mkdir()
+            primary = root / "member", root / "mount", f"arena-qa-whole-{occupied}", f"d{occupied}" * 16, "f1" * 16, "f2" * 16
+            peers = [(root / f"peer-{letter}", root / f"mount-{letter}", f"arena-qa-whole-peer-{letter}-{occupied}",
+                      f"{0xe0 + n:02x}" * 16, "f3" * 16, "f4" * 16) for n, letter in enumerate(("a", "b"))]
+            for i, spec in enumerate((primary, *peers)):
+                spec[1].mkdir()
+                subprocess.run([binaries / "tidefs-arena-seed", spec[0], *spec[2:], "8", *([] if i else ["--wide-alpha"])],
+                               input=KEY, check=True, timeout=6)
+            instrumented = dict(env, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_SPLIT_ROOT=str(root), TIDEFS_ARENA_QA_SPLIT_MODE="host")
+            worker = spawn("tidefs-arena-host", ["write", sockets, locks, 2, 1], env=instrumented)
+            until((sockets / "arena-write.sock").is_socket, "whole WRITE endpoint")
+            owner = mount(*primary, env=dict(env, TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE="1", TIDEFS_ARENA_QA_WHOLE_HOST_POST="1"))
+            others = [mount(*peer, env=env) for peer in peers]
+            member, target, _, pool, *_ = primary
+            alpha = target / "alpha"
+            prior = pread(member, COPIES[0], FRAME)
+            payload = b"\xc1" * GRAIN + b"\xc2" * GRAIN
+            fd = os.open(alpha, os.O_RDWR | os.O_DIRECT)
+
+            def write_pair():
+                with mmap.mmap(-1, len(payload)) as aligned:
+                    aligned[:] = payload
+                    return os.pwrite(fd, aligned, 0)
+
+            try:
+                (root / "arm").touch()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as threads:
+                    jobs = []
+                    try:
+                        for n in range(occupied):
+                            jobs.append(threads.submit(overwrite, peers[n][1] / "alpha", 0xD1 + n))
+                            until((root / ("peer-a.enter" if n == 0 else "peer-b.enter")).exists, "held peer worker")
+                        pair = threads.submit(write_pair)
+                        if occupied == 1:
+                            until((root / "first.enter").exists, "pair admitted with one free worker")
+                            assert not (root / "second.enter").exists()
+                            assert not pair.done()
+                        else:
+                            expect_io({errno.EAGAIN}, lambda: pair.result(timeout=3))
+                            assert not (root / "first.enter").exists() and not (root / "second.enter").exists()
+                        assert pread(member, DATA + 3 * GRAIN, 2 * GRAIN) == bytes(2 * GRAIN)
+                        assert [pread(member, at, FRAME) for at in COPIES] == [prior] * 3
+                        assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+                        assert pread(peers[0][1] / "beta", 0, GRAIN) == b"B" * GRAIN
+                        if occupied == 1:
+                            (root / "first.release").touch()
+                            until((root / "second.enter").exists, "same host job reaches its second grain")
+                            assert pread(member, DATA + 3 * GRAIN, GRAIN) == payload[:GRAIN]
+                            assert pread(member, DATA + 4 * GRAIN, GRAIN) == bytes(GRAIN)
+                            assert not pair.done() and not jobs[0].done()
+                            if crash:
+                                kill_owner(target, owner)
+                                expect_io({errno.EIO, errno.ENOTCONN, errno.ECONNABORTED}, lambda: pair.result(timeout=6))
+                                refuse_mount(primary, b"delegated member I/O")
+                            else:
+                                (root / "second.release").touch()
+                                assert pair.result(timeout=6) == len(payload)
+                                assert not jobs[0].done()
+                                assert word(pread(member, COPIES[0], FRAME), 40) == word(prior, 40) + 1
+                    finally:
+                        (root / "arm").unlink(missing_ok=True)
+                        for gate in ("first", "second", "peer-a", "peer-b"):
+                            (root / f"{gate}.release").touch()
+                    for job in jobs:
+                        job.result(timeout=6)
+                if occupied == 2:
+                    assert pread(alpha, 0, GRAIN) + pread(alpha, GRAIN, GRAIN) == b"A" * GRAIN + b"C" * GRAIN
+                    assert write_pair() == len(payload)
+                    assert word(pread(member, COPIES[0], FRAME), 40) == word(prior, 40) + 1
+                if not crash:
+                    os.fsync(fd)
+            finally:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    assert crash and error.errno in (errno.ENOTCONN, errno.EIO, errno.ECONNABORTED), error
+            if crash:
+                with (locks / pool).open("rb") as record:
+                    def drained():
+                        try:
+                            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return False
+                        fcntl.flock(record, fcntl.LOCK_UN)
+                        return True
+                    until(drained, "whole job custody drained after owner death")
+                assert pread(member, DATA + 3 * GRAIN, 2 * GRAIN) == payload
+                assert [pread(member, at, FRAME) for at in COPIES] == [prior] * 3
+            else:
+                unmount(target, owner)
+            owner = mount(*primary, env=env)
+            expected = b"A" * GRAIN + b"C" * GRAIN if crash else payload
+            assert pread(alpha, 0, GRAIN) + pread(alpha, GRAIN, GRAIN) == expected
+            assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+            assert [pread(member, DATA + n * GRAIN, GRAIN) for n in range(3)] == [x * GRAIN for x in (b"A", b"B", b"C")]
+            unmount(target, owner)
+            for peer, process in zip(peers, others):
+                unmount(peer[1], process)
+            worker.terminate()
+            worker.wait(timeout=6)
+            (sockets / "arena-write.sock").unlink(missing_ok=True)
+            print(f"PASS: whole host post {case}, exact reimport", flush=True)
+
     shim = scratch / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
                     pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
@@ -854,9 +966,11 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             until((sockets / "arena-read.sock").is_socket, "READ endpoint")
             check_split_post()
             return
-        if wide_commit:
+        if wide_commit or whole_post:
             until((sockets / "arena-read.sock").is_socket, "READ endpoint")
-            check_wide_commit(shim)
+            if whole_post:
+                check_whole_post()
+            check_wide_commit(shim, whole_post)
             return
         if mixed_admission is not None:
             spawn("tidefs-arena-host", ["write", sockets, locks, 3, 2])
@@ -1232,12 +1346,13 @@ def main():
     modes.add_argument("--wide-commit", action="store_true", help="exercise one two-grain publication and its cuts")
     modes.add_argument("--mixed-admission", choices=("eagain", "park"), help="exercise mixed concurrent wide and narrow writes")
     modes.add_argument("--split-post", action="store_true", help="exercise partial acceptance by the host WRITE service")
+    modes.add_argument("--whole-post", action="store_true", help="exercise whole-request host admission and publication")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
         baseline = args.full_rows.resolve(strict=True) if args.full_rows else None
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline, args.wide_wire, args.wide_commit, args.mixed_admission, args.split_post)
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline, args.wide_wire, args.wide_commit, args.mixed_admission, args.split_post, args.whole_post)
 
 
 if __name__ == "__main__":

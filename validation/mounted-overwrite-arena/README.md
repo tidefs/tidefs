@@ -93,3 +93,10 @@ pinned tree, that build also needs two temporary casts in
 and `wire::SUBMIT as _` for the ioctl request constants. Neither the
 mount changes nor the interposer is for an installed binary. The host
 service and seeder use their ordinary experiment binaries.
+
+On `experiment/arena-whole-host-post`, set
+`TIDEFS_ARENA_QA_WHOLE_HOST_POST=1` alongside the wide-write opt-in.
+`--whole-post` checks saturation, owner death with a worker still holding
+custody, and the wide publication cuts. Run `compare.py --compare-whole`
+for the one- and two-client comparison against split host posts and
+OpenZFS. This is a private experiment and does not change installed mounts.

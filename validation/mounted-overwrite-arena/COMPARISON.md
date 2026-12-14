@@ -1021,3 +1021,52 @@ binary.
 | Optimized instrumented mount binary | `8178475aebad0e503d690ba9f697594d4ada6091a4216c5f4f9ce4c0aa780243` |
 | Ordinary host service binary | `2cc108cfd8d643aeda177526be1220be3e73df96f5492f71b8b41ae7b44e273c` |
 | Four-case transcript, repeated byte-for-byte | `395927a33ae41c6bb79830bff48bbc9580dd08106aa0ecd04a2ba2caebb5c3df` |
+
+## Admit the whole WRITE at the host
+
+One packet carries two exact destination tickets and one sealed 256 KiB
+buffer. The existing WRITE service charges one job and two grain credits.
+The host and per-Pool WRITE byte limits each allow one extra grain above
+their job caps. READ limits are unchanged. The worker verifies both
+destinations and digests before touching the member, then places both
+bodies sequentially under one import claim. The owner still verifies
+both bodies and runs both barriers before acknowledging the write.
+
+With two host workers and a per-Pool job cap of one, the pair completed
+while another Pool held the other worker. With both workers held, the
+request returned `EAGAIN` and neither destination changed. Killing the
+owner after the first body reached the member prevented takeover until
+the worker released custody; reimport then found the old view even
+though both unselected bodies reached disk. The witness and first-normal
+selector cuts, short second placement, damaged second body, and exact
+retained bytes also passed. A focused test checks that a mismatched
+second digest or invalid second destination leaves both locations intact.
+
+The comparison used the same binary for the split and whole arms. Both
+kept the same waiting budget, 32 warmups, and 192 timed `pwrite` plus
+`fsync` calls per client. The first client writes 256 KiB; the optional
+second writes 128 KiB to a different file. All 36 rotating runs passed
+exact reimport checks. Member lengths and contents matched across arms;
+usable headroom did not.
+
+| Grains | Clients | Split MiB/s | Whole MiB/s | OpenZFS MiB/s | Split p95 (ms) | Whole p95 (ms) | OpenZFS p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1 | 54.32 | 51.92 | 77.00 | 5.04 | 5.22 | 3.86 |
+| 64 | 2 | 48.00 | 46.51 | 94.97 | 8.78 | 8.82 | 6.01 |
+| 256 | 1 | 46.64 | 46.33 | 69.70 | 6.36 | 6.73 | 4.79 |
+| 256 | 2 | 44.21 | 43.60 | 81.23 | 10.06 | 10.23 | 5.94 |
+
+Both TideFS arms performed two guest flushes per timed write. Whole
+admission avoided partly admitted work under saturation but did not
+improve steady throughput. These aggregate timings do not isolate the
+cost of sequential body placement. Keep the candidate off `master`.
+The mounted takeover case kills the owner; it does not simulate loss
+of a whole-job terminal packet while the owner remains alive, or power loss.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized mount and host binaries | `fee775cf3c975094d21c6c75a7c6eac6fa4925ef8f7bf334941a33225af8b39e`; `c5f96ee43cf528478404a0d24185ee3587e8a34cd205fab6befac951bb39f1c9` |
+| Nine mounted whole-request cases | `0cccf552797da1ff8c70f7598f7f8ac64897969b3171493c7b0b0fdd66b11220` |
+| Focused Linux tests, 213 passed and two ignored | `9c196b3e5975538ccae7dc91458362dfe2b0e2f52a9639643bb473cbbe1c12b6` |
+| Rocq compile and kernel check; 19 closed results | `81f586bfbd3f35f05ac2932a6cd4ef157b02ce0c30264f58f2f74067791cf9bf` |
+| 36 paired runs | `06708c2b4faacd64cb2418ae6a4ac2700ce9a76be87fec28e39140c7e33cd32d` |

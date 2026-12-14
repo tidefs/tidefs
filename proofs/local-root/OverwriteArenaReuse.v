@@ -229,3 +229,26 @@ Proof. unfold pair_selected. now rewrite andb_false_r. Qed.
 Print Assumptions pair_preserves_control_floor.
 Print Assumptions pair_retirement_is_bounded.
 Print Assumptions pair_cannot_select_when_second_fails.
+
+(* One host job can carry two grains. The fixed extra grain is a byte
+   credit, not a worker. Charge and release are in the same dispatcher. *)
+Definition whole_host_fits jobs grains limit :=
+  (jobs <? limit) && (grains + 2 <=? limit + 1).
+
+Theorem one_free_worker_can_take_a_pair jobs grains limit :
+  jobs < limit -> grains = jobs -> whole_host_fits jobs grains limit = true.
+Proof.
+  intros Jobs Grains. unfold whole_host_fits. apply andb_true_intro. split.
+  - now apply Nat.ltb_lt.
+  - apply Nat.leb_le. lia.
+Qed.
+
+Theorem whole_host_charge_is_bounded jobs grains limit :
+  whole_host_fits jobs grains limit = true -> jobs + 1 <= limit /\ grains + 2 <= limit + 1.
+Proof.
+  unfold whole_host_fits. intros H. apply andb_true_iff in H as [Jobs Grains].
+  apply Nat.ltb_lt in Jobs. apply Nat.leb_le in Grains. lia.
+Qed.
+
+Print Assumptions one_free_worker_can_take_a_pair.
+Print Assumptions whole_host_charge_is_bounded.
