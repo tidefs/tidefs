@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch):
+def run(binaries, scratch, write_contract=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -183,6 +183,70 @@ def run(binaries, scratch):
         until(lambda: owner_socket_count(owner) > idle_sockets or job.done(), "posted WRITE socket")
         assert not job.done(), f"WRITE settled before it posted: {job.exception()!r}"
 
+    def check_write_contract():
+        shim, events = scratch / "flags.so", scratch / "flags.log"
+        subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC",
+                        "-o", shim, pathlib.Path(__file__).with_name("write-flags.c"), "-ldl"],
+                       check=True, timeout=6)
+        member, target = scratch / "flags-member", scratch / "flags-mount"
+        target.mkdir()
+        ids = ("a1" * 16, "a2" * 16, "a3" * 16)
+        name = "arena-qa-write-flags"
+        subprocess.run([binaries / "tidefs-arena-seed", member, name, *ids, "4"],
+                       input=KEY, check=True, timeout=6)
+        spec = member, target, name, *ids
+        env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_WRITE_FLAGS=str(events))
+        owner = mount(*spec, env=env)
+        path = target / "alpha"
+
+        def rows():
+            return [(op, int(fh), int(flags), int(wf)) for op, fh, flags, wf in
+                    [line.split() for line in events.read_text().splitlines()]]
+
+        cases = (("ordinary", 0, 0, 0, (1, 0)),
+                 ("open-dsync", os.O_DSYNC, 0, os.O_DSYNC, ()),
+                 ("open-sync", os.O_SYNC, 0, os.O_SYNC, ()),
+                 ("call-dsync", 0, os.RWF_DSYNC, os.O_DSYNC, ()),
+                 ("call-sync", 0, os.RWF_SYNC, os.O_SYNC, ()))
+        for index, (case, open_flags, call_flags, expected, sync_modes) in enumerate(cases):
+            seen = len([row for row in rows() if row[0] == "W"])
+            fd = os.open(path, os.O_RDWR | open_flags)
+            twin = os.dup(fd)
+            try:
+                value = bytes([0x61 + index]) * GRAIN
+                with mmap.mmap(-1, GRAIN) as body:
+                    body[:] = value
+                    assert os.pwritev(twin, [body], 0, call_flags) == GRAIN
+                assert os.pread(twin, GRAIN, 0) == value
+                writes = [row for row in rows() if row[0] == "W"]
+                assert len(writes) == seen + 1, (case, writes)
+                _, fh, flags, wf = writes[-1]
+                assert flags & os.O_SYNC == expected and not wf & 1, (case, writes[-1])
+                assert not [row for row in rows() if row[0] == "S" and row[1] == fh], (case, fh)
+                for data_only in sync_modes:
+                    (os.fdatasync if data_only else os.fsync)(twin)
+                os.close(fd)
+                fd = None
+                assert os.pread(twin, GRAIN, 0) == value
+            finally:
+                if fd is not None:
+                    os.close(fd)
+                os.close(twin)
+            until(lambda: any(op == "R" and handle == fh for op, handle, _, _ in rows()),
+                  f"release of {case} handle")
+            operations = [(op, flags) for op, handle, flags, _ in rows() if handle == fh]
+            assert operations == [("W", flags), *(("S", mode) for mode in sync_modes),
+                                  ("F", 0), ("F", 0), ("R", 0)], (case, operations)
+            print(f"PASS: {case}, sync bits {flags & os.O_SYNC:#x}, "
+                  f"FUSE WRITE followed by {sync_modes} sync modes, two FLUSHes and one RELEASE", flush=True)
+        unmount(target, owner)
+        owner = mount(*spec)
+        assert pread(path, 0, GRAIN) == value
+        assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+        assert pread(member, DATA, GRAIN) == b"A" * GRAIN
+        unmount(target, owner)
+        print("PASS: exact live, disjoint and retained bytes after reopen", flush=True)
+
     shim = scratch / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
                     pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
@@ -192,6 +256,9 @@ def run(binaries, scratch):
         write = spawn("tidefs-arena-host", ["write", sockets, locks, 2, 1])
         for lane in ("read", "write"):
             until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} endpoint")
+        if write_contract:
+            check_write_contract()
+            return
         pools = []
         for i in range(2):
             member, target = scratch / f"member-{i}", scratch / f"mnt-{i}"
@@ -536,11 +603,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=pathlib.Path)
     parser.add_argument("--disposable-host", required=True)
+    parser.add_argument("--write-contract", action="store_true", help="trace Linux WRITE, FSYNC and close requests")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory))
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract)
 
 
 if __name__ == "__main__":

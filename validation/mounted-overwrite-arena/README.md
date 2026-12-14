@@ -39,3 +39,10 @@ block-device provisioning, dispatch during a standalone metadata verification
 `fsync`, or the matched OpenZFS gate. Its `tidefsd <poolname>` argument is supplied by the test
 launcher. It does not install or supervise the services or add a new default
 import path.
+
+Run the same fixture with `--write-contract` to inspect WRITE, FSYNC,
+FLUSH and RELEASE at `/dev/fuse` without changing the owner binary. The
+five cases distinguish ordinary writes, `O_DSYNC`, `O_SYNC`, `RWF_DSYNC`
+and `RWF_SYNC`. Each case duplicates the handle and tests both closes.
+This mode records the request contract. It does not enable early replies
+or prove a different durability contract.
