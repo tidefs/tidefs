@@ -17503,13 +17503,14 @@ writer kept the increase below 64 MiB with the same workload. Output matched
 the collecting encoder; the mount produced an identical stream and an unknown
 base refused without creating a file. The owner still verifies unchanged
 content before omitting it and retains metadata and base keys in memory.
-VFSSEND2, offline file output, and transport do not use the stage.
 
-**Taken — snajpagent a013, bounded offline VFSSEND1 file sends on Linux.**
-Reuse the staged writer for full and incremental `snapshot send --devices`
-file output. Keep exact live-owner routing, read-only inspection, and final
-publication after the import claim is released. VFSSEND2 and transport are
-outside this slice.
+**Offline VFSSEND1 file sends stage verified records on Linux.**
+With a 96 MiB process address-space limit and one allocator arena, the old
+CLI failed to export a 56 MiB payload. Full and incremental sends now pass
+under the same limit. The tests verified unchanged source bytes, exact base
+identity, and no output or import claim left after a write failure. The
+read-only claim still covers all source I/O; the destination needs space for
+the complete stream. VFSSEND2 and transport do not use the stage.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
