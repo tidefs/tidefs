@@ -54883,10 +54883,18 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: add bounded virtio-blk write zeroes.**
-Use the canonical volume range mutation. Verify ordinary zeroing preserves
-existing mappings and that only an authorized unmap leaves the tail
-shrinkable. Refuse unsupported flags or ranges before storage dispatch.
+**Taken — FPGA gateware maintainer: verify and close sparse-file operations over virtio-fs.**
+Use Linux to punch a mapped range and inspect `SEEK_DATA`/`SEEK_HOLE` on
+an actual named TideFS filesystem. Check retained bytes and the hole across
+a cold handback, with the block device available throughout. Fix gaps in the
+real guest path rather than adding a test-only dispatcher.
+
+The named virtio-blk attachment now accepts bounded write zeroes. Linux
+zeroed the only nonzero sector in a mapped tail block and an offline shrink
+still refused the mapped tail. An aligned `UNMAP` released that same block,
+so the offline shrink succeeded. The owner reported exactly one expected
+range edit for each boot. A cold reattach verified the neighboring block,
+new end of the disk, and unchanged virtio-fs data.
 
 The named virtio-blk attachment now accepts one aligned discard range
 up to 128 KiB. Linux discarded a populated tail block, then an offline
