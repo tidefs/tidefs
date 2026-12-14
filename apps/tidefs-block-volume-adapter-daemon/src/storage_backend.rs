@@ -1313,7 +1313,7 @@ fn apply_standalone_volume_edit(
     runtime: &SharedPoolRuntime,
     edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
 ) -> Result<(), BackendError> {
-    let mut guard = standalone_edit_owner(runtime)?;
+    let mut guard = standalone_edit_owner(runtime, true)?;
     use tidefs_pool_runtime::LocalVolumeLeafAdmission;
     let mut edit = match edit
         .pin_fresh_leaves(&guard)
@@ -1336,11 +1336,16 @@ fn apply_standalone_volume_edit(
 
 fn standalone_edit_owner(
     runtime: &SharedPoolRuntime,
+    retry_transfer: bool,
 ) -> Result<MutexGuard<'_, PoolRuntime>, BackendError> {
     let mut guard = lock_standalone_media(runtime)?;
-    guard
-        .checkpoint_standalone_raw_retirement()
-        .map_err(map_pool_runtime_error)?;
+    if let Err(error) = guard.checkpoint_standalone_raw_retirement() {
+        if !retry_transfer || !guard.raw_retirement_retryable(&error) {
+            return Err(map_pool_runtime_error(error));
+        }
+        // No edit or append claim exists yet. Plan again under the same owner.
+        guard.checkpoint_standalone_raw_retirement().map_err(map_pool_runtime_error)?;
+    }
     Ok(guard)
 }
 
@@ -1348,7 +1353,7 @@ fn admit_standalone_volume_edit(
     runtime: &SharedPoolRuntime,
     mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
 ) -> Result<(), BackendError> {
-    admit_with_checkpoint_turn(runtime, standalone_edit_owner(runtime)?, |guard| {
+    admit_with_checkpoint_turn(runtime, standalone_edit_owner(runtime, false)?, |guard| {
         admit(&guard).map_err(|error| (guard, error))
     })
 }

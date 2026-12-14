@@ -293,3 +293,24 @@ Proof. unfold pair_ready_for_scan. now rewrite andb_true_r. Qed.
 
 Print Assumptions recovered_span_with_mate_repair_cannot_start_scan.
 Print Assumptions completed_span_repair_does_not_consume_scan_eligibility.
+
+(* The local foreground pass runs before the edit owns credit or bytes.
+   Replan once on an unfenced transfer error. A second failure is final;
+   a successful pass still needs the ordinary edit admission. *)
+Inductive foreground_pass := PassReady | PassTransfer | PassRefused.
+
+Definition foreground_preflight first (fenced : bool) second :=
+  match first with
+  | PassReady => PassReady
+  | PassTransfer => if fenced then PassTransfer else second
+  | PassRefused => PassRefused
+  end.
+
+Theorem foreground_transfer_may_admit_only_after_success fenced second :
+  foreground_preflight PassTransfer fenced second = PassReady ->
+  fenced = false /\ second = PassReady.
+Proof. now destruct fenced. Qed.
+
+Theorem foreground_transfer_stops_after_second_failure :
+  foreground_preflight PassTransfer false PassTransfer = PassTransfer.
+Proof. reflexivity. Qed.
