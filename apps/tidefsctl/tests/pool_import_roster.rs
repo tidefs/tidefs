@@ -661,6 +661,81 @@ fn offline_integrity_reports_both_filesystem_and_claim_release_failures() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_extract_preserves_failures_and_withholds_output_until_claim_release() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let name = "extract-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let members = std::slice::from_ref(&member);
+    let saved = b"saved\x00\xff bytes";
+    let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("fixture-root"), members, name, PoolRedundancyPolicy::default(),
+        StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    ).unwrap();
+    filesystem.create_file("/file", 0o644).unwrap();
+    filesystem.write_file("/file", 0, saved).unwrap();
+    filesystem.sync_all().unwrap();
+    filesystem.create_snapshot("saved").unwrap();
+    filesystem.close_mounted().unwrap();
+
+    let library = import_claim_unlink_fault(work.path());
+    let output_dir = work.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let destination = output_dir.join("recovered");
+    let target = format!("{name}@saved");
+    let before = digest(&member);
+    let extract = |path, named, fail_release| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command.args(["snapshot", "extract", &target, path, "--devices"]).arg(&member);
+        if named {
+            command.arg("--output").arg(&destination);
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        command.output().unwrap()
+    };
+    for (path, named, fail_release) in [
+        ("/absent", true, false),
+        ("/absent", true, true),
+        ("/file", true, true),
+        ("/file", false, true),
+    ] {
+        let output = extract(path, named, fail_release);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        if fail_release {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(error.contains("not found"), path == "/absent", "{error}");
+        assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+    }
+    let recovered = extract("/file", true, false);
+    assert!(recovered.status.success() && recovered.stdout.is_empty(), "{recovered:?}");
+    assert_eq!(fs::read(destination).unwrap(), saved);
+    assert!(!claim.exists());
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
 fn offline_pool_property_setup_refusals_use_the_requested_format() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);

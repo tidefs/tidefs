@@ -5922,10 +5922,12 @@ returns the exact saved bytes. Volume properties, filesystem strategy,
 snapshot metadata, and read-only snapshot mounts use the same claim policy.
 Explicit recovery and mutations are unchanged.
 
-**Taken — snajpagent ba0690, preserve offline snapshot extract and claim release errors.**
-When extraction fails and its diagnostic claim cannot be released, report
-both errors. Check that release failures still publish neither a named output
-file nor stdout bytes. Keep live extraction and snapshot export unchanged.
+**Offline snapshot extraction reports extraction and claim release failures together.**
+When a file is missing and claim removal also fails, `snapshot extract`
+reports both errors. Linux verified that a release failure publishes neither
+a named file nor stdout bytes, even after staging succeeds. A clean retry
+recovers the exact saved bytes without changing the source member. Live
+extraction and snapshot export are unchanged.
 
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
