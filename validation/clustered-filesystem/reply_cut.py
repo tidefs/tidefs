@@ -19,6 +19,31 @@ class HeldReply:
         self.edit_streams = {}
 
 
+class DirectGrantReply(HeldReply):
+    def __init__(self):
+        super().__init__(QueueReply.protocol)
+        self.resume.set()
+
+    @staticmethod
+    def acquire_result(records):
+        # Protected records after client authentication. The fixture uses
+        # unpadded TLS 1.3: each record has a 16-byte tag and content type.
+        # The close alert adds two plaintext bytes, not part of the frame.
+        size = 0
+        while records:
+            if len(records) < 5 or records[:3] != b'\x17\x03\x03':
+                return False
+            length = int.from_bytes(records[3:5], 'big')
+            if not 17 <= length <= len(records) - 5:
+                return False
+            if length != 19:
+                size += length - 17
+            records = records[5 + length:]
+        # Only the 81-byte acquisition reply, not the 74-byte status with
+        # one grant (both have the same 84-byte envelope).
+        return size == 84 + 81
+
+
 class EditConnectCut:
     protocol = EDIT
 
@@ -221,6 +246,7 @@ class Exchange(BaseRequestHandler):
                 def download():
                     dropped = 0
                     buffered = bytearray() if delay else None
+                    direct = bytearray() if selected and isinstance(relay.hold, DirectGrantReply) else None
                     while data := server.recv(16384):
                         if stream is not None:
                             prefix = stream.split_at(client, len(data))
@@ -232,6 +258,10 @@ class Exchange(BaseRequestHandler):
                             if len(buffered) + len(data) > 4096:
                                 raise ValueError('oversized protected reply')
                             buffered.extend(data)
+                        elif direct is not None and protected.is_set() and relay.cutting.is_set():
+                            if len(direct) + len(data) > 4096:
+                                raise ValueError('oversized protected acquisition reply')
+                            direct.extend(data)
                         elif selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:
@@ -246,6 +276,11 @@ class Exchange(BaseRequestHandler):
                             # Delay EOF too. The upload worker waits for the
                             # holder to close this leg, bounded by its timeout.
                             return 0
+                    if direct:
+                        if relay.hold.acquire_result(direct):
+                            dropped = len(direct)
+                        else:
+                            client.sendall(direct)
                     if dropped and isinstance(relay.hold, (HeldReply, QueueReply)):
                         # The voter finished its reply. Let the test stop it
                         # before the holder sees EOF and tries the next route.

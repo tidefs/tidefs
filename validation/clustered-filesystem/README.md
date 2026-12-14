@@ -171,7 +171,16 @@ both cases passed on the same Linux VM. Normal stderr still reports
 listeners and quorum. The change does not cover stalled non-pipe sinks.
 
 <a id="lost-direct-grant"></a>
-**Lose every direct writer reply.** Run `voter.py` with `--lost-grant`
+**Recover after losing every acquisition reply.** Run `voter.py` with
+`--recover-lost-grant` to drop the direct acquisition replies while still
+allowing the independent reservation view and return. The original process
+exits without mounting after its exact grant returns through quorum. A
+second writer mounts, reads the seeded bytes, and returns. If the original
+process reports an unconfirmed return and has saved a drain checkpoint, use
+`filesystem-recover-return`. Do not delete the holder state or treat an
+unknown result as a release.
+
+**Lose both acquisition and status replies.** Run `voter.py` with `--lost-grant`
 on a disposable enrollment. The relay drops the replies to the first
 writer's acquisition attempts. That writer must exit without mounting
 and warn that a reservation may remain. A second writer must confirm

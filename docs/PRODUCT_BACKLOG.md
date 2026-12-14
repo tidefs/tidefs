@@ -54385,20 +54385,27 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session nine, return an unused direct filesystem grant after lost replies.**
-Use the same still-running activation to return its exact grant after all
-acquisition replies are lost, without mounting or reopening admission.
-Keep refusal when the grant cannot be confirmed or returned. This covers
-`filesystem-mount` and the shared guest writer startup, not recovery of a
-holder that has died before recording a drain.
+**Fixed — return an unused direct filesystem writer grant after lost replies.**
+After all direct acquisition replies are lost, the still-running activation
+checks for its exact writer grant with a fresh quorum. It does not mount.
+If the grant is present, it uses the normal recall, drain checkpoint, and
+committed return. An unknown view does not release anything, and a dead
+activation cannot use this path.
 
-**Unconfirmed clustered filesystem writer at startup.** A direct writer
-that times out now warns that a reservation may remain. In the
-[lost-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant),
-neither writer mounted. After restarting only the two followers, the
-second writer still confirmed the first writer's grant and could not
-mount. No release or member change occurred. The warning does not
-release the grant or change queued handoff.
+On installed Linux `7.0.0-44-generic`, the old CLI left grant 1 outstanding
+and blocked a second writer. With the fix, the three voters committed one
+acquire, one exact recall, and one return at index 6 without changing the
+members. A second writer mounted, read the exact seeded bytes, and returned.
+When both acquisition and status replies were withheld, the grant remained
+outstanding and the second writer was refused. The ordinary mounted control
+and the Rocq delegation suite passed. The cut used three voters in one Linux
+VM; it did not test process-death recovery or physical faults.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `ee591c3aab30c85730109794e7a94e45b53d7a98f245e3b6a7295f59243eea70` |
+| Selective cut on old CLI | `a38f9259941853b0e32e024e432b3c577b87693eba480cd9b3516933864b5c86` |
+| Installed recovery, refusal, and ordinary controls | `b4688ac2e6460bce7a7bb62ed5570c4670543c09495d595ffb497371d45b00ed` |
 
 **Clustered FUSE reads after a delayed reply.** Observation streams now
 measure their 100 ms reuse window from the last frame send, not local

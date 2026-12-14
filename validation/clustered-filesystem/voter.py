@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, EditConnectCut, EditGate,
+from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, DirectGrantReply, EditConnectCut, EditGate,
                        HeldReply, ObservationStreams, QueueReply, relays)
 from mixed_cell import MixedCell, require_errno
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
@@ -178,6 +178,8 @@ def main():
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
                    help='lose all direct writer replies and check the reservation with a second holder')
+    p.add_argument('--recover-lost-grant', action='store_true',
+                   help='lose direct grant replies but allow the still-unused holder to return')
     p.add_argument('--lost-ticket', action='store_true',
                    help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
@@ -415,6 +417,9 @@ def main():
         p.error('--shared-directories requires an ordinary mounted rename workload')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
+    if args.recover_lost_grant:
+        require(not args.lost_grant, "choose the unavailable or recoverable grant-reply cut")
+        args.lost_grant = True
     if args.lost_grant and (args.mounted or args.mount_refused or args.virtiofs or waiter):
         p.error('--lost-grant needs a separate direct writer run')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -956,7 +961,9 @@ def main():
         hold = EditGate()
     if args.cut_edit_connect:
         hold = EditConnectCut()
-    if args.lost_grant:
+    if args.recover_lost_grant:
+        hold = DirectGrantReply()
+    elif args.lost_grant:
         hold = HeldReply(QueueReply.protocol)
         hold.resume.set()  # Drop every reply, but let the client retry immediately.
     if args.issue_cut or args.lost_ticket:
@@ -1256,6 +1263,29 @@ def main():
             require(failed.returncode == 1 and not target.is_mount(), 'unconfirmed writer mounted')
             require(not dropped.empty(), 'no protected acquisition reply was lost')
             print(f'direct writer: {failed.stderr.decode(errors="replace").strip()}', flush=True)
+            if args.recover_lost_grant:
+                prefix = b'unused filesystem writer grant 1 returned at committed index '
+                require(prefix in failed.stderr, 'the unused writer did not return its exact grant')
+                index = int(failed.stderr.split(prefix, 1)[1].split(b';', 1)[0])
+                wait_for(lambda: all(boundary(i)['committed']['index'] >= index for i in SLOTS),
+                         'the voters did not settle on the unused release')
+                for i in SLOTS:
+                    _, (member, checksum) = seeded[i]
+                    require(fingerprint(member) == checksum, 'unused grant changed a member')
+                    committed = [(n, cmd) for _, n, cmd in journal_commands(journal(i), committed_only=True)
+                                 if cmd.startswith(b'TDLG')]
+                    require([cmd[5] for _, cmd in committed] == [8, 5, 6]
+                            and all(cmd[48:64] == bytes.fromhex('aa' * 16) for _, cmd in committed)
+                            and committed[-1][0] == index
+                            and int.from_bytes(committed[-1][1][72:80], 'little') == 1,
+                            f'voter {i} did not commit exactly the original acquire, recall and return')
+                successor, proc, _ = start_mount(2)
+                mounted.append((successor, proc, None))
+                require((successor / 'source').read_bytes() == DATA, 'successor read different bytes')
+                sp.run(['umount', '-c', successor], check=True, timeout=10)
+                require(proc.wait(timeout=15) == 0, 'successor did not return its grant')
+                print(f'exact unused grant released at index {index}; new writer mounted and returned', flush=True)
+                return
             # The relay cannot tell a grant from a refusal. Ask a distinct
             # writer for an independently confirmed view of the reservation.
             check_blocked_writer(SLOTS, recalled=False)
