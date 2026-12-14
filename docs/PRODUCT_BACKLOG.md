@@ -7736,6 +7736,11 @@ inspect status before retrying. The Linux test observed pause and resume on
 the same attachment despite the failed writes; a stale instance remained a
 refusal. Normal text, JSON, and the control protocol are unchanged.
 
+**Taken — snajpagent 326b, check live `block snapshot` receipt delivery.**
+When stdout fails after a verified capture on an attached volume, report the
+snapshot and published root on stderr and exit 1. Keep owner refusals,
+unconfirmed publication, and offline snapshot commands unchanged.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
