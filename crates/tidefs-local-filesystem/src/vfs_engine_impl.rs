@@ -2889,12 +2889,12 @@ impl VfsLocalFileSystem {
             Ok(name) => name,
             Err(response) => return response,
         };
-        let (result, outcome) = if command == LivePoolAdminCommand::SnapshotHold {
-            (fs.hold_live_snapshot(name), "held")
+        let (change, outcome) = if command == LivePoolAdminCommand::SnapshotHold {
+            (crate::SnapshotHoldChange::Hold, "held")
         } else {
-            (fs.release_snapshot(name), "released")
+            (crate::SnapshotHoldChange::Release, "released")
         };
-        match result {
+        match fs.change_live_snapshot_hold(name, change) {
             Ok(mut info) => {
                 if let Some(target) = qualified {
                     info.snapshot_name = target.to_owned();

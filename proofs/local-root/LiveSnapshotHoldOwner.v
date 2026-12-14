@@ -110,3 +110,21 @@ Proof.
 Qed.
 
 Print Assumptions live_hold_does_not_increment_unverified_root.
+
+Definition live_release_after_admission (verified : bool) (count : nat) :=
+  if verified then Nat.pred count else count.
+
+Theorem live_release_preserves_hold_on_unverified_root count :
+  live_release_after_admission false count = count.
+Proof. reflexivity. Qed.
+
+Theorem live_release_requires_verified_root_to_decrement verified count :
+  live_release_after_admission verified (S count) = count -> verified = true.
+Proof.
+  destruct verified; cbn; [reflexivity|].
+  induction count; [discriminate|].
+  intro impossible. apply IHcount. now injection impossible.
+Qed.
+
+Print Assumptions live_release_preserves_hold_on_unverified_root.
+Print Assumptions live_release_requires_verified_root_to_decrement.

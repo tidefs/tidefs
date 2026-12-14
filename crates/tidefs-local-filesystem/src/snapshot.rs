@@ -1347,15 +1347,21 @@ impl LocalFileSystem {
         self.hold_snapshot_tagged(name, None)
     }
 
-    /// Validate the retained root before starting a live operator hold.
-    pub(crate) fn hold_live_snapshot(&mut self, name: &str) -> Result<HoldInfo> {
-        self.ensure_mutation_allowed("hold mounted filesystem snapshot")?;
-        let (_, record, _) = self.snapshot_hold_change(name, SnapshotHoldChange::Hold)?;
+    /// Validate the retained root before a live operator changes its hold count.
+    pub(crate) fn change_live_snapshot_hold(&mut self, name: &str, change: SnapshotHoldChange) -> Result<HoldInfo> {
+        self.ensure_mutation_allowed(match change {
+            SnapshotHoldChange::Hold => "hold mounted filesystem snapshot",
+            SnapshotHoldChange::Release => "release mounted filesystem snapshot hold",
+        })?;
+        let (_, record, _) = self.snapshot_hold_change(name, change)?;
         check_retained_snapshot_authority(
             self.pool_runtime(), record, self.mounted_dataset_path(),
             DatasetId::from_bytes(self.mounted_dataset_id()),
         )?;
-        self.hold_snapshot(name)
+        match change {
+            SnapshotHoldChange::Hold => self.hold_snapshot(name),
+            SnapshotHoldChange::Release => self.release_snapshot(name),
+        }
     }
 
     /// Release a previously placed hold.
