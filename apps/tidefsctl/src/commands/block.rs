@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! `tidefsctl block` subcommands: attach, detach, and list ublk block
-//! devices backed by a TideFS pool.
+//! `tidefsctl block` subcommands: serve TideFS volumes and manage or list
+//! Linux ublk block devices.
 //!
 //! # Entrypoint Authority
 //!
@@ -31,6 +31,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use clap::Subcommand;
+use tidefs_block_volume_adapter_ublk_control_runtime::{enumerate_device_capacities, ublk_block_device_path};
 use tidefs_vfs_engine::LivePoolAdminArg;
 
 #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
@@ -259,7 +260,7 @@ pub enum BlockCommand {
     /// Configure and move named local packs on a serving standalone Pool volume.
     #[cfg(target_os = "linux")]
     LocalPacks(local_packs::Args),
-    /// List attached ublk block devices
+    /// List attached whole ublk disks, regardless of provider
     #[command(visible_alias = "ls")]
     List,
 }
@@ -481,7 +482,10 @@ pub fn handle_block(cmd: BlockCommand) {
             }
         }
         BlockCommand::List => {
-            handle_list();
+            if let Err(err) = handle_list() {
+                eprintln!("tidefsctl block list: {err}");
+                process::exit(1);
+            }
         }
     }
 }
@@ -1177,38 +1181,26 @@ fn detach_at_control(device_id: u32, control_path: &Path) -> Result<(), String> 
 
 // ── List ──────────────────────────────────────────────────────────────
 
-fn handle_list() {
-    let mut found = false;
-
-    if let Ok(entries) = std::fs::read_dir("/dev") {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.starts_with("ublkb") {
-                let path = entry.path();
-                let size_info = read_block_device_size(&path)
-                    .map(|s| format!("  size={}", crate::output::bytes(s)))
-                    .unwrap_or_default();
-                println!("{}{}", path.display(), size_info);
-                found = true;
-            }
+fn handle_list() -> Result<(), String> {
+    let capacities = enumerate_device_capacities()
+        .map_err(|error| format!("enumerate ublk devices: {error}"))?;
+    if capacities.is_empty() {
+        println!("No ublk block devices found.");
+        return Ok(());
+    }
+    for capacity in capacities {
+        let path = ublk_block_device_path(capacity.dev_id);
+        let bytes = capacity.total_bytes();
+        if let Ok(bytes) = u64::try_from(bytes) {
+            println!("{}  size={}", path.display(), crate::output::bytes(bytes));
+        } else if crate::output::units() == tidefs_vfs_engine::ByteUnits::Raw {
+            println!("{}  size={bytes}", path.display());
+        } else {
+            // The common formatter takes u64. Retain the exact size rather than truncating it.
+            println!("{}  size={bytes} B", path.display());
         }
     }
-
-    if !found {
-        println!("No TideFS ublk block devices found.");
-    }
-}
-
-/// Read the size of a block device via its sysfs `size` attribute.
-fn read_block_device_size(dev_path: &Path) -> Result<u64, ()> {
-    let dev_name = dev_path.file_name().ok_or(())?.to_string_lossy();
-    let size_path = std::path::PathBuf::from("/sys/class/block")
-        .join(dev_name.as_ref())
-        .join("size");
-    let content = std::fs::read_to_string(&size_path).map_err(|_| ())?;
-    let sectors: u64 = content.trim().parse().map_err(|_| ())?;
-    Ok(sectors * 512)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1231,16 +1223,5 @@ mod block_path_tests {
             err.starts_with(&format!("cannot access {}:", absent.display())),
             "{err}"
         );
-    }
-
-    #[test]
-    fn block_list_does_not_panic() {
-        handle_list();
-    }
-
-    #[test]
-    fn read_block_device_size_nonexistent() {
-        let result = read_block_device_size(Path::new("/dev/nonexistent-ublkb99999"));
-        assert!(result.is_err());
     }
 }
