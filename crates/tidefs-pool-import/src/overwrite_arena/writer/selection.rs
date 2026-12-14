@@ -340,7 +340,7 @@ impl Writer {
         inode.subtree_revision = inode.subtree_revision.checked_add(1).ok_or_else(|| refusal("arena inode revision exhausted"))?;
         inode.times_ns[1] = changed_ns;
         inode.times_ns[2] = changed_ns;
-        let pressure = self.free.len() < OUTSTANDING || self.state.retired.len() + OUTSTANDING >= RETIREMENT_LIMIT;
+        let pressure = self.free.len() < self.write_limit || self.state.retired.len() + self.write_limit >= RETIREMENT_LIMIT;
         let mut folds = [None, None];
         if pressure {
             for (slot, retired) in folds[..count].iter_mut().zip(self.eligible_retirements()) { *slot = Some(retired); }

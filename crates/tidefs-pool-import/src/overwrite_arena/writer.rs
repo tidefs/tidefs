@@ -28,6 +28,7 @@ const WRITE_PAGES: usize = OVERWRITE_PAGES + FOLD_PAGES;
 const CONTROL_FLOOR: usize = 20;
 const RETIREMENT_LIMIT: usize = 128;
 const OUTSTANDING: usize = 2;
+const PROBE_GRANTS: usize = OUTSTANDING + 1;
 
 /// Why the owner cannot charge a placement from its current selected view.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +56,8 @@ pub struct Writer {
     free: BTreeSet<u64>,
     owner: Arc<AtomicBool>,
     next_sequence: u64,
-    pending: [Option<Reservation>; OUTSTANDING],
+    pending: [Option<Reservation>; PROBE_GRANTS],
+    write_limit: usize,
     reads: [Option<read::Pin>; read::READ_LIMIT],
     read_credits: read::ReadCredits,
     next_read: u64,
@@ -144,9 +146,23 @@ impl Writer {
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
-            next_sequence: 1, pending: [None, None],
+            next_sequence: 1, pending: [const { None }; PROBE_GRANTS], write_limit: OUTSTANDING,
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn enable_ready_mixed_probe(&mut self) {
+        self.write_limit = PROBE_GRANTS;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trace_idle_mixed_pair(&self, pair: Locator, narrow: Locator) {
+        use super::phase_trace::{mark, stamp};
+        let t = stamp();
+        for placement in [pair, narrow] {
+            mark(t, b'G', self.member.identity().pool, placement.birth);
+        }
     }
 
     pub fn state(&self) -> &RecoveredState { &self.state }
@@ -212,9 +228,11 @@ impl Writer {
         if pending.clone().any(|entry| entry.grant.mapping.0 == start.0) {
             return Ok(Err((Pending, input)));
         }
+        let mixed = N == 2 || pending.clone().any(|entry| entry.grant.pair);
         let reserved = pending.count();
         let charged = reserved + N;
-        if charged > OUTSTANDING { return Ok(Err((Pending, input))); }
+        let limit = if mixed { self.write_limit } else { OUTSTANDING };
+        if charged > limit { return Ok(Err((Pending, input))); }
         if ARENA_SLOTS as usize - self.state.pages.len() < charged * WRITE_PAGES + CONTROL_FLOOR {
             return Ok(Err((Metadata, input)));
         }

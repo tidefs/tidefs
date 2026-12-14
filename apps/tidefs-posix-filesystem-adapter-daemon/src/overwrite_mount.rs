@@ -25,6 +25,7 @@ pub struct Mount {
     pub commit_wide_write: bool,
     pub mixed_admission: bool,
     pub whole_host_post: bool,
+    pub ready_mixed_probe: bool,
 }
 
 const ROOT: u64 = 1;
@@ -76,6 +77,7 @@ struct Arena {
     commit_wide_write: bool,
     mixed_admission: bool,
     whole_host_post: bool,
+    ready_mixed_probe: bool,
     pair: Option<PairWrite>,
     control: Control,
     selecting: Option<Selecting>,
@@ -274,7 +276,11 @@ impl Arena {
         // write can take a credit needed by the head while it waits.
         let mut pressure = None;
         while let Some(head) = self.waiting.front() {
-            if self.active_write_credits() + head.bytes.credits() > WRITE_LIMIT { break; }
+            let credits = head.bytes.credits();
+            // The third grant is for a wide plus a narrow, not three singles.
+            let mixed = self.pair.is_some() || credits == 2;
+            let active_limit = WRITE_LIMIT + usize::from(self.ready_mixed_probe && mixed);
+            if self.active_write_credits() + credits > active_limit { break; }
             let write = self.waiting.pop_front().expect("observed waiting WRITE");
             if let Some((reason, write)) = self.post_write(write) {
                 self.waiting.push_front(write);
@@ -286,11 +292,17 @@ impl Arena {
         if let Some(pair) = &self.pair {
             if let [Some(a), Some(b)] = pair.placed {
                 let start = pair.start;
+                if self.ready_mixed_probe {
+                    if let Some(narrow) = self.writes.iter().flatten().find_map(|write| write.placed) {
+                        self.owner().trace_idle_mixed_pair(a, narrow);
+                    }
+                }
                 let work = self.owner_mut().begin_pair(start, [a, b], now_ns()).map_err(|e| io::Error::other(e.to_string()))?;
                 self.control.submit(work)?;
                 self.selecting = Some(Selecting::Pair);
+                return Ok(());
             }
-            return Ok(());
+            if !self.ready_mixed_probe { return Ok(()); }
         }
         if let Some((index, mapping, placed)) = self.writes.iter().enumerate().find_map(|(index, job)| {
             let job = job.as_ref()?;
@@ -311,7 +323,7 @@ impl Arena {
             // A read completion may release a pin that blocked the drain.
             if self.reads.iter().any(Option::is_some) { return Ok(()); }
         }
-        if self.writes.iter().any(Option::is_some) { return Ok(()); }
+        if self.pair.is_some() || self.writes.iter().any(Option::is_some) { return Ok(()); }
         while let Some(write) = self.waiting.pop_front() {
             self.fail_write(write.mapping.0, Some(write.reply), libc::ENOSPC);
         }
@@ -344,7 +356,7 @@ impl Arena {
         -> Option<(WritePressure, BlockedWrite)>
     {
         let blocked = |reason, bytes, reply| Some((reason, BlockedWrite { mapping: start, bytes: WriteBytes::Pair(bytes), reply, early: false }));
-        if self.selecting.is_some() { return blocked(WritePressure::Pending, bytes, reply); }
+        if self.selecting.is_some() && !self.ready_mixed_probe { return blocked(WritePressure::Pending, bytes, reply); }
         let work = match self.owner_mut().admit_pair(start, bytes) {
             Ok(PairAdmission::Ready(work)) => work,
             Ok(PairAdmission::Wait(reason, bytes)) => return blocked(reason, bytes, reply),
@@ -573,6 +585,10 @@ impl Filesystem for Arena {
         }
         let mapping = (handle.key, offset / GRAIN_BYTES);
         if !self.accepts_write(count as usize) || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.key.0 == ino) {
+            if self.ready_mixed_probe {
+                eprintln!("arena mixed admission: WRITE refused; queued {} active {} count {count}",
+                    self.waiting.len(), self.active_write_credits());
+            }
             reply.error(libc::EAGAIN); return;
         }
         let early = count == 1 && self.live_write && (handle.flags | request_flags) & libc::O_SYNC == 0;
@@ -612,18 +628,21 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
         admitted.take().expect("admitted claim").export().map_err(|e| e.to_string())?;
         return Err(verified.err().unwrap_or_else(|| "arena mount identity differs from selected Pool and dataset".into()));
     }
-    let writer = match Writer::start(&mut admitted, &config.key) {
+    let mut writer = match Writer::start(&mut admitted, &config.key) {
         Ok(writer) => writer,
         Err(error) => {
             admitted.take().expect("remaining claim").export().map_err(|e| format!("{error}; arena export: {e}"))?;
             return Err(error.to_string());
         }
     };
+    let ready_mixed_probe = config.ready_mixed_probe && config.commit_wide_write && config.mixed_admission
+        && config.whole_host_post && !config.live_write;
+    if ready_mixed_probe { writer.enable_ready_mixed_probe(); }
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
         reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write,
         probe_wide_write: config.probe_wide_write, commit_wide_write: config.commit_wide_write,
         mixed_admission: config.commit_wide_write && config.mixed_admission,
-        whole_host_post: config.whole_host_post, pair: None, control,
+        whole_host_post: config.whole_host_post, ready_mixed_probe, pair: None, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
