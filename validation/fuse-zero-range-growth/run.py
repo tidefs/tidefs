@@ -275,12 +275,13 @@ def run(cli, scratch, mode):
         print('same-size truncates released the reservations and kept the bytes after SIGKILL and reopen',
               flush=True)
 
-    def chmod_times():
+    def ownership_or_mode_times(chown=False):
         failures = []
         expected = {}
-        data = hashlib.shake_256(b'unchanged chmod mode').digest(PAGE)
+        data = hashlib.shake_256(b'unchanged inode metadata').digest(PAGE)
         options = ('--options', 'noatime')
-        start('chmod-times', options=options)
+        label = 'chown' if chown else 'chmod'
+        start(f'{label}-times', options=options)
         for operation, directory in (('fd', False), ('path', False), ('fd', True), ('path', True)):
             path = mount / f'{operation}-{directory}'
             if directory:
@@ -288,36 +289,48 @@ def run(cli, scratch, mode):
             else:
                 path.write_bytes(data)
                 path.chmod(0o640)
+            if chown:
+                os.chown(path, 1234, 2345)
             mode = path.stat().st_mode & 0o7777
             fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if directory else 0))
             try:
                 os.fsync(fd)
                 os.utime(fd, ns=(1_000_000_000, 2_000_000_000))
+                target = fd if operation == 'fd' else path
                 before = os.fstat(fd)
-                time.sleep(.025)
-                if operation == 'fd':
-                    os.fchmod(fd, mode)
+                if chown:
+                    calls = ((os.chown, (before.st_uid, -1)),
+                             (os.chown, (-1, before.st_gid)),
+                             (os.chown, (before.st_uid, before.st_gid)))
                 else:
-                    path.chmod(mode)
-                after = os.fstat(fd)
-                assert (after.st_mode, after.st_atime_ns, after.st_mtime_ns) == (
-                    before.st_mode, before.st_atime_ns, before.st_mtime_ns), path.name
-                if after.st_ctime_ns <= before.st_ctime_ns:
-                    failures.append((path.name, before.st_ctime_ns, after.st_ctime_ns))
+                    calls = ((os.chmod, (mode,)),)
+                for setter, args in calls:
+                    time.sleep(.025)
+                    setter(target, *args)
+                    after = os.fstat(fd)
+                    assert (after.st_mode, after.st_uid, after.st_gid,
+                            after.st_atime_ns, after.st_mtime_ns) == (
+                        before.st_mode, before.st_uid, before.st_gid,
+                        before.st_atime_ns, before.st_mtime_ns), (path.name, args)
+                    if after.st_ctime_ns <= before.st_ctime_ns:
+                        failures.append((path.name, args, before.st_ctime_ns, after.st_ctime_ns))
+                    before = after
                 os.fsync(fd)
-                expected[path] = (after.st_mode, after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns)
+                expected[path] = (after.st_mode, after.st_uid, after.st_gid, after.st_atime_ns,
+                                  after.st_mtime_ns, after.st_ctime_ns)
             finally:
                 os.close(fd)
         stop()
-        start('reopen-after-chmod', options=options)
+        start(f'reopen-after-{label}', options=options)
         for path, want in expected.items():
             st = path.stat()
-            assert (st.st_mode, st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns) == want, path.name
+            assert (st.st_mode, st.st_uid, st.st_gid, st.st_atime_ns, st.st_mtime_ns,
+                    st.st_ctime_ns) == want, path.name
             if path.is_file():
                 assert path.read_bytes() == data
         stop()
         assert not failures, failures
-        print('same-mode chmod and fchmod advanced only ctime on files and directories', flush=True)
+        print(f'{label} of existing metadata advanced only ctime by path and descriptor', flush=True)
 
     def truncate_times(change_size=False):
         # (operation, old EOF in pages, new EOF in pages, reserve the suffix)
@@ -756,7 +769,8 @@ def run(cli, scratch, mode):
              'punch': punch_reservations, 'punch-eio': punch_fault,
              'shrink': shrink_reservations, 'same-size': same_size_truncate,
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
-             'chmod-times': chmod_times,
+             'chmod-times': ownership_or_mode_times,
+             'chown-times': lambda: ownership_or_mode_times(chown=True),
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -857,6 +871,8 @@ if __name__ == '__main__':
                       help='check timestamps from truncate growth, shrink, and nonempty O_TRUNC')
     mode.add_argument('--chmod-times', dest='mode', action='store_const', const='chmod-times',
                       help='check ctime after setting the current mode explicitly')
+    mode.add_argument('--chown-times', dest='mode', action='store_const', const='chown-times',
+                      help='check ctime after setting the current UID or GID explicitly')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',

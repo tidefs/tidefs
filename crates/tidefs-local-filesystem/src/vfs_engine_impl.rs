@@ -23234,6 +23234,16 @@ mod tests {
             updated.posix.ctime_ns > orig_ctime,
             "ctime should advance on gid change"
         );
+
+        set.uid = updated.posix.uid.wrapping_add(1); // Not selected by FATTR_GID.
+        let same = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
+        assert!(same.posix.ctime_ns > updated.posix.ctime_ns);
+        assert_eq!((same.posix.uid, same.posix.gid), (updated.posix.uid, set.gid));
+
+        set.valid |= FATTR_CTIME;
+        set.ctime_ns = 1_000_000_000;
+        let explicit = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
+        assert_eq!(explicit.posix.ctime_ns, set.ctime_ns);
     }
 
     #[test]
