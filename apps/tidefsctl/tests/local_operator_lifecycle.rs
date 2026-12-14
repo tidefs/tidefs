@@ -16244,6 +16244,72 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_dataset_listing_reports_metadata_setup_refusal() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "list-setup");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    json(ctl().args(["filesystem", "create", &pool.name, "--devices"]).arg(&pool.member));
+    let volume = format!("{}/vol", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "8MiB", "--devices"]).arg(&pool.member));
+
+    let blocked = work.path().join("blocked");
+    File::create(&blocked).unwrap();
+    let expected_path = blocked.join("tidefs-offline-pools").join(&uuid);
+    let fingerprint = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), modified)
+    };
+    let before = fingerprint();
+    let list = |kind: &str| {
+        let mut command = ctl();
+        command.args([kind, "list", "--pool", &pool.name, "--devices"]).arg(&pool.member);
+        command
+    };
+    for (kind, expected) in [
+        ("dataset", vec![pool.name.as_str(), volume.as_str()]),
+        ("filesystem", vec![pool.name.as_str()]),
+        ("volume", vec![volume.as_str()]),
+    ] {
+        assert!(!claim.exists());
+        for machine in [true, false] {
+            let output = list(kind).env("TMPDIR", &blocked)
+                .args(machine.then_some("--json")).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let error = if machine {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["command"], format!("{kind} list"), "{report}");
+                assert_eq!(report["operation"], "list", "{report}");
+                assert!(report.get("items").is_none(), "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let text = String::from_utf8(output.stderr).unwrap();
+                assert!(text.starts_with(&format!("tidefsctl {kind} list: ")), "{text}");
+                text
+            };
+            assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+            assert!(error.contains(expected_path.to_str().unwrap()), "{error}");
+            assert!(!claim.exists());
+        }
+        let report = json(list(kind).env("TMPDIR", work.path()));
+        let mut names = report["items"].as_array().unwrap().iter()
+            .map(|row| row["name"].as_str().unwrap()).collect::<Vec<_>>();
+        let mut expected = expected;
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "{report}");
+        assert!(!claim.exists());
+        assert_eq!(fingerprint(), before);
+    }
+}
+
+#[test]
 #[ignore = "requires Linux procfs and writable TideFS runtime directories"]
 fn offline_dataset_listing_preserves_a_dead_owners_record() {
     use std::os::unix::fs::MetadataExt;
