@@ -396,6 +396,17 @@ Example observing_a_marked_image_does_not_replace_receipt_authority :
   guarded Reclaim true true false Conflict Settled = Refuse.
 Proof. split; reflexivity. Qed.
 
+(* Equality here stands for exact nonempty choice equality, including the
+   receipt birth digest. It does not decode the typed completion. *)
+Definition observes_pair normal_a normal_b witness frame root_birth receipt_birth :=
+  (normal_a =? frame) && (normal_b =? frame) && (witness =? frame) &&
+  (S root_birth =? receipt_birth).
+
+Theorem observed_pair_agrees_with_both_normals_and_witness a b w frame root receipt :
+  observes_pair a b w frame root receipt = true ->
+  a = frame /\ b = frame /\ w = frame /\ S root = receipt.
+Proof. unfold observes_pair. rewrite !andb_true_iff, !Nat.eqb_eq. tauto. Qed.
+
 Theorem reclaim_cannot_fall_back_to_ordinary_open : ordinary_open Reclaim = false.
 Proof. reflexivity. Qed.
 
@@ -424,6 +435,7 @@ Proof. destruct owns, projection, completion, receipts, spans; simpl; intuition 
 
 Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
 Print Assumptions observed_marked_requires_two_matching_copies.
+Print Assumptions observed_pair_agrees_with_both_normals_and_witness.
 Print Assumptions open_trial_requires_exact_settled_authority.
 Print Assumptions span_repair_requires_settled_receipt.
 Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.

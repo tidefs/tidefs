@@ -7,6 +7,26 @@ use std::{fs::File, os::unix::fs::FileExt, path::Path};
 pub(super) const CHECKPOINT_RECEIPT_SELECTION_CHANGED: &str =
     "raw checkpoint canonical receipt selectors changed";
 
+/// Observe only a fully settled, nonempty choice. No repairable recovery
+/// selection is constructed and an unread slot is not an invalid slot.
+pub(super) fn observe_settled_receipt_choice(
+    file: &File, path: &Path, id: BlockStoreIdentity,
+) -> Result<Choice> {
+    let mut choice = None;
+    for offset in OFFSETS {
+        let mut bytes = [0; LEN];
+        RawPositionedIo::SingleAttempt.read_at(file, &mut bytes, offset)
+            .map_err(|source| io_error("read settled raw receipt selector", path, source))?;
+        let observed = Choice::decode(bytes, id).filter(|c| c.receipt.is_some())
+            .ok_or_else(|| invalid("reclaim requires a settled nonempty receipt choice"))?;
+        if choice.is_some_and(|c| c != observed) {
+            return Err(invalid("reclaim requires a settled nonempty receipt choice"));
+        }
+        choice = Some(observed);
+    }
+    choice.ok_or_else(|| invalid("reclaim requires a settled nonempty receipt choice"))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Selection {
     id: BlockStoreIdentity,
