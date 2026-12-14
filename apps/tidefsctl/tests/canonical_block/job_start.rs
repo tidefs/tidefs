@@ -7,6 +7,54 @@ use std::os::unix::{
 use std::process::Stdio;
 
 #[test]
+fn canonical_block_job_clients_refuse_a_full_connect_queue_without_sending() {
+    use rustix::net::{bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    use std::{io::Read, net::Shutdown, os::unix::net::UnixStream};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("job.sock");
+    let addr = SocketAddrUnix::new(&path).unwrap();
+    let socket = || socket_with(AddressFamily::UNIX, SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+    let listener = socket();
+    bind(&listener, &addr).unwrap();
+    listen(&listener, 0).unwrap();
+    // Linux admits one pending connection at backlog zero. Hold it until
+    // each CLI exits; accepting early would let the old connect proceed.
+    let waiting = socket();
+    connect(&waiting, &addr).unwrap();
+    assert_eq!(connect(&socket(), &addr).unwrap_err(), rustix::io::Errno::AGAIN);
+    let instance = "21".repeat(16);
+    let snapshot = "42".repeat(16);
+    let mut outcomes = Vec::new();
+    for args in [
+        vec!["reclaim", "pause", "--instance", &instance],
+        vec!["snapshot", &snapshot, "--instance", &instance, "--expected-generation", "1"],
+        vec!["snapshot-status", &snapshot, "--instance", &instance],
+    ] {
+        let output = Command::new("timeout")
+            .args(["--kill-after=1s", "3s", env!("CARGO_BIN_EXE_tidefsctl"), "block"])
+            .args(&args).arg("--socket").arg(&path).arg("--json").output().unwrap();
+        outcomes.push((args[0], output));
+    }
+    let listener = UnixListener::from(listener);
+    let (mut accepted, _) = listener.accept().unwrap();
+    let waiting = UnixStream::from(waiting);
+    waiting.shutdown(Shutdown::Write).unwrap();
+    accepted.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    assert_eq!(accepted.read(&mut [0]).unwrap(), 0);
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let codes = outcomes.iter().map(|(command, output)| (*command, output.status.code())).collect::<Vec<_>>();
+    assert!(codes.iter().all(|(_, code)| *code == Some(1)), "{codes:?}");
+    for (command, output) in outcomes {
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(output.stdout.is_empty(), "{command}: {output:?}");
+        assert!(diagnostic.contains("block job socket queue is full; no request sent"), "{command}: {diagnostic}");
+    }
+}
+
+#[test]
 #[ignore = "requires isolated Linux ublk, a C compiler and local TMPDIR"]
 fn live_block_snapshot_waits_for_a_delayed_member_barrier() {
     delayed_capture(false);
