@@ -21,6 +21,7 @@ use tidefs_local_filesystem::{
     SnapshotRetentionPolicy, SnapshotSummary,
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
+use tidefs_pool_import::CompletedInspection;
 use tidefs_pool_runtime::{
     DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneSummary,
     VolumeScrubReport, VolumeSnapshotSummary,
@@ -1446,7 +1447,7 @@ fn handle_get(args: SnapshotGetArgs) {
             DatasetType::Snapshot => Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
         },
     );
-    match result {
+    match result.and_then(CompletedInspection::require_release) {
         Ok(response) => crate::output::print_property_report(response, json),
         Err(error) => {
             let reason = exported_snapshot_inspection_error(error);
@@ -1507,11 +1508,15 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             result
         },
     );
-    // Keep diagnostic scope after a scan failure only if claim release succeeded.
+    // Keep scope for a completed scan, or for a scan failure with clean release.
     if !matches!(&result, Ok(_) | Err(tidefs_pool_import::ImportError::Inspection { .. })) {
         identity = None;
     }
-    let result = result.map_err(exported_snapshot_inspection_error);
+    let (result, claim_release_error) = match result {
+        Ok(completed) => (Ok(completed.value), completed.claim_release.err()),
+        Err(error) => (Err(exported_snapshot_inspection_error(error)), None),
+    };
+    let passed = result.is_ok() && claim_release_error.is_none();
     let selector = if let Some(name) = target.target.strip_prefix("root@") {
         format!("{}@{name}", target.pool)
     } else {
@@ -1521,10 +1526,14 @@ fn handle_scrub(args: SnapshotScrubArgs) {
         let mut report = serde_json::json!({
             "pool": target.pool,
             "snapshot": selector,
-            "pass": result.is_ok(),
+            "pass": passed,
             "state_source": "offline-explicit-devices",
             "repair_attempted": false,
         });
+        if let Some(error) = &claim_release_error {
+            report["scan_pass"] = serde_json::json!(true);
+            report["claim_release_error"] = serde_json::json!(error.to_string());
+        }
         if let Some((pool_uuid, scope)) = identity {
             report["pool_uuid"] = serde_json::json!(super::pool::hex_guid(&pool_uuid));
             report["scope"] = serde_json::json!(scope);
@@ -1554,6 +1563,9 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             process::exit(1);
         }
     } else {
+        if let Some(error) = claim_release_error {
+            let _ = writeln!(io::stderr().lock(), "snapshot scrub: {selector}: failed to release import claim: {error}");
+        }
         match &result {
             Ok(OfflineSnapshotScrub::Filesystem(summary)) => write_snapshot_scrub_text(&selector, format_args!(
                 "snapshot scrub: {selector} verified on exported Pool (transaction {}, generation {}); no repair attempted",
@@ -1566,7 +1578,7 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             Err(error) => eprintln!("snapshot scrub: {selector} failed: {error}"),
         }
     }
-    if result.is_err() {
+    if !passed {
         process::exit(1);
     }
 }
@@ -1608,7 +1620,7 @@ fn inspect_exported_snapshot<T>(
     json: bool,
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(PoolRuntime, &StoreOptions) -> Result<T, String>,
-) -> Result<T, tidefs_pool_import::ImportError> {
+) -> Result<CompletedInspection<T>, tidefs_pool_import::ImportError> {
     let NamedSnapshotTarget { pool, target, .. } = selector;
     with_exported_snapshot_pool(pool, devices, operation, json, live_args, |opened, options| {
         let runtime = PoolRuntime::open(opened).map_err(|error| error.to_string())?;
@@ -1625,7 +1637,7 @@ fn with_exported_snapshot_pool<T>(
     json: bool,
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(Pool, &StoreOptions) -> Result<T, String>,
-) -> Result<T, tidefs_pool_import::ImportError> {
+) -> Result<CompletedInspection<T>, tidefs_pool_import::ImportError> {
     use tidefs_pool_import::ImportError;
 
     let config = read_snapshot_pool_config(pool, devices)
@@ -1637,7 +1649,7 @@ fn with_exported_snapshot_pool<T>(
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
         .map_err(|msg| ImportError::Inspection { msg })?;
     let options = StoreOptions::default();
-    match tidefs_pool_import::try_with_exported_pool(
+    match tidefs_pool_import::inspect_exported_pool_with_release(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid, &metadata_dir, &options,
         |opened| {
             if opened.config().name != pool {
@@ -3131,7 +3143,8 @@ fn handle_holds(args: SnapshotHoldsArgs) {
             let key = super::required_root_authentication_key("snapshot holds")?;
             LocalFileSystem::inspect_named_filesystem_hold(&mut runtime, &target.source, snapshot_name_in_target(&target), key)
                 .map_err(|error| format!("failed to inspect '{}': {error}", target.target))
-        }).unwrap_or_else(|error| volume_snapshot_exit("holds", exported_snapshot_inspection_error(error), false));
+        }).and_then(CompletedInspection::require_release)
+            .unwrap_or_else(|error| volume_snapshot_exit("holds", exported_snapshot_inspection_error(error), false));
         print_snapshot_holds(std::slice::from_ref(&info));
         return;
     }
@@ -3202,7 +3215,7 @@ fn inspect_exported_snapshot_holds(
         let fs = LocalFileSystem::inspect_read_only_pool(opened, options.clone(), key)
             .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
         read_snapshot_holds(&fs, name)
-    }).map_err(exported_snapshot_inspection_error)
+    }).and_then(CompletedInspection::require_release).map_err(exported_snapshot_inspection_error)
 }
 
 fn list_exported_filesystem_holds(

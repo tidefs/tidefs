@@ -188,8 +188,8 @@ Theorem admitted_missing_members_are_degraded :
   offline_status OfflineAdmin true true true true true = Some Degraded.
 Proof. reflexivity. Qed.
 
-(* Report inspection and release failures independently. Even a verified
-   inspection does not report health if its claim cannot be released. *)
+(* Strict consumers require release before using an inspection value.
+   Report inspection and release failures independently. *)
 Definition finish_read_only_inspection {fact failure : Type}
     (inspected : fact + failure) (release_error : option failure) :
     fact + (option failure * option failure) :=
@@ -216,6 +216,27 @@ Theorem failed_release_withholds_successful_inspection
 Proof. reflexivity. Qed.
 
 Print Assumptions failed_release_withholds_successful_inspection.
+
+(* A scrub can report completed evidence without conferring custody or
+   reporting overall success. Incomplete scans still report only errors. *)
+Definition finish_scrub_inspection {fact failure : Type}
+    (inspected : fact + failure) (release_error : option failure) :=
+  match inspected with
+  | inl value => (Some value, None, release_error)
+  | inr problem => (None, Some problem, release_error)
+  end.
+
+Definition scrub_inspection_pass {fact failure : Type}
+    (result : option fact * option failure * option failure) :=
+  match result with (Some _, None, None) => true | _ => false end.
+
+Theorem failed_release_preserves_completed_scrub_evidence
+    {fact failure : Type} (value : fact) (release : failure) :
+  let report := finish_scrub_inspection (inl value) (Some release) in
+  report = (Some value, None, Some release) /\ scrub_inspection_pass report = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions failed_release_preserves_completed_scrub_evidence.
 
 (* A reachable owner answers for the discovered Pool. It cannot authorize
    unused inputs, overlapping ranges, or backing shorter than declared. *)

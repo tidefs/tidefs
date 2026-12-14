@@ -1483,7 +1483,8 @@ pub struct CompletedInspection<T> {
 }
 
 impl<T> CompletedInspection<T> {
-    fn require_release(self) -> Result<T, ImportError> {
+    /// Return the inspection value only if the diagnostic claim was released.
+    pub fn require_release(self) -> Result<T, ImportError> {
         self.claim_release.map(|()| self.value)
     }
 }
