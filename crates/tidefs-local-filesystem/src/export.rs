@@ -33,12 +33,23 @@ fn occupied_snapshot_output() -> std::io::Error {
     )
 }
 
-/// Refuse an occupied snapshot output path without opening it for writing.
+/// Require a vacant snapshot output name in an existing directory.
 /// Success does not reserve the path; publication must still refuse replacement.
 pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Err(occupied_snapshot_output()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // ENOENT can describe either the output name or its parent.
+            let parent = snapshot_output_parent(path);
+            let metadata = std::fs::metadata(parent).map_err(|error| {
+                io::Error::new(error.kind(), format!("output directory {}: {error}", parent.display()))
+            })?;
+            if !metadata.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::NotADirectory,
+                    format!("output parent {} is not a directory", parent.display())));
+            }
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
