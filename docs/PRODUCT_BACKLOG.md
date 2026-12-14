@@ -11810,6 +11810,20 @@ justify removing required barriers. Guest b851
 `m3-signed-pending-alias-generic001.csdIpg` evidence manifest:
 `8869018a082ffbf9560139571c5f4f98085a4282382a35c0a93dfd09aa3bd526`.
 
+**The same signed install used for the M2–M5 VM replay misses `generic/001`.**
+The offline `dad0a4a7e30b` archive supplied the exact installed Linux 7.3.8
+kernel, native VFS module and CLI. Against ext4 on that same kernel, all
+six unchanged `generic/001` rows passed and unmounted before returning.
+The 2-vCPU, 768 MiB QEMU guests used fresh 2 GiB members with `cache=none`.
+The TideFS median was **93.580 s** (94.292, 93.580, 93.217); ext4 was
+**2.631 s** (2.668, 2.468, 2.631). That is **35.57×** the ext4 median,
+against the **1.25×** limit (3.289 s). This is a gate failure on the same
+package that passed the listed recovery replays, not a regression finding:
+the previous signed run used a different kernel build as well as a
+previous TideFS revision. Guest b851 `m6-card-package-generic001.urj0eJ`
+manifest SHA-256:
+`7575add69ef6cb456be028eab4dfa3de09b2cf82cd1f6a38e7d172ea3175de7e`.
+
 **The signed native row spends more CPU time than the gate allows.**
 A separate attribution run on `tidefs/tidefs@149c5fa8f` bracketed the same
 six alternating `generic/001` runs with guest `/proc/stat` snapshots.
