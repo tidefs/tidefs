@@ -1843,6 +1843,50 @@ checks passed; this result does not qualify performance or power cuts.
 | Installed TideFS CLI | `443296ceb4fc7ebff759155daabdff849c64ae3a626c91fffcdd7ba9ea43aca3` |
 | Matched run, including final decision | `b08b6976e7ebe1ca9cf729d1a4df7a55caeb5a098b6d4ff56846165cd9083a91` |
 
+## Signed mixed recovery and performance on 333038d3e
+
+All six arms exported and verified the live file, live volume, saved file,
+retained clone, and volume rollback after cold reopen. Performance did
+not qualify. The signed `tidefs/tidefs@333038d3e` CLI and OpenZFS
+ran on fresh mirrors under stock Linux `7.0.0-44-generic`, using the
+unchanged `tidefs/tidefs@6c4eb1c3` runner and the same two-vCPU, 1 GiB guest
+limits. Each arm synced 12,289 volume writes and 1,536 file writes. The
+sequence was OpenZFS then TideFS, TideFS then OpenZFS, and OpenZFS then
+TideFS.
+
+| Arm | File writes/s | File p95 (ms) | Block writes/s | Block p95 (ms) | Writes/s through export | Final drain (s) | Import through exact file read (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS 1 | 1.238 | 2361.574 | 8.574 | 303.226 | 9.635 | 1.530 | 6.343 |
+| TideFS 2 | 5.099 | 425.712 | 20.152 | 255.571 | 22.647 | 0.632 | 1.166 |
+| TideFS 3 | 7.997 | 183.006 | 44.446 | 117.441 | 49.909 | 0.510 | 0.701 |
+| **TideFS median** | 5.099 | 425.712 | 20.152 | 255.571 | 22.647 | 0.632 | 1.166 |
+| OpenZFS 1 | 34.403 | 81.742 | 71.975 | 52.134 | 80.574 | 0.843 | 8.978 |
+| OpenZFS 2 | 169.932 | 13.022 | 160.240 | 15.324 | 179.905 | 0.155 | 6.479 |
+| OpenZFS 3 | 178.944 | 11.673 | 214.252 | 9.725 | 240.534 | 0.119 | 6.383 |
+| **OpenZFS median** | 169.932 | 13.022 | 160.240 | 15.324 | 179.905 | 0.155 | 6.479 |
+
+Median TideFS throughput through export was 12.6% of OpenZFS. Median
+file and block p95 were 32.69 and 16.68 times the reference, respectively.
+The largest throughput deviations from each median were 120.4% for
+TideFS and 55.2% for OpenZFS, far beyond the 5% stability limit. The QA
+guest also reported 26.9% CPU steal across the run; these data do not
+isolate its effect on either arm. OpenZFS itself was much slower than in
+the [earlier run](#fresh-mixed-recovery-on-signed-2001ca6ca), so the
+cross-revision difference does not establish a TideFS regression.
+
+This comparison did not use the packaged Linux `7.3.8` kernel. Building
+OpenZFS `2.4.5` for that kernel stopped at the missing
+`CONFIG_ZLIB_DEFLATE` check. The stock kernel does not forward the FUSE
+mount-wide `syncfs` request. Retain the same per-write sync and cold
+checks and repeat under stable conditions; do not score this run as
+packaged-kernel or physical power-loss acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `8238caa17b6fdcd576d2731881777f072830e099c2a4ed78fa30b218baca86d8` |
+| Matched run, including final decision | `64ff3b328a065b98c11e655435015a347e80a0057ef5524191cba668f85b2394` |
+| Runner log with CPU counters | `5be5988df57cf1ec6353304bf0cf3c5af81b48b2d549cedb5444dd231584996f` |
+
 ## File writer alone on the saved mixed mirror
 
 On the same signed `tidefs/tidefs@2001ca6ca` CLI, removing the volume
