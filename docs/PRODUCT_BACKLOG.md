@@ -1592,6 +1592,9 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
+   - **Taken — session six:** specify how to rank legal placements for
+     two ordered durability stages in the common planner. Check joint
+     file and volume sync cost without weakening either barrier.
    - **Membership and planner:** [bind failure domains](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
      from the admitted topology. Put two racks at one site, then move one
      to a different site. Exercise a strict two-site mirror with missing
