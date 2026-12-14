@@ -607,6 +607,62 @@ fn pool_list_requires_a_matching_status_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn failed_live_status_cannot_print_status_facts() {
+    let text = "unverified status: health=Online";
+    let report = json!({
+        "pool_name": "other", "pool_uuid": WRONG_UUID, "state": "Active",
+        "health": "Online", "text": text,
+    }).to_string();
+    let malformed = "failed live status response must carry an error, not a report";
+    let refused = "live owner busy or unavailable; retry status";
+    for (surface, command) in [
+        ("pool", LivePoolAdminCommand::PoolStatus),
+        ("device", LivePoolAdminCommand::DeviceStatus),
+    ] {
+        let detail = json!({
+            "command": surface, "operation": "status", "kind": "owner_busy", "retryable": true,
+        });
+        for machine in [true, false] {
+            let mode = if machine { LivePoolAdminOutput::MachineJson } else { LivePoolAdminOutput::Human };
+            for (response, code, reason) in [
+                (LivePoolAdminResponse::command_report_machine_json(1, &report), 2, malformed),
+                (LivePoolAdminResponse::command_report_text(1, text), 2, malformed),
+                (LivePoolAdminResponse::error_machine_json(1, refused, detail.to_string()), 1, refused),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let server = serve_reply(root.path(), "exact", EXACT, command, mode, response);
+                let output = run_command(root.path(), &[surface, "status", "exact"], machine);
+                server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+                assert_eq!(output.status.code(), Some(code), "{output:?}");
+                if machine {
+                    assert!(output.stderr.is_empty(), "{output:?}");
+                    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+                    assert_eq!(value["ok"], false, "{value}");
+                    assert_eq!(value["pool_uuid"], EXACT, "{value}");
+                    assert_eq!(value["error"], reason, "{value}");
+                    for field in ["text", "state", "health"] {
+                        assert!(value.get(field).is_none(), "{value}");
+                    }
+                    if code == 1 {
+                        assert_eq!(value["kind"], "owner_busy", "{value}");
+                        assert_eq!(value["retryable"], true, "{value}");
+                        if surface == "pool" {
+                            assert_eq!(value["status_facts_accepted"], false, "{value}");
+                            assert_eq!(value["owner_response"], "refused", "{value}");
+                        }
+                    }
+                } else {
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    let error = String::from_utf8_lossy(&output.stderr);
+                    assert!(error.contains(reason) && !error.contains(text), "{error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_status_refuses_a_mismatched_live_reply() {
     check_status_identity("pool", LivePoolAdminCommand::PoolStatus);
 }
