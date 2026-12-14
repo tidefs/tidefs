@@ -305,8 +305,10 @@ The [shared write-body trial](../../validation/mounted-successor-ingress/README.
 used one service for codec work from two Pool processes. The owner
 verified the decoded bytes, ran ordinary buffered write admission,
 and selected the root. The test only covers one full-chunk overwrite.
-It does not qualify errors after live write admission, general mutation
-concurrency, or a performance improvement.
+The [fault trial](../../validation/mounted-successor-ingress/README.md#fence-failed-writes-before-root-selection)
+kept the previous root after faults on either side of materialization.
+The owner was clean before each request and required reopening after
+such a fault. General mutation concurrency and performance remain open.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before

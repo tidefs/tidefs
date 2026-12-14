@@ -788,9 +788,9 @@ not model errors between live admission and materialization.
 
 The fixture excludes other mutations while preparing the write. It
 leaves member writes, allocation, and root publication with the owner.
-Failure after live admission needs an explicit rollback or fencing
-contract before this route can ship. Provider loss, real cancellation,
-and matched write performance also remain unqualified for this route.
+The next trial adds a fence for failures after live admission.
+Provider loss, real cancellation, and matched write performance remain
+unqualified for this route.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -798,3 +798,44 @@ and matched write performance also remain unqualified for this route.
 | Linux adapter executable with `data-policy` | `2ab63b762568562399dc4de23a746a5cb40f1b497029a663fc8d7b85c7544ab2` |
 | Six paired mounted writes and 74 focused checks | `a2f2e935b0aaaa4032e3587c4c51afa9461ed8fa17dab3978e2a47d545c57301` |
 | Nine paired read/sync regressions and 89 focused checks | `f9674337dbcf0466f4beb67ff13798498cbb073b71e32156328762ecc2df278c` |
+
+## Fence failed writes before root selection
+
+A failed prepared write can leave admitted bytes in a dirty buffer or
+materialized in an unselected chunk. The trial starts from a clean Pool
+with deferred writes. It rechecks the clean state and exact predecessor
+before admission. Materialization stages the chunk without selecting a
+root. On error after admission, the Pool requires reopening and the
+adapter refuses further requests except handle and reference cleanup.
+The owner uses its existing reopen fence to block publication during
+normal shutdown and destruction.
+
+The Linux matrix held a separate Pool's write worker throughout each
+fault. In three pairs the second write failed after buffering but before
+materialization. In three pairs it failed after materialization but
+before root selection. The mounted request, retry, `fsync`, and `close`
+returned `EIO`. The teardown barrier also reported `EIO`. Read-only and
+repair-enabled reopen recovered the exact previous bytes, including the
+untouched second chunk and peer file. The other Pool still completed its
+write. Six further pairs covered healthy writes and damaged results
+that fail before admission and do not fence the Pool.
+
+In a separate control build, removing only the owner fence left the
+adapter's refusals intact, but the normal FUSE teardown reported success
+instead of `EIO`. The control stopped at that assertion; it did not
+check the resulting media. The control is not on either branch.
+
+The [Rocq model](../../proofs/local-root/SharedWriteMaterializationFence.v)
+checks the two pre-selection faults and the separation between
+materialization and durable selection. This is a reopen contract for a
+clean starting Pool, not a way to roll back one request inside an active
+commit group. The trials inject errors at owner boundaries. They do not
+simulate partial device writes or loss of the final selector barrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `cf80715e7cdb31c658f7390488f23bec2d9015db` |
+| Linux adapter executable with `data-policy` | `bba8d29c8e01cd4f496a398dafcc037b774d1525a58c69fee53c3681228c082e` |
+| Twelve paired mounted writes and 74 focused checks | `57da7297c3e4c4afe74d8b1ac80357e0188f797702030989f46c51031a63e9da` |
+| Nine paired read/sync regressions and 89 focused checks | `991c4654127cd7ce361612ec303b5df4d7e5c9886f45b0bf4e195d393f759d5d` |
+| Control with owner fence removed: teardown unexpectedly succeeded | `cd4ac57b8b11d629059d22816dde6deab539d5a1f397099408fc014e3c468967` |
