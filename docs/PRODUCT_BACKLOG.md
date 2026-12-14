@@ -42476,15 +42476,17 @@ fill passed at 266,469,376 bytes; all five refills stayed short despite
 `6e77b3efd556480fd40c30fd356b0fdf04a427287ddce4d691abd040236a2441` and
 `7441f03c19f91a71fde4c36cd590c04a25c3cd318f59bf5050b23c3984acf33b`.
 
-**Taken — session three, pack mapped placements with a small tail.**
-Try keeping the aligned run of a large detached body separate from its
-small tail and sharing the tail's sector with existing same-publication
-small writes. Use the existing authenticated fragment map, retain whole
-sector custody and recovery credit, and keep the contiguous fast path
-when it fits just as well. Compare the unchanged six-pass 256 MiB Strict
-and Writeback FUSE/ublk fixture, cold verification and selector cuts. This
-owns mapped Store planning only, not stock serial replay, mounted pricing,
-retirement policy or physical-media behavior.
+**Rejected — pack a mapped detached-body tail with its metadata.**
+On Linux Strict, the packed quote often charged one fewer sector. It
+kept named writes and flushes progressing in all five refills, unlike
+its exact control, and cold read-write and read-only recovery returned
+all accepted bytes and metadata. First fill was unchanged at
+265,814,016 bytes, below the required 266,338,304. All five refills had
+short files (1, 1, 2, 2, 3). The two-body-only arm never fitted a packed
+quote; the single-body arm selected 5,474 packed quotes (including
+repeated admission). It did not qualify for Writeback, selector-cut or
+performance testing. Do not ship. Linux evidence SHA-256:
+`c735325a32367a88ce6775e8fd2cd517532d35cb25cb0bb67f17883c2ff44910`.
 
 **Taken — session three, quote the mapped placement tree before assigning
 payload offsets.** The current Store chooses body offsets before it knows

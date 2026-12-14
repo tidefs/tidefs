@@ -1998,6 +1998,27 @@ layout should recycle the prior bounded control workspace after it becomes
 unreachable. If it only moves an ever-growing tail, the implementation has
 not solved the release blocker.
 
+**Do not split detached bodies merely to pack their tails.** The mapped
+prototype trial separated the sector-aligned run from the 44-byte content
+remainder and put the existing authenticated fragment map beside the
+small cell. It could share that sector with writes in the same quote;
+a surviving cell kept the entire sector out of the free set. It chose
+the packed plan only when it consumed fewer staging sectors or the
+current plan would not fit. Neither the reserve nor the readers changed.
+
+The Strict six-pass mixed FUSE/ublk test kept named flushes advancing
+and recovered exact data, but packed and contiguous arms both failed
+first fill at 265,814,016 of 266,338,304 required bytes. Every refill in
+the packed arm still left short files. In the trace, a packed quote saved
+at most two sectors against a feasible ordinary quote. Adding those
+savings across repeated admission does not measure storage left free
+by selected roots. The complete-file path usually offers one large
+body, so requiring two eligible bodies produced no packed placements.
+This failed the mounted capacity gate before performance, selector cut
+or tail-damage qualification. Keep the existing layout. A fitter quote
+is not enough: changing the amount of live space or the largest
+replacement that must coexist with its predecessor is a separate design.
+
 **Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
 selection. Durable but unselected staging still recovers the predecessor.
 Once activation is attempted, a failed or uncertain write fences further
