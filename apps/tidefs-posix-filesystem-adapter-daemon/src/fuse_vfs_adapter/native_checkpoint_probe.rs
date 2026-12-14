@@ -17,6 +17,7 @@ use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 
 use tidefs_local_object_store::pool::checkpoint_service_probe::{InFlight, Reservation};
 
+#[path = "native_checkpoint_probe/host_service.rs"]
 mod host_service;
 
 enum Provider {
