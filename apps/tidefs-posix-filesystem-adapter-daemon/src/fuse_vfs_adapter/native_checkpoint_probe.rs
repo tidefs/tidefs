@@ -266,16 +266,18 @@ impl Probe {
             .turn
             .take()
             .ok_or_else(|| io::Error::other("no staged checkpoint"))?;
-        let _guard = adapter.write_cache_reconciliation.lock(dirty.inode.get());
-        let result = self
-            .owner
-            .borrow_mut()
-            .complete_native_checkpoint_probe(pending, completion)
-            .map_err(|error| {
-                eprintln!("native checkpoint completion: {error}");
-                Errno::EIO
-            });
-        let result = adapter.finish_file_sync_dirty(dirty, false, result);
+        let result = {
+            let _guard = adapter.write_cache_reconciliation.lock(dirty.inode.get());
+            let result = self
+                .owner
+                .borrow_mut()
+                .complete_native_checkpoint_probe(pending, completion)
+                .map_err(|error| {
+                    eprintln!("native checkpoint completion: {error}");
+                    Errno::EIO
+                });
+            adapter.finish_file_sync_dirty(dirty, false, result)
+        };
         let selected = result.is_ok();
         reply_empty_ok_or_errno(reply.unwrap(), result);
         if let Some(write) = successor {
@@ -343,7 +345,20 @@ fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
         LocalFileSystem::open_with_block_devices(&scratch, devices, options.clone(), auth).unwrap();
     fs.prepare_native_checkpoint_probe();
     let first = fs.create_file("/first", 0o640).unwrap().inode_id;
+    let collide = std::env::var_os("TIDEFS_TEST_COLLIDE_SUCCESSOR_STRIPE").is_some();
+    if collide {
+        // Force two different inodes onto the same reconciliation stripe.
+        for i in 1..WRITE_CACHE_RECONCILIATION_STRIPES {
+            fs.create_file(&format!("/stripe-{i}"), 0o600).unwrap();
+        }
+    }
     let peer_ino = fs.create_file("/peer", 0o640).unwrap().inode_id;
+    if collide {
+        assert_eq!(
+            peer_ino.get() - first.get(),
+            WRITE_CACHE_RECONCILIATION_STRIPES as u64
+        );
+    }
     fs.write_file("/first", 0, &[0x21; 4096]).unwrap();
     fs.write_file("/peer", 0, &[0x52; 4096]).unwrap();
     fs.sync_all().unwrap();
@@ -544,7 +559,7 @@ fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
             Some(if interrupt { libc::EINTR } else { libc::EIO })
         );
     }
-    eprintln!("native READ and one successor WRITE admitted during member wait; injected_eio={fail} completion_lost={lose} kernel_interrupt={interrupt}");
+    eprintln!("native READ and one successor WRITE admitted during member wait; injected_eio={fail} completion_lost={lose} kernel_interrupt={interrupt} stripe_collision={collide}");
     service.join().unwrap();
     drop((
         first,
