@@ -1451,7 +1451,11 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             route.validate(&roster)?;
             let path = successor_path(&args.deployment);
             save_route(&path, &route)?;
-            println!("saved successor route {}; live quorum still required", path.display());
+            write_learner_response(
+                format_args!("saved successor route {}; live quorum still required", path.display()),
+                "saved route receipt",
+                "keep the file; restore stdout and rerun save-route to verify the exact route",
+            )?;
             Ok(0)
         }
         LearnerCommand::Admit { candidate, identity } => {

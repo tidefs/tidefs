@@ -371,6 +371,19 @@ Proof.
   intros (? & [= ->] & [= ->] & -> & -> & ->). intuition.
 Qed.
 
+(* The receipt is printed only after the verified file has been synced.
+   Failing to deliver it neither erases the hint nor supplies a vote. *)
+Definition saved_route_output (delivered : bool) (existing : option nat) :=
+  (existing, if delivered then 0 else 1).
+
+Theorem failed_saved_route_output_preserves_exact_retry fetched existing trusted fs ds :
+  confirm_saved_route fetched existing trusted fs ds = true ->
+  let (file, status) := saved_route_output false existing in
+  status = 1 /\ confirm_saved_route fetched file trusted fs ds = true.
+Proof. simpl; auto. Qed.
+
+Print Assumptions failed_saved_route_output_preserves_exact_retry.
+
 Module SiteLoss.
 (* Rename the retiring slot to Three. Each slot belongs to one site.
    For a fixed candidate and round, ready is an upper bound on usable
