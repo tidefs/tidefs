@@ -9845,6 +9845,11 @@ JSON. The identity comes from the admitted Pool, not the discovery scan. A
 Linux test still refused a name changed after discovery without reporting a
 UUID or verifier results. Live integrity reports are unchanged.
 
+**Taken — snajpagent 065d, preserve import records during offline integrity.**
+Use the vacant-only observation claim on the existing retained Store path.
+Verify a stale same-boot ordinary record survives text and JSON refusal,
+and that the exact exported root still verifies with no owner record.
+
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
 reopened under the same UUID carried a different name. The CLI now reports
