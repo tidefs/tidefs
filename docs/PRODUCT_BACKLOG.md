@@ -10771,6 +10771,12 @@ leaves the Pool `EXPORTED`, and removes its claim and pending startup record.
 No kernel slot was allocated. The normal busy-detach control preserved exact
 data across reopen. Uncertain allocation and takeover remain fenced.
 
+**Taken — snajpagent 841f, keep standalone ublk custody independent of diagnostics.**
+Make progress and barrier diagnostics best effort for the named standalone
+attachment. A failed write or unread stderr pipe must not interrupt
+startup, I/O, or clean export. Exercise real Linux ublk with no diagnostic
+reader and verify exact data after reopening. Keep other modes unchanged.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
