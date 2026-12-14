@@ -36555,6 +36555,17 @@ rules, not the Rust or Linux I/O. Source and logs:
 The authorized VM lacks its matching kernel headers and Rust 1.91.1;
 the header fetch failed on DNS. Native admission has not run.
 
+The private native read port now feeds the verified placement into the
+existing native index and checks the selected Pool root. Through a
+read-only userspace adapter, the native Rust admission and catalog code
+read the filesystem root, volume root, and top volume map from actual
+Strict and Writeback loop members after the mounted refill and owner-loss
+sequence. The adapter refused native writes and a damaged detached body;
+restoring its byte recovered the same roots. This does not qualify
+kernel I/O, native VFS or block attach, or native publication. Keep the
+port private until the writer and reader build together and pass those
+carrier gates. Logs: `313d8ccb7fbde5f19c60e3258760442faa3551617fb2c57c051448704a64bf60`.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
