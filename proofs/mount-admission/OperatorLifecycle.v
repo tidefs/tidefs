@@ -498,6 +498,25 @@ Theorem snapshot_mutation_requires_exact_live_carrier exact_dataset exact_carrie
   exact_dataset = true /\ exact_carrier = true /\ carrier_live = true.
 Proof. now destruct exact_dataset, exact_carrier, carrier_live. Qed.
 
+(* The selected filesystem's mutation guard runs before the bookmark edit.
+   A read-only refusal is an operation result, not an unsupported command. *)
+Inductive bookmark_gate := BookmarkWritable | BookmarkReadOnly | BookmarkOtherRefusal.
+Inductive bookmark_dispatch := RunBookmarkEdit | ReportBookmarkReadOnly | KeepBookmarkError.
+
+Definition dispatch_bookmark_edit gate :=
+  match gate with
+  | BookmarkWritable => RunBookmarkEdit
+  | BookmarkReadOnly => ReportBookmarkReadOnly
+  | BookmarkOtherRefusal => KeepBookmarkError
+  end.
+
+Theorem read_only_bookmark_gate_reports_refusal_without_edit :
+  dispatch_bookmark_edit BookmarkReadOnly = ReportBookmarkReadOnly /\
+  dispatch_bookmark_edit BookmarkReadOnly <> RunBookmarkEdit.
+Proof. split; [reflexivity | discriminate]. Qed.
+
+Print Assumptions read_only_bookmark_gate_reports_refusal_without_edit.
+
 Definition may_import_under_lease explicit_members authority : bool :=
   andb explicit_members authority.
 Theorem remote_frontend_has_no_local_import authority :

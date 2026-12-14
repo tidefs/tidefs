@@ -1370,6 +1370,14 @@ impl VfsLocalFileSystem {
         }
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
+                if error == Errno::EROFS && matches!(request.command,
+                    LivePoolAdminCommand::SnapshotBookmarkCreate
+                        | LivePoolAdminCommand::SnapshotBookmarkDelete
+                ) {
+                    // This command is implemented. Preserve the refusal from
+                    // the selected mount instead of letting dispatch call it unsupported.
+                    return Ok(live_admin_error(1, "mounted filesystem is read-only"));
+                }
                 if let Some(mounted_path) = self.live_mounted_access_readonly_change_target(request)
                 {
                     return Ok(live_admin_error(
