@@ -22961,6 +22961,11 @@ its result entry. Resume it in its original lane without fresh ingress
 credit. The real encode and decode path, saturation and owner-loss tests,
 and same-contract timings remain open.
 
+**Taken — Pavel Snajdr, shared primitive worker turnover model.** Check
+that growth stays within the Pool and node limits after reserving base
+pipeline capacity. Keep retiring workers charged until join. This covers
+the design and proof, not the runtime or demand thresholds.
+
 **Open — shared memory pool and owner cache.** Coordinate with current
 cache delivery owners. Test physical page sharing, byte accounting,
 verified owner retention, and terminal custody across Pool processes.
