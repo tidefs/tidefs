@@ -29294,10 +29294,11 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
-**Taken — Pool cache delivery: test separate dataset disk credits on one node.**
-Give both authenticated datasets one ordered allowance and independent
-filesystem quotas against the same node page policy. Exercise real cold
-reads and simultaneous cache use, plus the shared node-full control.
+**Verified experimentally — isolate dataset disk credits on one reader node.**
+In the [two-dataset Linux ublk trial](../validation/clustered-ublk-cut/README.md#isolate-dataset-disk-credits-on-one-node),
+both readers used disk with room for two extents. At the one-extent node
+limit, the second read over RXE without evicting or charging the first.
+Both returns restored the original quota usage and released each extent.
 
 **Verified experimentally — enforce disk credit across two reader nodes.**
 In the [two-node Linux ublk trial](../validation/clustered-ublk-cut/README.md#share-ordered-disk-credit-across-reader-nodes),

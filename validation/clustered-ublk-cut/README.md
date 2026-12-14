@@ -2896,6 +2896,43 @@ performance. No runtime or formal model changed.
 | One | `de8aef4cd6c885ccb38993b9199c7cc7f67edcfacdecd71f50d4315609787d10` |
 | Two | `02921e890358a9099a0e4ed779614dea30eb7a254bef531bb4aa29c941a62f26` |
 
+## Isolate dataset disk credits on one node
+
+Use `experiment/distinct-dataset-disk` at `tidefs/tidefs@ba202cd19` and
+reuse the CLI from the disk-credit replay trial. Run both
+`--distinct-disk-pages 32` and `--distinct-disk-pages 16` with
+`--rxe-root`, `--blocks 3`, `--member-mib 192`, and matching quota modules.
+
+Two separately seeded pools with distinct dataset IDs each have three
+voters, one ordered 64 KiB disk allowance, and no RAM retention. The two
+read-only ublk devices coexist on one Linux `7.0.0-44-generic` guest.
+They share one ext4 device and node page policy. Each dataset has its own
+hard 72 KiB project limit; the shared group limit is 144 KiB. Payloads
+differ between datasets at the same offsets.
+
+| Node budget | A after the B scan | B after its scan | Simultaneous project usage |
+| --- | --- | --- | --- |
+| 32 pages | Disk | Disk | 72 KiB + 72 KiB |
+| 16 pages | Disk | RXE | 72 KiB + 8 KiB |
+
+Both initial 4 KiB reads used RXE: 32 forward and two reverse datagrams,
+with no reads on the cache device. Each warm disk probe read 16 device
+sectors without sending RXE payload. At 16 pages, B was denied by the
+node page allocator, not by its cluster allowance or project quota.
+Every measured read received a voter response and verified exact bytes.
+After B returned, A still hit disk. Both returns released the live page
+ranges and restored project usage to 8 KiB each and group usage to
+16 KiB. Both source grants also returned through quorum.
+
+This test exercises scan-induced cache pressure and the node limit, not
+concurrent throughput, physical NVMe, or competitive performance. No
+runtime or formal model changed.
+
+| Node budget | Summary log SHA-256 |
+| --- | --- |
+| 32 pages | `d2a05085e43442a7a3ee2052bafbeb2cb397523220d7947d7290e9058a72c358` |
+| 16 pages | `a35f6b54c254a279cd638c871743d487720be98d6b20a1ae18339bea09d1dab5` |
+
 ## Preserve disk admission through voter replacement
 
 Use `experiment/disk-credit-replacement` at `tidefs/tidefs@28977a267`
