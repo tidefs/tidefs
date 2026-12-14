@@ -808,6 +808,15 @@ The newer build must let the third export sync during the hold. After
 reopen, check both allocations and the adjacent hole. Repeat with
 `--short-mirror-map` to check guarded fallback on the deeper map.
 
+For the sparse 1 EiB split, use `--pair-mirror --pair-map-level 5
+--pair-map-split top` with `--flush-pair success --expect-generations 2`
+on the serial baseline. On the candidate, replace `--expect-generations 2`
+with `--hold-pair-map --require-overlap`. Both members must select one
+generation after the third export syncs during the hold. Repeat with
+`--short-mirror-map`, then with `--flush-pair fault` and `fault-one`
+without the hold. The fault arms fence both callers and must not reopen
+a mix of updates.
+
 Run `--flush-pair fault --pair-mirror --packed-pair-owner relock` without a
 map hold to check that both requests are fenced and reopen the exact
 predecessor. `--flush-pair fault-one --pair-mirror` allows recovery to finish
