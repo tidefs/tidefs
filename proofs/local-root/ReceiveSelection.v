@@ -39,3 +39,22 @@ End Custody.
 
 Print Assumptions held_receive_preserves_staging.
 Print Assumptions free_parent_admits_both_forms.
+
+(* Occupancy is tested by the atomic publication operation, not by an
+   earlier path lookup. An entry need not resolve to an openable root. *)
+Definition publish_no_replace {entry : Type} (present : option entry) (staged : entry) :=
+  match present with
+  | Some incumbent => (Some incumbent, false)
+  | None => (Some staged, true)
+  end.
+
+Theorem occupied_destination_is_preserved {entry : Type} (incumbent staged : entry) :
+  publish_no_replace (Some incumbent) staged = (Some incumbent, false).
+Proof. reflexivity. Qed.
+
+Theorem successful_publication_requires_absence {entry : Type} (present : option entry) staged :
+  publish_no_replace present staged = (Some staged, true) -> present = None.
+Proof. destruct present; cbn; congruence. Qed.
+
+Print Assumptions occupied_destination_is_preserved.
+Print Assumptions successful_publication_requires_absence.

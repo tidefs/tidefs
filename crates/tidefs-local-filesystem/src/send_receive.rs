@@ -1783,12 +1783,7 @@ pub(crate) fn receive_changed_records_into_empty_root(
             reason: "incremental stream requires incremental receive into an existing target",
         });
     }
-    if root.exists() {
-        return Err(FileSystemError::Unsupported {
-            operation: "send/receive import",
-            reason: "receive target root must not already exist",
-        });
-    }
+    require_absent_receive_target(root)?;
     let prepared = validate_changed_record_export(export, false)?;
 
     // Validate sender authority before staging any object payloads.
@@ -1801,13 +1796,8 @@ pub(crate) fn receive_changed_records_into_empty_root(
     )?;
     let parent = receive_parent(root);
     fs::create_dir_all(parent).map_err(|source| fs_io_error("create_dir_all", parent, source))?;
-    let _guard = lock_receive_parent(parent)?;
-    if root.exists() {
-        return Err(FileSystemError::Unsupported {
-            operation: "send/receive import",
-            reason: "receive target root must not already exist",
-        });
-    }
+    let guard = lock_receive_parent(parent)?;
+    require_absent_receive_target(root)?;
     let staging = receive_staging_root(root)?;
 
     // Try to resume from an interrupted prior attempt.
@@ -1830,6 +1820,7 @@ pub(crate) fn receive_changed_records_into_empty_root(
     };
 
     let result = receive_changed_records_into_staging_with_skip(
+        &guard,
         root,
         &staging,
         options,
@@ -2622,11 +2613,50 @@ pub(crate) fn receive_staging_root(root: &Path) -> Result<PathBuf> {
     Ok(parent.join(format!(".{name}.receive-staging")))
 }
 
-pub(crate) fn sync_directory_path(path: &Path) -> Result<()> {
-    let directory = fs::File::open(path).map_err(|source| fs_io_error("open", path, source))?;
-    directory
-        .sync_all()
-        .map_err(|source| fs_io_error("sync_all", path, source))
+fn require_absent_receive_target(target: &Path) -> Result<()> {
+    match target.symlink_metadata() {
+        Ok(_) => Err(FileSystemError::Unsupported {
+            operation: "send/receive import",
+            reason: "receive target root must not already exist",
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(fs_io_error("inspect receive target", target, error)),
+    }
+}
+
+fn publish_receive_directory(parent: &fs::File, staging: &Path, target: &Path) -> Result<()> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        use rustix::fs::{renameat_with, RenameFlags};
+        let invalid = |path: &Path| FileSystemError::InvalidPath {
+            path: path.display().to_string(),
+            reason: "receive publication requires a directory name",
+        };
+        let source = staging.file_name().ok_or_else(|| invalid(staging))?;
+        let dest = target.file_name().ok_or_else(|| invalid(target))?;
+        // The atomic rename, not the preflight, decides whether the name is free.
+        renameat_with(parent, source, parent, dest, RenameFlags::NOREPLACE).map_err(|error| {
+            if error == rustix::io::Errno::EXIST {
+                FileSystemError::Unsupported {
+                    operation: "send/receive import",
+                    reason: "receive target root appeared before publication",
+                }
+            } else {
+                fs_io_error("publish receive without replacement", target, error.into())
+            }
+        })?;
+        parent.sync_all().map_err(|error| {
+            fs_io_error("sync receive parent", receive_parent(target), error)
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = (parent, staging, target);
+        Err(FileSystemError::Unsupported {
+            operation: "send/receive import",
+            reason: "atomic no-replace directory publication is unavailable",
+        })
+    }
 }
 
 /// Classify a receive error as retryable (staging checkpoint preserved)
@@ -3062,7 +3092,8 @@ pub(crate) fn remove_receive_checkpoint(store: &mut LocalObjectStore) -> Result<
 ///
 /// Returns the set of keys that were actually persisted during this call
 /// (new keys not already in `skip_keys`).
-pub(crate) fn receive_changed_records_into_staging_with_skip(
+fn receive_changed_records_into_staging_with_skip(
+    parent: &fs::File,
     target_root: &Path,
     staging_root: &Path,
     options: StoreOptions,
@@ -3171,15 +3202,7 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     remove_receive_checkpoint(runtime.pool_mut().raw_primary_store_mut())?;
     drop(runtime);
 
-    if target_root.exists() {
-        return Err(FileSystemError::Unsupported {
-            operation: "send/receive import",
-            reason: "receive target root appeared before publication",
-        });
-    }
-    fs::rename(staging_root, target_root)
-        .map_err(|source| fs_io_error("rename", staging_root, source))?;
-    sync_directory_path(receive_parent(target_root))?;
+    publish_receive_directory(parent, staging_root, target_root)?;
 
     Ok((
         ChangedRecordImportReport {
@@ -3229,6 +3252,34 @@ fn compute_export_identity_from_prepared(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn receive_publication_refuses_a_late_empty_directory() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let parent = lock_receive_parent(directory.path()).unwrap();
+        let target = directory.path().join("received");
+        let staging = receive_staging_root(&target).unwrap();
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("witness"), b"staged data").unwrap();
+        require_absent_receive_target(&target).unwrap();
+
+        // A separate local operation need not respect the receive lock.
+        fs::create_dir(&target).unwrap();
+        let incumbent = target.metadata().unwrap().ino();
+        let error = publish_receive_directory(&parent, &staging, &target).unwrap_err();
+        assert!(error.to_string().contains("receive target root appeared before publication"));
+        assert_eq!(target.metadata().unwrap().ino(), incumbent);
+        assert_eq!(target.read_dir().unwrap().count(), 0);
+        assert_eq!(fs::read(staging.join("witness")).unwrap(), b"staged data");
+
+        fs::remove_dir(&target).unwrap();
+        publish_receive_directory(&parent, &staging, &target).unwrap();
+        assert!(!staging.exists());
+        assert_eq!(fs::read(target.join("witness")).unwrap(), b"staged data");
+    }
 
     fn receive_test_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
