@@ -54,15 +54,15 @@ Print Assumptions incomplete_bundle_preserves_all_candidates.
 
 (* Stdout is a stream, not an atomic file publication. A failing sink can
    retain a prefix, but the command must not report successful completion. *)
-Definition bundle_stdout_succeeded formatted written flushed :=
+Definition stdout_report_succeeded formatted written flushed :=
   formatted && written && flushed.
 
-Theorem bundle_stdout_success_requires_complete_delivery formatted written flushed :
-  bundle_stdout_succeeded formatted written flushed = true <->
+Theorem stdout_report_success_requires_complete_delivery formatted written flushed :
+  stdout_report_succeeded formatted written flushed = true <->
   formatted = true /\ written = true /\ flushed = true.
-Proof. unfold bundle_stdout_succeeded. now rewrite !andb_true_iff; tauto. Qed.
+Proof. unfold stdout_report_succeeded. now rewrite !andb_true_iff; tauto. Qed.
 
-Print Assumptions bundle_stdout_success_requires_complete_delivery.
+Print Assumptions stdout_report_success_requires_complete_delivery.
 
 (* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
    publishing them needs neither that borrow nor the FUSE engine lock. *)

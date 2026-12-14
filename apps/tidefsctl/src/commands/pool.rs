@@ -19,6 +19,7 @@
 // development flag.  Without this flag only real block devices are accepted
 // (checked via `is_block_device` on the path).
 
+use std::io::{self, Write};
 use std::os::unix::fs::FileTypeExt;
 
 use std::path::PathBuf;
@@ -1478,22 +1479,24 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
                 Ok::<_, String>(row)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        println!(
-            "{}",
-            serde_json::json!({"format":common.map(|f|f.name()),"verification":"identity-labels-only","devices":devices})
-        );
+        let report = serde_json::json!({"format":common.map(|f|f.name()),"verification":"identity-labels-only","devices":devices});
+        write_pool_scan_stdout(None, |out| writeln!(out, "{report}"));
     } else {
-        println!("Canonical identity labels (roots not checked):");
-        for (path, pool, member, format) in rows {
-            if format.supports_reuse() {
-                println!(
-                    "  {path:?}: pool {pool}, member {member} ({})",
-                    format.name()
-                );
-            } else {
-                println!("  {path:?}: pool {pool}, member {member}");
+        write_pool_scan_stdout(None, |out| {
+            writeln!(out, "Canonical identity labels (roots not checked):")?;
+            for (path, pool, member, format) in rows {
+                if format.supports_reuse() {
+                    writeln!(
+                        out,
+                        "  {path:?}: pool {pool}, member {member} ({})",
+                        format.name()
+                    )?;
+                } else {
+                    writeln!(out, "  {path:?}: pool {pool}, member {member}")?;
+                }
             }
-        }
+            Ok(())
+        });
     }
     Ok(())
 }
@@ -1511,77 +1514,104 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
             .map(pool_scan_entry_json)
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_else(|err| exit_pool_scan_error("tidefsctl: label scan failed", json, &err));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "devices": json_entries })).unwrap()
-        );
+        let report = serde_json::json!({ "devices": json_entries });
+        write_pool_scan_stdout(None, |out| {
+            serde_json::to_writer_pretty(&mut *out, &report)?;
+            writeln!(out)
+        });
     } else {
-        for entry in &entries {
-            println!("device: {}", scan_text_field(entry.device_path.as_os_str()));
-            for line in pool_scan_capability_lines(entry) {
-                println!("  {line}");
+        write_pool_scan_stdout(None, |out| {
+            for entry in &entries {
+                writeln!(
+                    out,
+                    "device: {}",
+                    scan_text_field(entry.device_path.as_os_str())
+                )?;
+                for line in pool_scan_capability_lines(entry) {
+                    writeln!(out, "  {line}")?;
+                }
+                if entry.has_tidefs_label {
+                    writeln!(
+                        out,
+                        "  pool_guid={}",
+                        entry.pool_guid.map_or_else(|| "-".into(), |g| hex_guid(&g))
+                    )?;
+                    let name = std::ffi::OsStr::new(entry.pool_name.as_deref().unwrap_or("-"));
+                    writeln!(out, "  pool_name={}", scan_text_field(name))?;
+                    writeln!(
+                        out,
+                        "  pool_state={}",
+                        entry
+                            .pool_state
+                            .map_or_else(|| "-".into(), |s| s.to_string())
+                    )?;
+                    writeln!(
+                        out,
+                        "  device_guid={}",
+                        entry
+                            .device_guid
+                            .map_or_else(|| "-".into(), |g| hex_guid(&g))
+                    )?;
+                    writeln!(
+                        out,
+                        "  device_index={}",
+                        entry
+                            .device_index
+                            .map_or_else(|| "-".into(), |i| i.to_string())
+                    )?;
+                    writeln!(
+                        out,
+                        "  device_count={}",
+                        entry
+                            .device_count
+                            .map_or_else(|| "-".into(), |c| c.to_string())
+                    )?;
+                    writeln!(
+                        out,
+                        "  redundancy_policy={}",
+                        entry
+                            .redundancy_policy
+                            .map_or_else(|| "-".into(), |policy| policy.to_string())
+                    )?;
+                    writeln!(out, "  label_valid={}", entry.label_valid)?;
+                } else {
+                    writeln!(out, "  label: {}", entry.label_status)?;
+                }
+                writeln!(out)?;
             }
-            if entry.has_tidefs_label {
-                println!(
-                    "  pool_guid={}",
-                    entry.pool_guid.map_or_else(|| "-".into(), |g| hex_guid(&g))
-                );
-                let name = std::ffi::OsStr::new(entry.pool_name.as_deref().unwrap_or("-"));
-                println!("  pool_name={}", scan_text_field(name));
-                println!(
-                    "  pool_state={}",
-                    entry
-                        .pool_state
-                        .map_or_else(|| "-".into(), |s| s.to_string())
-                );
-                println!(
-                    "  device_guid={}",
-                    entry
-                        .device_guid
-                        .map_or_else(|| "-".into(), |g| hex_guid(&g))
-                );
-                println!(
-                    "  device_index={}",
-                    entry
-                        .device_index
-                        .map_or_else(|| "-".into(), |i| i.to_string())
-                );
-                println!(
-                    "  device_count={}",
-                    entry
-                        .device_count
-                        .map_or_else(|| "-".into(), |c| c.to_string())
-                );
-                println!(
-                    "  redundancy_policy={}",
-                    entry
-                        .redundancy_policy
-                        .map_or_else(|| "-".into(), |policy| policy.to_string())
-                );
-                println!("  label_valid={}", entry.label_valid);
-            } else {
-                println!("  label: {}", entry.label_status);
-            }
-            println!();
-        }
-        println!(
-            "{} device(s) scanned, {} labeled",
-            entries.len(),
-            entries.iter().filter(|e| e.has_tidefs_label).count()
-        );
+            writeln!(
+                out,
+                "{} device(s) scanned, {} labeled",
+                entries.len(),
+                entries.iter().filter(|e| e.has_tidefs_label).count()
+            )?;
+            Ok(())
+        });
     }
 }
 
 fn exit_pool_scan_error(text_prefix: &str, json: bool, error: &str) -> ! {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"ok": false, "command": "pool", "operation": "scan", "error": error})
-        );
+        let report = serde_json::json!({"ok": false, "command": "pool", "operation": "scan", "error": error});
+        write_pool_scan_stdout(Some((text_prefix, error)), |out| writeln!(out, "{report}"));
     } else {
         eprintln!("{text_prefix}: {error}");
     }
     process::exit(1);
+}
+
+fn write_pool_scan_stdout(
+    refusal: Option<(&str, &str)>,
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) {
+    let mut out = io::stdout().lock();
+    if let Err(error) = write(&mut out).and_then(|()| out.flush()) {
+        if let Some((prefix, reason)) = refusal {
+            eprintln!("{prefix}: {reason}");
+        }
+        eprintln!("tidefsctl pool scan: failed to write stdout: {error}");
+        process::exit(1);
+    }
 }
 
 // ---------------------------------------------------------------------------
