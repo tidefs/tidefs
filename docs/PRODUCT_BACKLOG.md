@@ -18134,6 +18134,11 @@ filesystem. Linux tests verified refusal before scanning for both the root
 and a named filesystem, and success after removing the cover. The same
 cover did not block a live volume snapshot scan. Offline scrub is unchanged.
 
+**Taken — snajpagent 326b, visible mount for live dataset defrag.**
+Refuse `dataset defrag` for Linux mounts hidden by an ancestor cover.
+Check both root and named filesystems, preserving non-filesystem and missing
+target errors. Leave path defrag and Pool topology operations unchanged.
+
 **Snapshot extract refuses occupied output before contacting the live owner.**
 Linux tests verify that an existing file or dangling symlink is refused even
 when the Pool is exported. Stdout extraction and fresh same-mount output
