@@ -6035,6 +6035,13 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
+**Taken — session nine, source block witness after voter transport loss.**
+On the installed full-restart carrier, interrupt the source's read-only
+witness lookup after a checked pair, with another voter still reachable.
+Keep the exact block and grant identity, first-read bytes and RXE-only
+payload; never retry a provider post. This covers the injected source
+witness cut, not the unexplained signed TLS EOF or source-Raft rejoin.
+
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the
 initial warm guard read failed. The other refused the minority read and
