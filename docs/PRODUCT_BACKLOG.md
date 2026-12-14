@@ -5384,6 +5384,11 @@ whose selected root was unreadable. The mounted owner now uses the same
 preflight as offline deletion. It refused the damaged target, kept the live
 filesystem readable, and deleted the requested target after repair.
 
+**Taken — session e384, measure space reuse after destroying a named filesystem.**
+On Linux FUSE, compare cold Pool availability and the amount that a successor
+can write after destroying a synced, unmounted filesystem. Separate returned
+reservation grants from physical reuse and preserve a sibling's exact bytes.
+
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
 was missing. The Linux FUSE trace now shows no member writes for a missing
