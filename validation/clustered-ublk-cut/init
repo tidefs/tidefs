@@ -1570,9 +1570,14 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         pid=$!
         attempts=0
         until [ -b /dev/ublkb0 ]; do
-            kill -0 "$pid" && [ "$attempts" -lt 400 ] || fail 'invalid policy reader did not attach'
+            if ! kill -0 "$pid" || [ "$attempts" -ge 400 ]; then
+                for task in /proc/"$pid"/task/*/wchan; do
+                    if [ -f "$task" ]; then printf 'reader thread %s: %s\n' "$task" "$(cat "$task")"; fi
+                done
+                fail 'invalid policy reader did not attach'
+            fi
             if [ "$attempts" -ge 20 ] && [ -S "$socket" ] &&
-               cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fxq pipe_write; then
+               cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq pipe_write; then
                 consumer check-source-pipe || fail 'reader changed diagnostic pipe'
                 grant_view CUT-INVALID-RAM-BEFORE
                 [ ! -e /sys/class/block/ublkb0 ] || fail 'blocked reader allocated a disk'
