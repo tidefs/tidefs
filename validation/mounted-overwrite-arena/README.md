@@ -140,3 +140,22 @@ worker's receipt, and a lost terminal reply. With two WRITE workers,
 a held narrow write leaves enough credit for a pair on the other
 Pool. A held pair leaves credit for a narrow write, but not another
 pair. The test does not increase the host grain budget.
+
+### Compare compact, immediate-tree, and OpenZFS
+
+Build the compact and ordinary arena binaries in release mode. In the
+same disposable disk environment used by `compare.py`, run
+`--compare-compact clean` with `--compact-width 1` or `--compact-width 2`.
+Use `--compact-grid 64` or `--compact-grid 256` to select one data
+capacity. Give `--compact-scratch` a fresh empty directory directly
+under the mounted scratch device. The device must be visible to the
+OpenZFS file-vdev code; keep the test filesystem mounts in the private
+namespace. Each arm uses a new preallocated member. The OpenZFS arms
+separate same-size media from a measured free-space match.
+
+For publisher counts, compile `publication.c` as a shared library and
+then use `--compare-compact trace --compact-trace <library>`. Mount a
+private tmpfs on `/run` first. Compare clean timings separately from
+these instrumented rows. The trace counts publisher I/O, not total
+member reads. The runner verifies live and retained contents after a
+fresh import in both modes.

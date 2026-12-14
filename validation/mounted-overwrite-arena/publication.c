@@ -102,7 +102,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     if (!is_publisher()) return real_pwrite(fd, buf, count, offset);
     uint64_t begin = now();
     ssize_t result = real_pwrite(fd, buf, count, offset);
-    if (result != FRAME || count != FRAME || !row.begin) _exit(87);
+    if (result != FRAME || count != FRAME) _exit(87);
+    if (!row.begin) row.begin = begin;
     row.pwrite_ns += now() - begin;
     if (offset >= ARENA && offset < DATA && stage == 0) {
         ++row.prior_writes;
