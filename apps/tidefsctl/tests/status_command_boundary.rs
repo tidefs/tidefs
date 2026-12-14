@@ -475,6 +475,40 @@ fn device_mutation_refuses_unrepresentable_paths_before_owner_lookup() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn local_device_refusal_keeps_its_reason_when_json_stdout_fails() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Stdio;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let member = fixture.path().join("member.img");
+    let invalid = fixture.path().join(OsStr::from_bytes(b"member-\xff.img"));
+    fs::write(&member, b"ordinary member").unwrap();
+    fs::write(&invalid, b"unrepresentable member").unwrap();
+    let pool = format!("device-refusal-output-{}-{}", std::process::id(),
+        NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed));
+    let guid = OsStr::new("00000000000000000000000000000001");
+    for (operation, paths, reason) in [
+        ("remove", vec![member.as_os_str()], "requires a reachable live owner"),
+        ("replace", vec![member.as_os_str(), invalid.as_os_str()], "non-UTF-8 device path"),
+        ("rebuild", vec![guid, invalid.as_os_str()], "non-UTF-8 device path"),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["device", operation, &pool]).args(paths).arg("--json")
+            .stdout(Stdio::from(full)).output().unwrap();
+        assert_eq!(fs::read(&member).unwrap(), b"ordinary member");
+        assert_eq!(fs::read(&invalid).unwrap(), b"unrepresentable member");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "device refusal stdout failure: {diagnostic}");
+        assert!(diagnostic.contains(&format!("device {operation}")) && diagnostic.contains(&pool), "{diagnostic}");
+        assert!(diagnostic.contains(reason) && diagnostic.contains("failed to write JSON refusal to stdout"), "{diagnostic}");
+        assert!(!diagnostic.contains("panicked"), "{diagnostic}");
+    }
+}
+
+#[test]
 fn no_owner_device_remove_json_refuses_without_touching_member() {
     let fixture = tempfile::tempdir().unwrap();
     let member = fixture.path().join("member.img");
