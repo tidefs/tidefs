@@ -241,6 +241,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--barrier-receipt-probe', action='store_true',
+                   help='require warm retained listings to fail on member damage and quorum loss')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -339,6 +341,8 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.barrier_receipt_probe and (not args.measure_read or args.read_siblings != 13):
+        p.error('--barrier-receipt-probe requires --measure-read and thirteen siblings')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -2282,6 +2286,35 @@ def main():
                 names = sorted([*siblings, 'source'])
                 measure_observation('listings', lambda: os.listdir(mount), names, traces.values())
                 measure_observation('syncs', lambda: os.fsync(fd), None, traces.values())
+                if args.barrier_receipt_probe:
+                    held = os.open(mount, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                    directory.callback(os.close, held)
+                    measure_observation('held listings', lambda: sorted(os.listdir(held)),
+                                        names, traces.values())
+                    # Only the disposable fixtures hold these member files. Change
+                    # one unrelated data sector per voter, leaving roots intact.
+                    pattern = siblings['sibling-12']
+                    with ExitStack() as restored:
+                        for slot in SLOTS:
+                            path = seeded[slot][1][0]
+                            raw = path.read_bytes()
+                            at = raw.find(pattern)
+                            require(at >= 0 and raw.find(pattern, at + BLOCK) < 0,
+                                    f'voter {slot} does not have one exact sibling frame')
+                            disk = restored.enter_context(path.open('r+b', buffering=0))
+
+                            def repair(disk=disk, at=at):
+                                require(os.pwrite(disk.fileno(), pattern[:1], at) == 1, 'short repair')
+                                os.fsync(disk.fileno())
+
+                            restored.callback(repair)
+                            require(os.pwrite(disk.fileno(), b'!', at) == 1, 'short damage')
+                            os.fsync(disk.fileno())
+                        fail_with(errno.EIO, lambda: os.listdir(held),
+                                  'warm held listing ignored sibling corruption')
+                    require(sorted(os.listdir(held)) == names, 'held namespace did not recover after repair')
+                    print('warm held listing rejects damaged sibling and recovers on the same descriptor',
+                          flush=True)
             if streams is not None:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.
@@ -2720,6 +2753,8 @@ def main():
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
             if args.stat_election:
                 fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served retained file attributes')
+            if args.barrier_receipt_probe:
+                fail_with(errno.EIO, lambda: os.listdir(held), 'minority served a warm held listing')
             try:
                 os.pread(opened.fileno(), len(DATA), 0)
             except OSError as exc:
@@ -2821,6 +2856,9 @@ def main():
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
+        if args.barrier_receipt_probe:
+            require(sorted(os.listdir(held)) == names, 'original capture did not survive voter restart')
+            directory.close()
         check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
