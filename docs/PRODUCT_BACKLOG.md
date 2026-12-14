@@ -23286,6 +23286,10 @@ three arms pass in all three rounds for that workload and member size.
 Local runner tests cover a missing OpenZFS round and missing grouped
 rounds. The mounted comparison remains unrun.
 
+**Taken — Pavel Snajdr, compact comparison reopen check.** Require the
+compact arm to reopen the exact selector frames sampled after timing.
+Keep this validation change off master until mounted QA.
+
 The experimental runner keeps the standard OpenZFS control and adds a
 separate `group-direct` mode. It asks for direct writes in all three
 arms. The OpenZFS arm must account for the full timed payload in its
