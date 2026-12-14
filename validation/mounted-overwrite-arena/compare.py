@@ -259,7 +259,26 @@ def split_barriers(path, window):
     return totals
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False):
+def publication_phases(path, window, count):
+    samples = [row for row in struct.iter_unpack("=13Q", path.read_bytes())
+               if window[0] <= row[1] and row[6] <= window[1]]
+    assert len(samples) == count
+    assert all(b[0] == a[0] + 1 and a[6] <= b[1] for a, b in zip(samples, samples[1:]))
+    columns = {}
+    for gen, begin, wb, we, nb, ne, end, prior, staged, pages, body, read_ns, write_ns in samples:
+        assert gen > 0 and begin <= wb <= we <= nb <= ne <= end
+        assert prior > 0 and staged == pages and body == 1
+        for key, value in dict(publisher=end-begin, before_witness=wb-begin, witness=we-wb,
+                               between=nb-we, normal=ne-nb, converge=end-ne,
+                               barriers=we-wb+ne-nb, prior_pages=prior, staged_pages=pages,
+                               pread=read_ns, pwrite=write_ns).items():
+            columns.setdefault(key, []).append(value)
+    return {key: dict(median_ms=round(statistics.median(values) / 1e6, 5), p95_ms=metrics(values))
+            if not key.endswith("_pages") else dict(min=min(values), max=max(values), median=statistics.median(values))
+            for key, values in columns.items()}
+
+
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False):
     size = DATA + grains * GRAIN + 256 * 1024
     arena = kind in ("arena", "arena-live")
     target, member = root / "mount", root / "member"
@@ -277,7 +296,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     zfs_created = False
     log = (root / "owner.log").open("w+b")
 
-    barrier_log = root / "barriers.bin"
+    barrier_log = root / "barriers.bin" if not publication else pathlib.Path("/run") / f"arena-phases-{suffix}.bin"
 
     def launch(*args, data=None, proc_env=None, title=None):
         executable = args[0] if title else None
@@ -426,8 +445,11 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             final_use = None
         row.update(occupancy_start=timing_use if headroom or capacity else initial_use, occupancy_end=final_use)
         if trace is not None:
-            row["barriers"] = split_barriers(barrier_log, window)
-            assert row["barriers"]["overwrite"]["count"] == clients * STEPS
+            if publication:
+                row["publisher_phases"] = publication_phases(barrier_log, window, clients * STEPS)
+            else:
+                row["barriers"] = split_barriers(barrier_log, window)
+                assert row["barriers"]["overwrite"]["count"] == clients * STEPS
         assert member.stat().st_size == size
         detach()
         begin = time.monotonic_ns()
@@ -490,6 +512,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 worker.kill()
             worker.wait(timeout=10)
         log.close()
+        if publication:
+            barrier_log.unlink(missing_ok=True)
 
 
 def main():
@@ -506,18 +530,24 @@ def main():
     modes.add_argument("--compare-headroom", action="store_true", help="compare steady overwrite with matched data headroom")
     modes.add_argument("--compare-zfs-fill", action="store_true", help="compare filled and roomy OpenZFS standard")
     modes.add_argument("--compare-capacity", action="store_true", help="compare equal contents across member sizes")
+    modes.add_argument("--trace-publication", type=pathlib.Path,
+                       help="trace the selected publisher on the capacity sweep")
     args = parser.parse_args()
+    capacity = args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
         parser.error("requires the named disposable host, a private mount namespace, and its scratch mount")
+    if args.trace_publication and (command("stat", "-f", "-c", "%T", "/run").strip() != b"tmpfs"
+                                   or os.stat("/run").st_dev == os.stat("/proc/1/root/run").st_dev):
+        parser.error("publication trace requires private tmpfs at /run")
     disk_id = command("findmnt", "-rn", "-M", scratch, "-o", "MAJ:MIN").decode().strip()
     disk = pathlib.Path("/sys/dev/block") / disk_id / "stat"
     if not disk.exists() or command("findmnt", "-rn", "-M", scratch, "-o", "FSTYPE").strip() != b"ext4":
         parser.error("requires the dedicated ext4 scratch device")
-    event(member_bytes=SIZE if not args.compare_capacity else None, warmups=HEADROOM_WARM if headroom or args.compare_capacity else WARM, steps=STEPS,
-          grids=CAPACITY_GRIDS if args.compare_capacity else (GRANULES,),
+    event(member_bytes=SIZE if not capacity else None, warmups=HEADROOM_WARM if headroom or capacity else WARM, steps=STEPS,
+          grids=CAPACITY_GRIDS if capacity else (GRANULES,),
           headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
@@ -529,8 +559,10 @@ def main():
         workloads = {"sync": ("zfs", "zfs-roomy")}
     if args.compare_capacity:
         workloads = {"sync": ("arena", "arena-live", "zfs")}
+    if args.trace_publication:
+        workloads = {"sync": ("arena", "arena-live")}
     complete = True
-    for grains in CAPACITY_GRIDS if args.compare_capacity else (GRANULES,):
+    for grains in CAPACITY_GRIDS if capacity else (GRANULES,):
         for workload, arms in workloads.items():
             for clients in (1, 2):
                 rows = {kind: [] for kind in arms}
@@ -538,8 +570,9 @@ def main():
                     for kind in arms[idx:] + arms[:idx]:
                         with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
                             result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
-                                             trace=args.trace_barriers, workload=workload, headroom=headroom,
-                                             grains=grains, capacity=args.compare_capacity)
+                                             trace=args.trace_barriers or args.trace_publication,
+                                             workload=workload, headroom=headroom, grains=grains,
+                                             capacity=capacity, publication=args.trace_publication is not None)
                             if result is not None:
                                 rows[kind].append(result)
                 for kind, samples in rows.items():
@@ -551,7 +584,7 @@ def main():
                         complete = False
                         event(arm=kind, grid=grains, workload=workload, clients=clients,
                               result="incomplete", successful=len(samples))
-    if (args.compare_live_write or headroom or args.compare_capacity) and not complete:
+    if (args.compare_live_write or headroom or capacity) and not complete:
         raise SystemExit(1)
 
 

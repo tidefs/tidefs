@@ -794,3 +794,57 @@ path; it does not qualify performance parity or a power-loss cut.
 | Default and early-reply mounted regressions | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
 | 211 focused Rust checks passed, two ignored | `ab567b87d39a1425ba7feda643bbea9e4eb26a84229897d55be938aad0ed3c44` |
 | Equal-content 54-arm rerun | `9944ac8109d97c1e0fee69221736adbe980f7435159560590b4b0db43b7361e1` |
+
+## Attribute ordered publication across capacities
+
+Run `compare.py --trace-publication /absolute/path/publication.so` on the
+same 32-, 64-, and 256-grain grids as the equal-content sweep. Build the
+interposer with `cc -O2 -Wall -Wextra -Werror -shared -fPIC -o publication.so publication.c -ldl`.
+The interposer times the existing mount binary's `arena-publish` thread
+and logs to a private `/run` tmpfs. It adds neither member I/O nor a new
+thread. It records from the publisher's first positioned read through
+the final selector read. The parser accepts consecutive, non-overlapping
+selected generations wholly inside the workload window and checks the
+exact number of writes. It checks that each publication reads back every
+staged page and one payload grain. The existing reimport oracle checks
+live and retained bytes. Cold import, sync verification on the owner,
+worker admission, and request-to-publisher handoff are outside this trace.
+
+All 36 mounted arms completed and checked exact bytes. The two member
+`fdatasync` calls dominated the measured publisher interval at every
+capacity. The medians below are medians of the three per-run medians.
+Each time is in milliseconds. Phase percentiles and medians are not
+additive. The interposer perturbs timing; use the uninstrumented
+comparison for throughput and latency gates.
+
+| Grains | Clients | Arm | Publisher | Both barriers | Before first barrier | Between barriers | After second barrier | Prior metadata reads | Staged pages |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 1 | arena | 3.176 | 2.423 | 0.385 | 0.332 | 0.042 | 6 | 5 |
+| 32 | 1 | arena-live | 3.176 | 2.446 | 0.384 | 0.327 | 0.042 | 6 | 5 |
+| 32 | 2 | arena | 2.725 | 2.178 | 0.275 | 0.228 | 0.031 | 6 | 5 |
+| 32 | 2 | arena-live | 2.633 | 2.033 | 0.287 | 0.256 | 0.031 | 6 | 5 |
+| 64 | 1 | arena | 2.552 | 1.937 | 0.336 | 0.214 | 0.028 | 10 | 7 |
+| 64 | 1 | arena-live | 2.538 | 1.884 | 0.331 | 0.213 | 0.028 | 10 | 7 |
+| 64 | 2 | arena | 2.598 | 1.853 | 0.360 | 0.212 | 0.028 | 11 | 7 |
+| 64 | 2 | arena-live | 2.542 | 1.888 | 0.363 | 0.220 | 0.028 | 11 | 7 |
+| 256 | 1 | arena | 3.128 | 2.307 | 0.366 | 0.221 | 0.028 | 15 | 7 |
+| 256 | 1 | arena-live | 3.171 | 2.491 | 0.366 | 0.211 | 0.028 | 15 | 7 |
+| 256 | 2 | arena | 2.602 | 1.832 | 0.397 | 0.209 | 0.028 | 15 | 7 |
+| 256 | 2 | arena-live | 2.551 | 1.877 | 0.391 | 0.209 | 0.028 | 15 | 7 |
+
+At 256 grains and two clients, the default arm's publisher median was
+2.602 ms. Its two barriers took 1.832 ms. Preparation through the first
+barrier entry took 0.397 ms. The interval between barriers took 0.209 ms,
+including staged-page and payload readback, verification, and the normal
+selector writes. Final selector rereads took another 0.028 ms. The
+skipped-barrier and ready-pair experiments already establish why neither
+removing a barrier nor waiting for a second independently completed
+request is the next default change. Broader commits need real work that
+the caller already submitted, not a gather timer.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged runtime | `2c03460623a9ca119d1efa82c7716012acc59513` |
+| Mount binary | `f7d7331d10a48f59dd4884b7d5ebba170e9c4c4c90a493f6bc973c28cd5f64a8` |
+| Interposer binary | `720e1f03fec5241037aa19d7a60cb73031357796d1b82a36a4931c6ddbf832cc` |
+| 36-arm phase transcript, Linux `7.0.0-44-generic` | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
