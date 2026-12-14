@@ -6050,9 +6050,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, exact live volume resize JSON receipts.**
-Check the serving Pool, requested volume, and resulting geometry before
-printing a resize receipt. Preserve failures, text, and non-live paths.
+**Live volume resize JSON confirms the Pool, volume, and geometry.**
+Both owner paths report the opened Pool UUID. The CLI checks the requested
+volume, capacity, and block size before printing a success receipt; a failed
+resize reports an error without a completion receipt. Text, offline resize,
+and canonical resize are unchanged.
 
 **Live filesystem and volume creation JSON confirms the Pool and object.**
 The receipt includes the serving Pool UUID. The CLI checks the requested
