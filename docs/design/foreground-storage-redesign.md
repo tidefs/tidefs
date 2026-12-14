@@ -3039,6 +3039,24 @@ checks do not qualify a mounted inline writer, stable receipt, fold,
 reuse, or power loss. Keep the prototype off `master` and both waits
 in the existing publisher.
 
+**The offline submitter passed the receipt fault matrix.** It accepts
+only the next position after an exact pair for every preceding record.
+It writes both complete images, waits for `fdatasync`, then compares
+both readbacks byte for byte before reporting success. It refuses to
+reuse an occupied position or append behind a partial pair. Concurrent
+submit and cold open both refused while the interrupted writer still
+held the import claim.
+
+On disposable ext4, none of eleven injected failures or process cuts
+returned a success receipt. Reopen kept the predecessor if the first
+copy was untouched. A torn first copy beside an authenticated empty
+mate forced refusal. Once an exact copy was visible, reopen returned
+the exact successor and preserved retained data, even if the caller
+received no receipt. Recovery did not repair the copies or move the
+selectors. Ignoring the second readback mismatch made the test fail.
+These are kernel-visible process-cut and injected-error results; they
+do not establish what survives a power cut or permit a mounted reply.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3089,6 +3107,8 @@ in the existing publisher.
 | Mounted Linux fault and Rocq evidence manifest | `3c04b3050c566342c24ce6391109f2adbe0b98a7db4f3fae831a87e34f5e9dd7` |
 | Inline cold interpreter and Linux exercises | `588072ea8b49221cf7deaedfedb19aa0ee14754b` |
 | Inline cold build, file-image tests, negative control, and ext4 CLI manifest | `7a7efe70ab4f69e0ce293941e58e1df92133a012afe410153add3ae6ee79c4ae` |
+| Offline inline receipt submitter and fault matrix | `3cc8f002814347ca749e60ce1d2655d9a7628784` |
+| Offline receipt build, ext4 cuts, negative control, and regression manifest | `eed06d3eefeb92d50d642fb999566a29a82601cb0cdead23913708548946d410` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
