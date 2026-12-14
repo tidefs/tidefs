@@ -389,11 +389,12 @@ def main():
         p.error('--check-sync-report needs --mounted --sync-minority and either --overwrite or --reply-cut retry')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
+    unsent_resize = args.cut_edit_connect and args.resize and not args.reply_cut
     if interruptions:
-        if (not args.overwrite or cut_leader or args.observe_stream or args.measure_read
+        if (not (args.overwrite or unsent_resize) or cut_leader or args.observe_stream or args.measure_read
                 or (args.reply_cut and not (args.cut_edit_connect and args.reply_cut == 'retry'))
                 or args.mount_refused or interruptions > 1):
-            p.error('each interruption needs its own --mounted --overwrite run')
+            p.error('each interruption needs its own --mounted --overwrite run, or --resize --cut-edit-connect')
     resize_election = args.write_election and args.resize and not args.truncate_open
     request_cut = (args.open_election or args.opendir_election or args.rename_election
                    or ('minority' if args.lookup_minority else None))
@@ -1098,14 +1099,19 @@ def main():
         wait_for(lambda: all(tuple(journal_commands(journal(s), committed_only=committed)) == prior
                              for s in SLOTS for committed in (True, False)),
                  'voters did not reach a common command baseline before the send cut')
-        attempts = fail_before_send(lambda: os.pwrite(fd, b'UNSENT', len(DATA)),
-                                    'write succeeded without an edit connection')
-        require(attempts == 3, 'mount retried the unsent write')
+        if unsent_resize:
+            grow = lambda: os.ftruncate(fd, len(DATA) + 6)
+        else:
+            grow = lambda: os.pwrite(fd, b'UNSENT', len(DATA))
+        attempts = fail_before_send(grow, 'growth succeeded without an edit connection')
+        require(attempts == 3, 'mount retried the unsent growth')
         for s in SLOTS:
             check_retry_commands(journal(s), prior)
         os.fsync(fd)
         observed = os.pread(fd, len(DATA) + 7, 0)
-        require(observed == DATA, f'sync published an unsent write: {observed[len(DATA):]!r}')
+        require(observed == DATA, 'sync published unsent growth')
+        if unsent_resize:
+            require(os.fstat(fd).st_size == len(DATA), 'sync changed the size after an unsent resize')
         for s in SLOTS:
             check_retry_commands(journal(s), prior)
         print('all three edit connections failed before send; fsync preserved the original file', flush=True)
@@ -2554,6 +2560,9 @@ def main():
                     print(f'voter {slot} closed before delivery of {size} protected bytes', flush=True)
                 elif not args.hold_follower_apply:
                     os.fsync(opened.fileno())
+            elif unsent_resize:
+                unsent_growth(opened.fileno())
+                require('first resize EIO' not in log.read_text(), 'resize report written while mounted')
             elif args.resize and not args.truncate_open:
                 fd = opened.fileno()
                 path = mount / 'source'
@@ -3061,9 +3070,11 @@ def main():
         if (cut_leader or interruptions
                 or (args.overwrite and streams is not None and not args.reply_cut)):
             if not cut_leader and not args.hold_follower_apply:
-                edits = committed_edits(journal(SLOTS[0]), 2)
+                edits = committed_edits(journal(SLOTS[0]), 1 if unsent_resize else 2)
             require(all(committed_edits(journal(s), len(edits)) == edits for s in SLOTS),
                     'original journals disagree after cold restart')
+            if unsent_resize:
+                require(edits[0][1].startswith(b'TFSSIZE1'), 'cold history is missing the successful resize')
         if captured is not None:
             os.fsync(captured)
             require(os.listdir(captured) == initial and os.listdir(mount) == renamed,
@@ -3096,9 +3107,12 @@ def main():
             print(lines[0], flush=True)
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
         if args.cut_edit_connect:
-            failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
+            operation = 'first resize EIO during SETATTR' if unsent_resize else 'first write EIO'
+            failures = [line for line in log.read_text().splitlines() if operation in line]
             require(len(failures) == 1 and 'edit; no pending request at failure' in failures[0]
                     and 'during connect' in failures[0], f'wrong unsent edit diagnostic: {failures}')
+            if unsent_resize:
+                print(failures[0], flush=True)
         if refill:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
             slot = next(s for s, n in exchanges if n > 68)

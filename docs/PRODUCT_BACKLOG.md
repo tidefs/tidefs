@@ -54541,10 +54541,6 @@ the old client reused a retired connection and returned `EIO` after
 exact range in 0.041 seconds. Existing partial-reply, idle-expiry and
 delayed-edit controls passed without extending the route deadline.
 
-**Taken — session 6952, verify a clustered FUSE resize that never reaches send.**
-Refuse all edit connections after the inode check, then verify that sync
-does not submit the rejected resize.
-
 **Clustered FUSE edits that never reach send.** The queue now saves
 an edit just before its first send. If every connection fails before
 then, `fsync` no longer submits the failed write. In the [mounted
@@ -54552,7 +54548,11 @@ check](../validation/clustered-filesystem/README.md#unsent-write), the
 original bytes and journals survived sync. A later write with a lost
 reply stayed pending through 12 failed connections. Sync recovered the
 committed write without publishing it twice. A separate intermittent
-inode-check failure remains unexplained.
+inode-check failure remains unexplained. The resize arm also survived a
+cut before the first send: `fsync` left the length, bytes, and journals
+unchanged, and only the later resize committed. An earlier, broader run
+passed the cut but failed a subsequent `O_TRUNC` with `EIO` and kept its
+grant. That separate failure remains unexplained.
 
 **Verified — common command baseline before the FUSE send cut.** The
 [corrected signed repeat](../validation/clustered-filesystem/README.md#independent-signed-check-of-the-edit-send-boundary)

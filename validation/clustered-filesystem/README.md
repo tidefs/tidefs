@@ -533,6 +533,14 @@ the next read must return `EIO`. Restore the routes and retry sync.
 Check the bytes, commands, apply positions and member images to rule
 out a second publication.
 
+Run `--mounted --resize --cut-edit-connect` to check the send boundary
+with `ftruncate`. The inode check succeeds, but all three edit connections
+fail. The call returns `EIO` and `fsync` leaves the original length, bytes,
+and journals unchanged. A later resize on the same descriptor commits
+once and survives a cold restart. Both writers return their grants.
+Only after unmount does the first holder report `SETATTR` with no pending
+request and a connection failure.
+
 On Linux `6.8.0-147-generic` with three voters in one VM, the CLI from
 `tidefs/tidefs@8e9a2d3dc` appended `UNSENT` during the first sync. With
 the queue fix, the file stayed unchanged. The later committed overwrite
