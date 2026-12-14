@@ -738,6 +738,8 @@ impl VfsLocalFileSystem {
         let mut should_bump_ctime = false;
 
         if attr.valid & FATTR_MODE != 0 {
+            // An explicit chmod changes ctime even when the mode stays equal.
+            should_bump_ctime = true;
             let mode = (updated.mode & S_IFMT) | (attr.mode & !S_IFMT);
             if updated.mode != mode {
                 updated.mode = mode;
@@ -754,7 +756,6 @@ impl VfsLocalFileSystem {
                     }
                 }
                 changed = true;
-                should_bump_ctime = true;
             }
         }
         if attr.valid & FATTR_UID != 0 {

@@ -180,6 +180,30 @@ Print Assumptions directory_request_flag_does_not_change_other_carriers.
 
 Definition write_time (now : Z) t := Times (access t) now now.
 Definition rename_time (now : Z) t := Times (access t) (modify t) now.
+
+(* An admitted mode request counts even if the permission bits stay equal. *)
+Definition chmod_time (requested : bool) (explicit : option Z) now t :=
+  match explicit with
+  | Some c => Times (access t) (modify t) c
+  | None => if requested then Times (access t) (modify t) (Z.max now (change t + 1)) else t
+  end.
+
+Lemma same_mode_chmod_advances_only_ctime now t :
+  let after := chmod_time true None now t in
+  access after = access t /\ modify after = modify t /\ change t < change after.
+Proof. simpl; intuition lia. Qed.
+
+Lemma absent_mode_and_ctime_keep_times now t : chmod_time false None now t = t.
+Proof. reflexivity. Qed.
+
+Lemma explicit_chmod_ctime_wins requested c now t :
+  change (chmod_time requested (Some c) now t) = c.
+Proof. reflexivity. Qed.
+
+Print Assumptions same_mode_chmod_advances_only_ctime.
+Print Assumptions absent_mode_and_ctime_keep_times.
+Print Assumptions explicit_chmod_ctime_wins.
+
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
   delta Z.eqb t (write_time now t) = changes WriteTimes.
 Proof.
