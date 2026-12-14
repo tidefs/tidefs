@@ -2476,16 +2476,35 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
             upgrade_filesystem_features(fs, &target.dataset)
         },
     ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
-    for line in report.output {
-        println!("{line}");
+    let status = write_offline_filesystem_upgrade_report(
+        &args.target, &report, &mut std::io::stdout().lock(), &mut std::io::stderr().lock(),
+    );
+    if status != 0 {
+        process::exit(status);
+    }
+}
+
+fn write_offline_filesystem_upgrade_report(
+    target: &str,
+    report: &FilesystemUpgradeReport,
+    stdout: &mut impl std::io::Write,
+    stderr: &mut impl std::io::Write,
+) -> i32 {
+    let delivery = report.output.iter().try_for_each(|line| writeln!(stdout, "{line}"))
+        .and_then(|()| stdout.flush());
+    if let Err(error) = &delivery {
+        let _ = writeln!(stderr, "tidefsctl filesystem upgrade: '{target}': failed to write upgrade report to stdout: {error}");
+        for line in &report.output {
+            let _ = writeln!(stderr, "{line}");
+        }
     }
     if !report.failed.is_empty() {
-        eprintln!("Some features could not be enabled:");
-        for (name, reason) in report.failed {
-            eprintln!("  {name}: {reason}");
+        let _ = writeln!(stderr, "Some features could not be enabled:");
+        for (name, reason) in &report.failed {
+            let _ = writeln!(stderr, "  {name}: {reason}");
         }
-        process::exit(1);
     }
+    i32::from(delivery.is_err() || !report.failed.is_empty())
 }
 
 struct FilesystemUpgradeReport {
@@ -3205,6 +3224,41 @@ mod dataset_lifecycle_command_tests {
     use super::*;
     use std::fs::OpenOptions;
     use tempfile::TempDir;
+
+    #[test]
+    fn offline_upgrade_report_preserves_partial_outcome_when_flush_fails() {
+        struct FlushFailure(Vec<u8>);
+
+        impl std::io::Write for FlushFailure {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let report = FilesystemUpgradeReport {
+            output: vec!["filesystem 'home' upgrade complete: 1 enabled, 0 skipped, 1 failed".into()],
+            failed: vec![("org.tidefs:example".into(), "missing prerequisite".into())],
+        };
+        let summary = b"filesystem 'home' upgrade complete: 1 enabled, 0 skipped, 1 failed\n";
+        let failures = b"Some features could not be enabled:\n  org.tidefs:example: missing prerequisite\n";
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(write_offline_filesystem_upgrade_report("tank/home", &report, &mut stdout, &mut stderr), 1);
+        assert_eq!(stdout, summary);
+        assert_eq!(stderr, failures);
+
+        let mut stdout = FlushFailure(Vec::new());
+        stderr.clear();
+        assert_eq!(write_offline_filesystem_upgrade_report("tank/home", &report, &mut stdout, &mut stderr), 1);
+        assert_eq!(stdout.0, summary);
+        assert!(stderr.starts_with(b"tidefsctl filesystem upgrade: 'tank/home': failed to write upgrade report to stdout:"));
+        assert!(stderr.ends_with(&[summary.as_slice(), failures.as_slice()].concat()));
+    }
 
     fn create_entry(catalog: &mut DatasetCatalog, path: &str, dataset_type: DatasetType) {
         catalog

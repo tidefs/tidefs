@@ -227,6 +227,21 @@ Proof. now destruct committed. Qed.
 Print Assumptions offline_snapshot_stdout_failure_preserves_committed_outcome.
 Print Assumptions offline_snapshot_cannot_confirm_without_export.
 
+(* Upgrade can return a complete report with individual feature failures,
+   or the read-only preflight can report that no changes were needed. *)
+Definition offline_upgrade_report_delivery {Report Failures : Type}
+    (report : Report) (failed : list Failures) written flushed :=
+  let exit := match failed with nil => 0 | cons _ _ => 1 end in
+  live_export_json_delivery (report, failed) exit written flushed.
+
+Theorem offline_upgrade_output_failure_preserves_report_and_failures
+    {Report Failures : Type} (report : Report) (failed : list Failures) written flushed :
+  written = false \/ flushed = false ->
+  offline_upgrade_report_delivery report failed written flushed = (1, Some (report, failed)).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions offline_upgrade_output_failure_preserves_report_and_failures.
+
 (* The owner has already decided whether to attach or detach. Failure to
    deliver its JSON must report that decision, not invent a carrier failure. *)
 Inductive FilesystemCarrierOutcome := MountCompleted | UnmountCompleted | CarrierRefused.
