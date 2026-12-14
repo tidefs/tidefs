@@ -1627,7 +1627,7 @@ fn live_pool_status_reports_only_the_visible_root_mount() {
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn explicit_pool_import_requires_the_visible_root_mount() {
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "visible-root-import");
+    let mut pool = Pool::new(work.path(), "visible-root-import");
     json(pool.create().arg("--no-mount"));
     fs::create_dir(&pool.mount).unwrap();
     let import = || {
@@ -1672,6 +1672,55 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
     assert_eq!(name_only["already_owned"], true);
     assert_eq!(restored["pid"], owner["pid"]);
     assert_eq!(restored["already_owned"], true);
+
+    pool.mount_again(&[]);
+    assert_eq!(fs::read(payload).unwrap(), b"TideFS contents");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, mount permissions, and writable TideFS runtime directories"]
+fn explicit_fuse_abort_withholds_clean_pool_export() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "aborted-carrier");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let member = File::open(&pool.member).unwrap();
+    let read_labels = || {
+        [0, member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64].map(|offset| {
+            let mut label = vec![0; POOL_LABEL_SIZE];
+            member.read_exact_at(&mut label, offset).unwrap();
+            blake3::hash(&label)
+        })
+    };
+    let before = read_labels();
+    let device = success(Command::new("findmnt")
+        .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+        .arg(&pool.mount).output().unwrap());
+    let device = std::str::from_utf8(&device).unwrap();
+    let (device, kind) = device.trim().split_once(' ').unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let child = pool.child.as_mut().unwrap();
+    let exit = loop {
+        if let Some(exit) = child.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(Instant::now() < deadline, "owner did not stop after FUSE abort");
+        thread::sleep(Duration::from_millis(25));
+    };
+    let log = fs::read_to_string(work.path().join("remount.log")).unwrap();
+    assert!(!exit.success(), "{log}");
+    let abort = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+    assert!(log.contains(&abort), "{log}");
+    assert!(log.contains("Pool label export withheld because the mounted carriers did not drain cleanly"), "{log}");
+    assert_eq!(read_labels(), before, "failed carrier rewrote Pool labels");
 }
 
 #[test]
