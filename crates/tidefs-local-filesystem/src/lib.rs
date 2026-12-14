@@ -3677,7 +3677,7 @@ impl SharedPoolDatasetOwner {
         require_in_bounds: bool,
     ) -> (PoolOwnerTurn<'_>, Option<RetainedPatchManifest>, Option<BoundaryRows>) {
         let owner = self.lock_selected();
-        let read = (|| {
+        let geometry = (|| {
             if !self.supports_open_read() || length == 0
                 || owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
@@ -3695,33 +3695,45 @@ impl SharedPoolDatasetOwner {
             }
             let effective_length = length.min(available);
             let whole_chunks = punch_covers_whole_chunks(offset, effective_length, record.size, grain);
-            let read = owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()?;
-            Some((read, whole_chunks))
+            Some((record, whole_chunks))
         })();
-        if let Some((read, whole_chunks)) = read {
+        let Some((record, whole_chunks)) = geometry else { return (owner, None, None); };
+        let reader = owner.mounted_content_reader();
+        let Some(read) = reader.prepare_initial_patch_manifest(&record).ok().flatten() else {
+            // Mirror preparation does not capture a boundary payload.
+            if !whole_chunks {
+                return (owner, None, None);
+            }
+            let Some(read) = reader.prepare_mirror_write_manifest(&record).ok().flatten() else {
+                return (owner, None, None);
+            };
             drop(owner);
-            let confirmed = read.read_confirmed().ok().flatten();
-            let owner = self.lock_selected();
-            if let Some((retained, receipt)) = confirmed {
-                if whole_chunks {
-                    (owner, Some(retained), None)
-                } else {
-                    let plan = owner.inode(inode).ok().and_then(|record| {
-                        if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
-                            return None;
-                        }
-                        owner.mounted_content_reader().capture_punch_edges(&record, &retained, offset, length, &receipt)
-                    });
-                    if let Some(plan) = plan {
-                        drop(owner);
-                        let edges = plan.read(inode);
-                        (self.lock_selected(), edges.as_ref().map(|_| retained), edges)
-                    } else {
-                        (owner, None, None)
-                    }
-                }
+            let retained = read.read().ok().flatten();
+            // The mutation rechecks the clean inode, live birth and
+            // whole-chunk geometry in the stored layout before reuse.
+            return (self.lock_selected(), retained, None);
+        };
+
+        drop(owner);
+        let confirmed = read.read_confirmed().ok().flatten();
+        let owner = self.lock_selected();
+        if let Some((retained, receipt)) = confirmed {
+            if whole_chunks {
+                (owner, Some(retained), None)
             } else {
-                (owner, None, None)
+                let plan = owner.inode(inode).ok().and_then(|record| {
+                    if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                        return None;
+                    }
+                    owner.mounted_content_reader().capture_punch_edges(&record, &retained, offset, length, &receipt)
+                });
+                if let Some(plan) = plan {
+                    drop(owner);
+                    let edges = plan.read(inode);
+                    (self.lock_selected(), edges.as_ref().map(|_| retained), edges)
+                } else {
+                    (owner, None, None)
+                }
             }
         } else {
             (owner, None, None)

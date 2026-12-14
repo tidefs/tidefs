@@ -1323,6 +1323,30 @@ Proof.
   intros [[[_ _] Same] _]. now apply Nat.eqb_eq in Same.
 Qed.
 
+(* Punch clips at EOF; KEEP_SIZE zero range must still account for
+   space beyond EOF. Neither can use a whole-chunk plan for a partial edge. *)
+Definition mirrored_range_manifest_ok clean current require_in_bounds eof start len grain :=
+  let available := eof - start in
+  let effective := Nat.min available len in
+  clean && current && (negb require_in_bounds || (len <=? available)) &&
+  (0 <? effective) && (start mod grain =? 0) &&
+  ((effective mod grain =? 0) || (effective =? available)).
+
+Theorem mirrored_range_manifest_requires_live_whole_chunks
+    clean current strict eof start len grain :
+  mirrored_range_manifest_ok clean current strict eof start len grain = true ->
+  clean = true /\ current = true /\
+  (strict = true -> len <= eof - start) /\
+  0 < Nat.min (eof - start) len /\ start mod grain = 0 /\
+  (Nat.min (eof - start) len mod grain = 0 \/ Nat.min (eof - start) len = eof - start).
+Proof.
+  unfold mirrored_range_manifest_ok. repeat rewrite andb_true_iff.
+  intros [[[[[Clean Current] Bound] Nonzero] Start] End].
+  apply Nat.ltb_lt in Nonzero. apply Nat.eqb_eq in Start.
+  apply orb_true_iff in End. destruct End as [Aligned | Tail]; apply Nat.eqb_eq in Aligned || apply Nat.eqb_eq in Tail;
+    repeat split; try assumption; try (intros ->; simpl in Bound; now apply Nat.leb_le in Bound); auto.
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)
