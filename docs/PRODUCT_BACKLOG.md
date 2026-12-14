@@ -52311,6 +52311,10 @@ verification with OpenRaft `0.9.26`. Earlier trials stopped before
 mounting. The fixture now reports each guest's last serial stage on
 timeout without changing boot or election deadlines.
 
+**Taken — session 6952, trace split clustered FUSE recovery after a lost reply.**
+Stagger the initial VM starts in a standalone fixture copy. Use the
+consumer diagnostics without changing the replay cuts or first check.
+
 **Split raw clustered FUSE follower replay with pre-vote.** The
 [two-overwrite interruption](../validation/clustered-filesystem/README.md#interrupt-two-different-overwrites-with-pre-vote)
 passed without a lost reply. Cold repair changed only the missing root
