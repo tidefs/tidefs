@@ -22,3 +22,20 @@ The runner prints the case directory. In `result.log`, require
 `NAMED-UBLK-BUSY-NUMERIC-DETACH-PASS` and `CASE-EXIT=0`. On failure the runner
 retains its scratch image and never attempts numeric cleanup of a serving
 slot. This test is not a crash, delegated handoff, or throughput test.
+
+## Local pack report delivery
+
+On the same isolated host, run the separate local pack check with an
+fs-verity-capable kernel and enough space for its loop member and ext4 image:
+
+```sh
+unshare --mount --propagation private bash \
+  validation/named-ublk-busy-detach/local-pack-output.sh "$CLI" "$SCRATCH"
+```
+
+The test sends status, configure, move, and stale-instance reports to
+`/dev/full`. It checks the exit codes and diagnostics, then verifies the
+selected pack and reads the exact bytes through the original ublk device.
+Require `LOCAL-PACK-OUTPUT-PASS` and `CASE-EXIT=0` in the printed case
+directory's `result.log`. This checks live report delivery, not power-loss
+recovery.
