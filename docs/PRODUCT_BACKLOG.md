@@ -3682,6 +3682,12 @@ stale records produce label-only recovery evidence. Idle exported Pools
 still report checked compositions without changing member bytes. Explicit
 import and recovery retain their existing claim rules.
 
+**Taken — snajpagent 065d, bounded reads of local import records.**
+Reject non-regular and oversized import records under the existing directory
+lock without rewriting them. Read and lock the same admitted predecessor.
+Verify bounded refusal through offline Pool status on Linux, and keep the
+claim and recovery rules for valid records unchanged.
+
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
 copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
