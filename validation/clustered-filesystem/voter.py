@@ -69,6 +69,32 @@ def syncfs(fd):
         raise OSError(err, os.strerror(err))
 
 
+def retained_names(fd):
+    # fdopendir can stat the root first. Issue GETDENTS directly to test
+    # READDIR without the root attribute recheck.
+    read = ctypes.CDLL(None, use_errno=True).getdents64
+    read.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+    read.restype = ctypes.c_ssize_t
+    os.lseek(fd, 0, os.SEEK_SET)
+    buf = ctypes.create_string_buffer(4096)
+    size = read(fd, buf, len(buf))
+    if size < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    os.lseek(fd, 0, os.SEEK_SET)
+    names = []
+    at = 0
+    while at < size:
+        require(size - at >= 20, 'truncated getdents64 record')
+        length = struct.unpack_from('=H', buf, at + 16)[0]
+        require(19 < length <= size - at, 'invalid getdents64 record')
+        name = os.fsdecode(buf[at + 19:at + length].split(b'\0', 1)[0])
+        if name not in ('.', '..'):
+            names.append(name)
+        at += length
+    return names
+
+
 def sync_writes(fd, first, count, *, measure=False, traces=()):
     # Keep member and journal checks outside the timed interval. Measure
     # the same final writes regardless of when the voter stopped.
@@ -181,6 +207,8 @@ def main():
                           help='read an acknowledged overwrite immediately after leader loss')
     election.add_argument('--lookup-election', choices=('present', 'absent'),
                           help='look up a name immediately after leader loss')
+    election.add_argument('--directory-election', action='store_true',
+                          help='list a retained directory immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
                           help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--stop-holder', action='store_true',
@@ -297,7 +325,7 @@ def main():
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
     cut_leader = (args.sync_election or args.sync_minority or args.write_election
-                  or args.read_election or args.lookup_election or args.return_cut)
+                  or args.read_election or args.lookup_election or args.directory_election or args.return_cut)
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
@@ -318,7 +346,11 @@ def main():
                 or args.mount_refused or interruptions > 1):
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
-    if cut_leader and (not (args.overwrite or resize_election) or (args.reply_cut and not pending_sync)
+    if args.directory_election and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+                                    or args.truncate_open):
+        p.error('--directory-election requires a mounted rename workload')
+    if cut_leader and (not (args.overwrite or resize_election or args.directory_election)
+                       or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires a mounted overwrite or --mounted --resize --write-election')
     if (args.overwrite or args.resize) and not args.mounted:
@@ -2339,6 +2371,8 @@ def main():
                     step = 'pread'
                 if args.lookup_election:
                     step = f'lookup {args.lookup_election}'
+                if args.directory_election:
+                    step = 'retained listing'
 
                 def check_lookup():
                     # O_PATH resolves the name without opening a FUSE file
@@ -2367,6 +2401,8 @@ def main():
                                     'first read returned a short or stale range after leader loss')
                         elif args.lookup_election:
                             check_lookup()
+                        elif args.directory_election:
+                            require(retained_names(captured) == initial, 'first listing changed the open capture')
                         else:
                             os.fsync(opened.fileno())
                     except OSError as exc:
@@ -2386,6 +2422,8 @@ def main():
                                     'retained descriptor failed to recover the acknowledged range')
                         elif args.lookup_election:
                             check_lookup()
+                        elif args.directory_election:
+                            require(retained_names(captured) == initial, 'retained listing did not recover')
                         else:
                             after_sync_eio(opened.fileno(), leader, pair)
                     else:
@@ -2401,10 +2439,11 @@ def main():
                 stopped = boundary(leader)['vote']
                 require(stopped['committed'] and stopped['leader_id']['term'] == term
                         and stopped['leader_id']['voted_for'] == leader, 'leader changed during cut')
-                edits = committed_edits(journal(pair[0]), 2)
-                previous = 1 if args.write_election else 2
+                count = 1 if args.directory_election else 2
+                edits = committed_edits(journal(pair[0]), count)
+                previous = 1 if args.write_election else count
                 require(committed_edits(journal(leader), previous) == edits[:previous]
-                        and committed_edits(journal(pair[1]), 2) == edits,
+                        and committed_edits(journal(pair[1]), count) == edits,
                         'election lost or duplicated the committed edit')
                 if resize_election and first_error is None:
                     require([data[:8] for _, data in edits] == [b'TFSWRIT1', b'TFSSIZE1'],
@@ -2502,6 +2541,8 @@ def main():
             if captured is not None:
                 fail_with(errno.EIO, lambda: os.fsync(captured), 'minority acknowledged directory fsync')
                 fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
+                if args.directory_election:
+                    fail_with(errno.EIO, lambda: retained_names(captured), 'minority served getdents')
                 fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
         # Preserve the mounted client across a full process restart; do not
         # acquire a fresh grant until an authenticated return has committed.

@@ -48895,11 +48895,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
-**Taken — session 6952, clustered FUSE retained directory after leader loss.**
-Check the first listing on a captured directory after stopping the leader.
-Keep its original names and offsets, but do not serve them without a fresh
-majority. Cover the mounted `READDIR` barrier without changing the write
-path, election timers or fresh directory capture.
+**Clustered FUSE retained directory after leader loss.** The mounted
+`READDIR` barrier can now wait for a new leader after a connection
+refusal and two closed routes. In [three mounted trials](../validation/clustered-filesystem/README.md#list-a-retained-directory-during-a-leader-election),
+the first read preserved the old capture while a fresh listing showed
+the rename. A lone voter still refused both. Fresh capture, edit retries,
+and election timers are unchanged.
 
 **Clustered FUSE pathname lookup after leader loss.** The root permission
 check and the lookup can now wait for a new leader after the previous

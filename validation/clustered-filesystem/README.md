@@ -1451,6 +1451,27 @@ grant return. These are measurements from three voter processes on one
 Linux VM, not a failover time bound. Partial replies and lost edit reply
 recovery passed in separate runs.
 
+### List a retained directory during a leader election
+
+Run `--mounted --directory-election`. Open the root directory before
+renaming `source` to `destination`. Stop the leader, then call
+`getdents64` on the retained descriptor. It must list `source` after the
+surviving pair commits a new term. Use `getdents64` directly so a root
+attribute check cannot wait for the election first. A fresh listing must
+show `destination`. On a lone voter, both listings must fail with `EIO`.
+
+Before the change, the direct listing returned `EIO` in 92 ms and the
+survivors still recorded the old term. The retained descriptor recovered
+after election, but the test still reported the first error.
+
+With the [bounded wait](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#list-a-retained-directory-after-leader-loss),
+the first listing succeeded in 2.535, 2.566, and 1.839 seconds on one
+Linux VM. All three trials checked minority refusal, exact rename history,
+cold readback, and grant return. Separate lost-rename-reply and partial
+reply controls passed. Shared captures passed with both builds; each
+build also had a trial fail while opening additional handles, before
+the retained listing check. These trials do not establish a timing bound.
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one
