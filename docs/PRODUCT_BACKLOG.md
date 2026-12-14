@@ -4953,10 +4953,10 @@ Pools with the same name and snapshot selector. Reports of damage include
 the UUID; a missing-snapshot refusal omits it. The scans did not change the
 member images. Live scrub and text output are unchanged.
 
-**Taken — snajpagent 326b, exact Pool identity in live snapshot scrub JSON.**
-Bind live filesystem and volume snapshot scrub reports to the admitted
-Pool name and UUID. Check both clean and failed reports before printing.
-Keep text, typed refusals, and exported snapshot scrub unchanged.
+**Live snapshot scrub JSON identifies the selected Pool.** Linux verified
+clean and failed filesystem and volume snapshot scans with same-named Pools
+mounted at the same time. The CLI refuses reports with a different UUID
+before printing. Text and typed refusals are unchanged.
 
 **Exported Pools can scrub retained volume snapshots.** Linux QA verified two
 snapshots on an exported mirror. After damage to a single copy of a payload
