@@ -1472,6 +1472,26 @@ reply controls passed. Shared captures passed with both builds; each
 build also had a trial fail while opening additional handles, before
 the retained listing check. These trials do not establish a timing bound.
 
+### Stat an open file during a leader election
+
+Run `--mounted --resize --stat-election`. Resize the file on the original
+descriptor, stop the leader, then call `fstat` immediately. The first call
+must report the same inode and the new length, after the surviving pair
+commits a new term. A lone voter must return `EIO` rather than report file
+attributes. Check the original overwrite and single resize in the journals,
+the zero-filled extension after cold restart, and grant return.
+
+Before the change, the first `fstat` returned `EIO` in 16 and 53 ms. Both
+survivors still recorded the previous term. The retained descriptors
+reported the correct size after election, but the test still reported the
+first error.
+
+With the [bounded wait](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#report-file-attributes-after-leader-loss),
+all three first calls reported the correct size and inode in 1.776,
+1.792, and 1.803 seconds on one Linux VM. Minority refusal, exact edit
+history, cold readback and grant return also passed. These measurements
+do not establish a failover time bound.
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one

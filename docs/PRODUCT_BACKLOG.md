@@ -49041,10 +49041,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
-**Taken — session 6952, clustered FUSE file attributes after leader loss.**
-Check `fstat` on an original descriptor after an acknowledged resize
-and a leader cut. Keep the pending-edit gate and exact inode selection.
-Do not change guest lookup, opens, resize retries or election timers.
+**Clustered FUSE file attributes after leader loss.** A file `GETATTR`
+can now wait for a new leader after a connection refusal and two closed
+routes. In [three mounted trials](../validation/clustered-filesystem/README.md#stat-an-open-file-during-a-leader-election),
+the first `fstat` reported the acknowledged size on the original
+descriptor. A lone voter still returned `EIO`. This does not change
+opens, resize retries, the pending-edit gate, or election timers.
 
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with

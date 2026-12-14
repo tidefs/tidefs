@@ -205,6 +205,8 @@ def main():
                           help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--read-election', action='store_true',
                           help='read an acknowledged overwrite immediately after leader loss')
+    election.add_argument('--stat-election', action='store_true',
+                          help='stat a retained file descriptor immediately after leader loss')
     election.add_argument('--lookup-election', choices=('present', 'absent'),
                           help='look up a name immediately after leader loss')
     election.add_argument('--directory-election', action='store_true',
@@ -324,7 +326,7 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    cut_leader = (args.sync_election or args.sync_minority or args.write_election
+    cut_leader = (args.sync_election or args.sync_minority or args.write_election or args.stat_election
                   or args.read_election or args.lookup_election or args.directory_election or args.return_cut)
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
@@ -346,10 +348,13 @@ def main():
                 or args.mount_refused or interruptions > 1):
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
+    if args.stat_election and not (args.mounted and args.resize):
+        p.error('--stat-election requires --mounted --resize')
+    size_election = resize_election or args.stat_election
     if args.directory_election and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                     or args.truncate_open):
         p.error('--directory-election requires a mounted rename workload')
-    if cut_leader and (not (args.overwrite or resize_election or args.directory_election)
+    if cut_leader and (not (args.overwrite or size_election or args.directory_election)
                        or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires a mounted overwrite or --mounted --resize --write-election')
@@ -2136,7 +2141,7 @@ def main():
                 print('partial replies: range and lookup reconnected; failed sweep returned EIO and the next read recovered',
                       flush=True)
 
-            if args.overwrite or resize_election:
+            if args.overwrite or size_election:
                 fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')
                 # Identical bytes are a durable successful operation even
@@ -2369,6 +2374,8 @@ def main():
                 step = 'ftruncate' if resize_election else 'write' if args.write_election else 'sync'
                 if args.read_election:
                     step = 'pread'
+                if args.stat_election:
+                    step = 'fstat'
                 if args.lookup_election:
                     step = f'lookup {args.lookup_election}'
                 if args.directory_election:
@@ -2392,6 +2399,10 @@ def main():
                     finally:
                         os.close(fd)
 
+                def check_stat():
+                    got = os.fstat(opened.fileno())
+                    require(got.st_ino == ino and got.st_size == len(expected), 'fstat returned a stale inode or size')
+
                 with trace_election(leader, term) as (pair, started):
                     try:
                         if args.write_election:
@@ -2403,6 +2414,8 @@ def main():
                             check_lookup()
                         elif args.directory_election:
                             require(retained_names(captured) == initial, 'first listing changed the open capture')
+                        elif args.stat_election:
+                            check_stat()
                         else:
                             os.fsync(opened.fileno())
                     except OSError as exc:
@@ -2424,6 +2437,8 @@ def main():
                             check_lookup()
                         elif args.directory_election:
                             require(retained_names(captured) == initial, 'retained listing did not recover')
+                        elif args.stat_election:
+                            check_stat()
                         else:
                             after_sync_eio(opened.fileno(), leader, pair)
                     else:
@@ -2445,11 +2460,10 @@ def main():
                 require(committed_edits(journal(leader), previous) == edits[:previous]
                         and committed_edits(journal(pair[1]), count) == edits,
                         'election lost or duplicated the committed edit')
-                if resize_election and first_error is None:
+                if size_election and first_error is None:
                     require([data[:8] for _, data in edits] == [b'TFSWRIT1', b'TFSSIZE1'],
                             'expected the original overwrite and exactly one resize')
-                    st = os.fstat(opened.fileno())
-                    require(st.st_ino == ino and st.st_size == len(expected), 'wrong retained inode after resize')
+                    check_stat()
                 if pending_sync:
                     # The restarted follower can publish a takeover root.
                     live = pair[:1] if args.sync_minority else pair
@@ -2519,6 +2533,8 @@ def main():
                 started = time.monotonic()
                 fail_with(errno.EIO, lambda: os.fsync(opened.fileno()), 'minority acknowledged file sync')
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
+            if args.stat_election:
+                fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served retained file attributes')
             try:
                 os.pread(opened.fileno(), len(DATA), 0)
             except OSError as exc:
