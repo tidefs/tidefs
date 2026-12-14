@@ -5130,6 +5130,11 @@ writes for either a missing volume or a filesystem target after the fix.
 The same test grew a valid volume from 8 to 16 MiB and read the committed
 capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
+**Taken — session e384, validate the ordinary volume map root before growth.**
+Reject an unreadable map entry node before offline activation and again
+before resizing the recovered volume. Preserve sparse growth and shrink
+tail checks.
+
 **Volume resize reports size conversion refusals as JSON when requested.**
 On Linux, a short size suffix with `--units raw` previously produced only
 a text error. The CLI now reports that refusal, fractional byte counts,
