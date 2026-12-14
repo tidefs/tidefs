@@ -22055,9 +22055,10 @@ median verification time without skipping fresh media checks. The
 experiment still falls short of same-size OpenZFS throughput. Removing
 a repeated fold validation showed no repeatable saving. The shared
 WRITE trace found about 0.07 ms of worker queue time within 1.34 ms
-of submit-to-receipt time. Investigate admission and buffer costs
-before adding workers. Keep the runtime off `master` and both selector
-barriers in place.
+of submit-to-receipt time. A single scratch read for each pair did
+not establish a throughput gain. Measure broker admission costs
+without reusing a prior authentication result. Keep the runtime off
+`master` and both selector barriers in place.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

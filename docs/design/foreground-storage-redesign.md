@@ -3192,6 +3192,28 @@ ownership and buffer costs within admission and preparation before
 changing transport, or test a change that preserves the existing
 identity, custody and failure rules.
 
+**One scratch read per pair did not establish a throughput gain.**
+The opt-in worker reserved one extra 128 KiB scratch grain per WRITE
+worker. A pair could then read its sealed input in one call instead of
+allocating a second buffer and reading it separately. The worker
+still checked both destinations and digests before its first member
+write. Removing the second digest check made the oracle fail. The
+mounted suite also recovered exact old bytes after a short second
+placement and subsequent `EIO`.
+
+| Pair worker median, two reads / one read (µs) | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| First traced batch | 474 / 488 | 590 / 575 |
+| Repeat traced batch | 574 / 543 | 546 / 535 |
+
+Each arm ran three times per batch and capacity. The 256-grain worker
+interval fell by 12–15 µs, but the 64-grain result changed direction.
+Untraced throughput also moved in opposite directions by capacity.
+Guest throughput varied across repetitions, so these runs cannot
+attribute a throughput change to the scratch read. Keep it opt-in on
+the experiment branch. Broker authentication, admission and both
+publication barriers did not change. There was no new OpenZFS run.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3254,6 +3276,8 @@ identity, custody and failure rules.
 | Fold comparison, corruption control, regressions, and proof manifest | `bade5b0da7c6eeaa4e3853fd6534d16c305b3e04ff1c3a265a1702a0b6189ea5` |
 | Mounted WRITE phase join and gate tests | `a9fb6f01cd9247f9defc2a2127422f4a6d6d29bf` |
 | WRITE phase release build, matched trace controls and regression manifest | `07c9eb42a93ed63f7776f7fc303f4035c232430e3d1f53726ebb6b41871f8854` |
+| Compact pair scratch comparison and tests | `ea11753fb907e29e54f54b68c704828d3d517a83` |
+| Pair scratch build, traced and untraced comparisons, and fault manifest | `18fa86d6218a3f93ccc6b5a90b598e1c972ee369d0dc8f615ce364a1eeadf0a4` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
