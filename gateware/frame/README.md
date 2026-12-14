@@ -925,6 +925,43 @@ publish changes, even when the volume can publish.
 Run `linux/check.sh --paired-snapshots --wide-ddr` to verify both snapshot
 identities and read-only access across a commit by either sibling.
 
+#### Attach virtio-fs to a quorum filesystem
+
+Use the [canonical three-voter filesystem](../../validation/clustered-filesystem/README.md)
+to supply the file port. The block port still uses an independent named
+volume. Use a dedicated frame socket for each port; the quorum file port
+does not support TAP or `shared_pool`.
+
+Keep `/run/tidefs` owned by root and not writable by the service account.
+Grant the account write access to the `import` and `pools` subdirectories,
+not the parent. The quorum filesystem uses the trusted runtime policy to
+admit directory captures.
+
+1. In `file.selection`, set `pool` and `dataset` to their 16-byte IDs and
+   retain `card`, `owner`, `attachment`, and `minimum_generation`. For
+   `export`, use `QuorumFilesystem` with `authority`, `uid`, and `gid`.
+   Encode `authority` as the 32 bytes of the enrolled logical seed, not
+   the moving filesystem root. Do not include local member paths, names,
+   or `root_fd`. The generation floor for this port is a quorum applied index.
+2. Set `file.quorum_cli` to the absolute path to the installed `tidefsctl`.
+   Set `file.quorum_args` to the holder options used for
+   `cluster filesystem-mount`, without that subcommand or a mountpoint.
+   Keep the authenticated holder state and key files private to the
+   launcher service account. [Enroll one history](#restart-the-local-manager)
+   for this selection. Its binding includes the logical seed.
+3. Before retiring the attachment, unmount virtio-fs and detach its Linux
+   driver. Confirm the platform DMA fence and card drain as for a local
+   attachment. The launcher reports clean handback only after quorum commits
+   the return of that grant. Verify the reported closing index before
+   handing the filesystem to another holder.
+
+If the file owner reports an unresolved edit or the launcher loses the
+handback receipt, do not erase or re-enroll its history. The local
+`approved_root` recovery procedure does not apply to a quorum attachment.
+Keep the old card fenced and inspect the quorum reservation for its exact
+holder and grant. This path does not reconcile a lost return receipt with
+card history or resume the old guest after recall.
+
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
 `dma_base`, `dma_limit`, `card_mac`, `owner_mac`, `attachment`, and `timeout`
