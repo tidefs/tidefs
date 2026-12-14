@@ -18916,10 +18916,10 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
         }
         command.output().unwrap()
     };
-    let refused = |command: Output, diagnostic: &str| {
-        assert_eq!(command.status.code(), Some(1), "{command:?}");
-        assert!(command.stdout.is_empty(), "{command:?}");
-        assert!(String::from_utf8_lossy(&command.stderr).contains(diagnostic), "{command:?}");
+    let refused = |case: &str, command: Output, diagnostic: &str| {
+        assert_eq!(command.status.code(), Some(1), "{case}, expected {diagnostic:?}: {command:?}");
+        assert!(command.stdout.is_empty(), "{case}, expected {diagnostic:?}: {command:?}");
+        assert!(String::from_utf8_lossy(&command.stderr).contains(diagnostic), "{case}, expected {diagnostic:?}: {command:?}");
     };
     let initial = list();
     let made = success(edit("create", &child, "anchor", false));
@@ -18932,8 +18932,8 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
     assert_eq!(rows[anchor]["origin"], "child@saved");
     rows.remove(anchor);
     assert_eq!(filtered, initial);
-    refused(edit("delete", &child, "saved", true), "bookmark");
-    refused(edit("create", &volume, "anchor", true), "not mounted");
+    refused("snapshot is not a bookmark", edit("delete", &child, "saved", true), "bookmark not found");
+    refused("volume is not a mounted filesystem", edit("create", &volume, "anchor", true), "not mounted");
     assert_eq!(list(), with_bookmark);
 
     let unmount = || success(ctl().args(["filesystem", "unmount", &child]).output().unwrap());
@@ -18952,17 +18952,17 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
         [Some(1), Some(1)],
         "bookmark edit admitted a covered filesystem: {create:?}; {delete:?}"
     );
-    refused(create, "not mounted");
-    refused(delete, "not mounted");
+    refused("covered child create", create, "not mounted");
+    refused("covered child delete", delete, "not mounted");
     assert_eq!(list(), with_bookmark);
 
     let child_mount = pool.mount.join("child");
     unmount();
-    refused(edit("create", &child, "new", false), "not mounted");
-    refused(edit("delete", &child, "anchor", true), "not mounted");
+    refused("unmounted child create", edit("create", &child, "new", false), "not mounted");
+    refused("unmounted child delete", edit("delete", &child, "anchor", true), "not mounted");
     json(ctl().args(["filesystem", "mount", &child]).arg(&child_mount).arg("--read-only"));
-    refused(edit("create", &child, "new", false), "read-only");
-    refused(edit("delete", &child, "anchor", true), "read-only");
+    refused("read-only child create", edit("create", &child, "new", false), "mounted filesystem is read-only");
+    refused("read-only child delete", edit("delete", &child, "anchor", true), "mounted filesystem is read-only");
     assert_eq!(list(), with_bookmark);
     unmount();
     json(ctl().args(["filesystem", "mount", &child]).arg(&child_mount));
