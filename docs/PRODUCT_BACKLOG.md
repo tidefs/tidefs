@@ -3995,11 +3995,19 @@ Four focused Linux tests passed again on `a3ba5a3f3` with the fix. Focused
 Clippy passed on `03edd4b45` with the same changes, and Rocq checked
 `MixedCarrierExport.v`. Runtime and proof `e8b70434c`; regression `bb4451512`.
 
-**Taken — snajpagent 065d, omit stopped FUSE child paths from live inventory.**
-Use the request-loop state rather than thread completion to report which
-registered filesystems still serve their paths. Keep the catalog row and
-leave close, detach, and export custody unchanged. Exercise the interval
-between a real Linux child abort and the end of teardown.
+**Live inventory omits stopped local FUSE child mounts.**
+After a real Linux child abort, the old owner reported the child mount path
+until its thread finished teardown. The owner now checks whether the
+request loop has stopped. `filesystem list` retains the catalog row but
+omits its mount path, and the mounted snapshot list omits the stopped
+child’s snapshots. The same kernel mount still existed when the test
+sampled inventory. Close and export custody are unchanged: the original
+owner refused clean export, and a fresh owner read the child’s data and
+exported normally.
+
+Four focused Linux tests and Clippy passed on `838388656` with the fix.
+Rocq checked `MixedCarrierExport.v`. Runtime and proof `dde5a0222`;
+regression `b95095974`.
 
 **Linux automatic child mounts require a visible parent.**
 An ancestor mount previously let `filesystem create` mount a child on the
