@@ -29312,6 +29312,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — test the last node RAM cell across two FUSE carriers.**
+Use an actual local snapshot and clustered filesystem on the same Linux
+node. Verify refusal and credit reuse without a clustered remount.
+
 **Measured — placement receipts for fresh clustered filesystem barriers.**
 The [prototype](../validation/clustered-filesystem/README.md#reread-exact-barrier-placements)
 cut member pread calls by 39% for held directory listings. It refused sibling
