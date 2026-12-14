@@ -3460,10 +3460,13 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, visible root mountpoint in live Pool status.**
-Do not report a managed Linux FUSE root path or its carrier capacity when
-another mount covers that path or Linux has detached it. Keep owner status,
-import reuse, and unmount/export authority unchanged.
+**Live Pool status checks the managed Linux FUSE root mount.**
+The running session used to supply a mountpoint and carrier capacity even
+when a bind mount covered that path. Linux QA verified that status reports
+no mountpoint or carrier capacity under a cover or after lazy detach with
+a held file. It still
+reports the same owner and physical Pool capacity, and it reports the root
+again after the cover is removed. Import reuse and teardown are unchanged.
 
 **Explicit Linux FUSE filesystem mounts report the selected access.**
 `filesystem mount --json` includes `read_only`, and text output names the
