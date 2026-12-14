@@ -308,8 +308,8 @@ pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
     Ok(Admission::Full)
 }
 
-/// Host-local retained-cache allowance for one managed clustered block reader.
-/// Keep it alive until the attachment has discarded its retained frames.
+/// Host-local retained-cache allowance for one small cache of a dataset.
+/// Keep it alive until the attachment has discarded its retained state.
 pub struct PeerReadReservation {
     state: Admission,
     _dataset: Option<File>,
@@ -337,6 +337,10 @@ impl PeerReadReservation {
             Admission::Full => "bypassed",
             Admission::Unconfigured(_) => "not_configured",
         }
+    }
+
+    pub(super) fn is_reserved(&self) -> bool {
+        matches!(self.state, Admission::Reserved(_))
     }
 
     #[must_use]
