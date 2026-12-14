@@ -21,7 +21,7 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
-    DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
+    DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary,
     VolumeScrubReport, VolumeSnapshotSummary,
 };
 #[cfg(feature = "remote-snapshot")]
@@ -1926,30 +1926,102 @@ fn rollback_offline_filesystem(
     }
 }
 
+enum OfflineDestroyTarget {
+    Volume(DatasetRootRef),
+    Filesystem {
+        key: RootAuthenticationKey,
+        dataset: [u8; 16],
+        snapshot: DatasetRootRef,
+    },
+}
+
+fn inspect_offline_snapshot_destroy(
+    pool: Pool,
+    options: &StoreOptions,
+    target: &NamedSnapshotTarget,
+) -> Result<OfflineDestroyTarget, String> {
+    use tidefs_dataset_lifecycle::DatasetType;
+
+    let runtime = PoolRuntime::open(pool)
+        .map_err(|error| format!("failed to inspect canonical Pool catalog: {error}"))?;
+    match snapshot_source_type(&runtime, &target.source)? {
+        DatasetType::Volume => runtime.check_volume_snapshot_destroy(&target.target)
+            .map(OfflineDestroyTarget::Volume).map_err(|error| error.to_string()),
+        DatasetType::Filesystem => {
+            let key = super::required_root_authentication_key("snapshot destroy")?;
+            let fs = LocalFileSystem::open_mounted_on_pool(
+                runtime.into_pool(), &target.source, options.clone(),
+                LocalStorageAllocatorPolicy::default(), key, RecoveryPolicy::ReadOnly,
+            ).map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+            require_writable_snapshot_root(&fs)?;
+            fs.check_snapshot_delete(snapshot_name_in_target(target)).map_err(|error| error.to_string())?;
+            let snapshot = retained_snapshot_reference(fs.pool_runtime(), &target.target)?;
+            Ok(OfflineDestroyTarget::Filesystem { key, dataset: fs.mounted_dataset_id(), snapshot })
+        }
+        DatasetType::Snapshot => Err(format!(
+            "snapshot source '{}' is itself a snapshot, not a filesystem or volume", target.source,
+        )),
+    }
+}
+
+fn destroy_offline_filesystem_snapshot(
+    pool: Pool,
+    options: StoreOptions,
+    target: &NamedSnapshotTarget,
+    key: RootAuthenticationKey,
+    dataset: [u8; 16],
+    snapshot: DatasetRootRef,
+) -> Result<String, OfflineSnapshotError> {
+    let mut fs = LocalFileSystem::open_mounted_on_pool(
+        pool, &target.source, options, LocalStorageAllocatorPolicy::default(), key,
+        RecoveryPolicy::default(),
+    ).map_err(|error| OfflineSnapshotError::NeedsReopen(
+        format!("failed to reopen filesystem '{}': {error}", target.source),
+    ))?;
+    let result = require_admitted_snapshot_filesystem(&fs, dataset)
+        .and_then(|()| require_writable_snapshot_root(&fs))
+        .and_then(|()| require_admitted_snapshot_reference(fs.pool_runtime(), &target.target, snapshot))
+        .and_then(|()| fs.delete_snapshot_for_offline_export(snapshot_name_in_target(target))
+            .map_err(|error| error.to_string()));
+    if fs.mutation_requires_reopen() {
+        return Err(OfflineSnapshotError::NeedsReopen(
+            result.err().unwrap_or_else(|| "snapshot deletion requires reopen".into()),
+        ));
+    }
+    if let Err(close) = fs.close_mounted() {
+        return Err(OfflineSnapshotError::NeedsReopen(match result {
+            Ok(_) => format!("snapshot deletion published, but filesystem close failed: {close}"),
+            Err(error) => format!("{error}; filesystem close also failed: {close}"),
+        }));
+    }
+    result.map(|_| format!("filesystem snapshot '{}' destroyed", target.target)).map_err(Into::into)
+}
+
 fn handle_snapshot_destroy(target: NamedSnapshotTarget, devices: Option<&[PathBuf]>) {
-    let NamedSnapshotTarget {
-        pool,
-        target,
-        source,
-    } = target;
     let live_args =
-        super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.clone()))]);
-    let result = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
-        with_admitted_volume_snapshot(
-            &pool,
-            devices,
-            "destroy",
-            &source,
-            live_args,
-            |runtime| runtime.check_volume_snapshot_destroy(&target),
-            |runtime, admitted| runtime.destroy_admitted_volume_snapshot(&target, admitted),
-        )
-    } else {
+        super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.target.clone()))]);
+    let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
-            "snapshot", "destroy", &pool, false, live_args,
-        )
+            "snapshot", "destroy", &target.pool, false, live_args,
+        );
     };
-    print_volume_snapshot_destroy(&result, false);
+    let response = with_admitted_snapshot_mutation(
+        &target.pool, devices, "destroy", live_args,
+        |pool, options| inspect_offline_snapshot_destroy(pool, options, &target),
+        |pool, options, admitted| match admitted {
+            OfflineDestroyTarget::Filesystem { key, dataset, snapshot } => {
+                destroy_offline_filesystem_snapshot(pool, options, &target, key, dataset, snapshot)
+            }
+            OfflineDestroyTarget::Volume(admitted) => {
+                let result = mutate_volume_snapshot(pool, |runtime| {
+                    runtime.destroy_admitted_volume_snapshot(&target.target, admitted)
+                })?;
+                Ok(format!("{} logically destroyed\n{}", volume_snapshot_line(&result.snapshot),
+                    super::dataset::volume_reclaim_line(&result.reclaim)))
+            }
+        },
+    ).unwrap_or_else(|error| volume_snapshot_exit("destroy", error, false));
+    println!("{response}");
 }
 
 fn volume_snapshot_line(summary: &VolumeSnapshotSummary) -> String {
@@ -1976,26 +2048,6 @@ fn print_volume_snapshot_outcome(outcome: &str, summary: &VolumeSnapshotSummary,
         );
     } else {
         println!("{} {outcome}", volume_snapshot_line(summary));
-    }
-}
-
-fn print_volume_snapshot_destroy(result: &VolumeSnapshotDestroyResult, json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "ok": true,
-                "outcome": "logically destroyed",
-                "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
-                "reclaim": super::dataset::volume_reclaim_json(&result.reclaim),
-            })
-        );
-    } else {
-        println!(
-            "{} logically destroyed",
-            volume_snapshot_line(&result.snapshot),
-        );
-        println!("{}", super::dataset::volume_reclaim_line(&result.reclaim));
     }
 }
 

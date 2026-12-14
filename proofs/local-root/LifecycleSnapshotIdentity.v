@@ -166,6 +166,23 @@ Proof.
   exfalso. apply Different. now apply rollback_admits_only_the_recovered_exact_reference.
 Qed.
 
+(* Writable recovery can change the hold count without changing the root
+   reference. Recheck both before removing an admitted filesystem snapshot. *)
+Definition filesystem_snapshot_destroy_admits admitted recovered writable holds :=
+  rollback_admits admitted recovered && writable && (holds =? 0).
+
+Theorem filesystem_snapshot_destroy_requires_exact_writable_unheld
+    admitted recovered writable holds :
+  filesystem_snapshot_destroy_admits admitted recovered writable holds = true ->
+  admitted = recovered /\ writable = true /\ holds = 0.
+Proof.
+  unfold filesystem_snapshot_destroy_admits. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Same Writable] Unheld].
+  split; [now apply rollback_admits_only_the_recovered_exact_reference | auto].
+Qed.
+
+Print Assumptions filesystem_snapshot_destroy_requires_exact_writable_unheld.
+
 (* Creation admits a source identity, not its preflight generation. A
    recovered root of that same volume is the content to capture. *)
 Definition capture_admitted_volume (admitted recovered generation : nat) :=

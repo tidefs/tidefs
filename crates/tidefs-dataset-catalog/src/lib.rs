@@ -846,6 +846,13 @@ impl DatasetCatalog {
     /// descendant datasets in the catalog. The dataset itself must be
     /// destroyed separately (space reclamation, etc.).
     pub fn destroy(&mut self, path: &str) -> Result<(), CatalogError> {
+        self.check_destroy(path)?;
+        self.tree.delete(&path.to_string());
+        Ok(())
+    }
+
+    /// Validate removal from the catalog without editing it.
+    pub fn check_destroy(&self, path: &str) -> Result<(), CatalogError> {
         validate_path(path)?;
         let dataset_id = self
             .tree
@@ -870,7 +877,6 @@ impl DatasetCatalog {
             return Err(CatalogError::HasChildren);
         }
 
-        self.tree.delete(&path.to_string());
         Ok(())
     }
 

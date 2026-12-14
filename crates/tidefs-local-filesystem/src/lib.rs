@@ -10709,30 +10709,8 @@ impl PoolDatasetOwner {
         on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
     ) -> Result<(SnapshotSummary, SnapshotRecord)> {
         self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
-        let name = snapshot_name_bytes(name.as_ref())?;
-        let record = self
-            .filesystem
-            .state
-            .snapshots
-            .get(&name)
-            .cloned()
-            .ok_or_else(|| FileSystemError::SnapshotNotFound {
-                name: String::from_utf8_lossy(&name).into_owned(),
-            })?;
-        // Reject non-snapshot kinds (clones and bookmarks have separate delete paths).
-        if record.kind != SnapshotKind::Snapshot {
-            return Err(FileSystemError::Unsupported {
-                operation: "delete snapshot",
-                reason: "entry is not a snapshot; use delete-clone or delete-bookmark for clones and bookmarks",
-            });
-        }
-        if record.hold_count > 0 {
-            return Err(FileSystemError::SnapshotHeld {
-                name: String::from_utf8_lossy(&name).into_owned(),
-                hold_count: record.hold_count,
-                hold_tag: record.hold_tag.clone(),
-            });
-        }
+        let (name, record) = self.snapshot_for_deletion(name.as_ref())?;
+        let record = record.clone();
         self.ensure_snapshot_authority_consistent()?;
         let protect_snapshot_append = self.store.can_protect_ordinary_root()
             && checkpoint_retirement_enabled(self.store.pool())
@@ -10764,6 +10742,45 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
         let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
         self.enqueue_released_snapshot_deadlist(&record)?;
+        Ok(summary)
+    }
+
+    fn snapshot_for_deletion(&self, name: &str) -> Result<(Vec<u8>, &SnapshotRecord)> {
+        let key = snapshot_name_bytes(name)?;
+        let record = self.filesystem.state.snapshots.get(&key)
+            .ok_or_else(|| FileSystemError::SnapshotNotFound { name: name.to_owned() })?;
+        if record.kind != SnapshotKind::Snapshot {
+            return Err(FileSystemError::Unsupported {
+                operation: "delete snapshot",
+                reason: "entry is not a snapshot; use delete-clone or delete-bookmark for clones and bookmarks",
+            });
+        }
+        if record.hold_count > 0 {
+            return Err(FileSystemError::SnapshotHeld {
+                name: name.to_owned(), hold_count: record.hold_count, hold_tag: record.hold_tag.clone(),
+            });
+        }
+        Ok((key, record))
+    }
+
+    /// Check a retained snapshot and its catalog dependencies without writing.
+    pub fn check_snapshot_delete(&self, name: &str) -> Result<()> {
+        let (_, record) = self.snapshot_for_deletion(name)?;
+        self.ensure_snapshot_authority_consistent()?;
+        let path = snapshot::snapshot_record_catalog_name_for_dataset(record, self.mounted_dataset_path());
+        self.dataset_catalog().check_destroy(&path)
+            .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+        Ok(())
+    }
+
+    /// Delete after offline admission has revalidated the source and retained
+    /// reference. If reclaim handoff fails after selection, fence this owner.
+    pub fn delete_snapshot_for_offline_export(&mut self, name: &str) -> Result<SnapshotSummary> {
+        let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
+        if let Err(error) = self.enqueue_released_snapshot_deadlist(&record) {
+            self.arm_mutation_reopen_fence();
+            return Err(error);
+        }
         Ok(summary)
     }
 
