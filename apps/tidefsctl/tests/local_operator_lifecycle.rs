@@ -3505,6 +3505,66 @@ fn assert_invalid_snapshot_send_base(command: &mut Command, destination: &Path) 
 
 #[cfg(feature = "replication-io")]
 #[test]
+#[ignore = "requires strace syscall injection and writable TideFS runtime directories"]
+fn snapshot_output_directory_sync_failure_leaves_the_named_file() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "snapshot-directory-sync");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let saved = b"complete snapshot output before the directory sync";
+    {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), std::slice::from_ref(&pool.member), &pool.name,
+            PoolRedundancyPolicy::default(), StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/file", 0o644).unwrap();
+        fs.write_file("/file", 0, saved).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("saved").unwrap();
+        fs.close_mounted().unwrap();
+    }
+    let target = format!("{}@saved", pool.name);
+    for (operation, args) in [
+        ("extract", vec!["snapshot", "extract", target.as_str(), "file"]),
+        ("send", vec!["snapshot", "send", pool.name.as_str(), "--format", "vfssend2"]),
+    ] {
+        let parent = work.path().join(operation);
+        fs::create_dir(&parent).unwrap();
+        let output = parent.join("output");
+        let trace = work.path().join(format!("{operation}.trace"));
+        let result = Command::new("strace")
+            .args(["-y", "-e", "trace=fsync", "-e", "inject=fsync:error=EIO", "-P"])
+            .arg(&parent).arg("-o").arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(&args).arg("--devices").arg(&pool.member)
+            .arg("--output").arg(&output).env(KEY, "42".repeat(32))
+            .output().unwrap();
+        let calls = fs::read_to_string(trace).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{operation}: {result:?}; {calls}");
+        assert!(calls.contains("EIO") && calls.contains("(INJECTED)"), "{calls}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("output was named but directory sync failed")
+            && error.contains(output.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        let bytes = fs::read(&output).unwrap();
+        let expected = parent.join("expected");
+        success(ctl().args(&args).arg("--devices").arg(&pool.member)
+            .arg("--output").arg(&expected).output().unwrap());
+        assert_eq!(bytes, fs::read(expected).unwrap());
+        if operation == "extract" {
+            assert_eq!(bytes, saved);
+        } else {
+            assert!(bytes.starts_with(b"VFSSEND2"));
+        }
+    }
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
 fn snapshot_file_output_requires_a_parent_before_source_selection() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "missing-output-parent");
