@@ -1974,8 +1974,13 @@ fn failed_local_fuse_startup_requires_a_clean_carrier_before_export() {
         pool.child.take();
         let log = fs::read_to_string(log).unwrap();
         fs::remove_dir(&manifest).unwrap();
-        fs::remove_file(&pending).unwrap();
-        assert!(log.contains("publish live owner manifest"), "{log}");
+        if abort {
+            assert!(!pending.exists(), "unpublished manifest was left behind");
+            assert!(log.contains("stopped before live owner publication"), "{log}");
+        } else {
+            fs::remove_file(&pending).unwrap();
+            assert!(log.contains("publish live owner manifest"), "{log}");
+        }
         assert!(!runtime.join("owner.sock").exists());
         let labels = tidefs_pool_scan::scan_labels(std::slice::from_ref(&pool.member)).unwrap();
         let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
@@ -2048,13 +2053,8 @@ fn explicit_fuse_abort_withholds_clean_pool_export() {
     assert_eq!(read_labels(), before, "failed carrier rewrote Pool labels");
 }
 
-#[test]
-#[ignore = "requires cc, /dev/fuse, fusectl, findmnt, and mount permissions"]
-fn failed_secondary_fuse_startup_retains_the_carrier_close_result() {
-    use tidefs_types_pool_label_core::PoolState;
-
-    let work = tempfile::tempdir().unwrap();
-    let capture_hook = work.path().join("fail-fuse-mount-capture.so");
+fn compile_fuse_capture_hook(work: &Path) -> PathBuf {
+    let capture_hook = work.join("fail-fuse-mount-capture.so");
     assert!(Command::new("cc")
         .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
         .arg(&capture_hook)
@@ -2066,6 +2066,179 @@ fn failed_secondary_fuse_startup_retains_the_carrier_close_result() {
         .status()
         .unwrap()
         .success());
+    capture_hook
+}
+
+#[test]
+#[ignore = "requires cc, /dev/fuse, fusectl, findmnt, and mount permissions"]
+fn child_restore_rechecks_earlier_carrier_before_publishing_owner() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let capture_hook = compile_fuse_capture_hook(work.path());
+    let mut pool = Pool::new(work.path(), "restore-carriers");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let manifest = runtime.join("owner.json");
+    let first = pool.mount.join("first");
+    let last = pool.mount.join("last");
+    let payloads = [first.join("data"), last.join("data")];
+    pool.mount_again(&[]);
+    // Both rows are automatic; sorted restore mounts first before last.
+    for (name, payload) in ["first", "last"].into_iter().zip(&payloads) {
+        let target = format!("{}/{name}", pool.name);
+        json(ctl().args(["filesystem", "create", &target]));
+        fs::write(payload, name).unwrap();
+        File::open(payload).unwrap().sync_all().unwrap();
+    }
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    for abort in [false, true] {
+        let marker = work.path().join(format!("capture-{abort}.waiting"));
+        let resume = work.path().join(format!("capture-{abort}.release"));
+        let log_path = work.path().join(format!("capture-{abort}.log"));
+        let log = File::create(&log_path).unwrap();
+        pool.child = Some(
+            ctl()
+                .args([
+                    "pool",
+                    "import",
+                    &pool.name,
+                    "--foreground",
+                    "--exit-on-unmount",
+                    "--mountpoint",
+                ])
+                .arg(&pool.mount)
+                .arg("--devices")
+                .arg(&pool.member)
+                .env("LD_PRELOAD", &capture_hook)
+                .env("TIDEFS_TEST_FUSE_MOUNT", &last)
+                .env("TIDEFS_TEST_CAPTURE_WAITING", &marker)
+                .env("TIDEFS_TEST_CAPTURE_RELEASE", &resume)
+                .env("TIDEFS_TEST_RESUME_CAPTURE", "1")
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !marker.is_file() {
+            assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log_path).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!manifest.exists());
+        assert_eq!(fs::read(&payloads[0]).unwrap(), b"first");
+        let abort_error = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+        if abort {
+            let device = success(
+                Command::new("findmnt")
+                    .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+                    .arg(&first)
+                    .output()
+                    .unwrap(),
+            );
+            let (device, kind) = std::str::from_utf8(&device)
+                .unwrap()
+                .trim()
+                .split_once(' ')
+                .unwrap();
+            assert!(kind == "fuse" || kind.starts_with("fuse."));
+            let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+            fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let log = fs::read_to_string(&log_path).unwrap();
+                if log.lines().any(|line| {
+                    line.contains("FUSE session run loop exiting")
+                        && line.contains(first.to_str().unwrap())
+                        && line.contains(&abort_error)
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{log}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        File::create(&resume).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let exit = loop {
+            if let Some(exit) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+                break Some(exit);
+            }
+            if manifest.is_file() {
+                break None;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log_path).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        if !abort {
+            assert!(exit.is_none(), "{}", fs::read_to_string(&log_path).unwrap());
+            for (name, payload) in ["first", "last"].into_iter().zip(&payloads) {
+                assert_eq!(fs::read(payload).unwrap(), name.as_bytes());
+            }
+            pool.export();
+            assert!(pool.child.take().unwrap().wait().unwrap().success());
+            assert!(!claim.exists());
+        } else {
+            if exit.is_none() {
+                // Retire the baseline's incorrectly published owner before failing.
+                let status = ready_pool_status(&pool.name);
+                let _ = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+                panic!("published an owner with a stopped child carrier: {status}");
+            }
+            pool.child.take();
+            assert_eq!(exit.unwrap().code(), Some(1));
+            let log = fs::read_to_string(&log_path).unwrap();
+            assert!(
+                log.contains(
+                    "FUSE carrier for filesystem 'first' stopped before live owner publication"
+                ),
+                "{log}"
+            );
+            assert!(
+                log.contains(&abort_error) && log.contains("Pool label export withheld"),
+                "{log}"
+            );
+            assert!(!manifest.exists() && !runtime.join("owner.sock").exists());
+            assert!(!runtime.join("owner.json.tmp").exists());
+            assert!(claim.is_file());
+            let labels = tidefs_pool_scan::scan_labels(std::slice::from_ref(&pool.member)).unwrap();
+            assert_eq!(
+                tidefs_pool_scan::PoolAssembler::assemble(&labels, None)
+                    .unwrap()
+                    .state,
+                PoolState::Active
+            );
+        }
+    }
+    pool.mount_again(&[]);
+    for (name, payload) in ["first", "last"].into_iter().zip(&payloads) {
+        assert_eq!(fs::read(payload).unwrap(), name.as_bytes());
+    }
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+}
+
+#[test]
+#[ignore = "requires cc, /dev/fuse, fusectl, findmnt, and mount permissions"]
+fn failed_secondary_fuse_startup_retains_the_carrier_close_result() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let capture_hook = compile_fuse_capture_hook(work.path());
 
     for (abort, suffix) in [
         (false, "clean-child-startup"),

@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-// Only the test owner's next lookup of its exact new FUSE mount is affected.
+// Delay only the test owner's next lookup of its exact new FUSE mount.
 static atomic_int mounted;
 
 int mount(const char *source, const char *target, const char *type,
@@ -44,6 +44,8 @@ char *realpath(const char *path, char *resolved)
                 nanosleep(&tick, NULL);
         }
     }
+    if (getenv("TIDEFS_TEST_RESUME_CAPTURE") != NULL)
+        return next(path, resolved);
     errno = EIO;
     return NULL;
 }
