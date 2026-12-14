@@ -12718,12 +12718,22 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     assert!(Command::new("umount").arg(&pool.mount).status().unwrap().success());
     assert_eq!(digest(), before);
 
-    pool.mount = work.path().join("new-export-mount");
+    let real_parent = work.path().join("real-export-parent");
+    let linked_parent = work.path().join("linked-export-parent");
+    fs::create_dir(&real_parent).unwrap();
+    std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+    pool.mount = linked_parent.join("missing-parent/destination");
+    assert_refused_destination(&mut pool, false, "mount path is not a plain directory");
+    assert!(fs::read_dir(&real_parent).unwrap().next().is_none(),
+        "refused snapshot export created directories through a symlink");
+    assert_eq!(fs::read_link(linked_parent).unwrap(), real_parent);
+
+    pool.mount = work.path().join("new-export-parent/new-export-mount");
     let file = pool.mount.join("file");
     assert!(!pool.mount.exists());
     let output_path = work.path().join("snapshot-export.log");
     let log = File::create(&output_path).unwrap();
-    pool.child = Some(export(&snapshot, Path::new("new-export-mount")).current_dir(work.path())
+    pool.child = Some(export(&snapshot, Path::new("new-export-parent/new-export-mount")).current_dir(work.path())
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log)).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(8);
