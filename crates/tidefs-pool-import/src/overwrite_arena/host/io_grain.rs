@@ -98,13 +98,21 @@ pub(super) fn execute(lane: Lane, work: Work, supplied: &File, body: &File, byte
                 body.read_exact_at(&mut right, GRAIN_BYTES)?;
                 if blake3::hash(&right).as_bytes() != &second.digest { return Err(invalid("arena second input digest differs")); }
                 // No member writes until both destinations and bodies validate.
-                member.write_all_at(bytes, first)?;
-                member.write_all_at(&right, offset)
+                place(&member, bytes, first, ticket)?;
+                place(&member, &right, offset, second)
             } else {
-                member.write_all_at(bytes, first)
+                place(&member, bytes, first, ticket)
             }
         }
     }
+}
+
+fn place(member: &File, body: &[u8], offset: u64, ticket: super::Ticket) -> io::Result<()> {
+    use crate::overwrite_arena::phase_trace::{mark, stamp};
+    mark(stamp(), b'B', ticket.identity.pool, ticket.birth);
+    let result = member.write_all_at(body, offset);
+    mark(stamp(), b'E', ticket.identity.pool, ticket.birth);
+    result
 }
 
 #[cfg(test)]

@@ -21,6 +21,8 @@ use tidefs_types_pool_label_core::{
 
 #[cfg(target_os = "linux")]
 pub mod host;
+#[cfg(target_os = "linux")]
+mod phase_trace;
 pub mod seed;
 pub mod writer;
 

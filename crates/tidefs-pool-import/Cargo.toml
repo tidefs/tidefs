@@ -29,6 +29,6 @@ tidefs-checksum-tree = { workspace = true }
 tidefs-binary_schema-checksum = { workspace = true }
 tidefs-intent-log = { workspace = true }
 blake3 = "=1.5.5"
-rustix = { version = "1", features = ["event", "fs", "net", "process"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 
 tempfile = { workspace = true }

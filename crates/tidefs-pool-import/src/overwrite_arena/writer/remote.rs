@@ -59,9 +59,18 @@ impl PendingPair {
         {
             return Dispatch::Unsent(placements, io::Error::other("arena whole write requires one admitted pair"));
         }
+        let stamp = super::super::phase_trace::stamp;
+        let started = stamp();
         let digests = std::array::from_fn(|i| *blake3::hash(&placements[i].input).as_bytes());
+        let hashed = stamp();
         let tickets = std::array::from_fn(|i| placements[i].ticket(digests[i]));
         let pending = host::pair_buffer([&first.input, &second.input]).and_then(|body| {
+            let sealed = stamp();
+            for placement in [first, second] {
+                placement.trace(started, b'P');
+                placement.trace(hashed, b'H');
+                placement.trace(sealed, b'C');
+            }
             host::submit_pair(directory, tickets, &first.member, &first.custody, &body)
         });
         match pending {
@@ -82,6 +91,9 @@ impl PendingPair {
         let mut arrived = slot.take().expect("polled whole WRITE");
         arrived.uncertain.terminal = true;
         let [left, right] = arrived.placements;
+        let t = super::super::phase_trace::stamp();
+        left.trace(t, b'T');
+        right.trace(t, b'T');
         Ok(Some(match status {
             Status::Done => HostOutcome::Terminal([left.complete(Ok(Some(arrived.digests[0]))),
                 right.complete(Ok(Some(arrived.digests[1])))]),
@@ -92,6 +104,10 @@ impl PendingPair {
 }
 
 impl Placement {
+    fn trace(&self, t: Option<u64>, phase: u8) {
+        super::super::phase_trace::mark(t, phase, self.identity.pool, self.grant.birth);
+    }
+
     fn ticket(&self, digest: [u8; 32]) -> Ticket {
         Ticket { identity: self.identity, serial: self.grant.birth.1, birth: self.grant.birth,
             grain: self.grant.grain, digest }
@@ -101,9 +117,16 @@ impl Placement {
         if self.owner.load(Ordering::Acquire) {
             return Dispatch::Unsent(self, io::Error::other("arena host outcome uncertain"));
         }
+        let stamp = super::super::phase_trace::stamp;
+        let started = stamp();
         let digest = *blake3::hash(&self.input).as_bytes();
+        let hashed = stamp();
         let ticket = self.ticket(digest);
         let pending = host::buffer(Some(&self.input)).and_then(|body| {
+            let sealed = stamp();
+            self.trace(started, b'P');
+            self.trace(hashed, b'H');
+            self.trace(sealed, b'C');
             host::submit(directory, Lane::Write, ticket, &self.member, &self.custody, &body)
         });
         match pending {
@@ -126,6 +149,7 @@ impl PendingPlacement {
         let Some(pending) = slot.as_ref() else { return Ok(None); };
         let Some(status) = pending.uncertain.poll(&pending.pending)? else { return Ok(None); };
         let mut arrived = slot.take().expect("polled placement");
+        arrived.placement.trace(super::super::phase_trace::stamp(), b'T');
         arrived.uncertain.terminal = true;
         Ok(Some(match status {
             Status::Done => HostOutcome::Terminal(arrived.placement.complete(Ok(Some(arrived.digest)))),

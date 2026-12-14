@@ -173,8 +173,21 @@ impl Publication {
     /// The control executor receives the only selector writer. It never
     /// owns live admission, read pins, or permission to issue placements.
     pub fn run(mut self) -> Published {
+        #[cfg(target_os = "linux")]
+        self.trace(b'U');
         let result = self.select();
+        #[cfg(target_os = "linux")]
+        self.trace(b'V');
         Published { work: self, result }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn trace(&self, phase: u8) {
+        use crate::overwrite_arena::phase_trace::{mark, stamp};
+        if let Mutation::Write(edit) = &self.edit {
+            let t = stamp();
+            for grain in edit.grains.iter().flatten() { mark(t, phase, self.identity.pool, grain.placed.birth); }
+        }
     }
 
     fn select(&mut self) -> Result<Selected> {

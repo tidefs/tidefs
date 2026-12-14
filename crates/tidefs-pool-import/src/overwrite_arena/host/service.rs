@@ -22,7 +22,7 @@ struct Job {
     body: File,
 }
 
-struct Active { socket: OwnedFd, pool: [u8; 16], grains: usize }
+struct Active { socket: OwnedFd, work: Work, grains: usize }
 
 #[derive(Default)]
 struct Credit { jobs: usize, grains: usize }
@@ -105,7 +105,9 @@ pub(super) fn serve_with(
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };
+                    if lane == Lane::Write { job.work.trace(b'W'); }
                     let result = execute(lane, job.work, &job.member, &job.body, &mut bytes);
+                    if lane == Lane::Write { job.work.trace(b'D'); }
                     drop(job);
                     if complete.send((slot, result)).is_err() { return; }
                     let _ = wake_send.send(&[1]);
@@ -147,10 +149,12 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
         while wake.recv(&mut [0]).is_ok() {}
         while let Ok((slot, result)) = results.try_recv() {
             let done = active[slot].take().expect("worker result for a reserved slot");
-            let used = per_pool_use.get_mut(&done.pool).expect("charged Pool lane");
+            let pool = done.work.first.identity.pool;
+            let used = per_pool_use.get_mut(&pool).expect("charged Pool lane");
             used.release(done.grains);
             host.release(done.grains);
-            if used.jobs == 0 { per_pool_use.remove(&done.pool); }
+            if used.jobs == 0 { per_pool_use.remove(&pool); }
+            if lane == Lane::Write { done.work.trace(b'R'); }
             match result {
                 Ok(()) => reply(done.socket, 1, 0),
                 Err(error) => reply(done.socket, 3, error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error())),
@@ -174,7 +178,8 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let slot = active.iter().position(Option::is_none).expect("charged host job slot");
             host.charge(grains);
             per_pool_use.entry(pool).or_default().charge(grains);
-            active[slot] = Some(Active { socket: arrival.socket, pool, grains });
+            active[slot] = Some(Active { socket: arrival.socket, work, grains });
+            if lane == Lane::Write { work.trace(b'A'); }
             issue.try_send((slot, Job { work, member, _custody: custody, body }))
                 .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
         }

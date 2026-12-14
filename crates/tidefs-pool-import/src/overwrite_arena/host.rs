@@ -89,6 +89,13 @@ impl Ticket {
 struct Work { first: Ticket, second: Option<Ticket> }
 
 impl Work {
+    fn trace(self, phase: u8) {
+        let t = super::phase_trace::stamp();
+        for ticket in [Some(self.first), self.second].into_iter().flatten() {
+            super::phase_trace::mark(t, phase, ticket.identity.pool, ticket.birth);
+        }
+    }
+
     fn grains(self) -> usize { if self.second.is_some() { 2 } else { 1 } }
 
     fn pair(first: Ticket, second: Ticket) -> io::Result<Self> {
@@ -152,6 +159,7 @@ fn send_work(directory: &Path, lane: Lane, work: Work, member: &File, custody: &
     let first = work.first.encode(lane);
     let second = work.second.map(|ticket| ticket.encode(lane));
     let slices = [IoSlice::new(&first), IoSlice::new(second.as_ref().map_or(&[], |part| part.as_slice()))];
+    if lane == Lane::Write { work.trace(b'S'); }
     let sent = sendmsg(&socket, &slices[..work.grains()], &mut control, SendFlags::NOSIGNAL)?;
     if sent != REQUEST * work.grains() { return Err(invalid("arena worker packet was not sent atomically")); }
     Ok(Pending(socket))
