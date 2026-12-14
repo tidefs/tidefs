@@ -1838,6 +1838,17 @@ fn print_live_owner_response(
                         }
                     })?
                 );
+            } else if (route.command, route.operation) == ("dataset", "rename") {
+                let result = {
+                    let mut stdout = io::stdout().lock();
+                    writeln!(stdout, "{text}").and_then(|()| stdout.flush())
+                };
+                if let Err(error) = result {
+                    let mut stderr = io::stderr().lock();
+                    let _ = writeln!(stderr, "tidefsctl dataset rename: failed to write live rename receipt to stdout: {error}");
+                    let _ = writeln!(stderr, "{text}");
+                    return Ok(1);
+                }
             } else {
                 print_live_owner_status_classification(route);
                 println!("{text}");
