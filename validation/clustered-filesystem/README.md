@@ -1377,6 +1377,16 @@ or the first election.
 | Software-emulation control log | `a8677d7be6e6e17b7debcea0793df167bc67eb3280b6ebba1ec398936fd8fa54` |
 | KVM early-console run log | `16ffe71ea42113e7eb1ce11e32141d6f132c681e7438aa9aaf5911e09d7fef0d` |
 
+The stalled voter 3 image and a voter 3 image from the passing split
+replay run both reached their holder listeners under KVM when booted
+alone. Each probe reused the original initrd, copied the member and
+state disks, and measured host time from QEMU launch. The former
+reached its listener in 7.779 seconds and the control in 7.383 seconds.
+When booted side by side on disconnected virtual networks, the same
+images reached their listeners in 16.783 and 15.587 seconds. The boot
+stall did not recur. These controls did not run an election, mount FUSE,
+or test replay. The clustered fixture's boot deadline is unchanged.
+
 ### Cost of an offline voter
 
 Compare the same last 24 writes with voter 2 missing 0, 24 or 96 writes.
