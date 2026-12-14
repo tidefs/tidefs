@@ -130,8 +130,14 @@ before the exact readback, export and reopen checks.
 
 Add `--read-map-level 5` for the deepest one-leaf walk. Compare the
 mirror leaf hold on the baseline and candidate. The candidate must
-also overlap with a short peer read of the bottom map. Without
-`--mirror`, the deep leaf control still waits.
+also overlap with a short peer read of the bottom map.
+
+Without `--mirror`, use `block-read-node-leaf-serial --read-map-level 5`
+on the flat-only baseline and `block-read-node-leaf-overlap --read-map-level 5`
+on the candidate. Use `block-read-node-map-overlap --read-map-level 3`
+to hold an interior node on the candidate. The split singleton control,
+`block-read-node-leaf-serial --read-split --read-map-level 3`, still waits.
+Require exact reopen after restoring each damaged node.
 
 Add `--read-split` to hold the second leaf. Run matched leaf holds with
 `--mirror --read-split --read-map-level 3` (16 TiB). On the candidate,

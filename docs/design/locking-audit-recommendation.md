@@ -306,8 +306,9 @@ node before reading payloads. If either path refuses, discard both and
 retry from the map under the owner. Mounted ublk uses the same verifier
 for clean reads of up to 64 KiB across up to two leaves, through up to
 five levels below the root. It drops both pins before taking the mounted
-owner again. Mounted singleton reads keep the flat-map and single-leaf
-limits.
+owner again. A clean mounted singleton read keeps its 64 KiB and
+single-leaf limits, but can walk through the same five interior levels
+with one pin. Revalidate each observed birth before using data or absence.
 
 If a clean mirror range fits inside one plain allocation of at most
 64 KiB, the owner pins the exact current receipt and allocation slots on
