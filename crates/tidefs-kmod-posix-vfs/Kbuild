@@ -18,8 +18,9 @@ tidefs_posix_vfs-$(CONFIG_X86_64) += read_blake3_avx2.o
 CFLAGS_REMOVE_read_blake3_avx2.o += -mno-sse -mno-sse2 -mno-avx
 # Kernel -nostdinc omits the compiler's own intrinsic headers too.
 ifeq ($(CONFIG_X86_64),y)
+TIDEFS_AVX2_INCLUDE ?= $(shell $(CC) -print-file-name=include)
 CFLAGS_read_blake3_avx2.o += $(CC_FLAGS_FPU) -mavx2 -ffreestanding \
-    -isystem $(shell $(CC) -print-file-name=include)
+    -isystem $(TIDEFS_AVX2_INCLUDE)
 endif
 # Rust-generated code may trigger false-positive objtool fall-through
 # warnings. Suppress objtool on the Rust object until the toolchain matures.
