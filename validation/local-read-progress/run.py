@@ -1409,7 +1409,9 @@ if __name__ == "__main__":
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
         if args.mirror and args.overwrite_admission not in ("overwrite-admission", *BUFFERED_OVERWRITE,
-                                                          *SYNC_OVERWRITE, *MIRROR_APPEND_CASES):
+                                                          "overwrite-eof-gap", "overwrite-eof-gap-crossing",
+                                                          "overwrite-eof-gap-new-chunk", *SYNC_OVERWRITE,
+                                                          *MIRROR_APPEND_CASES):
             parser.error("--mirror requires a supported overwrite, sync or append case")
         if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
             parser.error("append-mirror-conflict requires --mirror and --require-overlap")
