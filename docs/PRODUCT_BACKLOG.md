@@ -4366,10 +4366,11 @@ checked path refused and left the count at zero. After restoring the root,
 the next hold succeeded and survived export. Release and offline mutations
 are unchanged.
 
-**Taken — session e384, verify retained root before offline snapshot hold placement.**
-Extend the existing live hold root check to the exported root filesystem's
-explicit-device hold preflight and writer. Leave release and qualified routing
-unchanged.
+**Offline hold placement already refuses a damaged captured root.** The
+Linux explicit-device command refused without changing member bytes or
+modification time. Restoring the original byte let the same command increment
+the hold count. No additional check was needed: the existing read-only
+filesystem preflight rejects the damaged root.
 
 **Live hold inventory includes mounted children.** On Linux, both Pool name
 and explicit members reported the root hold alongside qualified child holds.
