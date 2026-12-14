@@ -763,6 +763,19 @@ Qed.
 
 Print Assumptions elapsed_startup_budget_refuses_readiness.
 
+(* An unestablished startup connection cannot enter the socket exchange.
+   A failed nonblocking attempt leaves the launcher in charge of the budget. *)
+Inductive startup_socket_step := PollStartupAgain | ExchangeStartupReply.
+
+Definition startup_socket_next (connected : bool) :=
+  if connected then ExchangeStartupReply else PollStartupAgain.
+
+Theorem unestablished_startup_socket_returns_to_launcher :
+  startup_socket_next false = PollStartupAgain.
+Proof. reflexivity. Qed.
+
+Print Assumptions unestablished_startup_socket_returns_to_launcher.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.

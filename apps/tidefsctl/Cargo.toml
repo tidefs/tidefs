@@ -131,6 +131,7 @@ path = "src/main.rs"
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "x509-parser"], optional = true }
 tempfile = { workspace = true }
 time = { version = "0.3", features = ["formatting"], optional = true }

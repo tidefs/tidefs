@@ -1025,7 +1025,7 @@ fn launched_owner_ready_at(
     let request = || {
         let manifest = read_manifest(&owner_manifest_path(root, &uuid))?;
         let path = manifest_socket_endpoint(&manifest, &route)?;
-        let stream = UnixStream::connect(path)
+        let stream = connect_startup_socket(&path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
         exchange_live_owner_request(
             StartupSocket { stream, deadline },
@@ -1052,6 +1052,30 @@ fn launched_owner_ready_at(
         }
         _ => false,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn connect_startup_socket(path: &Path) -> io::Result<UnixStream> {
+    use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+    use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+
+    let address = SocketAddrUnix::new(path)?;
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    // A full listener queue is not ready. Let the launcher retry and check
+    // the child and deadline rather than blocking here for an accept.
+    connect(&socket, &address)?;
+    fcntl_setfl(&socket, fcntl_getfl(&socket)? & !OFlags::NONBLOCK)?;
+    Ok(UnixStream::from(socket))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn connect_startup_socket(path: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(path)
 }
 
 // Socket timeouts are relative to each syscall. Recompute the remainder so
