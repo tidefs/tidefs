@@ -1118,6 +1118,31 @@ Qed.
 
 Print Assumptions live_integrity_findings_require_exact_scope_and_verdict.
 
+Inductive repair_report_outcome := RepairCompleted | RepairIncomplete | RepairRefused.
+
+Definition live_repair_report success expected reply legacy_name from_owner outcome pass completed :=
+  live_pool_scrub_report expected reply legacy_name && from_owner &&
+  match outcome with
+  | RepairCompleted => success && pass && completed
+  | RepairIncomplete | RepairRefused => negb success && negb pass && negb completed
+  end.
+
+Theorem live_repair_report_requires_exact_pool_and_truthful_completion
+    success expected reply legacy_name from_owner outcome pass completed :
+  live_repair_report success expected reply legacy_name from_owner outcome pass completed = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ from_owner = true /\
+  pass = success /\ completed = success /\ (outcome = RepairCompleted <-> success = true).
+Proof.
+  unfold live_repair_report. rewrite !andb_true_iff.
+  intros [[Named Owner] Verdict].
+  apply live_scrub_findings_require_matching_identity in Named as [Identity Legacy].
+  split; [exact Identity |]. split; [exact Legacy |]. split; [exact Owner |].
+  destruct outcome, success, pass, completed; simpl in Verdict; try discriminate;
+    repeat split; intros; congruence.
+Qed.
+
+Print Assumptions live_repair_report_requires_exact_pool_and_truthful_completion.
+
 (* Reusing a live owner needs the exact identity and a receipt for reuse,
    not a status reply for the same Pool. Projection happens afterward. *)
 Definition live_pool_import_reuse success expected reply reuse_receipt :=

@@ -1279,6 +1279,13 @@ fn print_live_owner_response(
         println!("{value:#}");
         return Ok(exit_code);
     }
+    if route.json && (route.command, route.operation) == ("pool", "repair")
+        && (exit_code == 0 || !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }))
+    {
+        let value = parse_live_repair_report(&response.body, route, exit_code == 0)?;
+        println!("{value:#}");
+        return Ok(exit_code);
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1755,6 +1762,34 @@ fn parse_live_integrity_report(
     }
     if value["pass"].as_bool() != Some(success) {
         return Err(malformed("live integrity report verdict did not match the exit code"));
+    }
+    Ok(value)
+}
+
+fn parse_live_repair_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+    success: bool,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON Pool repair report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live repair report did not confirm the requested Pool name and UUID"));
+    }
+    if value["state_source"].as_str() != Some("live-owner") {
+        return Err(malformed("live repair report did not identify its source as the live owner"));
+    }
+    let outcome_matches = matches!(
+        (success, value["outcome"].as_str()),
+        (true, Some("completed")) | (false, Some("refused" | "incomplete"))
+    );
+    if !outcome_matches || value["pass"].as_bool() != Some(success)
+        || value["repair_completed"].as_bool() != Some(success)
+    {
+        return Err(malformed("live repair report did not confirm an outcome matching the exit code"));
     }
     Ok(value)
 }

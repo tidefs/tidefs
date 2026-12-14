@@ -2225,6 +2225,8 @@ fn read_only_pool_repair_gate(
             1,
             json!({
                 "pool": manifest.pool_name,
+                "pool_name": manifest.pool_name,
+                "pool_uuid": manifest.pool_uuid,
                 "pass": false,
                 "state_source": "live-owner",
                 "owner_state": "mounted PoolDatasetOwner",

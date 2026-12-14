@@ -4190,7 +4190,7 @@ impl SharedPoolDatasetOwner {
                 self.live_pool_integrity_check(&request.pool, &args, wants_json, request.byte_units)
             }
             LivePoolAdminCommand::PoolScrub => self.live_pool_scrub(&request.pool, wants_json),
-            LivePoolAdminCommand::PoolRepair => self.live_pool_repair(&request.pool, wants_json),
+            LivePoolAdminCommand::PoolRepair => self.live_pool_repair(wants_json),
             LivePoolAdminCommand::SnapshotGet => {
                 let (target, property) = match (live_admin_arg(&args, "target"), live_admin_arg(&args, "property")) {
                     (Ok(target), Ok(property)) => (target, property),
@@ -26154,13 +26154,19 @@ impl Default for LivePoolRepairProgress<'_> {
     }
 }
 
+struct LivePoolRepairIdentity {
+    name: String,
+    uuid: [u8; 16],
+}
+
 fn live_pool_repair_failure(
-    pool: &str,
+    identity: &LivePoolRepairIdentity,
     wants_json: bool,
     code: &'static str,
     message: impl Into<String>,
     progress: LivePoolRepairProgress<'_>,
 ) -> LivePoolAdminResponse {
+    let pool = identity.name.as_str();
     let message = message.into();
     let outcome = if progress.writeback_started {
         "incomplete"
@@ -26193,6 +26199,8 @@ fn live_pool_repair_failure(
             1,
             json!({
                 "pool": pool,
+                "pool_name": pool,
+                "pool_uuid": live_admin_hex_encode(&identity.uuid),
                 "pass": false,
                 "state_source": "live-owner",
                 "owner_state": "mounted PoolDatasetOwner",
@@ -26279,7 +26287,7 @@ fn live_pool_repair_failure(
 }
 
 fn live_pool_repair_refusal(
-    pool: &str,
+    identity: &LivePoolRepairIdentity,
     wants_json: bool,
     code: &'static str,
     message: impl Into<String>,
@@ -26290,7 +26298,7 @@ fn live_pool_repair_refusal(
     replacement_receipt_generation: Option<u64>,
 ) -> LivePoolAdminResponse {
     live_pool_repair_failure(
-        pool,
+        identity,
         wants_json,
         code,
         message,
@@ -26403,12 +26411,13 @@ fn mounted_repair_reconciliation_comparison_json(
 }
 
 fn live_pool_repair_reconciliation_failure(
-    pool: &str,
+    identity: &LivePoolRepairIdentity,
     wants_json: bool,
     code: &'static str,
     message: impl Into<String>,
     progress: LivePoolRepairReconciliationProgress<'_>,
 ) -> LivePoolAdminResponse {
+    let pool = identity.name.as_str();
     let message = message.into();
     let source = progress.clean_source();
     if wants_json {
@@ -26416,6 +26425,8 @@ fn live_pool_repair_reconciliation_failure(
             1,
             json!({
                 "pool": pool,
+                "pool_name": pool,
+                "pool_uuid": live_admin_hex_encode(&identity.uuid),
                 "pass": false,
                 "state_source": "live-owner",
                 "owner_state": "mounted PoolDatasetOwner",
@@ -26482,7 +26493,7 @@ fn live_pool_repair_reconciliation_failure(
 }
 
 fn live_pool_repair_reconciliation_success(
-    pool: &str,
+    identity: &LivePoolRepairIdentity,
     wants_json: bool,
     progress: LivePoolRepairReconciliationProgress<'_>,
     reconciled_current_manifests: u64,
@@ -26490,6 +26501,7 @@ fn live_pool_repair_reconciliation_success(
     filesystem_generation_before: u64,
     filesystem_generation_after: u64,
 ) -> LivePoolAdminResponse {
+    let pool = identity.name.as_str();
     let reconciled_manifests =
         reconciled_current_manifests.saturating_add(reconciled_snapshot_manifests);
     let source = progress.clean_source();
@@ -26499,6 +26511,8 @@ fn live_pool_repair_reconciliation_success(
     if wants_json {
         return live_admin_ok_json(json!({
             "pool": pool,
+            "pool_name": pool,
+            "pool_uuid": live_admin_hex_encode(&identity.uuid),
             "pass": true,
             "state_source": "live-owner",
             "owner_state": "mounted PoolDatasetOwner",
@@ -26555,11 +26569,16 @@ struct MountedRepairSnapshotRootAuthority {
     captured_root: RootCommitRecord,
 }
 impl SharedPoolDatasetOwner {
-    fn live_pool_repair(&self, pool: &str, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_pool_repair(&self, wants_json: bool) -> LivePoolAdminResponse {
         let mut fs = self.borrow_mut();
+        let identity = LivePoolRepairIdentity {
+            name: fs.store.pool().config().name.clone(),
+            uuid: fs.store.pool().pool_guid(),
+        };
+        let pool = identity.name.as_str();
         if let Err(error) = fs.ensure_mutation_allowed("repair mounted pool replica") {
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "mutation-authority-refused",
                 format!("mounted owner cannot authorize repair mutation: {error}"),
@@ -26568,7 +26587,7 @@ impl SharedPoolDatasetOwner {
         }
         if fs.store.pool().is_read_only() {
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "read-only-pool-authority",
                 "mounted Pool authority is read-only",
@@ -26577,7 +26596,7 @@ impl SharedPoolDatasetOwner {
         }
         if let Some(reason) = fs.mounted_mutation_quiescence_failure() {
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "mounted-state-not-quiescent",
                 format!("repair requires clean quiescent mounted state: {reason}"),
@@ -26588,7 +26607,7 @@ impl SharedPoolDatasetOwner {
             Ok(report) => report,
             Err(error) => {
                 return live_pool_repair_refusal(
-                    pool,
+                    &identity,
                     wants_json,
                     "initial-scrub-failed",
                     format!("mounted content scan failed before repair: {error}"),
@@ -26608,7 +26627,7 @@ impl SharedPoolDatasetOwner {
         // a repair that was never authorized.
         if initial_scrub.blocks_no_checksum > 0 {
             return live_pool_repair_refusal(
-                pool,
+                &identity,
                 wants_json,
                 "missing-checksum-evidence",
                 "mounted scrub found content without an applicable checksum",
@@ -26621,7 +26640,7 @@ impl SharedPoolDatasetOwner {
         }
         if initial_scrub.violations.is_empty() {
             return live_pool_repair_refusal(
-                pool,
+                &identity,
                 wants_json,
                 "no-repair-needed",
                 "mounted scrub is clean; no repair writeback is authorized",
@@ -26634,7 +26653,7 @@ impl SharedPoolDatasetOwner {
         }
         if initial_scrub.violations.len() != 1 {
             return live_pool_repair_refusal(
-                pool,
+                &identity,
                 wants_json,
                 "multiple-scrub-findings",
                 format!(
@@ -26676,7 +26695,7 @@ impl SharedPoolDatasetOwner {
                                         == embedded_generation =>
                             {
                                 return fs.resume_mounted_repair_reconciliation(
-                                    pool,
+                                    &identity,
                                     wants_json,
                                     &initial_scrub,
                                     &block_id,
@@ -26688,7 +26707,7 @@ impl SharedPoolDatasetOwner {
                             Err(evidence_error) => {
                                 fs.arm_mutation_reopen_fence();
                                 return live_pool_repair_refusal(
-                                    pool,
+                                    &identity,
                                     wants_json,
                                     "repair-reconciliation-evidence-failed",
                                     format!(
@@ -26708,7 +26727,7 @@ impl SharedPoolDatasetOwner {
                     fs.arm_mutation_reopen_fence();
                 }
                 return live_pool_repair_refusal(
-                    pool,
+                    &identity,
                     wants_json,
                     error.code,
                     error.message,
@@ -26727,7 +26746,7 @@ impl SharedPoolDatasetOwner {
             } if clean_sources.len() == 1 => (clean_sources[0], *corrupt_target),
             classification => {
                 return live_pool_repair_refusal(
-                    pool,
+                    &identity,
                     wants_json,
                     "comparison-refused-writeback",
                     format!(
@@ -26758,7 +26777,7 @@ impl SharedPoolDatasetOwner {
             corrupt_device_index,
         ) {
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "filesystem-root-preflight-failed",
                 format!(
@@ -26774,7 +26793,7 @@ impl SharedPoolDatasetOwner {
             corrupt_device_index,
         ) {
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "retained-root-preflight-failed",
                 format!(
@@ -26806,7 +26825,7 @@ impl SharedPoolDatasetOwner {
             }
             Ok(_) => {
                 return live_pool_repair_failure(
-                    pool,
+                    &identity,
                     wants_json,
                     "stale-comparison-evidence",
                     "mounted content or receipt authority changed before writeback",
@@ -26815,7 +26834,7 @@ impl SharedPoolDatasetOwner {
             }
             Err(error) => {
                 return live_pool_repair_failure(
-                    pool,
+                    &identity,
                     wants_json,
                     error.code,
                     format!("stale-authority revalidation failed: {}", error.message),
@@ -26864,7 +26883,7 @@ impl SharedPoolDatasetOwner {
                     }
                 };
                 return live_pool_repair_failure(
-                    pool,
+                    &identity,
                     wants_json,
                     "writeback-revalidation-refused",
                     format!("Pool repair writeback did not complete: {}", failure.error),
@@ -26905,7 +26924,7 @@ impl SharedPoolDatasetOwner {
         if let Err(error) = fs.store.pool_mut().sync_all() {
             fs.arm_mutation_reopen_fence();
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "replacement-receipt-sync-failed",
                 format!("replacement receipt could not be synchronized: {error}"),
@@ -26928,7 +26947,7 @@ impl SharedPoolDatasetOwner {
                 Ok(Some(_)) => {
                     fs.arm_mutation_reopen_fence();
                     return live_pool_repair_failure(
-                    pool,
+                    &identity,
                     wants_json,
                     "repair-reconciliation-evidence-mismatch",
                     "replacement receipt no longer matches the exact target-only repair evidence",
@@ -26938,7 +26957,7 @@ impl SharedPoolDatasetOwner {
                 Ok(None) => {
                     fs.arm_mutation_reopen_fence();
                     return live_pool_repair_failure(
-                        pool,
+                        &identity,
                         wants_json,
                         "repair-reconciliation-evidence-missing",
                         "replacement receipt has no exact target-only repair evidence",
@@ -26948,7 +26967,7 @@ impl SharedPoolDatasetOwner {
                 Err(error) => {
                     fs.arm_mutation_reopen_fence();
                     return live_pool_repair_failure(
-                        pool,
+                        &identity,
                         wants_json,
                         "repair-reconciliation-evidence-failed",
                         format!("replacement receipt evidence could not be authenticated: {error}"),
@@ -26969,7 +26988,7 @@ impl SharedPoolDatasetOwner {
                 repair_progress.re_scrub = failure.re_scrub.as_ref();
                 fs.arm_mutation_reopen_fence();
                 return live_pool_repair_failure(
-                    pool,
+                    &identity,
                     wants_json,
                     failure.code,
                     message,
@@ -26982,7 +27001,7 @@ impl SharedPoolDatasetOwner {
             repair_progress.re_scrub = Some(&reconciliation.re_scrub);
             fs.arm_mutation_reopen_fence();
             return live_pool_repair_failure(
-                pool,
+                &identity,
                 wants_json,
                 "repair-reclaim-attachment-incomplete",
                 "repair reconciliation completed without durable replacement-receipt attachment",
@@ -27003,6 +27022,8 @@ impl SharedPoolDatasetOwner {
         if wants_json {
             return live_admin_ok_json(json!({
                 "pool": pool,
+                "pool_name": pool,
+                "pool_uuid": live_admin_hex_encode(&identity.uuid),
                 "pass": true,
                 "state_source": "live-owner",
                 "owner_state": "mounted PoolDatasetOwner",
@@ -27244,7 +27265,7 @@ impl PoolDatasetOwner {
 
     fn resume_mounted_repair_reconciliation(
         &mut self,
-        pool_name: &str,
+        identity: &LivePoolRepairIdentity,
         wants_json: bool,
         initial_scrub: &crate::scrub::ScrubReport,
         block_id: &crate::types::ScrubBlockId,
@@ -27263,7 +27284,7 @@ impl PoolDatasetOwner {
                     re_scrub: Some(&outcome.re_scrub),
                 };
                 live_pool_repair_reconciliation_success(
-                    pool_name,
+                    identity,
                     wants_json,
                     progress,
                     outcome.reconciled_current_manifests,
@@ -27275,7 +27296,7 @@ impl PoolDatasetOwner {
             Err(failure) => {
                 self.arm_mutation_reopen_fence();
                 live_pool_repair_reconciliation_failure(
-                    pool_name,
+                    identity,
                     wants_json,
                     failure.code,
                     failure.message.clone(),
