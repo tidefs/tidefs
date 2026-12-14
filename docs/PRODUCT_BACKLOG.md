@@ -23696,6 +23696,11 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
+**Taken — snajpagent 1c37, access time for local mounted symlink reads.**
+Check the symlink inode on Linux `readlink` under writable `strictatime`,
+`noatime`, and read-only import. Apply the existing access-time policy to
+successful symlink reads without touching the referent or changing link data.
+
 **Fixed — local Linux FUSE `strictatime` reads honor `O_NOATIME`.**
 On Linux `7.0.0-44-generic`, the installed control `020b04497` advanced atime
 on an evicted read even when the descriptor had `O_NOATIME`. The fixed
