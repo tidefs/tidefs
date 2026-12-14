@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::cluster_message;
 use super::quorum::{identity, read_der};
-use crate::commands::quorum_holder::{replay_return, report_return, return_grant};
+use crate::commands::quorum_holder::{replay_return, report_return, return_grant, return_serial, route};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
@@ -14,7 +14,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tidefs_delegation_rpc::{authority::WriterWait, Access, GrantOffer, Holder, ReturnPermit, Scope};
 use tidefs_pool_log::{
@@ -357,37 +357,56 @@ pub(super) fn with_writer<T>(
         drop(signals);
         granted?
     } else {
-        rt.block_on(async {
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                for id in 1..=3 {
-                    match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
-                        Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
-                        Ok(TryGrant::Busy) => {
-                            let snapshot = c.filesystem_reservations(id, scope).await;
-                            let message = blocked_message(snapshot);
-                            return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
-                        }
-                        Ok(TryGrant::Stale) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::PermissionDenied,
-                                "filesystem writer is blocked; acquisition attempt is stale",
-                            ));
-                        }
-                        Err(_) => (),
-                    }
-                }
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "filesystem writer grant unconfirmed; a reservation may remain",
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })?
+        rt.block_on(acquire_writer(&c, &h, scope))?
     };
     serve(&c, &h, &rt, slot, grant)
+}
+
+async fn acquire_writer(client: &Client, holder: &Holder, scope: Scope) -> io::Result<(u64, GrantOffer)> {
+    let answer = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            for id in 1..=3 {
+                match client.try_acquire(id, holder, Access::Write, Nz::MIN).await {
+                    Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
+                    Ok(TryGrant::Busy) => {
+                        let snapshot = client.filesystem_reservations(id, scope).await;
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, blocked_message(snapshot)));
+                    }
+                    Ok(TryGrant::Stale) => return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "filesystem writer is blocked; acquisition attempt is stale",
+                    )),
+                    Err(_) => (),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await;
+    if let Ok(decision) = answer {
+        return decision;
+    }
+
+    // No offer from this single-use activation reached the carrier. Inspect
+    // independently: another acquire could issue, whereas status cannot.
+    let row = route(client, 1, async |id| {
+        client.filesystem_reservations(id, scope).await?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+    }).await.ok().and_then(|(id, view)| {
+        view.blockers.into_iter().find(|row| row.holder == scope.holder
+            && row.incarnation == scope.incarnation && row.mode == Access::Write)
+            .map(|row| (id, row.serial))
+    });
+    let Some((id, serial)) = row else {
+        // Even a confirmed empty observation is not a decision for a request
+        // that could still be in flight.
+        return Err(io::Error::new(io::ErrorKind::TimedOut,
+            "filesystem writer grant unconfirmed; a reservation may remain; no filesystem mounted"));
+    };
+    let outcome = match return_serial(client, holder, serial, id).await {
+        Ok(index) => format!("unused filesystem writer grant {serial} returned at committed index {index}; no filesystem mounted"),
+        Err(e) => format!("unused filesystem writer return unconfirmed; {e}; no filesystem mounted"),
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, outcome))
 }
 
 fn access_name(mode: Access) -> &'static str {

@@ -68,6 +68,33 @@ Proof.
   - intros [= ->]. now left.
 Qed.
 
+(* An independent reservation view can identify the unused direct writer's
+   grant after lost replies. An empty view cannot decide an in-flight try.
+   The same live activation must never have reached the carrier. *)
+Definition unused_writer_candidate live unused authenticated fresh exact_writer (row : option nat) :=
+  if live && unused && authenticated && fresh && exact_writer then row else None.
+
+Theorem unused_writer_candidate_requires_exact_live_scope live unused authenticated fresh exact_writer row g :
+  unused_writer_candidate live unused authenticated fresh exact_writer row = Some g ->
+  live = true /\ unused = true /\ authenticated = true /\ fresh = true /\
+  exact_writer = true /\ row = Some g.
+Proof. destruct live, unused, authenticated, fresh, exact_writer; simpl; intuition discriminate. Qed.
+
+Theorem missing_unused_writer_row_is_not_a_release live unused authenticated fresh exact_writer :
+  unused_writer_candidate live unused authenticated fresh exact_writer None = None.
+Proof. unfold unused_writer_candidate. now destruct (live && unused && authenticated && fresh && exact_writer). Qed.
+
+Theorem recalling_unused_grant_allows_return_and_excludes_late_offer t events op id :
+  0 < serial t ->
+  let closed := recall Holder.initial (serial t) in
+  can_return closed (serial t) = true /\
+  begin_use (run (Offer t :: events) closed) (serial t) op id = None.
+Proof.
+  intros P closed. assert (R : can_return closed (serial t) = true).
+  { apply return_exact. unfold closed, recall, Holder.initial, settle; simpl. repeat split; try exact I; lia. }
+  split; [exact R|]. exact (no_resurrection closed (serial t) (Offer t :: events) (serial t) op id R (Nat.le_refl _)).
+Qed.
+
 (* A block client runs this classification before sending the RPC. A TLS
    rejection cannot supply a reply, and a validated Busy or Stale reply
    keeps its original meaning instead of being treated as another miss. *)
