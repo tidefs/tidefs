@@ -295,6 +295,21 @@ Qed.
 
 Print Assumptions segment_footer_offset_stays_in_segment.
 
+(* The complete declared table must fit before any entry is read. *)
+Definition segment_table_fits area header count width :=
+  Nat.leb (header + count * width) area.
+
+Theorem admitted_segment_table_entry_fits area header count width index :
+  segment_table_fits area header count width = true -> index < count ->
+  header + (S index) * width <= area.
+Proof.
+  unfold segment_table_fits. intros Fits Index.
+  apply Nat.leb_le in Fits.
+  pose proof (Nat.mul_le_mono_r (S index) count width Index). lia.
+Qed.
+
+Print Assumptions admitted_segment_table_entry_fits.
+
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
      proportional to the declared roster, including missing-index output. *)

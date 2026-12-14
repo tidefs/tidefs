@@ -8,7 +8,7 @@
 //! multiple devices.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 
 use tidefs_types_pool_label_core::PoolLabelV1;
 
@@ -234,6 +234,14 @@ pub enum SegmentScanError {
     },
     /// The system area checksum does not match (BLAKE3).
     SystemAreaChecksumMismatch { device_path: std::path::PathBuf },
+    /// The declared system area cannot hold its header or exceeds the device.
+    InvalidSystemAreaExtent { device_path: std::path::PathBuf },
+    /// The declared segment entries do not all fit in the system area.
+    SegmentTableOutOfBounds {
+        device_path: std::path::PathBuf,
+        count: u32,
+        available_bytes: u64,
+    },
     /// An I/O error occurred.
     Io {
         device_path: std::path::PathBuf,
@@ -266,6 +274,18 @@ impl std::fmt::Display for SegmentScanError {
                     device_path.display()
                 )
             }
+            Self::InvalidSystemAreaExtent { device_path } => {
+                write!(f, "invalid system area extent on {}", device_path.display())
+            }
+            Self::SegmentTableOutOfBounds {
+                device_path,
+                count,
+                available_bytes,
+            } => write!(
+                f,
+                "segment table on {} declares {count} entries in {available_bytes} bytes",
+                device_path.display()
+            ),
             Self::Io { device_path, msg } => {
                 write!(f, "I/O error on {}: {msg}", device_path.display())
             }
@@ -377,10 +397,24 @@ impl SegmentTableReader {
             msg: format!("open: {e}"),
         })?;
 
+        let invalid_extent = || SegmentScanError::InvalidSystemAreaExtent {
+            device_path: device_path.to_path_buf(),
+        };
         let area_end = label
             .system_area_pointer
-            .saturating_add(label.system_area_size);
-        let read_size = (area_end as usize).min(label.system_area_size as usize);
+            .checked_add(label.system_area_size)
+            .ok_or_else(invalid_extent)?;
+        let available_bytes = label
+            .system_area_size
+            .checked_sub(SYSTEM_AREA_HEADER_SIZE as u64)
+            .ok_or_else(invalid_extent)?;
+        let device_end = file.seek(SeekFrom::End(0)).map_err(|e| SegmentScanError::Io {
+            device_path: device_path.to_path_buf(),
+            msg: format!("measure device: {e}"),
+        })?;
+        if area_end > device_end {
+            return Err(invalid_extent());
+        }
 
         file.seek(SeekFrom::Start(label.system_area_pointer))
             .map_err(|e| SegmentScanError::Io {
@@ -388,19 +422,15 @@ impl SegmentTableReader {
                 msg: format!("seek to system area: {e}"),
             })?;
 
-        let mut buf = vec![0u8; read_size];
-        file.read_exact(&mut buf)
+        let mut header_bytes = [0; SYSTEM_AREA_HEADER_SIZE];
+        file.read_exact(&mut header_bytes)
             .map_err(|e| SegmentScanError::Io {
                 device_path: device_path.to_path_buf(),
-                msg: format!("read system area: {e}"),
+                msg: format!("read system area header: {e}"),
             })?;
 
-        let header = parse_system_area_header(&buf).ok_or_else(|| {
-            let found: [u8; 4] = if buf.len() >= 4 {
-                buf[0..4].try_into().unwrap_or([0u8; 4])
-            } else {
-                [0u8; 4]
-            };
+        let header = parse_system_area_header(&header_bytes).ok_or_else(|| {
+            let found = header_bytes[..4].try_into().expect("header magic width");
             if found != SYSTEM_AREA_MAGIC {
                 SegmentScanError::BadSystemAreaMagic {
                     device_path: device_path.to_path_buf(),
@@ -413,12 +443,26 @@ impl SegmentTableReader {
             }
         })?;
 
-        let entries_start = SYSTEM_AREA_HEADER_SIZE;
+        let table_bytes = u64::from(header.segment_count) * SEGMENT_TABLE_ENTRY_SIZE as u64;
+        if table_bytes > available_bytes {
+            return Err(SegmentScanError::SegmentTableOutOfBounds {
+                device_path: device_path.to_path_buf(),
+                count: header.segment_count,
+                available_bytes,
+            });
+        }
         let mut table = SegmentTable::new();
+        let mut entries = BufReader::new(file.take(table_bytes));
+        let mut entry = [0; SEGMENT_TABLE_ENTRY_SIZE];
 
-        for i in 0..header.segment_count as usize {
-            let offset = entries_start + i * SEGMENT_TABLE_ENTRY_SIZE;
-            if let Some(desc) = parse_segment_entry(&buf, offset) {
+        for _ in 0..header.segment_count {
+            entries
+                .read_exact(&mut entry)
+                .map_err(|e| SegmentScanError::Io {
+                    device_path: device_path.to_path_buf(),
+                    msg: format!("read segment table: {e}"),
+                })?;
+            if let Some(desc) = parse_segment_entry(&entry, 0) {
                 table.insert(desc);
             }
         }
