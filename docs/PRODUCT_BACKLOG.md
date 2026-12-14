@@ -6001,10 +6001,11 @@ generations on stderr. The new capacity reopened from the exported Pool with
 no retained claim. Same-size retries refused without writing to the member.
 Live and canonical resize are unchanged.
 
-**Taken — snajpagent ba0690, preserve canonical volume resize receipts when stdout fails.**
-When a verified canonical resize or same-size confirmation cannot be
-delivered, report the capacity and selected root on stderr. Leave ordinary
-and live resize unchanged.
+**Canonical volume resize preserves the verified root when stdout fails.**
+On Linux, undeliverable JSON growth receipts and text same-size confirmations
+exited 1 and reported the verified capacity, generation, and digest on stderr.
+The same-size retry left the member image unchanged. Ordinary and live resize
+are unchanged.
 
 **Offline volume resize validates the target before activation.** The old
 `volume resize --devices` wrote four times to the mirror while refusing a

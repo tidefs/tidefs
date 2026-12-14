@@ -2308,6 +2308,60 @@ fn repair_names_both_rotation_witnesses_without_replacing_either() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_resize_keeps_the_verified_root_on_stdout_failure() {
+    use std::process::Stdio;
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let id = MemberIdentity { pool: [0xaa; 16], member: [0xbb; 16] };
+    let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap();
+    pool.create_volume(DatasetId([0xdd; 16]), 8192).unwrap();
+    drop(pool);
+    let target = format!("{POOL}/{}", "dd".repeat(16));
+    let flags = ["--devices", "member", "--canonical-member", MEMBER];
+    let status = || report(cli(dir.path(), &[&["pool", "status", POOL, "--json"][..], &flags].concat()));
+    let resize = |capacity: &str, digest: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.current_dir(dir.path())
+            .args(["volume", "resize", &target, "--size", capacity, "--units", "raw", "--expected-root-digest", digest])
+            .args(flags);
+        cmd
+    };
+    let on_full = |cmd: &mut Command| {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        cmd.stdout(Stdio::from(full)).output().unwrap()
+    };
+    let check = |output: Output, selected: &Value| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&target) && stderr.contains(MEMBER), "{stderr}");
+        assert!(stderr.contains("16384") && stderr.contains(selected["root_digest"].as_str().unwrap()), "{stderr}");
+        assert!(stderr.contains(&format!("generation {}", selected["generation"])), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    };
+
+    let before = status();
+    let old = before["root_digest"].as_str().unwrap();
+    let grown = on_full(resize("16384", old).arg("--json"));
+    let selected = status();
+    assert_eq!(selected["datasets"][0]["volume_capacity_bytes"], 16384);
+    assert!(selected["generation"].as_u64().unwrap() > before["generation"].as_u64().unwrap());
+    assert_ne!(selected["root_digest"], old);
+    check(grown, &selected);
+
+    let settled = fs::read(&path).unwrap();
+    let digest = selected["root_digest"].as_str().unwrap();
+    check(on_full(&mut resize("16384", digest)), &selected);
+    let replay = report(resize("16384", digest).arg("--json").output().unwrap());
+    assert_eq!(replay["volume_capacity_bytes"], 16384);
+    assert_eq!(replay["root_digest"], digest);
+    assert_eq!(replay["generation"], selected["generation"]);
+    assert_eq!(fs::read(&path).unwrap(), settled);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn resize_can_confirm_but_not_change_a_live_volume_beside_a_retirement() {
     use tidefs_canonical_frame::FRAME_BYTES as B;
     use tidefs_local_member::{MemberIdentity, MemberReader};
