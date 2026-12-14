@@ -2181,6 +2181,41 @@ mod prior_manifest_tests {
         }
     }
 
+    #[test]
+    fn snapshot_rollback_payload_queue_refuses_a_partial_difference() {
+        use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
+        let rows = [
+            manifest_entry(
+                VersionedContent,
+                ObjectKey::from_bytes([1; 32]),
+                b"retained",
+            ),
+            manifest_entry(VersionedContent, ObjectKey::from_bytes([2; 32]), b"omitted"),
+            manifest_entry(
+                VersionedContentChunk,
+                ObjectKey::from_bytes([3; 32]),
+                b"omitted chunk",
+            ),
+        ];
+        let old = TransactionManifestRecord {
+            transaction_id: 1,
+            generation: 1,
+            entries: rows.to_vec(),
+        };
+        let next = TransactionManifestRecord {
+            transaction_id: 2,
+            generation: 2,
+            entries: vec![rows[0].clone()],
+        };
+        let next = decode_indexed_transaction_manifest(&encode_transaction_manifest(&next)).unwrap();
+        let queue = BPlusTreeReclaimQueue::new();
+        assert!(rollback_payload_queue(&queue, &old, &next, 1, 64 * 1024).is_none());
+        let candidate = rollback_payload_queue(&queue, &old, &next, 2, 64 * 1024).unwrap();
+        assert_eq!(candidate.len(), 2);
+        assert!(rollback_payload_queue(&queue, &old, &next, 2, candidate.encoded_len() - 1).is_none());
+        assert!(queue.is_empty());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn selected_late_manifest_page_refuses_dirty_directory_fsync_and_readonly_import() {

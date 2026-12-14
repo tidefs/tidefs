@@ -6685,6 +6685,131 @@ fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
 }
 
 #[test]
+fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    std::fs::File::create(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let members = [member];
+    let open = |policy| {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(),
+            &members,
+            "tidefs",
+            Default::default(),
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+            policy,
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs
+    };
+    let mut fs = open(RecoveryPolicy::default());
+    assert!(checkpoint_retirement_enabled(fs.store.pool()));
+    assert!(fs.store.can_protect_ordinary_root());
+    assert!(!fs.filesystem.dedup_enabled);
+    // Keep this small fixture's queue under the selected root, without a
+    // synchronous drain consuming it before the cold inspection.
+    fs.enable_idle_reclaim();
+    let keyspace = fs.object_keyspace();
+    let payload_key = |fs: &LocalFileSystem, path: &str| {
+        let id = fs.stat(path).unwrap().inode_id;
+        keyspace.content(id, fs.get_inode_by_id(id).unwrap().data_version)
+    };
+    let queue_entry = |key: ObjectKey| {
+        ReclaimQueueEntry::new(
+            ReclaimObjectKey(*key.as_bytes()),
+            -1,
+            ReclaimQueueFamily::Extent,
+        )
+    };
+
+    fs.create_file("/witness", 0o644).unwrap();
+    fs.write_file("/witness", 0, b"witness").unwrap();
+    fs.sync_all().unwrap();
+    let witness = payload_key(&fs, "/witness");
+    fs.create_snapshot("base").unwrap();
+    fs.create_file("/pinned", 0o644).unwrap();
+    fs.write_file("/pinned", 0, b"pinned by a later snapshot")
+        .unwrap();
+    fs.sync_all().unwrap();
+    let pinned = payload_key(&fs, "/pinned");
+    let later = fs.create_snapshot("later").unwrap();
+    fs.create_file("/discarded", 0o644).unwrap();
+    fs.write_file("/discarded", 0, b"discard this payload")
+        .unwrap();
+    fs.sync_all().unwrap();
+    let discarded = payload_key(&fs, "/discarded");
+    for (path, key) in [
+        ("witness", witness),
+        ("pinned", pinned),
+        ("discarded", discarded),
+    ] {
+        assert!(
+            fs.store
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, key)
+                .unwrap()
+                .is_some(),
+            "{path} content receipt absent: {key:?}"
+        );
+    }
+    let selected_queue =
+        |fs: &LocalFileSystem| reclaim_persistence::load(&fs.store, keyspace).unwrap();
+    let selected_root = *fs.store.dataset_root(keyspace.dataset_id()).unwrap();
+    let prior_queue = selected_queue(&fs).entries();
+
+    inject_next_sync_failure_after_boundary(FilesystemCommitBoundary::TransactionObjectsWritten);
+    assert!(matches!(
+        fs.rollback_to_snapshot("base").unwrap_err(),
+        FileSystemError::Store(StoreError::Io { .. })
+    ));
+    assert_eq!(
+        fs.store.dataset_root(keyspace.dataset_id()),
+        Some(&selected_root)
+    );
+    assert_eq!(selected_queue(&fs).entries(), prior_queue);
+    assert_eq!(fs.read_file("/discarded").unwrap(), b"discard this payload");
+
+    fs.rollback_to_snapshot("base").unwrap();
+    let queue = selected_queue(&fs);
+    for (path, key) in [("pinned", pinned), ("discarded", discarded)] {
+        let entry = queue_entry(key);
+        assert_eq!(
+            queue.get(&entry.object_key),
+            Some(entry),
+            "{path} not queued"
+        );
+    }
+    assert!(!queue.contains(&queue_entry(witness).object_key));
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+
+    let cold = open(RecoveryPolicy::ReadOnly);
+    assert_eq!(selected_queue(&cold).entries(), queue.entries());
+    assert_eq!(cold.read_file("/witness").unwrap(), b"witness");
+    assert!(matches!(
+        cold.read_file("/discarded"),
+        Err(FileSystemError::NotFound { .. })
+    ));
+    assert_eq!(cold.scrub_retained_snapshot("later").unwrap(), later);
+    drop(cold);
+
+    let mut recovered = open(RecoveryPolicy::default());
+    recovered.drain_local_reclaim_queue_into_store().unwrap();
+    assert_eq!(recovered.scrub_retained_snapshot("later").unwrap(), later);
+    assert!(recovered
+        .store
+        .pool()
+        .get_with_current_receipt(DeviceIoClass::Data, pinned)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
 fn safe_reclamation_preserves_snapshot_roots_for_later_rollback() {
     let root = temp_root("snapshot-root-retained-through-reclamation");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
