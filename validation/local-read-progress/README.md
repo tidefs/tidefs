@@ -97,6 +97,39 @@ not unforced throughput or a comparison with OpenZFS or Ceph. The four
 focused filesystem and 156 adapter tests, Clippy, and the Rocq check of
 `CachedWholeFileRead.v` passed.
 
+### Verify read view refresh without reopening
+
+Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`
+and add `--refreshed` for the candidate. Keep one direct descriptor
+open across an overwrite and `fsync`. Both builds must read the dirty
+bytes inline. Only the candidate must dispatch the post-sync read to
+a worker. Both builds must reopen with the exact persisted bytes.
+
+Run `mixed-reads.py TIDEFSCTL SCRATCH before|after` in the same private
+Linux mount namespace. Each mixed round pairs a 4 KiB buffered read
+(after `DONTNEED`) with a 256 KiB `O_DIRECT` read rotating through 16 MiB.
+The paired sweep alternates TideFS and OpenZFS runs and runs the TideFS
+builds in before, after, after, before order. Each table entry is the
+median of four batches of 256 rounds. Pool counters confirm the buffered
+reads hit the TideFS owner cache. Every read returned the expected bytes.
+
+| Build | Mixed rounds/s | Buffered p95 | Large read p95 | TideFS worker reads |
+|---|---:|---:|---:|---:|
+| TideFS baseline | 212.0 | 4.876 ms | 5.267 ms | 180/1,024 |
+| TideFS refresh | 222.5 | 0.306 ms | 4.823 ms | 1,024/1,024 |
+| OpenZFS 2.2.2, baseline turns | 371.0 | 0.122 ms | 3.104 ms | n/a |
+| OpenZFS 2.2.2, candidate turns | 510.5 | 0.089 ms | 1.906 ms | n/a |
+
+Tests ran without injected delays on Linux 6.8.0-147 with a sparse
+file-backed member per Pool. The OpenZFS reference uses the same calls,
+not the same storage bypass: its demand data counters show ARC misses
+on the first mixed pass and hits only on the repeat. Its throughput
+varied, and TideFS throughput ranges overlapped. The measured result
+is recovery of worker admission and lower buffered tail latency in
+this workload. It does not establish a throughput gain or Ceph parity.
+The held-overwrite regression, four focused filesystem tests, Clippy,
+and the Rocq check of `CachedWholeFileRead.v` also passed.
+
 ## Overlap across mounted datasets
 
 The fixture first commits exact content and exports normally. After a cold

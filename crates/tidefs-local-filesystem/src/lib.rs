@@ -3085,7 +3085,10 @@ impl SharedPoolDatasetOwner {
         if !self.supports_open_read() {
             return;
         }
-        let owner = self.borrow();
+        self.publish_open_read_selected(&self.borrow(), inode, (handle, generation));
+    }
+
+    fn publish_open_read_selected(&self, owner: &PoolDatasetOwner, inode: InodeId, binding: (u64, u64)) {
         // The installed inode may still describe a predecessor after an
         // uncertain publication. Reopen, not a new handle, restores authority.
         if owner.store.publication_requires_reopen()
@@ -3099,9 +3102,9 @@ impl SharedPoolDatasetOwner {
             if let Some(view) = slots.iter_mut().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.file.inode == inode
             }) {
-                if !view.bindings.iter().flatten().any(|&(id, _)| id == handle) {
-                    if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_none()) {
-                        *binding = Some((handle, generation));
+                if !view.bindings.iter().flatten().any(|&(id, _)| id == binding.0) {
+                    if let Some(slot) = view.bindings.iter_mut().find(|slot| slot.is_none()) {
+                        *slot = Some(binding);
                     }
                 }
                 return;
@@ -3118,7 +3121,7 @@ impl SharedPoolDatasetOwner {
         }
         let Ok(Some(file)) = owner.with_stored_inode(inode, |record| {
             (record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
-                && Self::plain_member_file(&owner, record)).then(|| FileContentIdentity::from(record))
+                && Self::plain_member_file(owner, record)).then(|| FileContentIdentity::from(record))
         }) else { return; };
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
         // Charge the view, source and file allocations and the owned pathname.
@@ -3135,7 +3138,7 @@ impl SharedPoolDatasetOwner {
             .find(|view| view.is_none()).expect("reserved read view capacity");
         *slot = Some(OpenReadView {
             dataset: self.dataset,
-            bindings: [Some((handle, generation)), None],
+            bindings: [Some(binding), None],
             read: Arc::new(OpenFileRead {
                 file, source: Arc::new(source), _charge: OpenFileReadCharge { governor, credit },
             }),
@@ -3207,7 +3210,16 @@ impl SharedPoolDatasetOwner {
         if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
             return None;
         }
-        let (view, reader) = self.pin_open_range(inode, binding.0, binding.1, len)?;
+        let pin = || self.pin_open_range(inode, binding.0, binding.1, len);
+        let (view, reader) = pin().or_else(|| {
+            if read_only {
+                return None;
+            }
+            // Withdrawal can outlive the change that caused it. Reuse
+            // open's clean-state and budget checks under this owner turn.
+            self.publish_open_read_selected(&selected, inode, binding);
+            pin()
+        })?;
         drop(selected);
         self.member_read_worker_pool()?;
         let owner = self.clone();
@@ -23211,6 +23223,8 @@ mod orphan_index_integration_tests {
             &predecessor, (1, 1), span as u64, span, Err(FileSystemError::CorruptContent { inode_id: edited }),
         ).unwrap(), replacement);
         drop(predecessor);
+        child.publish_open_read_selected(&child.borrow(), edited, (1, 1));
+        assert!(read(edited, 1).is_none(), "dirty state cannot supply a clean open view");
         assert!(read(edited, 1).is_none() && read(edited, 2).is_none());
         assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
         child.flush_open_handle(edited).unwrap();
@@ -23223,6 +23237,9 @@ mod orphan_index_integration_tests {
         assert!(read(edited, 4).is_none());
         child.sync_open_handle(edited, false).unwrap();
         assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
+        child.publish_open_read_selected(&child.borrow(), edited, (1, 1));
+        assert_eq!(read(edited, 1).as_deref(), Some(replacement.as_slice()));
+        child.discard_open_read(1);
         child.publish_open_read(edited, 4, 1);
         assert_eq!(read(edited, 4).as_deref(), Some(replacement.as_slice()));
         assert_eq!(&child.borrow().read_file("/edited").unwrap()[span..], replacement);

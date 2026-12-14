@@ -791,6 +791,28 @@ view must leave the request inline. If a disjoint durable operation must
 wait for worker credit, or if an edit can leak an obsolete reply from a
 withdrawn view, leave writable mounts serial.
 
+### Rebuild a withdrawn direct-read view on demand
+
+At `tidefs/tidefs@07fecf5de`, a writable direct handle can keep
+falling back after its clean open view is withdrawn. In a no-fault
+mixed run, 287 of 1,024 eligible reads used the worker. A separate
+long-lived handle stayed inline; reopening it restored worker dispatch
+until the view was lost again.
+
+When a writable request has optional worker credit but no pinnable
+view, use the already selected owner to try the same publication and
+byte budget as `open`. Recheck the live descriptor binding and the
+file's current clean state. Dirty data, an uncertain publication, space
+refusal, and unavailable raw pins still take the original inline path.
+Do not overwrite a populated view or retry a loop. Detached completion
+still compares the exact new view and handle before returning bytes.
+
+Check that the same descriptor reads dirty changes inline, then can
+use a worker after sync without reopening. Compare the sustained
+no-fault workload with the prior build, with unchanged admission
+limits, and report how many calls stayed inline. A measured change in
+the worker fraction does not by itself establish a throughput gain.
+
 ### Report fixed direct-read dispatch by Pool
 
 For a valid Linux fixed-view direct request, count one disposition near

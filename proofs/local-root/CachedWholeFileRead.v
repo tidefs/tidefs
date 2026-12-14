@@ -1710,6 +1710,23 @@ Proof. now destruct same_view. Qed.
 Print Assumptions withdrawn_read_returns_live_bytes.
 Print Assumptions refused_plan_returns_live_bytes.
 
+(* A missing view is not authority. Republish only the clean visible
+   state with a valid binding and credit; an existing view is unchanged. *)
+Definition refresh_open_view (bound clean credit : bool) (old : option nat)
+    (visible : nat) : option nat :=
+  match old with
+  | Some _ => old
+  | None => if bound && clean && credit then Some visible else None
+  end.
+Theorem dirty_read_cannot_refresh bound credit visible :
+  refresh_open_view bound false credit None visible = None.
+Proof. now destruct bound. Qed.
+Theorem clean_refresh_uses_live_view visible :
+  refresh_open_view true true true None visible = Some visible.
+Proof. reflexivity. Qed.
+Print Assumptions dirty_read_cannot_refresh.
+Print Assumptions clean_refresh_uses_live_view.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

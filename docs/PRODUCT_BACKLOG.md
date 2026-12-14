@@ -27739,10 +27739,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, rebuild a withdrawn clean read view on demand.**
-Let a live writable direct reader recover its worker path without a close
-and reopen. Retain the existing dirty overlay, worker, view, and Pool budget
-checks. Verify the matched sustained workload and a write on the same inode.
+**Writable direct handles recover a withdrawn clean read view.**
+After sync, the existing descriptor can use the worker again without a
+reopen. Dirty reads still use the guarded path. The [mounted comparison](../validation/local-read-progress/README.md#verify-read-view-refresh-without-reopening)
+verified exact bytes before and after sync and measured dispatch and latency
+in the no-fault mixed workload.
 
 **Writable Linux FUSE can revalidate a pinned direct read at completion.**
 With `noatime`, a clean singleton open view, and optional worker credit,
