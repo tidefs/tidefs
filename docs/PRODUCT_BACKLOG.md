@@ -3568,10 +3568,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve offline Pool export outcomes when JSON stdout fails.**
-Check stdout after export through explicit members. Preserve the verified
-label result or the original refusal and claim release error on stderr.
-Keep label writes, live export, and text output unchanged.
+**Offline Pool export preserves its outcome when JSON output fails.**
+If stdout fails, `pool export --json --devices ...` exits with an error and
+reports the label and import-claim outcome on stderr. Linux QA verified a
+clean export, verified Exported labels with a retained claim, and an
+unconfirmed label rollback with a retained claim. Label administration,
+live export, and text output are unchanged.
 
 **Live Pool export preserves its outcome when JSON output fails.**
 If stdout cannot deliver the report, `pool export --json` exits with an
