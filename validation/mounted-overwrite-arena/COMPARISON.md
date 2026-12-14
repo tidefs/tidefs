@@ -664,3 +664,23 @@ logical fill and a capacity series before claiming comparative parity.
 | OpenZFS fill control runner | `319fa625405a6a70f1a9ab0e24aa45c81c7b54e7` |
 | 24 pressure arms on Linux `7.0.0-44-generic` | `154817445503517baa38baa13daf2ae23db317164a2c4ab51bc7f962e5560197` |
 | 12 filled and roomy OpenZFS arms, same Linux and OpenZFS binaries | `4aeb234457c54ad30c18d870f6b95ed7c3a4c3f5945ba22b624f0488527c052b` |
+
+## Sweep equal content across member capacities
+
+Use `compare.py --compare-capacity` on 32, 64 and 256 arena grains.
+At each point, give all arms the same file-member length and the same two
+128 KiB live files and their retained predecessors. Do not write filler.
+Compare the default arena, early-reply arena, and OpenZFS `sync=standard`.
+The two arena arms share the same mount and host binaries. Compare one
+and two clients across three rotated runs. Use 32 successful warmups then
+192 timed writes and explicit file syncs per client. Record available
+space, retained and reclaimable births, actual reuse, and device flushes
+at the same quiescent boundaries. Reimport to verify exact bytes.
+
+This selects no new publication or retirement policy. The 256-grain
+case can encounter the 128-row retirement ceiling while free grains
+remain: the existing writer folds retirement when the free-grain pool
+is low. Preserve a refusal as a failed arm and report the quiescent
+selected state where available. Do not score the successful prefix or
+retry a refused request. Equal contents and member length still do not
+imply equal allocator headroom; report the latter at every point.
