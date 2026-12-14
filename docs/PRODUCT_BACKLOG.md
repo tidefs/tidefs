@@ -7494,6 +7494,11 @@ Text and JSON now list only matching replies and return an error for the
 invalid entries. A real local Pool still appeared after import and disappeared
 after export.
 
+**Taken — snajpagent 326b, check live `pool list` text delivery.**
+When stdout cannot deliver the table or empty report, return a local output
+error without hiding owner diagnostics. Keep identity validation, text
+formatting, and JSON output unchanged.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
