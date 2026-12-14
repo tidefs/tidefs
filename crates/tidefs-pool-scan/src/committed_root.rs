@@ -177,16 +177,15 @@ impl CommittedRootLocator {
         Ok(best)
     }
 
-    /// Scan segment footers from the segment table for committed roots.
+    /// Scan segment footers from this member's own segment table.
     ///
     /// For each sealed segment in `table`, this reads the last
     /// [`COMMITTED_ROOT_ENTRY_SIZE`] bytes (the footer) from the
     /// device and attempts to parse a committed root.
     ///
     /// Returns all valid committed roots found.
-    pub fn find_from_segments(
+    pub(crate) fn find_from_segments(
         device_path: &std::path::Path,
-        _label: &PoolLabelV1,
         table: &SegmentTable,
     ) -> Result<Vec<CommittedRoot>, RootLocatorError> {
         let mut roots = Vec::new();
@@ -229,43 +228,6 @@ impl CommittedRootLocator {
         }
 
         Ok(roots)
-    }
-
-    /// Find the latest committed root using all available methods:
-    /// system-area entries first, then segment footers.
-    ///
-    /// Returns the highest-commit_group verified committed root, or `None` if
-    /// none was found.
-    pub fn find_latest_all(
-        labelled_devices: &[(std::path::PathBuf, PoolLabelV1)],
-        segment_table: &SegmentTable,
-    ) -> Result<Option<CommittedRoot>, RootLocatorError> {
-        let mut best: Option<CommittedRoot> = None;
-
-        // Strategy 1: system area entries.
-        if let Ok(Some(root)) = Self::find_latest(labelled_devices) {
-            best = Some(root);
-        }
-
-        // Strategy 2: segment footers.
-        for (device_path, label) in labelled_devices {
-            match Self::find_from_segments(device_path, label, segment_table) {
-                Ok(roots) => {
-                    for root in roots {
-                        match &best {
-                            None => best = Some(root),
-                            Some(current) if root.commit_group > current.commit_group => {
-                                best = Some(root)
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-
-        Ok(best)
     }
 
     // ------------------------------------------------------------------

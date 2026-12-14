@@ -262,6 +262,17 @@ Proof. reflexivity. Qed.
 
 Print Assumptions invalid_system_area_header_denies_root_evidence.
 
+(* A merged inventory does not make one member's byte offsets meaningful on
+   another. A checked footer contributes only from its table's own member. *)
+Definition segment_footer_admitted same_member sealed entry_valid :=
+  andb same_member (andb sealed entry_valid).
+
+Theorem admitted_segment_footer_comes_from_table_member same_member sealed entry_valid :
+  segment_footer_admitted same_member sealed entry_valid = true -> same_member = true.
+Proof. unfold segment_footer_admitted. now rewrite Bool.andb_true_iff; intros []. Qed.
+
+Print Assumptions admitted_segment_footer_comes_from_table_member.
+
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
      proportional to the declared roster, including missing-index output. *)

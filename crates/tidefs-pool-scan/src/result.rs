@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use tidefs_types_pool_label_core::{PoolLabelFingerprint, PoolLabelV1, PoolState};
 
-use crate::committed_root::CommittedRoot;
-use crate::segment::SegmentTable;
+use crate::committed_root::{CommittedRoot, CommittedRootLocator};
+use crate::segment::{SegmentTable, SegmentTableReader};
 use crate::{
     classify_pool_device_backing, discard_capability_for_backing, CompletedEvacuation,
     DiscardCapability, PoolDeviceBacking,
@@ -348,13 +348,28 @@ impl PoolScanner {
             result.devices.push(info);
         }
 
-        // Enumerate segment table.
         let labelled: Vec<_> = reader.scan_valid_labels();
-        let (segments, segment_errors) =
-            crate::segment::SegmentTableReader::enumerate_all(&labelled);
-
-        for err in &segment_errors {
-            result.warn(format!("segment scan error: {err}"));
+        let mut best = CommittedRootLocator::find_latest(&labelled).ok().flatten();
+        for (path, label) in &labelled {
+            let table = match SegmentTableReader::read_from_device(path, label) {
+                Ok(table) => table,
+                Err(error) => {
+                    result.warn(format!("segment scan error: {error}"));
+                    continue;
+                }
+            };
+            // Footer offsets are member-local. Use this table before merging
+            // its entries into the Pool-wide inventory.
+            if let Ok(roots) = CommittedRootLocator::find_from_segments(path, &table) {
+                for root in roots {
+                    if best.as_ref().is_none_or(|current| root.commit_group > current.commit_group) {
+                        best = Some(root);
+                    }
+                }
+            }
+            for (_, segment) in table {
+                result.segments.insert(segment);
+            }
         }
 
         // Record per-device segment counts.
@@ -364,33 +379,20 @@ impl PoolScanner {
                     // Count segments that came from this device's system area.
                     // (We can't easily attribute segments to devices after
                     // dedup, so we count all segments for labelled devices.)
-                    info.segment_count = segments.len();
+                    info.segment_count = result.segments.len();
                 }
             }
         }
 
-        result.segments = segments;
-
-        // Locate committed root.
-        use crate::committed_root::CommittedRootLocator;
-        match CommittedRootLocator::find_latest_all(&labelled, &result.segments) {
-            Ok(Some(root)) => {
-                // Count per-device committed roots.
-                for (path, _label) in &labelled {
-                    for info in &mut result.devices {
-                        if &info.device_path == path {
-                            info.committed_roots_found = 1;
-                        }
-                    }
+        if let Some(root) = best {
+            for info in &mut result.devices {
+                if info.device_path == root.device_path {
+                    info.committed_roots_found = 1;
                 }
-                result.committed_root = Some(root);
             }
-            Ok(None) => {
-                result.warn("no committed root found on any device");
-            }
-            Err(e) => {
-                result.warn(format!("committed-root locator error: {e}"));
-            }
+            result.committed_root = Some(root);
+        } else {
+            result.warn("no committed root found on any device");
         }
 
         Ok(result)
