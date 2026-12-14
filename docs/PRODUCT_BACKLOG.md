@@ -4253,9 +4253,12 @@ in a JSON refusal in either input order. Neither image changes, and no
 mountpoint or import claim is created. Matching members still import and
 reuse their owner; the child's checks on opened members are unchanged.
 
-**Taken — snajpagent bb61, check remaining foreground import label agreement before setup.**
-Refuse conflicting device classes, feature words, and lifecycle records before
-creating runtime state. Keep label selection and opened-member checks unchanged.
+**Foreground Pool import reports conflicting member metadata before setup.**
+On Linux, conflicting device classes, feature flags, and lifecycle records
+are now refused before creating a runtime directory or import claim. The
+mirror test covers both device orders and verifies that the member images
+are unchanged. The intact mirror imports and serves its data. Label selection
+and validation on reopened members are unchanged.
 
 **Fresh background Pool import reports divergent transaction groups before launch.**
 On Linux, two mirror labels with different committed transaction groups used
