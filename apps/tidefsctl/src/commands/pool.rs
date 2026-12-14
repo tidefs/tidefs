@@ -1002,15 +1002,29 @@ fn handle_pool_create(
             match mount.start(&outcome.pool_name, &devices, false) {
                 Ok(owner) => Some((owner.pid, mount.mountpoint.clone().expect("create requested a mount"))),
                 Err(err) => {
+                    drop(automatic_mount);
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::json!({"ok": false, "created": true, "pool_name": outcome.pool_name, "pool_guid": hex_guid(&outcome.pool_guid), "error": err})
-                        );
+                        let pool_guid = hex_guid(&outcome.pool_guid);
+                        let report = serde_json::json!({
+                            "ok": false,
+                            "created": true,
+                            "pool_name": outcome.pool_name,
+                            "pool_guid": pool_guid,
+                            "error": err,
+                        });
+                        if let Err(error) = try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")) {
+                            let mut stderr = io::stderr().lock();
+                            let _ = writeln!(stderr,
+                                "tidefsctl pool create: Pool '{}' ({pool_guid}) was created, but did not mount: {err}",
+                                outcome.pool_name.escape_debug(),
+                            );
+                            let _ = writeln!(stderr,
+                                "tidefsctl pool create: failed to write JSON report to stdout: {error}",
+                            );
+                        }
                     } else {
                         eprintln!("tidefsctl pool create: pool '{}' was created, but did not mount: {err}", outcome.pool_name);
                     }
-                    drop(automatic_mount);
                     process::exit(1);
                 }
             }
