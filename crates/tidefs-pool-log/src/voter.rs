@@ -677,6 +677,22 @@ impl Voter {
         .await
         .map_err(io::Error::other)?
     }
+    pub(crate) async fn canonical_range_for(
+        &self,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        at: u64,
+        count: usize,
+        leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
+    ) -> io::Result<Vec<u8>> {
+        let credit = Arc::clone(&self.witness_io)
+            .acquire_owned().await.map_err(|_| io::ErrorKind::NotConnected)?;
+        self.data_barrier().await?;
+        let applied = self.applied.clone();
+        tokio::task::spawn_blocking(move || {
+            let _credit = credit;
+            applied.canonical_range_for(offer, at, count, leaf.as_ref())
+        }).await.map_err(io::Error::other)?
+    }
     /// A local projection, not an authority check. The RDMA source first
     /// obtains the exact live pair and block witness from a current majority.
     /// Read the row, applied root and bytes together under the same Pool owner.

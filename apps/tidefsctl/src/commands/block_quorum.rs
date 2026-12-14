@@ -114,6 +114,8 @@ struct ReaderRoute {
     source_gid: std::net::Ipv6Addr,
     local_gid: std::net::Ipv6Addr,
     cache_frames: Option<usize>,
+    #[serde(default)]
+    range_reads: bool,
 }
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
@@ -174,6 +176,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 local_identity: &identity,
             },
         )?;
+        if config.range_reads { sink.enable_range_reads(); }
         let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
             if stop.load(Ordering::Acquire) {
                 Err(io::Error::new(

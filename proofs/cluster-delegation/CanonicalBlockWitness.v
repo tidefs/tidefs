@@ -211,3 +211,38 @@ Proof.
  apply andb_true_iff in E as [E Q]. apply andb_true_iff in E as [T C].
  now rewrite same_request_exact in Q; rewrite Nat.eqb_eq in B.
 Qed.
+
+(* One response binds a bounded contiguous range of the original request.
+   All privately staged parts must match and the local grant still be open. *)
+Definition range_fits first count capacity :=
+  (0 <? count) && (count <=? 8) && (count <=? capacity - first).
+
+Theorem admitted_range_is_bounded first count capacity :
+  range_fits first count capacity = true ->
+  0 < count /\ count <= 8 /\ first + count <= capacity.
+Proof.
+  unfold range_fits. rewrite !andb_true_iff, Nat.ltb_lt, !Nat.leb_le. lia.
+Qed.
+
+Definition range_publish (live exact : bool) count (parts : list nat) :=
+  if live && exact && (length parts =? count) then Some parts else None.
+
+Theorem publish_range_exact live exact count parts published :
+  range_publish live exact count parts = Some published ->
+  live = true /\ exact = true /\ length parts = count /\ parts = published.
+Proof.
+  unfold range_publish. destruct (live && exact && (length parts =? count)) eqn:E;
+    [intros [= <-] | discriminate].
+  now rewrite !andb_true_iff, Nat.eqb_eq in E.
+Qed.
+
+Theorem late_missing_fragment_keeps_range_private live count parts :
+  length parts < count -> range_publish live true count parts = None.
+Proof.
+  intro H. unfold range_publish. rewrite (proj2 (Nat.eqb_neq _ _) ltac:(lia)).
+  now rewrite andb_false_r.
+Qed.
+
+Print Assumptions admitted_range_is_bounded.
+Print Assumptions publish_range_exact.
+Print Assumptions late_missing_fragment_keeps_range_private.

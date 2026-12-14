@@ -95,6 +95,28 @@ impl CacheState {
         self.payload_bytes += len;
     }
 
+    fn publish_block(&mut self, pool: [u8; 16], refs: [FrameRef; 2], missing: [bool; 2], bytes: &[u8]) {
+        // With one slot, keeping either matching fragment
+        // saves one fetch on another read of this block. Do
+        // not evict it just to retain its sibling instead.
+        let single = self.limit == 1;
+        let keep = single && self.frames.front().is_some_and(|e| {
+            e.pool == pool && refs.contains(&e.frame)
+        });
+        if !keep {
+            for (part, (retain, bytes)) in
+                missing.iter().zip(bytes.chunks(MAX_PAYLOAD)).enumerate()
+            {
+                if *retain {
+                    self.insert(pool, refs[part], Some(refs[1 - part]), || bytes.into());
+                    if single {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn remove(&mut self, slot: usize) {
         let entry = self.frames.remove(slot).expect("resident frame");
         self.payload_bytes -= entry.data.len();
@@ -254,13 +276,63 @@ impl VolumeCache {
         staged.bytes.resize(VOLUME_BLOCK_BYTES, 0);
         let pool = offer.scope.pool;
         let mut missing = [false; 2];
+        self.fill_witnessed(pool, refs, &mut staged.bytes, &mut missing, &mut fetch)?;
+        if missing.iter().any(|&part| part) {
+            staged.fills = Some(Fills::Witnessed { pool, refs, missing });
+        }
+        Ok(staged)
+    }
+
+    /// Capture all blocks privately; neither a prefix reply nor its fills
+    /// can escape a late refusal or a recalled grant.
+    pub fn prepare_witnessed_range<'a, E: From<CacheReadError>>(
+        &'a self,
+        h: &'a Holder,
+        offer: crate::GrantOffer,
+        start: u64,
+        refs: Vec<[FrameRef; 2]>,
+        mut fetch: impl FnMut(FrameRef, &mut [u8]) -> Result<(), E>,
+    ) -> Result<PreparedRead<'a>, E> {
+        if !(2..=crate::WITNESSED_READ_BLOCKS).contains(&refs.len())
+            || offer.scope != h.scope() || offer.mode != crate::Access::Read
+            || refs.iter().enumerate().any(|(i, r)| {
+                start.checked_add(i as u64).and_then(|b| b.checked_mul(2)) != Some(r[0].key.ordinal)
+                    || r[0].key.ordinal.checked_add(1) != Some(r[1].key.ordinal)
+                    || r[0].payload_len as usize != MAX_PAYLOAD
+                    || r[1].payload_len as usize != VOLUME_BLOCK_BYTES - MAX_PAYLOAD
+                    || r.iter().any(|part| part.key.dataset.0 != offer.scope.dataset)
+            })
+        {
+            return Err(CacheReadError::WrongView.into());
+        }
+        let (pin, view) = h.begin_read_view(offer.serial).map_err(CacheReadError::from)?;
+        let mut staged = PreparedRead {
+            cache: self, pin: Some(pin), bytes: Vec::new(), fills: None,
+        };
+        if view != offer.view { return Err(CacheReadError::WrongView.into()); }
+        let pool = offer.scope.pool;
+        staged.bytes.resize(refs.len() * VOLUME_BLOCK_BYTES, 0);
+        let mut missing = [[false; 2]; crate::WITNESSED_READ_BLOCKS];
+        for ((&refs, bytes), missing) in refs.iter().zip(staged.bytes.chunks_exact_mut(VOLUME_BLOCK_BYTES)).zip(&mut missing) {
+            self.fill_witnessed(pool, refs, bytes, missing, &mut fetch)?;
+        }
+        if missing.iter().flatten().any(|&part| part) {
+            staged.fills = Some(Fills::Range { pool, refs, missing });
+        }
+        Ok(staged)
+    }
+
+    fn fill_witnessed<E: From<CacheReadError>>(
+        &self, pool: [u8; 16], refs: [FrameRef; 2], bytes: &mut [u8],
+        missing: &mut [bool; 2], fetch: &mut impl FnMut(FrameRef, &mut [u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
         let mut zero_tail = None;
         for (part, ((frame_ref, dst), fill)) in refs
             .into_iter()
-            .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
-            .zip(&mut missing)
+            .zip(bytes.chunks_mut(MAX_PAYLOAD))
+            .zip(missing)
             .enumerate()
         {
             let state = match snapshot.take() {
@@ -284,7 +356,7 @@ impl VolumeCache {
             }
             if part == 0 && witnessed_zero(frame_ref, &mut frame) {
                 if tail_matches {
-                    return Ok(staged);
+                    return Ok(());
                 }
                 // Only this fragment matched. The tail still needs a
                 // verified resident copy or peer receive before publication.
@@ -300,9 +372,7 @@ impl VolumeCache {
                 *fill = true;
             }
         }
-        drop(snapshot);
-        staged.fills = Some(Fills::Witnessed { pool, refs, missing });
-        Ok(staged)
+        Ok(())
     }
 }
 
@@ -331,6 +401,11 @@ enum Fills {
         pool: [u8; 16],
         refs: [FrameRef; 2],
         missing: [bool; 2],
+    },
+    Range {
+        pool: [u8; 16],
+        refs: Vec<[FrameRef; 2]>,
+        missing: [[bool; 2]; crate::WITNESSED_READ_BLOCKS],
     },
 }
 impl PreparedRead<'_> {
@@ -365,24 +440,13 @@ impl PreparedRead<'_> {
                         }
                     }
                     Some(Fills::Witnessed { pool, refs, missing }) => {
-                        // With one slot, keeping either matching fragment
-                        // saves one fetch on another read of this block. Do
-                        // not evict it just to retain its sibling instead.
-                        let single = state.limit == 1;
-                        let keep = single && state.frames.front().is_some_and(|e| {
-                            e.pool == *pool && refs.contains(&e.frame)
-                        });
-                        if !keep {
-                            for (part, (retain, bytes)) in
-                                missing.iter().zip(self.bytes.chunks(MAX_PAYLOAD)).enumerate()
-                            {
-                                if *retain {
-                                    state.insert(*pool, refs[part], Some(refs[1 - part]), || bytes.into());
-                                    if single {
-                                        break;
-                                    }
-                                }
-                            }
+                        state.publish_block(*pool, *refs, *missing, &self.bytes);
+                    }
+                    Some(Fills::Range { pool, refs, missing }) => {
+                        for ((&refs, &missing), bytes) in refs.iter().zip(missing.iter())
+                            .zip(self.bytes.chunks_exact(VOLUME_BLOCK_BYTES))
+                        {
+                            state.publish_block(*pool, refs, missing, bytes);
                         }
                     }
                     None => (),

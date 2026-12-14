@@ -456,6 +456,16 @@ impl Machine {
         };
         bytes.try_into().map_err(|_| ErrorKind::InvalidData.into())
     }
+    pub(super) fn canonical_range_for(
+        &self,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        at: u64,
+        count: usize,
+        leaf: &[u8],
+    ) -> std::io::Result<Vec<u8>> {
+        let s = self.0.lock().unwrap();
+        s.read_grant(offer, leaf)?.read_witness_range(at, count)
+    }
     pub(super) fn write_receipt(
         &self,
         scope: tidefs_delegation_rpc::Scope,

@@ -194,6 +194,9 @@ impl Volume {
     pub(super) fn read(&self, at: u64, n: usize) -> io::Result<Vec<u8>> {
         self.canonical.read(at, n)
     }
+    pub(super) fn read_witness_range(&self, at: u64, count: usize) -> io::Result<Vec<u8>> {
+        self.canonical.read_witness_range(at, count)
+    }
     pub(super) fn prepare_read(&self, at: u64, n: usize) -> io::Result<PreparedRead> {
         self.canonical.prepare_read(at, n)
     }

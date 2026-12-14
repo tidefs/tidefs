@@ -2,6 +2,7 @@
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
 use super::{block_witness, interrupted, Client};
+use tidefs_canonical_frame::FrameRef;
 use std::{
     io,
     net::{SocketAddr, TcpStream},
@@ -34,6 +35,7 @@ pub struct FrameSink<'a> {
     name: ServerName<'static>,
     slot: u64,
     pending: Option<ReceiveDrain<'a>>,
+    range_reads: bool,
 }
 impl Client {
     /// For an acquired canonical read grant; never imports a fixture map.
@@ -74,6 +76,7 @@ impl Client {
             name,
             slot: first,
             pending: None,
+            range_reads: false,
         })
     }
 }
@@ -89,6 +92,14 @@ impl From<CacheReadError> for FillError {
 impl<'a> FrameSink<'a> {
     pub fn preferred(&self) -> u64 {
         self.slot
+    }
+    /// Opt in only on a deployment with matching voters.
+    pub fn enable_range_reads(&mut self) {
+        self.range_reads = true;
+    }
+
+    pub fn max_read_blocks(&self) -> usize {
+        if self.range_reads { tidefs_delegation_rpc::WITNESSED_READ_BLOCKS } else { 1 }
     }
     /// Before exposing the device, require a quorum-checked pair for the
     /// exact offer. Later cache misses still obtain new decisions.
@@ -118,49 +129,90 @@ impl<'a> FrameSink<'a> {
             Err(e) => return Err(e),
         };
         self.slot = slot;
-        match self.cache
-            .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
-                // Every earlier callback returned only after a verified
-                // receive completed. This lookup is before the next post.
-                let (slot, pair) = match rt
-                    .block_on(client.locate_read_pair_outcome(self.slot, self.lookup))
-                {
-                    Ok(decision) => decision,
-                    Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
-                    Err(e) => return Err(FillError::Stop(e)),
-                };
-                self.slot = slot;
-                // A checked absence authorizes no peer post. It says nothing
-                // about the local grant, which still gates every publication.
-                let Some(pair) = pair else {
-                    return Err(FillError::Unavailable);
-                };
-                let received = DemandEndpoint {
-                    holder,
-                    pair: &pair,
-                    identity: self.source.local_identity,
-                    gids: self.source.gids,
-                }
-                .try_receive_witnessed(
-                    || TcpStream::connect_timeout(&self.source.addr, WAIT),
-                    self.name.clone(),
-                    reference,
-                    dst,
-                )
-                .map_err(|e| {
-                    let (cause, drain) = e.into_parts();
-                    self.pending = drain;
-                    FillError::Stop(cause)
-                })?;
-                if received {
-                    Ok(())
-                } else {
-                    Err(FillError::Unavailable)
-                }
-            }) {
-            Ok(block) => Ok(Some(block)),
+        let staged = self.cache.prepare_witnessed_block(holder, offer, refs, |reference, dst| {
+            self.receive(rt, reference, dst, None)
+        });
+        Self::read_outcome(staged)
+    }
+
+    /// Capture one Linux request. Do not retain its witness for the next one.
+    pub fn prepare_range(&mut self, rt: &Runtime, block: u64, count: usize) -> io::Result<Option<PreparedRead<'a>>> {
+        if count == 1 { return self.prepare_block(rt, block); }
+        if !self.range_reads || self.pending.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        block_witness::range_offset(&self.client.domain, block, count)?;
+        let end = Instant::now() + WAIT;
+        let client = self.client;
+        let holder = self.holder;
+        let offer = self.lookup.own;
+        let witness = rt.block_on(async {
+            tokio::time::timeout_at(end.into(), client.probe_read_roster(self.slot, |id| {
+                client.canonical_range_witness(id, holder, offer, block, count)
+            })).await.map_err(|_| io::ErrorKind::TimedOut)?
+        });
+        let (slot, refs) = match witness {
+            Ok(witness) => witness,
+            Err(e) if interrupted(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        self.slot = slot;
+        let staged = self.cache.prepare_witnessed_range(holder, offer, block, refs, |reference, dst| {
+            self.receive(rt, reference, dst, Some(end))
+        });
+        if Instant::now() >= end && staged.is_ok() { return Ok(None); }
+        Self::read_outcome(staged)
+    }
+
+    fn read_outcome(staged: Result<PreparedRead<'a>, FillError>) -> io::Result<Option<PreparedRead<'a>>> {
+        match staged {
+            Ok(read) => Ok(Some(read)),
             Err(FillError::Unavailable) => Ok(None),
             Err(FillError::Stop(e)) => Err(e),
+        }
+    }
+
+    fn receive(&mut self, rt: &Runtime, reference: FrameRef, dst: &mut [u8], end: Option<Instant>) -> Result<(), FillError> {
+        let lookup = self.client.locate_read_pair_outcome(self.slot, self.lookup);
+        let decision = rt.block_on(async {
+            match end {
+                Some(end) => tokio::time::timeout_at(end.into(), lookup).await.map_err(|_| io::ErrorKind::TimedOut)?,
+                None => lookup.await,
+            }
+        });
+        let (slot, pair) = match decision {
+            Ok(decision) => decision,
+            Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
+            Err(e) => return Err(FillError::Stop(e)),
+        };
+        self.slot = slot;
+        let pair = pair.ok_or(FillError::Unavailable)?;
+        let left = end.map_or(WAIT, |end| end.saturating_duration_since(Instant::now()));
+        if left.is_zero() { return Err(FillError::Unavailable); }
+        let endpoint = DemandEndpoint {
+            holder: self.holder,
+            pair: &pair,
+            identity: self.source.local_identity,
+            gids: self.source.gids,
+        };
+        let dial = || TcpStream::connect_timeout(&self.source.addr, left);
+        let result = if let Some(end) = end {
+            endpoint.try_start_witnessed_receive(dial, self.name.clone(), reference)
+                .and_then(|flight| match flight {
+                    Some(flight) => flight.finish_receive_until(dst, end).map(|()| true),
+                    None => Ok(false),
+                })
+        } else {
+            endpoint.try_receive_witnessed(dial, self.name.clone(), reference, dst)
+        };
+        match result {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(FillError::Unavailable),
+            Err(e) => {
+                let (cause, drain) = e.into_parts();
+                self.pending = drain;
+                Err(FillError::Stop(cause))
+            }
         }
     }
     /// Require a definite discard before an owner can confirm teardown. If

@@ -184,6 +184,19 @@ impl Canonical {
             .map_err(io::Error::other)
     }
 
+    pub(super) fn read_witness_range(&self, at: u64, count: usize) -> io::Result<Vec<u8>> {
+        use tidefs_delegation_rpc::{VOLUME_BLOCK_BYTES as BLOCK, WITNESSED_READ_BLOCKS};
+        self.after_replay()?;
+        if !(2..=WITNESSED_READ_BLOCKS).contains(&count) || !at.is_multiple_of(BLOCK as u64)
+            || at.checked_add((count * BLOCK) as u64).is_none_or(|end| end > self.bytes)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.owner.open_volume(&self.path)
+            .and_then(|v| v.read_blocks(&self.owner, at / BLOCK as u64, count as u64))
+            .map_err(io::Error::other)
+    }
+
     pub(super) fn prepare_read(&self, at: u64, n: usize) -> io::Result<crate::volume::PreparedRead> {
         self.check_read(at, n)?;
         let volume = self.owner.open_volume(&self.path).map_err(io::Error::other)?;

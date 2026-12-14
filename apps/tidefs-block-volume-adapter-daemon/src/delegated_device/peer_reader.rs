@@ -27,16 +27,18 @@ pub(super) fn serve_canonical_with_ready<'a>(
     let rt = runtime()?;
     let first = sink.preferred();
     let capacity = spec.client.volume_bytes();
+    let max_read_blocks = sink.max_read_blocks();
     let sink = RefCell::new(sink);
     let queue = super::reader::serve_reads(
         ReaderDevice { first, ..spec },
         capacity,
+        max_read_blocks,
         stop,
         ready,
         allocation_attempted,
         on_recall,
-        |_, block| {
-            let prepared = sink.borrow_mut().prepare_block(&rt, block as u64)?;
+        |_, block, count| {
+            let prepared = sink.borrow_mut().prepare_range(&rt, block as u64, count)?;
             prepared
                 .map(|block| {
                     block.publish_owned().map_err(|e| {

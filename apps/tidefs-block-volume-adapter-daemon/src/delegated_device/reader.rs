@@ -10,15 +10,16 @@ pub struct ReaderDevice<'a> {
 }
 struct Backend<F> {
     block_count: usize,
+    max_read_blocks: usize,
     read: F,
     stop: Arc<AtomicBool>,
 }
-impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for Backend<F> {
+impl<F: Fn(usize, usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for Backend<F> {
     fn is_read_only(&self) -> bool {
         true
     }
     fn fresh_only_max_io(&self) -> Option<u32> {
-        Some(BLOCK as u32)
+        Some((self.max_read_blocks * BLOCK) as u32)
     }
     fn geometry(&self) -> BlockDeviceGeometry {
         geometry(self.block_count)
@@ -29,13 +30,13 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
         count: usize,
         size: usize,
     ) -> Result<BackendReadResult, BackendError> {
-        if count != 1 || size != BLOCK {
+        if count == 0 || count > self.max_read_blocks || size != BLOCK {
             return Err(BackendError::MisalignedRange);
         }
         if self.stop.load(Ordering::Acquire) {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
         }
-        let block = match (self.read)(start) {
+        let block = match (self.read)(start, count) {
             Ok(Some(block)) => block,
             Ok(None) => return Err(io::Error::from_raw_os_error(libc::EIO).into()),
             Err(e) => {
@@ -78,11 +79,12 @@ fn ro() -> BackendError {
 pub(super) fn serve_reads<'a>(
     spec: ReaderDevice<'a>,
     capacity: u64,
+    max_read_blocks: usize,
     stop: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
     allocation_attempted: &mut bool,
     on_recall: impl FnOnce() + Send,
-    read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
+    read: impl Fn(&ReaderQueue<'_>, usize, usize) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
         client,
@@ -99,8 +101,9 @@ pub(super) fn serve_reads<'a>(
     let q = client.attach_reader_queue(holder, offer)?;
     let mut dev = Backend {
         block_count,
+        max_read_blocks,
         stop: stop.clone(),
-        read: |block| read(&q, block),
+        read: |block, count| read(&q, block, count),
     };
     let result = observe_recall(client, holder, offer, first, stop, on_recall, |stop| {
         run_delegated_ublk_device(&mut dev, stop, ready, Some(allocation_attempted))

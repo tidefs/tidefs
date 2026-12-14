@@ -10,19 +10,29 @@ use tidefs_canonical_frame::{
     encode_into, DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
 };
 use tidefs_delegation_rpc::{
-    Access, BoundView, GrantOffer, Holder, Scope, VOLUME_BLOCK_BYTES as BLOCK,
+    Access, BoundView, GrantOffer, Holder, Scope, VOLUME_BLOCK_BYTES as BLOCK, WITNESSED_READ_BLOCKS,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 const CALL: u16 = 0x0313;
 const REPLY: u16 = 0x0314;
+const RANGE_CALL: u16 = 0x0317;
+const RANGE_REPLY: u16 = 0x0318;
 const REQUEST: usize = 120;
 const DIGEST: usize = 32;
-const RESPONSE: usize = 3 * DIGEST;
+const RANGE_REQUEST: usize = REQUEST + 8;
+fn response_len(count: usize) -> usize { (1 + 2 * count) * DIGEST }
 const SIZES: [usize; 2] = [MAX_PAYLOAD, BLOCK - MAX_PAYLOAD];
 
 pub(super) fn offset(d: &Domain, block: u64) -> io::Result<u64> {
-    if !d.canonical_volume() || block >= d.volume_bytes / BLOCK as u64 {
+    range_offset(d, block, 1)
+}
+
+pub(super) fn range_offset(d: &Domain, block: u64, count: usize) -> io::Result<u64> {
+    let capacity = d.volume_bytes / BLOCK as u64;
+    if !d.canonical_volume() || !(1..=WITNESSED_READ_BLOCKS).contains(&count)
+        || count as u64 > capacity.saturating_sub(block)
+    {
         return Err(bad());
     }
     Ok(block * BLOCK as u64)
@@ -72,18 +82,16 @@ pub(super) async fn serve(
         incarnation: nz(&h, 52)?,
     };
     let round = nz(&h, 60)?;
-    if h != header(
-        scope.pool,
-        scope.holder,
-        scope.incarnation,
-        round,
-        CALL,
-        REQUEST,
-    ) {
+    let request = |op, len| header(scope.pool, scope.holder, scope.incarnation, round, op, len);
+    let (len, reply) = if h == request(CALL, REQUEST) {
+        (REQUEST, REPLY)
+    } else if h == request(RANGE_CALL, RANGE_REQUEST) {
+        (RANGE_REQUEST, RANGE_REPLY)
+    } else {
         return Err(bad());
-    }
-    let b = body(s, REQUEST).await?;
-    if b[..16] != d.dataset || n(&b, 16) != id || nz(&b, 24)? != inc || b[88..] != d.wire_root() {
+    };
+    let b = body(s, len).await?;
+    if b[..16] != d.dataset || n(&b, 16) != id || nz(&b, 24)? != inc || b[88..REQUEST] != d.wire_root() {
         return Err(bad());
     }
     let offer = GrantOffer {
@@ -96,26 +104,33 @@ pub(super) async fn serve(
         },
     };
     let block = n(&b, 80);
-    let data = v
-        .canonical_block_for(offer, offset(d, block)?, leaf)
-        .await?;
-    let mut response = [0; RESPONSE];
-    response[..DIGEST].copy_from_slice(&correlation(&h, &b));
+    let mut response = Vec::new();
+    response.extend(correlation(&h, &b));
     let mut frame = [0; FRAME_BYTES];
-    for ((key, fragment), out) in keys(d, offer.view.root_digest, block)
-        .into_iter()
-        .zip(data.chunks(MAX_PAYLOAD))
-        .zip(response[DIGEST..].chunks_exact_mut(DIGEST))
-    {
-        let reference = encode_into(key, fragment, &mut frame).map_err(|_| bad())?;
-        out.copy_from_slice(&reference.digest);
+    if len == REQUEST {
+        let data = v.canonical_block_for(offer, offset(d, block)?, leaf).await?;
+        append_block(d, offer, block, &data, &mut frame, &mut response)?;
+    } else {
+        let count = usize::try_from(n(&b, REQUEST)).map_err(|_| bad())?;
+        if count < 2 { return Err(bad()); }
+        let data = v.canonical_range_for(offer, range_offset(d, block, count)?, count, leaf).await?;
+        if data.len() != count * BLOCK { return Err(bad()); }
+        for (i, data) in data.chunks_exact(BLOCK).enumerate() {
+            append_block(d, offer, block + i as u64, data, &mut frame, &mut response)?;
+        }
     }
-    send(
-        s,
-        &header(d.pool, server_id(id), inc, round, REPLY, RESPONSE),
-        &response,
-    )
-    .await
+    send(s, &header(d.pool, server_id(id), inc, round, reply, response.len()), &response).await
+}
+
+fn append_block(
+    d: &Domain, offer: GrantOffer, block: u64, data: &[u8],
+    frame: &mut [u8; FRAME_BYTES], response: &mut Vec<u8>,
+) -> io::Result<()> {
+    for (key, fragment) in keys(d, offer.view.root_digest, block).into_iter().zip(data.chunks(MAX_PAYLOAD)) {
+        let reference = encode_into(key, fragment, frame).map_err(|_| bad())?;
+        response.extend(reference.digest);
+    }
+    Ok(())
 }
 
 impl Client {
@@ -130,9 +145,30 @@ impl Client {
         offer: GrantOffer,
         block: u64,
     ) -> io::Result<[FrameRef; 2]> {
+        self.witness(id, h, offer, block, 1, |root, digests| {
+            decode_block(&self.domain, root, block, digests)
+        }).await
+    }
+
+    /// Check one complete contiguous range in a single fresh voter round.
+    pub async fn canonical_range_witness(
+        &self, id: u64, h: &Holder, offer: GrantOffer, block: u64, count: usize,
+    ) -> io::Result<Vec<[FrameRef; 2]>> {
+        if count < 2 { return Err(bad()); }
+        self.witness(id, h, offer, block, count, |root, digests| {
+            digests.chunks_exact(2 * DIGEST).enumerate().map(|(i, data)| {
+                decode_block(&self.domain, root, block + i as u64, data)
+            }).collect()
+        }).await
+    }
+
+    async fn witness<T>(
+        &self, id: u64, h: &Holder, offer: GrantOffer, block: u64, count: usize,
+        decode: impl FnOnce([u8; 32], &[u8]) -> T,
+    ) -> io::Result<T> {
         let p = self.peer(id)?;
         self.check_read_offer(h, offer)?;
-        offset(&self.domain, block)?;
+        range_offset(&self.domain, block, count)?;
         let (_credit, round) = self.admission()?;
         let (pin, view) = h.begin_read_view(offer.serial).map_err(|_| denied())?;
         let pin = ReadPin(Some(pin));
@@ -153,14 +189,20 @@ impl Client {
             b.extend(view.root_digest);
             b.extend(block.to_le_bytes());
             b.extend(self.domain.wire_root());
+            let (call, reply) = if count == 1 {
+                (CALL, REPLY)
+            } else {
+                b.extend((count as u64).to_le_bytes());
+                (RANGE_CALL, RANGE_REPLY)
+            };
             let scope = offer.scope;
             let head = header(
                 scope.pool,
                 scope.holder,
                 scope.incarnation,
                 round,
-                CALL,
-                REQUEST,
+                call,
+                b.len(),
             );
             let want = correlation(&head, &b);
             send(&mut s, &head, &b).await?;
@@ -172,31 +214,32 @@ impl Client {
                     server_id(id),
                     p.incarnation,
                     round,
-                    REPLY,
-                    RESPONSE,
+                    reply,
+                    response_len(count),
                 )
             {
                 return Err(bad());
             }
-            let b = body(&mut s, RESPONSE).await?;
+            let b = body(&mut s, response_len(count)).await?;
             if b[..DIGEST] != want {
                 return Err(bad());
             }
-            let keys = keys(&self.domain, view.root_digest, block);
-            let refs = std::array::from_fn(|part| FrameRef {
-                key: keys[part],
-                payload_len: SIZES[part] as u32,
-                digest: b[(1 + part) * DIGEST..(2 + part) * DIGEST]
-                    .try_into()
-                    .unwrap(),
-            });
             pin.0
                 .as_ref()
                 .unwrap()
-                .publish_read(|| refs)
+                .publish_read(|| decode(view.root_digest, &b[DIGEST..]))
                 .map_err(|_| denied())
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+}
+
+fn decode_block(d: &Domain, root: [u8; 32], block: u64, digests: &[u8]) -> [FrameRef; 2] {
+    let keys = keys(d, root, block);
+    std::array::from_fn(|part| FrameRef {
+        key: keys[part],
+        payload_len: SIZES[part] as u32,
+        digest: digests[part * DIGEST..(part + 1) * DIGEST].try_into().unwrap(),
+    })
 }

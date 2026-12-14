@@ -25,6 +25,8 @@ pub use client_reissue::matches_client_reissue;
 pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 /// Logical block size for clustered volumes, independent of wire frame payload size.
 pub const VOLUME_BLOCK_BYTES: usize = 4096;
+/// Maximum number of blocks in one private witnessed read.
+pub const WITNESSED_READ_BLOCKS: usize = 8;
 mod frame_use;
 pub use frame_use::FrameUse;
 mod holder;

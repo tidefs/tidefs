@@ -5873,6 +5873,34 @@ restored protection. Count time to full repair and foreground p95, and check
 that encode, device and network I/O, and commit capacity are all sustained
 through the drain. If only survival is funded, report that distinction.
 
+### Bound a managed read witness to one Linux request
+
+The installed managed reader splits a warm 128 KiB direct read into 32
+4 KiB requests. An opt-in probe can instead admit up to eight blocks in
+one Linux request. A new message on the existing authenticated read
+listener binds the start, count, holder, grant, selected root, and
+correlation round. The voter spends one fresh barrier and one existing
+witness worker credit on the complete checked range. A slow range can
+occupy a worker and hold the Pool owner longer; do not make this the
+default without measuring sibling wait. Older voters reject the new
+message. Use matching binaries for the opt-in; the existing 4 KiB wire
+and RDMA source need no changes.
+
+The sink verifies both references per block against the one request's
+witness. A miss still needs a fresh pair before each receive and cannot
+retry a posted receive. A range uses at most 32 KiB of private reply
+bytes, not an entitlement to retain them. It publishes only the complete
+range and its eligible cache fills under the exact local grant gate.
+A recalled grant or failed final fragment publishes neither. The
+experiment does not reuse witness authority across Linux requests.
+
+Compare exact aligned direct reads on the same live device, including
+an all-warm window, a late miss with its source gone, and minority.
+Count device completions, fresh voter traffic, peer payload and elapsed
+time against the 4 KiB control. Reject the design for an unbounded wait,
+partial reply, or new authority dependency. A matched reference run and
+sibling p95 are still needed before promoting the mode.
+
 ### Measure payback before changing the serving path
 
 Keep the authoritative read path as the default. Measure the work an option
