@@ -113,6 +113,17 @@ Proof. reflexivity. Qed.
 Print Assumptions unchanged_authenticated_entry_preserves_media.
 Print Assumptions no_existing_filesystem_never_skips.
 
+(* Failed claim cleanup does not erase an unchanged finding or authorize
+   a success receipt. This path does not open a writer. *)
+Definition finish_unchanged_assignment {Media : Type} (before : Media) (released : bool) :=
+  (before, true, released).
+
+Theorem failed_release_preserves_unchanged_assignment {Media : Type} (before : Media) :
+  finish_unchanged_assignment before false = (before, true, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_release_preserves_unchanged_assignment.
+
 (* The block-only case is selected from the admitted catalog. Raw filesystem
    evidence cannot authorize a report, and a filesystem is never exempt from
    authentication merely because the same Pool also contains volumes. *)

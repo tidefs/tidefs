@@ -1042,7 +1042,7 @@ fn resize_exported_volume(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    finish_offline_dataset_edit("resize", resized, owner.export_offline())
+    finish_offline_dataset_edit(format_args!("resize committed"), resized, owner.export_offline())
 }
 
 #[cfg(test)]
@@ -1832,7 +1832,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         if needs_reopen {
             return Err(recover(owner, created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
-        finish_offline_dataset_edit("dataset creation", created, owner.export_offline())
+        finish_offline_dataset_edit(format_args!("dataset creation committed"), created, owner.export_offline())
     })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     let created = format!("{} '{full_path}' created in pool '{}'", object_type.label(), target.pool);
@@ -2086,21 +2086,21 @@ fn edit_offline_dataset<A, T>(
     if needs_reopen {
         return Err(recover(owner, edited.err().unwrap_or_else(|| format!("{operation} requires reopen"))));
     }
-    finish_offline_dataset_edit(operation, edited, owner.export_offline())
+    finish_offline_dataset_edit(format_args!("{operation} committed"), edited, owner.export_offline())
 }
 
 fn finish_offline_dataset_edit<T>(
-    operation: &str,
+    completed: std::fmt::Arguments<'_>,
     edited: Result<T, String>,
     exported: Result<(), tidefs_pool_import::ImportError>,
 ) -> Result<T, String> {
     match (edited, exported) {
         (result, Ok(())) => result,
         (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
-            let edit = result.err().unwrap_or_else(|| format!("{operation} committed"));
+            let edit = result.err().unwrap_or_else(|| completed.to_string());
             Err(format!("{edit}; {error}; inspect the local import claim before re-importing the Pool"))
         }
-        (Ok(_), Err(error)) => Err(format!("{operation} committed but Pool export failed: {error}")),
+        (Ok(_), Err(error)) => Err(format!("{completed} but Pool export failed: {error}")),
         (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
     }
 }
@@ -2808,7 +2808,7 @@ fn update_offline_volume_properties(
     let id = match inspected {
         Ok((id, true)) => id,
         Ok((_, false)) => {
-            return owner.export().map_err(|error| format!("release read-only import claim: {error}"));
+            return owner.export().map_err(|error| format!("property unchanged; release read-only import claim: {error}"));
         }
         Err(error) => {
             return match owner.export() {
@@ -2833,12 +2833,11 @@ fn update_offline_volume_properties(
             if selected != id {
                 return Err("volume identity changed during writable recovery".into());
             }
-            if let Some(props) = props {
-                runtime
-                    .replace_dataset_properties(&target.dataset, &props)
-                    .map_err(|error| format!("publish volume properties: {error}"))?;
-            }
-            Ok(())
+            let Some(props) = props else { return Ok(false) };
+            runtime
+                .replace_dataset_properties(&target.dataset, &props)
+                .map_err(|error| format!("publish volume properties: {error}"))?;
+            Ok(true)
         })();
         needs_reopen = runtime.publication_requires_reopen();
         updated
@@ -2854,13 +2853,8 @@ fn update_offline_volume_properties(
             }
         });
     }
-    match (result, owner.export_offline()) {
-        (result, Ok(())) => result,
-        (Ok(()), Err(error)) => Err(format!(
-            "property committed but Pool export failed: {error}"
-        )),
-        (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
-    }
+    let completed = if matches!(result, Ok(false)) { "property unchanged after recovery" } else { "property committed" };
+    finish_offline_dataset_edit(format_args!("{completed}"), result.map(|_| ()), owner.export_offline())
 }
 
 fn with_offline_filesystem_mutation<T>(
