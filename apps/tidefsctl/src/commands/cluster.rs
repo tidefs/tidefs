@@ -254,35 +254,7 @@ pub enum ClusterHealCommand {
     },
 }
 
-// Cluster progress must not wait for a Linux pipe reader. Changing the
-// inherited flags affects other processes, and polling before a write races
-// other writers. Copy one staged line without waiting instead.
-pub(super) fn cluster_message(message: std::fmt::Arguments<'_>) {
-    let stderr = std::io::stderr();
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::{FileType, fstat};
-        use rustix::pipe::{PIPE_BUF, PipeFlags, SpliceFlags, pipe_with, tee};
-
-        let Ok(stat) = fstat(&stderr) else { return };
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Fifo {
-            let mut bytes = [0; PIPE_BUF];
-            let mut line = std::io::Cursor::new(&mut bytes[..]);
-            if writeln!(line, "{message}").is_err() {
-                return;
-            }
-            let len = line.position() as usize;
-            let Ok((read, write)) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) else {
-                return;
-            };
-            if rustix::io::write(&write, &bytes[..len]) == Ok(len) {
-                let _ = tee(&read, &stderr, len, SpliceFlags::NONBLOCK);
-            }
-            return;
-        }
-    }
-    let _ = writeln!(stderr.lock(), "{message}");
-}
+pub(super) use tidefs_diagnostic_output::message as cluster_message;
 
 // ---------------------------------------------------------------------------
 // Command dispatcher

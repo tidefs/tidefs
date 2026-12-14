@@ -659,6 +659,13 @@ fn run_ublk_data_queue_io_loop_impl(
 
     super::validate_ublk_drain_deadline(drain_deadline_secs)?;
     let require_safe_stop = shutdown_needs_safe_stop || require_no_openers;
+    // Delegated shutdown and the associated diagnostics cannot wait for
+    // a pipe reader. Preserve ordinary stderr behavior for standalone modes.
+    let progress: fn(std::fmt::Arguments<'_>) = if require_no_openers {
+        tidefs_diagnostic_output::message
+    } else {
+        |line| eprintln!("{line}")
+    };
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
@@ -871,10 +878,10 @@ fn run_ublk_data_queue_io_loop_impl(
                     error.as_str()
                 ))
             })?;
-        eprintln!(
+        progress(format_args!(
             "tidefs ublk carrier: START_USER_RECOVERY succeeded for dev_id={}",
             outcome.dev_id
-        );
+        ));
         add_dev_input = recovered_add_dev_input;
         completion_trace =
             UblkCompletionTrace::from_env(add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
@@ -1107,11 +1114,11 @@ fn run_ublk_data_queue_io_loop_impl(
                                                 );
                                                 match tidefs_block_volume_adapter_ublk_control_runtime::issue_end_user_recovery(control_device.as_fd(), end_input) {
                                                     Ok(outcome) => {
-                                                        eprintln!("ublk-serve: reconnect END_USER_RECOVERY ok dev={}", outcome.dev_id);
+                                                        progress(format_args!("ublk-serve: reconnect END_USER_RECOVERY ok dev={}", outcome.dev_id));
                                                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlStartDevOutcome::from_input(start_dev_input))
                                                     }
                                                     Err(e) => {
-                                                        eprintln!("ublk-serve: END_USER_RECOVERY failed: {}", e.as_str());
+                                                        progress(format_args!("ublk-serve: END_USER_RECOVERY failed: {}", e.as_str()));
                                                         Err(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlStartDevError::UblkCommandErrno(e.errno().unwrap_or(-libc::EIO)))
                                                     }
                                                 }
@@ -1144,10 +1151,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     if let Some(notify) = serving.take() {
                                                         notify(add_outcome.dev_info.dev_id);
                                                     }
-                                                    eprintln!(
+                                                    progress(format_args!(
                                                         "tidefs ublk carrier: serving /dev/ublkb{}",
                                                         add_outcome.dev_info.dev_id
-                                                    );
+                                                    ));
                                                 }
                                                 start_dev_refusal_class = None;
                                                 io_loop_failure_class =
@@ -1167,10 +1174,14 @@ fn run_ublk_data_queue_io_loop_impl(
                                                 let mut data_workers: Vec<DataQueueWorker> = (0
                                                     ..add_dev_input.nr_hw_queues)
                                                     .map(|queue_id| {
-                                                        DataQueueWorker::new(
+                                                        let mut worker = DataQueueWorker::new(
                                                             queue_id,
                                                             backend.geometry(),
-                                                        )
+                                                        );
+                                                        if require_no_openers {
+                                                            worker.barrier_audit.use_best_effort_output();
+                                                        }
+                                                        worker
                                                     })
                                                     .collect();
                                                 // Both backends complete buffer access before returning.
@@ -1208,9 +1219,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
                                                     {
-                                                        eprintln!(
+                                                        progress(format_args!(
                                                             "tidefs ublk-serve: clustered writer authority lost; fencing I/O and tearing down device: {error}"
-                                                        );
+                                                        ));
                                                         io_loop_failure_class =
                                                             UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                         writer_authority_loss =
@@ -1228,9 +1239,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     let errno = error.raw_os_error();
                                                                     if !stop_retry_at.is_some_and(|(_, last_errno)| last_errno == errno) {
                                                                         if busy {
-                                                                            eprintln!("tidefs ublk-serve: waiting for Linux block openers before requested shutdown (device {})", add_outcome.dev_info.dev_id);
+                                                                            progress(format_args!("tidefs ublk-serve: waiting for Linux block openers before requested shutdown (device {})", add_outcome.dev_info.dev_id));
                                                                         } else {
-                                                                            eprintln!("tidefs ublk-serve: requested shutdown refused; keeping the disk live: {error}");
+                                                                            progress(format_args!("tidefs ublk-serve: requested shutdown refused; keeping the disk live: {error}"));
                                                                         }
                                                                     }
                                                                     // No caller is waiting to retry an asynchronous stop.
@@ -1261,7 +1272,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 .is_some_and(|signal| signal.load(Ordering::Acquire));
                                                             if (shutdown_pending && !shutdown_needs_safe_stop) || manual_stop {
                                                                 flag.store(true, Ordering::Release);
-                                                                eprintln!("tidefs ublk-serve: shutdown signal received, draining I/O loop");
+                                                                progress(format_args!("tidefs ublk-serve: shutdown signal received, draining I/O loop"));
                                                                 io_loop_failure_class = UblkDataQueueIoLoopFailureClass::None;
                                                                 shutdown_graceful = true;
                                                                 break 'io_loop;
@@ -1289,7 +1300,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                         let _ = request.send(Err(error));
                                                                     } else {
                                                                         if !stop_retry_at.is_some_and(|(_, last_errno)| last_errno == error.raw_os_error()) {
-                                                                            eprintln!("tidefs ublk-serve: could not start requested shutdown; keeping the disk live: {error}");
+                                                                            progress(format_args!("tidefs ublk-serve: could not start requested shutdown; keeping the disk live: {error}"));
                                                                         }
                                                                         stop_retry_at = Some((Instant::now() + ASYNC_STOP_RETRY, error.raw_os_error()));
                                                                     }
@@ -1539,7 +1550,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         // TRY_STOP_DEV can refuse a busy opener while Linux
                                                         // is still releasing the now-closed data queue.
                                                         if let Err(error) = slot.retire_dead(&control_device, Duration::from_millis(250)) {
-                                                            eprintln!("ublk-serve: failed to retire lost serving queue: {error}");
+                                                            progress(format_args!("ublk-serve: failed to retire lost serving queue: {error}"));
                                                         }
                                                     }
                                                     // Retirement does not release Pool custody cleanly.
@@ -1570,9 +1581,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         }
                                                         Err(e) => {
                                                             io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
-                                                            eprintln!(
+                                                            progress(format_args!(
                                                                 "ublk stop before queue release failed: {e}"
-                                                            );
+                                                            ));
                                                         }
                                                     }
                                                 }
@@ -1616,21 +1627,21 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Ok(()) => {
                                                                 stop_dev_uring_cmd_completed = true
                                                             }
-                                                            Err(e) => eprintln!(
+                                                            Err(e) => progress(format_args!(
                                                                 "probe device stop failed: {e}"
-                                                            ),
+                                                            )),
                                                         }
                                                     } else if fixed.is_some() {
                                                         stop_dev_attempted = true;
                                                         match issue_stop_dev(control_device.as_fd(),UblkControlStopDevInput::from_kernel_dev_id(add_outcome.dev_info.dev_id)){
                                                             Ok(_)=>stop_dev_uring_cmd_completed=true,
-                                                            Err(e)=>eprintln!("fixed export STOP_DEV refused: {e:?}"),
+                                                            Err(e)=>progress(format_args!("fixed export STOP_DEV refused: {e:?}")),
                                                         }
                                                     }
                                                     if !require_no_openers {
                                                         drain_deadline = Instant::now() + drain_budget;
                                                     }
-                                                    eprintln!("tidefs ublk-serve: shutdown phase: draining in-flight I/O (deadline {drain_deadline_secs}s)");
+                                                    progress(format_args!("tidefs ublk-serve: shutdown phase: draining in-flight I/O (deadline {drain_deadline_secs}s)"));
                                                     'drain: loop {
                                                         if stop_dev_uring_cmd_completed
                                                             && data_queue_runtime
@@ -1644,9 +1655,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             if let Err(error) =
                                                                 backend.maintain_writer_authority()
                                                             {
-                                                                eprintln!(
+                                                                progress(format_args!(
                                                                     "tidefs ublk-serve: writer authority lost during shutdown drain; backend fenced: {error}"
-                                                                );
+                                                                ));
                                                                 writer_authority_loss =
                                                                     Some(error.to_string());
                                                             }
@@ -1655,9 +1666,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             >= drain_deadline
                                                         {
                                                             drain_timed_out = true;
-                                                            eprintln!(
+                                                            progress(format_args!(
                                                                 "tidefs ublk-serve: shutdown drain deadline expired"
-                                                            );
+                                                            ));
                                                             break 'drain;
                                                         }
                                                         match poll_data_queue(
@@ -1671,7 +1682,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
                                                                 io_loop_errno =
                                                                     error.raw_os_error();
-                                                                eprintln!("ublk shutdown drain wait failed: {error}");
+                                                                progress(format_args!("ublk shutdown drain wait failed: {error}"));
                                                                 break 'drain;
                                                             }
                                                         }
@@ -1745,7 +1756,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     None,
                                                                 ) {
                                                                     Ok(()) => stop_dev_uring_cmd_completed = true,
-                                                                    Err(error) => eprintln!("ublk shutdown STOP_DEV failed: {error}"),
+                                                                    Err(error) => progress(format_args!("ublk shutdown STOP_DEV failed: {error}")),
                                                                 }
                                                             }
                                                             break 'drain;
@@ -1835,7 +1846,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 Err(error) => {
                                                                     io_loop_failure_class = UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed;
                                                                     io_loop_errno = error.errno();
-                                                                    eprintln!("ublk shutdown completion submission failed: {error:?}");
+                                                                    progress(format_args!("ublk shutdown completion submission failed: {error:?}"));
                                                                     completion_trace
                                                                         .record_completion_submit_failed(
                                                                             q_id, tag, result,
@@ -1874,40 +1885,40 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     }
 
                                                     if drain_timed_out || residual > 0 {
-                                                        eprintln!(
+                                                        progress(format_args!(
                                                             "tidefs ublk-serve: WARNING shutdown drain timed out, {drain_hung_io_count} hung I/O request(s) uncleared"
-                                                        );
+                                                        ));
                                                     } else if io_loop_failure_class
                                                         == UblkDataQueueIoLoopFailureClass::None
                                                     {
-                                                        eprintln!("tidefs ublk-serve: shutdown phase: drain complete ({drain_iterations} iterations, {drain_cqes_processed} CQEs processed, in-flight counter verified zero)");
+                                                        progress(format_args!("tidefs ublk-serve: shutdown phase: drain complete ({drain_iterations} iterations, {drain_cqes_processed} CQEs processed, in-flight counter verified zero)"));
                                                     }
 
                                                     if writer_authority_loss.is_none() {
                                                         if let Err(error) =
                                                             backend.maintain_writer_authority()
                                                         {
-                                                            eprintln!(
+                                                            progress(format_args!(
                                                                 "tidefs ublk-serve: writer authority lost before final flush; backend fenced: {error}"
-                                                            );
+                                                            ));
                                                             writer_authority_loss =
                                                                 Some(error.to_string());
                                                         }
                                                     }
 
                                                     if writer_authority_loss.is_some() {
-                                                        eprintln!("tidefs ublk-serve: shutdown phase: writer authority is fenced; refusing final backend flush");
+                                                        progress(format_args!("tidefs ublk-serve: shutdown phase: writer authority is fenced; refusing final backend flush"));
                                                     } else if backend.is_read_only() {
-                                                        eprintln!("tidefs ublk-serve: shutdown phase: read-only backend has no dirty data to flush");
+                                                        progress(format_args!("tidefs ublk-serve: shutdown phase: read-only backend has no dirty data to flush"));
                                                     } else {
-                                                        eprintln!("tidefs ublk-serve: shutdown phase: issuing final backend flush");
+                                                        progress(format_args!("tidefs ublk-serve: shutdown phase: issuing final backend flush"));
                                                         match backend.final_flush() {
                                                             Ok(()) => {
                                                                 final_flush_completed = true;
-                                                                eprintln!("tidefs ublk-serve: shutdown phase: backend flush complete");
+                                                                progress(format_args!("tidefs ublk-serve: shutdown phase: backend flush complete"));
                                                             }
                                                             Err(e) => {
-                                                                eprintln!("tidefs ublk-serve: shutdown phase: final flush failed ({e})");
+                                                                progress(format_args!("tidefs ublk-serve: shutdown phase: final flush failed ({e})"));
                                                             }
                                                         }
                                                     }
@@ -1980,16 +1991,16 @@ fn run_ublk_data_queue_io_loop_impl(
                                 match issue_stop_dev(control_device.as_fd(), stop_input) {
                                     Ok(_outcome) => {
                                         stop_dev_uring_cmd_completed = true;
-                                        eprintln!(
+                                        progress(format_args!(
                                             "ublk-serve: STOP_DEV ok dev={}",
                                             add_outcome.dev_info.dev_id
-                                        );
+                                        ));
                                     }
                                     Err(e) => {
-                                        eprintln!(
+                                        progress(format_args!(
                                             "ublk-serve: STOP_DEV failed ({})",
                                             e.as_str()
-                                        );
+                                        ));
                                     }
                                 }
                             }
@@ -2000,7 +2011,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                 // slot, without joining its last external block reference.
                                 // Do not set the report's synchronous deletion evidence.
                                 if let Err(error) = slot.retire_dead(&control_device, Duration::ZERO) {
-                                    eprintln!("ublk-serve: failed to retire lost serving queue: {error}");
+                                    progress(format_args!("ublk-serve: failed to retire lost serving queue: {error}"));
                                 }
                             } else {
                                 let del_input = UblkControlDelDevInput::from_kernel_dev_id(

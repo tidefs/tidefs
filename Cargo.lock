@@ -2395,6 +2395,7 @@ dependencies = [
  "tidefs-cluster",
  "tidefs-dataset-lifecycle",
  "tidefs-delegation-rpc",
+ "tidefs-diagnostic-output",
  "tidefs-local-filesystem",
  "tidefs-local-member",
  "tidefs-local-object-store",
@@ -2735,6 +2736,13 @@ dependencies = [
  "tidefs-pool-scan",
  "tidefs-replication-model",
  "tidefs-types-pool-label-core",
+]
+
+[[package]]
+name = "tidefs-diagnostic-output"
+version = "0.421.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -4484,6 +4492,7 @@ dependencies = [
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",
  "tidefs-delegation-rpc",
+ "tidefs-diagnostic-output",
  "tidefs-encryption",
  "tidefs-guest-block",
  "tidefs-guest-ring",

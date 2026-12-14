@@ -99,6 +99,7 @@ impl BarrierResult {
 #[derive(Debug)]
 pub struct BarrierAuditLog {
     next_seq: u64,
+    best_effort: bool,
     /// Count of flush barriers recorded.
     pub flush_count: u64,
     /// Count of FUA-write barriers recorded.
@@ -112,10 +113,16 @@ impl BarrierAuditLog {
     pub fn new() -> Self {
         Self {
             next_seq: 1,
+            best_effort: false,
             flush_count: 0,
             fua_write_count: 0,
             failed_count: 0,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn use_best_effort_output(&mut self) {
+        self.best_effort = true;
     }
 
     pub fn record(&mut self, barrier_type: BarrierType, result: BarrierResult) {
@@ -150,11 +157,16 @@ impl BarrierAuditLog {
         } else {
             String::new()
         };
-        eprintln!(
+        let emit: fn(fmt::Arguments<'_>) = if self.best_effort {
+            tidefs_diagnostic_output::message
+        } else {
+            |line| eprintln!("{line}")
+        };
+        emit(format_args!(
             "{BARRIER_AUDIT_PREFIX} {{\"seq\":{seq},\"type\":\"{}\",\"ts_ns\":{now},\"result\":\"{}\"{root_part}}}",
             barrier_type.as_str(),
             result.as_str(),
-        );
+        ));
     }
 
     #[must_use]

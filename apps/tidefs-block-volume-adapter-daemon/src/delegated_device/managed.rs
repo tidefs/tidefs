@@ -154,7 +154,7 @@ impl ManagedEndpoint {
                 let stop = Stop(stop.clone());
                 observer = Some(thread::Builder::new().spawn_scoped(scope, move || {
                     let disk = receipt.open_direct(writable)?;
-                    eprintln!("managed block endpoint serving {}", endpoint.path.display());
+                    tidefs_diagnostic_output::message(format_args!("managed block endpoint serving {}", endpoint.path.display()));
                     endpoint.requests(&disk, writable, capacity, &stop.0, holder, offer)
                 })?);
                 Ok(())

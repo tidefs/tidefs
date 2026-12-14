@@ -1,0 +1,15 @@
+[package]
+name = "tidefs-diagnostic-output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Best-effort stderr diagnostics that do not wait for Linux pipe readers"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "pipe"] }

@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
-Require Import Holder.
+Require Import Holder QueueRecall.
 Import ListNotations.
 (* One installed writer, block device tag space and attachment-lifetime pin.
    ExactReply is an authenticated durable write decision for a request digest;
@@ -324,3 +324,18 @@ Proof. destruct cache_gone; reflexivity. Qed.
 Theorem managed_reader_cannot_return_before_cache_disposal attempted quiesced :
   managed_reader_can_return attempted quiesced false = false.
 Proof. reflexivity. Qed.
+
+(* Requesting stop after recall is independent of diagnostics. A live grant
+   still requires kernel/consumer quiescence, pin discharge and quorum return. *)
+Definition live_writer_recall_progress recalled quiesced pin_discharged returned output :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError =>
+      (recalled, recalled && managed_writer_can_return true quiesced pin_discharged && returned)
+  end.
+
+Theorem full_recall_pipe_preserves_stop_and_return staged recalled drained pin_discharged returned :
+  live_writer_recall_progress recalled drained pin_discharged returned (QueueRecall.pipe_progress staged false) =
+  (recalled, recalled && drained && pin_discharged && returned).
+Proof. now destruct staged, recalled, drained, pin_discharged. Qed.
+
+Print Assumptions full_recall_pipe_preserves_stop_and_return.

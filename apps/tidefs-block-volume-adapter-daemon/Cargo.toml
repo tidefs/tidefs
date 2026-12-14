@@ -13,6 +13,7 @@ authors.workspace = true
 description = "TideFS block-volume adapter daemon for live ublk serving and host/device boundary checks"
 
 [dependencies]
+tidefs-diagnostic-output = { path = "../../crates/tidefs-diagnostic-output" }
 tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", features = ["verbs"], optional = true }
 tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }

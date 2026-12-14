@@ -91,17 +91,21 @@ fn install(
             // SAFETY: mask stays initialized in this thread. sigwait writes one c_int.
             let rc = unsafe { libc::sigwait(&mask, &mut sig) };
             if rc != 0 {
-                eprintln!("{log_prefix}: sigwait failed: {rc}; stopping");
                 shutdown.store(true, Ordering::Release);
+                tidefs_diagnostic_output::message(format_args!(
+                    "{log_prefix}: sigwait failed: {rc}; stopping"
+                ));
                 break;
             }
             match rule::choose(sig, owner.load(Ordering::Acquire)) {
-                rule::Action::RefuseResize => eprintln!(
+                rule::Action::RefuseResize => tidefs_diagnostic_output::message(format_args!(
                     "{log_prefix}: SIGHUP: live resize not supported; keeping the current disk"
-                ),
+                )),
                 rule::Action::RequestShutdown => {
                     shutdown.store(true, Ordering::Release);
-                    eprintln!("{log_prefix}: received signal {sig}, initiating graceful shutdown");
+                    tidefs_diagnostic_output::message(format_args!(
+                        "{log_prefix}: received signal {sig}, initiating graceful shutdown"
+                    ));
                 }
                 rule::Action::FinishWaiter => break,
                 rule::Action::Ignore => (),

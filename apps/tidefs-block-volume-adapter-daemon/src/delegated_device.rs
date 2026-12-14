@@ -88,7 +88,7 @@ impl BlockVolumeStorageBackend for Device<'_> {
             .block_on(self.queue.write_routed(self.slot.get(), start, b))
             .inspect_err(|e| {
                 self.shutdown.store(true, Ordering::Release);
-                eprintln!("delegated block writer stopped at block {start}: {e}");
+                tidefs_diagnostic_output::message(format_args!("delegated block writer stopped at block {start}: {e}"));
             })?;
         self.slot.set(used);
         Ok(BackendWriteResult {
@@ -239,8 +239,10 @@ fn observe_recall<T>(
                     Ok(RecallPoll::NoRecall) => (),
                     Ok(_) => {
                         on_recall();
-                        eprintln!("delegated block device: quorum recall observed");
                         signal.store(true, Ordering::Release);
+                        tidefs_diagnostic_output::message(format_args!(
+                            "delegated block device: quorum recall observed"
+                        ));
                         break;
                     }
                     Err(_) => id = routes.next().expect("validated recall route"),

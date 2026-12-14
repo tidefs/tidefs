@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::kernel_check::HostKernelClass;
@@ -77,7 +78,7 @@ use tidefs_ublk_abi::{
 
 use crate::block_device_validation::run_block_device_appearance_validation;
 // The daemon and tidefsctl use the library’s storage backends.
-use tidefs_block_volume_adapter_daemon::storage_backend;
+use tidefs_block_volume_adapter_daemon::{storage_backend, BarrierAuditLog, BarrierResult, BarrierType};
 use crate::ublk_control_open::{
     run_ublk_acceptance_harness, run_ublk_control_add_del_dev_boundary,
     run_ublk_control_add_dev_boundary, run_ublk_control_open_preflight,
@@ -108,117 +109,6 @@ pub(crate) const NON_CLAIMS: &[&str] = &[
     "no_production_resize_failover_runtime",
     "parent_ow_301_pc_005_pc_012_remain_open",
 ];
-// ── barrier_audit ───────────────────────────────────────────────────
-// (Inline module duplicated from lib.rs for the binary crate root.)
-
-pub const BARRIER_AUDIT_PREFIX: &str = "UBLK_BARRIER_AUDIT";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BarrierType {
-    Flush,
-    FuaWrite,
-}
-
-impl BarrierType {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Flush => "FLUSH",
-            Self::FuaWrite => "FUA_WRITE",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BarrierResult {
-    Completed,
-    Failed,
-}
-
-impl BarrierResult {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "COMPLETED",
-            Self::Failed => "FAILED",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct BarrierAuditLog {
-    next_seq: u64,
-    /// Count of flush barriers recorded.
-    pub flush_count: u64,
-    /// Count of FUA-write barriers recorded.
-    pub fua_write_count: u64,
-    /// Count of barrier operations that failed.
-    pub failed_count: u64,
-}
-
-impl BarrierAuditLog {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            next_seq: 1,
-            flush_count: 0,
-            fua_write_count: 0,
-            failed_count: 0,
-        }
-    }
-
-    pub fn record(&mut self, barrier_type: BarrierType, result: BarrierResult) {
-        self.record_with_root(barrier_type, result, None);
-    }
-
-    /// Record a barrier event with an optional committed-root anchor.
-    pub fn record_with_root(
-        &mut self,
-        barrier_type: BarrierType,
-        result: BarrierResult,
-        committed_root_opt: Option<u64>,
-    ) {
-        match barrier_type {
-            BarrierType::Flush => self.flush_count += 1,
-            BarrierType::FuaWrite => self.fua_write_count += 1,
-        };
-        if result == BarrierResult::Failed {
-            self.failed_count += 1;
-        }
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let root_part = if let Some(cr) = committed_root_opt {
-            format!(",\"committed_root\":\"0x{cr:016x}\"")
-        } else {
-            String::new()
-        };
-        eprintln!(
-            "{BARRIER_AUDIT_PREFIX} {{\"seq\":{seq},\"type\":\"{}\",\"ts_ns\":{now},\"result\":\"{}\"{root_part}}}",
-            barrier_type.as_str(),
-            result.as_str(),
-        );
-    }
-
-    #[must_use]
-    pub fn next_seq(&self) -> u64 {
-        self.next_seq
-    }
-
-    /// Total barrier entries recorded.
-    #[must_use]
-    pub fn total_entries(&self) -> u64 {
-        self.next_seq.saturating_sub(1)
-    }
-}
-
-impl Default for BarrierAuditLog {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 pub(crate) const LINUX_SECTOR_SIZE_BYTES: usize = 512;
 
 fn main() {
