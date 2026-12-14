@@ -1220,6 +1220,11 @@ evidence that it used combined file preparation.
     completed one matched sustained pair but aborted at the second TideFS
     cold attach deadline. A separate boot recovered the exact image from
     both copied members. No default, publisher, or acceptance gate changed.
+  - **Taken — session 926a: measure matched host I/O dispatch for serial mirror FLUSH.**
+    Compare QEMU's default and io_uring plus dedicated I/O threads on the
+    same persistent test files for TideFS and OpenZFS. Keep `cache=none`,
+    guest cuts and exact cold bytes. Bound the diagnostic before any full
+    comparator run; do not change the publisher or the acceptance gate.
   - **Ordinary mirror waits dominate the serial write.** The [sustained stage
     trace](../validation/sustained-mirror-zvol/README.md#which-stage-the-serial-mirror-waits-for)
     observed the ordered prepare and selection on 12,224 of 12,288 writes.
