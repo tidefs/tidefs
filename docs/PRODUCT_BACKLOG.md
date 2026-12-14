@@ -54115,10 +54115,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: exercise both guest devices on mirrored Pools.**
-Use the configured owner path with real replicated members. Probe how each
-attachment behaves when it loses a member, then verify guest data after
-the supported recovery. A refused degraded import must not issue a grant.
+**Taken — FPGA gateware maintainer: reopen guest storage after mirrored member replacement.**
+Use the supported TideFS rebuild path to replace a lost member, rather
+than returning the old one. Verify the repaired roster and guest data
+through the configured owner path, without treating rebuild as admission.
+
+[Mirrored Pool checks](../gateware/frame/README.md#recover-a-busy-attachment)
+serve both devices from independent two-member Pools. Both owners refused
+writable admission with one member missing and left both histories and
+media unchanged. After the original members returned, Linux verified the
+synced data again. This did not test a rebuild or live disk failure.
 
 The [SUME launcher](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
 starts both standalone owners and reports each durable handback. In the
