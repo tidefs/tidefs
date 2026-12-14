@@ -785,7 +785,8 @@ impl IngestStartupRootIdentity {
 
 /// Independently derived inputs to a closed installed-pair check. This is
 /// not a staging grant. The caller must authenticate the assignment and
-/// derive both payloads without using the candidate frames as inputs.
+/// derive the root and freeze the receipt plan without using the candidate
+/// frames as inputs.
 pub struct IngestInstalledPrepare<'a> {
     pub parent_inventory: [u8; 32],
     pub hold: std::ops::Range<u64>,
@@ -795,7 +796,8 @@ pub struct IngestInstalledPrepare<'a> {
     pub root_birth: u64,
     pub receipt_birth: u64,
     pub root: &'a [u8],
-    pub receipt: &'a [u8],
+    /// Strict canonical receipt wire with both payload digests zeroed.
+    pub receipt_plan: &'a [u8],
 }
 
 /// Expected identity of one plain, receipted dependency. Frame addresses are
@@ -13803,14 +13805,33 @@ impl Pool {
         {
             return Err(invalid());
         }
-        store.verify_ingest_installed_frames(receipt.sequence, expected)?;
-        let prepared = decode_strict_receipt(expected.receipt, Self::canonical_root_key())?;
-        if prepared.generation <= predecessor.receipt_generation || prepared.epoch != self.placement_epoch
-            || !self.raw_replacement_predecessor_matches_roster(&prepared)
-        {
-            return Err(StoreError::InvalidOptions { reason: "ingest prepared receipt has the wrong roster or generation" });
+        let encoded = self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
+        store.verify_ingest_installed_frames(receipt.sequence, expected, &encoded)
+    }
+
+    fn derive_ingest_receipt(&self, parent_generation: u64, root: &[u8], plan: &[u8]) -> Result<Vec<u8>> {
+        let invalid = || StoreError::InvalidOptions { reason: "invalid frozen ingest receipt plan" };
+        if !LocalObjectStore::fits_ingest_landing_slot(root) || !LocalObjectStore::fits_ingest_landing_slot(plan) {
+            return Err(invalid());
         }
-        verify_detached_payload(expected.root, &prepared)
+        // Check both widths before the ordinary decoder allocates target
+        // vectors. This trial can only bind a singleton replay decision.
+        let mut shape = ReceiptCursor::new(plan);
+        let prefix = shape.prefix().filter(|p| p.replay && p.width == 1).ok_or_else(invalid)?;
+        shape.target().ok_or_else(invalid)?;
+        shape.replay().filter(|r| r.width == 1).ok_or_else(invalid)?;
+        let mut prepared = decode_strict_receipt(plan, Self::canonical_root_key())?;
+        if prepared.generation <= parent_generation || prepared.epoch != self.placement_epoch
+            || prepared.failure_domain_level != self.properties.failure_domain_level
+            || !self.raw_replacement_predecessor_matches_roster(&prepared)
+            || prefix.payload_len != root.len() as u64 || prepared.payload_digest != [0; 32]
+            || prepared.encode()? != plan
+        {
+            return Err(invalid());
+        }
+        prepared.payload_digest = digest32(root);
+        prepared.targets[0].stored_digest = prepared.payload_digest;
+        prepared.encode()
     }
 
     fn ingest_startup_workspace_store(&self) -> Result<&LocalObjectStore> {

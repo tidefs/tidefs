@@ -351,6 +351,16 @@ Proof. destruct span, predecessor_exact, landing; simpl; intuition discriminate.
 Definition verify_installed parent geometry selected settled root receipt rows :=
   inspect root receipt (parent && geometry && selected && settled) rows.
 
+(* Freeze the receipt's non-payload fields, including its replay seal.
+   Both digests are computed from the independently derived composition. *)
+Definition derive_receipt (plan root : nat) (digest : nat -> nat) :=
+  (plan, digest root, digest root).
+
+Theorem receipt_derivation_preserves_plan_and_binds_root plan root digest frozen body target :
+  derive_receipt plan root digest = (frozen, body, target) ->
+  frozen = plan /\ body = digest root /\ target = digest root.
+Proof. unfold derive_receipt. intros [= <- <- <-]. auto. Qed.
+
 Theorem verification_requires_assignment_and_exact_pair parent geometry selected settled root receipt rows :
   verify_installed parent geometry selected settled root receipt rows = Installed ->
   parent = true /\ geometry = true /\ selected = true /\ settled = true /\
@@ -368,5 +378,6 @@ Print Assumptions conflict_never_rewrites_or_selects.
 Print Assumptions installed_never_rewrites.
 Print Assumptions only_the_successor_with_both_closures_can_select.
 Print Assumptions verification_requires_assignment_and_exact_pair.
+Print Assumptions receipt_derivation_preserves_plan_and_binds_root.
 Print Assumptions linked_observation_requires_the_exact_settled_parent.
 End InstalledPrepare.

@@ -13161,8 +13161,12 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()
     }
 
+    pub(crate) fn fits_ingest_landing_slot(payload: &[u8]) -> bool {
+        Self::checked_record_total_len_u64(payload.len() as u64) <= raw_span::ALIGN
+    }
+
     pub(crate) fn verify_ingest_installed_frames(
-        &self, parent_birth: u64, expected: &crate::pool::IngestInstalledPrepare<'_>,
+        &self, parent_birth: u64, expected: &crate::pool::IngestInstalledPrepare<'_>, receipt: &[u8],
     ) -> Result<()> {
         let invalid = || StoreError::InvalidOptions { reason: "ingest landing does not contain the exact assigned pair" };
         let span = self.check_ingest_workspace_hold(&expected.hold)?;
@@ -13182,7 +13186,7 @@ impl LocalObjectStore {
         }
         let keys = [crate::pool::Pool::canonical_root_key(), crate::pool::canonical_root_receipt_key()];
         let births = [expected.root_birth, expected.receipt_birth];
-        let payloads = [expected.root, expected.receipt];
+        let payloads = [expected.root, receipt];
         let mut pair = [None; 2];
         for &row in self.history.values().flatten() {
             let len = Self::checked_record_total_len_u64(row.payload_len);
