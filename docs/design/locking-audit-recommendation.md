@@ -324,8 +324,8 @@ both members without reading media. Outside the lock, require both
 receipts to agree and match the allocation binding. Keep only the first
 target's pin and verify the entire allocation before copying the slice.
 On refusal, drop all pins and retry through the ordinary guarded reader,
-which may select the peer. Standalone reads of up to 64 KiB can also
-include adjacent holes within one leaf or across two checked leaves when
+which may select the peer. Mounted and standalone reads of up to 64 KiB
+can also include adjacent holes within one leaf or across two checked leaves when
 exactly one plain span intersects the range. Add the zero padding only
 after verifying the whole allocation. A clean range of up to 64 KiB
 can also read two distinct plain allocations in one leaf or one

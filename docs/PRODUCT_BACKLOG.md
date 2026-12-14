@@ -46585,6 +46585,12 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
+**Taken — mounted mirror read of one allocation beside verified holes (snajpagent).**
+Reuse the standalone one-allocation verifier for clean mounted ranges up to
+64 KiB. Hold the exact peer receipt on Linux and require an unrelated FUSE
+fsync to finish, including when the hole crosses a leaf boundary. Retain the
+ordinary fallback for a refused receipt or unsupported allocation.
+
 **Mounted mirror reads can verify two allocations with holes at both ends off-lock.**
 In matched Linux runs, FUSE fsync completed during the held second receipt
 for both in-leaf and cross-leaf padded reads. The baseline waited. A damaged
