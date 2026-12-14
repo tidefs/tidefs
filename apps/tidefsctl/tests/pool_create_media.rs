@@ -281,7 +281,7 @@ fn ordinary_create_preflight_reports_json_without_writing() {
         ),
         (&[], false, false, false, "use --file-devices", "tidefsctl"),
     ] {
-        let run = |json: bool| {
+        let run = |json: bool, full_stdout: bool| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
             command.args(["pool", "create", pool, "--zero"]).args(flags);
             if !mount {
@@ -296,9 +296,13 @@ fn ordinary_create_preflight_reports_json_without_writing() {
             if json {
                 command.arg("--json");
             }
+            if full_stdout {
+                let full = File::options().write(true).open("/dev/full").unwrap();
+                command.stdout(std::process::Stdio::from(full));
+            }
             command.arg("--devices").arg(&path).output().unwrap()
         };
-        let refused = run(true);
+        let refused = run(true, false);
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         let report: serde_json::Value =
             serde_json::from_slice(&refused.stdout).unwrap_or_else(|error| {
@@ -311,13 +315,18 @@ fn ordinary_create_preflight_reports_json_without_writing() {
             report,
             serde_json::json!({"ok":false,"created":false,"pool_name":pool,"error":error})
         );
-        let text = run(false);
+        let text = run(false, false);
         assert_eq!(text.status.code(), Some(1), "{text:?}");
         assert!(text.stdout.is_empty(), "{text:?}");
         assert_eq!(
             String::from_utf8_lossy(&text.stderr),
             format!("{prefix}: {error}\n")
         );
+        let undelivered = run(true, true);
+        assert_eq!(undelivered.status.code(), Some(1), "{undelivered:?}");
+        let stderr = String::from_utf8_lossy(&undelivered.stderr);
+        assert!(stderr.contains(error), "{stderr}");
+        assert!(stderr.contains("failed to write JSON refusal to stdout:") && stderr.contains("No space left on device"), "{stderr}");
         assert_eq!(digest(&path), before);
         assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
         assert!(!envelope.exists());
@@ -844,6 +853,16 @@ fn create_reports_external_lock_without_mutating_other_members() {
             String::from_utf8_lossy(&text.stderr),
             format!("tidefsctl: pool create failed: {expected}\n")
         );
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let undelivered = create_command("contended", &[&first, &second], zero)
+            .arg("--json")
+            .stdout(std::process::Stdio::from(full))
+            .output()
+            .unwrap();
+        assert_eq!(undelivered.status.code(), Some(1), "{undelivered:?}");
+        let stderr = String::from_utf8_lossy(&undelivered.stderr);
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert!(stderr.contains("failed to write JSON refusal to stdout:") && stderr.contains("No space left on device"), "{stderr}");
         assert_eq!((digest(&first), digest(&second)), before);
         assert_eq!((modified(&first), modified(&second)), before_mtime);
         // The rejected command dropped its earlier member lock.
