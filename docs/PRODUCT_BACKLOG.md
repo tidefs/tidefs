@@ -6637,9 +6637,11 @@ Each connected exchange has one deadline. Partial replies cannot extend it,
 and a timeout reports an error without status facts. Offline status and other
 direct operations are unchanged.
 
-**Taken — snajpagent deeb, preserve live property update outcomes when stdout fails.**
-Check the JSON write and flush for live filesystem and volume set. Report
-whether a property was set or cleared without printing its value to stderr.
+**Live property updates report outcomes when JSON stdout fails.**
+If a live filesystem or volume property receipt cannot be written or flushed,
+the CLI exits 1 and reports the confirmed set or clear, or the owner refusal,
+on stderr. The confirmation omits the property value. Normal receipts,
+text output, and offline commands are unchanged.
 
 **Live property JSON reports stdout failures without panicking.**
 Pool, device, filesystem, volume, and snapshot get check the JSON write and
