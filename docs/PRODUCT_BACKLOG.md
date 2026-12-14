@@ -3904,6 +3904,12 @@ existing, unmounted filesystem. Linux QA verified that the duplicate now
 leaves the original filesystem and directory tree unchanged. A bare child
 with the same leaf name as the existing `root` child still mounts normally.
 
+**Taken — snajpagent 065d, enforce the recorded FUSE close failure before automatic child creation.**
+After a local filesystem carrier fails to close, explicit mounts already
+refuse to admit another carrier. Apply the same rule to create-and-mount
+before preparing its path or publishing a catalog entry. Preserve explicit
+`--no-mount` behavior and verify on Linux after a child carrier abort.
+
 **Linux automatic child mounts require a visible parent.**
 An ancestor mount previously let `filesystem create` mount a child on the
 covering filesystem. Linux QA verified refusal before directory or catalog
