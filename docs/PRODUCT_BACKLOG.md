@@ -50573,6 +50573,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
+**Taken — session 6952, four-kernel clustered FUSE startup evidence.**
+Distinguish a silent guest, init and device setup, voter startup, and
+the initial majority when the raw-member fixture times out. Rerun the
+missing recovery cases without changing election or boot deadlines.
+
 **Four-kernel clustered FUSE recovery repeat.** The
 [raw-member rename](../validation/clustered-filesystem/README.md#combined-clustered-fuse-build)
 passed leader loss, cold readback, grant return, and exact journal
