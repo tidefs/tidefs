@@ -6093,9 +6093,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, exact live volume destroy JSON receipts.**
-Check the serving Pool, requested volume, and logical removal before
-printing a receipt. Keep reclamation, filesystem destroy, and offline behavior separate.
+**Live volume destroy JSON confirms the Pool and logical removal.**
+Both owner paths report the opened Pool UUID. The CLI checks the requested
+volume and confirms one logical deletion, not secure erasure. The Linux
+mount and reopen test verified that the other volume kept its original ID.
+Reclamation, filesystem destroy, and offline behavior are unchanged.
 
 **Live volume resize JSON confirms the Pool, volume, and geometry.**
 Both owner paths report the opened Pool UUID. The CLI checks the requested
