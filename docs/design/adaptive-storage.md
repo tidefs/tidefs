@@ -74,6 +74,80 @@ bytes. Compare the installed paths above before reusing a standalone
 [polymorphic map](../../crates/tidefs-extent-map/src/polymorphic.rs). An enum
 or promotion threshold in another crate does not change those paths.
 
+### Retain the first compact file body on sparse growth
+
+The default local Linux FUSE path at `tidefs/tidefs@b119c3df` closes
+an initially dense file by materializing its dirty bytes through
+`flush_open_handle` and `materialize_write_buffer`. Even one non-hole
+chunk normally publishes a chunk and its versioned manifest through
+`publish_sparse_patch_batch`, with placement evidence for both. Reading
+it follows the versioned content key, then the chunk key, using
+`MountedContentReadAuthority`. The full Linux 7.0 archive at
+`tidefs/tidefs@79d19afa` took 523.15 s to extract and 87.26 s for explicit
+syncs. Stock timing measures the whole path, not an attribution to these
+objects. A separate 16,384-file census found 11,163 dense-layout
+candidates. This does not predict a time saving or remove the serial
+close barrier.
+
+Use a single versioned body for a newly written, complete, short dense
+file. That object is both the starting layout and immutable payload.
+When an edit extends it into a later chunk without touching the prefix,
+reference that exact predecessor body from the successor sparse layout
+instead of copying it. The row carries the old version, checked stored
+length, visible prefix length, digest and placement generation. The
+filesystem verifier binds it to the same dataset and inode. The Pool
+still verifies the actual object through the ordinary selected placement
+and exact receipt reads. The range after its visible bytes is a hole,
+not extra bytes supplied by the old object. An overwrite touching the
+prefix can use ordinary chunk publication. A shrink may shorten the
+visible interval but a later growth cannot widen that old reference.
+
+Do not enable the legacy inline writer: its sparse conversion reads and
+rewrites the old prefix, and it lacks mounted replicated repair
+reconciliation. Do not have the same object appear to have two keys or
+reuse an old receipt under a new birth. Keep the existing chunked layout
+for old files, nonqualifying writes and unsupported placements. The
+first end-to-end trial covers a complete local raw singleton, without
+dedup, transforms or quorum placement; it does not change ordinary
+close into a deferred `fsync` error or require a second request to arrive.
+Before a product writer can emit the new form, use a durable required
+feature so an older writer refuses it. Older formats remain readable
+without a rewrite. A new layout seen without its feature is an error.
+
+The filesystem owns the wire layout and the visible interval. A typed
+reference must lead manifest construction, raw and mounted recovery,
+scrub, quota/accounting and reclaim to the same exact object. A live or
+snapshot root keeps the whole backing object charged and protected until
+its last reference is gone; it does not charge a second allocation for
+reference-only growth. Fresh layout admission uses the ordinary member
+barrier and readback. Missing, damaged or wrongly placed predecessors
+are errors, not holes. Access with another dataset, inode, generation or
+birth cannot satisfy this reference. A cut before selected publication
+leaves the previous view; a successful file and directory sync must
+reopen the selected successor with the retained prefix and zero gap.
+
+Start with a fixed maximum of 16 KiB for the initial body; it must fit
+within one logical chunk. A small machine reads and verifies one bounded
+body, with no extra retained cache or scan on the close path. A large
+machine still spends one serial barrier on an independently arriving
+dirty close. Body and reference counts should scale with written data
+and changed mappings, not sparse EOF, open handles or retained roots.
+Keep retention bounded by the existing root protection/space rules.
+
+First prove the prefix, zero-gap, shrink/grow and protection transitions
+and check the mounted writer, fresh writable opener and both read passes.
+Exercise write, barrier and readback failure, wrong or missing receipt,
+partial overwrite, clone/snapshot pins, retirement after the last root,
+and older-reader refusal. Use a matched 32,768-file prefix on the
+same 2 GiB Linux guest and raw member, then the whole archive with the
+same file/directory syncs, exact owner cut and guest cut, as well as a
+fresh standard OpenZFS comparison. Do not keep a new layout based on
+object counts: reject it unless timed extraction through final sync or
+both timed read passes improve by at least 10% in the median of matched
+pairs, the quietest pair confirms the direction, and the remaining phases
+do not materially regress. The product parity and complete recovery gates
+remain separate and mandatory.
+
 ### Data, memory, and execution
 
 | Unit | Start with | Change when | Preserve |
