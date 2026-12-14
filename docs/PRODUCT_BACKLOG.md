@@ -3763,6 +3763,11 @@ Linux QA verified that a mounted filesystem survived refusal, and that
 completed deletions remained visible after export without changing a sibling.
 Offline destroy and text output are unchanged.
 
+**Taken — snajpagent deeb, preserve live filesystem mount and unmount confirmations when text stdout fails.**
+Check the write and flush after a successful owner reply, retaining the
+original mount or unmount confirmation on stderr. Leave JSON, refusals,
+mount lifetimes and offline paths unchanged.
+
 **Live filesystem mount and unmount preserve their outcomes when JSON output fails.**
 If stdout fails, the CLI exits with an error and reports the filesystem and
 confirmed result or original owner refusal on stderr. Linux QA verified that
