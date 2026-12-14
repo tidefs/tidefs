@@ -97,13 +97,20 @@ struct SourceRoute {
 #[derive(clap::Args, Debug)]
 pub struct HolderArgs {
     #[command(flatten)]
+    owner: BlockOwnerArgs,
+    /// Fresh local consumer socket under an owner-only directory
+    #[arg(long)]
+    socket: PathBuf,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
+pub struct BlockOwnerArgs {
+    #[command(flatten)]
     identity: HolderIdentityArgs,
     /// Existing absolute owner-only holder state directory
     #[arg(long)]
     state_dir: PathBuf,
-    /// Fresh local consumer socket under an owner-only directory
-    #[arg(long)]
-    socket: PathBuf,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1061,13 +1068,7 @@ impl HolderArgs {
     pub(in crate::commands) fn prepare_writer(
         self,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
-        let deployment = validate(&self.identity.deployment)?;
-        let id = deployment.holder(
-            &self.identity.holder,
-            &self.identity.private_key,
-            Access::Write,
-        )?;
-        Ok((deployment.owner(id, self.state_dir)?, self.socket))
+        Ok((self.owner.prepare_writer()?, self.socket))
     }
 
     pub(in crate::commands) fn prepare_reader(
@@ -1075,14 +1076,23 @@ impl HolderArgs {
         source: &str,
         source_name: &str,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope)> {
-        let deployment = validate(&self.identity.deployment)?;
+        let deployment = validate(&self.owner.identity.deployment)?;
         let (id, source) = deployment.reader_pair(
-            &self.identity.holder,
-            &self.identity.private_key,
+            &self.owner.identity.holder,
+            &self.owner.identity.private_key,
             source,
             source_name,
         )?;
-        Ok((deployment.owner(id, self.state_dir)?, self.socket, source))
+        Ok((deployment.owner(id, self.owner.state_dir)?, self.socket, source))
+    }
+}
+
+#[cfg(feature = "block-volume")]
+impl BlockOwnerArgs {
+    pub(in crate::commands) fn prepare_writer(self) -> io::Result<crate::commands::quorum_holder::Owner> {
+        let deployment = validate(&self.identity.deployment)?;
+        let id = deployment.holder(&self.identity.holder, &self.identity.private_key, Access::Write)?;
+        deployment.owner(id, self.state_dir)
     }
 }
 

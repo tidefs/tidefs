@@ -4501,6 +4501,7 @@ dependencies = [
  "tidefs-encryption",
  "tidefs-guest-block",
  "tidefs-guest-ring",
+ "tidefs-guest-volume",
  "tidefs-linux-fsverity",
  "tidefs-local-filesystem",
  "tidefs-local-member",

@@ -17,6 +17,7 @@ default = []
 block-volume = [
     "rustix/net", "rustix/event",
     "dep:tidefs-guest-block",
+    "dep:tidefs-guest-volume",
     "dep:tidefs-diagnostic-output",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",
@@ -134,6 +135,7 @@ path = "src/main.rs"
 
 [target.'cfg(all(target_os="linux", target_endian="little"))'.dependencies]
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
+tidefs-guest-volume = { path = "../../crates/tidefs-guest-volume", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["net"] }

@@ -5,7 +5,7 @@ use crate::commands::quorum_holder::return_grant;
 use rustix::net::{send, sockopt, AddressFamily, SendFlags, SocketType};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use tidefs_card_peer::{link::Link, Filesystem, Grant};
@@ -19,16 +19,16 @@ pub struct Args {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selection {
-    pool: [u8; 16],
-    dataset: [u8; 16],
-    minimum_generation: u64,
+pub(super) struct Selection<E> {
+    pub pool: [u8; 16],
+    pub dataset: [u8; 16],
+    pub minimum_generation: u64,
     card: [u8; 6],
     owner: [u8; 6],
     attachment: u64,
     session: u64,
     recovery: bool,
-    export: Export,
+    pub export: E,
 }
 
 #[derive(Deserialize)]
@@ -41,15 +41,21 @@ enum Export {
     },
 }
 
+impl<E> Selection<E> {
+    pub(super) fn grant(&self, generation: u64, key: [u8; 32]) -> io::Result<Grant> {
+        Grant::new(self.card, self.owner, self.attachment, self.session, generation, key)
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-fn recalled(_: tidefs_delegation_rpc::GateError) -> io::Error {
+pub(super) fn recalled(_: tidefs_delegation_rpc::GateError) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "card writer recalled")
 }
 
-fn unused_refusal(error: io::Error, returned: io::Result<u64>) -> io::Error {
+pub(super) fn unused_refusal(error: io::Error, returned: io::Result<u64>) -> io::Error {
     match returned {
         Ok(_) => error,
         Err(handback) => io::Error::new(
@@ -59,8 +65,9 @@ fn unused_refusal(error: io::Error, returned: io::Result<u64>) -> io::Error {
     }
 }
 
-pub(super) fn run(args: Args) -> io::Result<()> {
-    let (wire, control) = (io::stdin(), io::stdout());
+pub(super) fn receive_card<E: serde::de::DeserializeOwned>(
+    wire: BorrowedFd<'_>, control: BorrowedFd<'_>,
+) -> io::Result<(UnixStream, Selection<E>, [u8; 32])> {
     if rustix::process::geteuid().as_raw() == 0 {
         return Err(invalid("card owner must be unprivileged"));
     }
@@ -87,15 +94,24 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     }
     let mut selection = vec![0; len];
     manager.read_exact(&mut selection)?;
-    let s: Selection = serde_json::from_slice(&selection)
+    let selection: Selection<E> = serde_json::from_slice(&selection)
         .map_err(|_| invalid("invalid quorum card selection"))?;
+    if selection.recovery {
+        return Err(invalid("quorum card does not accept local root recovery"));
+    }
     let mut key = [0; 32];
     manager.read_exact(&mut key)?;
+    selection.grant(selection.minimum_generation, key)?;
+    Ok((manager, selection, key))
+}
+
+pub(super) fn run(args: Args) -> io::Result<()> {
+    let (wire, control) = (io::stdin(), io::stdout());
+    let (manager, s, key) = receive_card(wire.as_fd(), control.as_fd())?;
     let Export::QuorumFilesystem { authority, uid, gid } = s.export;
-    if s.recovery || args.cluster.identity() != (s.pool, s.dataset, authority) {
+    if args.cluster.identity() != (s.pool, s.dataset, authority) {
         return Err(invalid("quorum card authority does not match the selected dataset"));
     }
-    Grant::new(s.card, s.owner, s.attachment, s.session, s.minimum_generation, key)?;
     let link = Link { ethernet: wire.as_fd(), manager: manager.as_fd() };
     with_writer(args.cluster, None, |client, holder, rt, slot, offer| {
         if (offer.scope.pool, offer.scope.dataset) != (s.pool, s.dataset) {
@@ -108,7 +124,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 rt.block_on(return_grant(client, holder, offer, slot)),
             ));
         }
-        let grant = Grant::new(s.card, s.owner, s.attachment, s.session, opened, key)?;
+        let grant = s.grant(opened, key)?;
         let mut file = Filesystem::new(grant);
         let mut queue = match client.attach_filesystem_queue(holder, offer, slot) {
             Ok(queue) => queue,

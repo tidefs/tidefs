@@ -66,6 +66,11 @@ impl Owner {
         self.client.discover_block_service(self.scope, self.seal).await;
     }
 
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    pub fn card_volume(&self) -> ([u8; 32], u64) {
+        (self.seal, self.client.volume_bytes())
+    }
+
     pub fn start(self) -> io::Result<(Client, Holder)> {
         Ok((
             self.client,
