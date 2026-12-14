@@ -11446,6 +11446,45 @@ fn offline_volume_growth_refuses_an_unreadable_map_before_writes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn live_volume_destroy_receipt_names_the_removed_volume_and_preserves_its_sibling() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "volume-delete-receipt");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let volume = format!("{}/vol", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    let created = json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    let wanted = json(ctl().args(["volume", "create", &sibling, "--size", "4MiB"]));
+    let receipt = json(ctl().args(["volume", "destroy", &volume]));
+    assert_eq!(receipt["pool_uuid"], created["pool_uuid"], "{receipt}");
+    assert_eq!(receipt["pool_name"], pool.name, "{receipt}");
+    assert_eq!(receipt["name"], "vol", "{receipt}");
+    assert_eq!(receipt["id"], created["id"], "{receipt}");
+    assert_eq!(receipt["destroyed_entries"], 1, "{receipt}");
+    assert_eq!(receipt["reclaim"]["secure_erasure"], false, "{receipt}");
+    let verify = |offline| {
+        let mut cmd = ctl();
+        cmd.args(["dataset", "list", "--pool", &pool.name]);
+        if offline {
+            cmd.arg("--devices").arg(&pool.member);
+        }
+        let report = json(&mut cmd);
+        let rows = report["items"].as_array().unwrap();
+        assert!(!rows.iter().any(|row| row["name"] == volume), "{report}");
+        assert!(rows.iter().any(|row| row["name"] == sibling), "{report}");
+        let mut get = ctl();
+        get.args(["volume", "get", &sibling, "identity.guid"]);
+        if offline {
+            get.arg("--devices").arg(&pool.member);
+        }
+        assert_eq!(json(&mut get)["value"], wanted["id"]);
+    };
+    verify(false);
+    pool.export();
+    verify(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn ordinary_volume_resize_respects_readonly_source() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "readonly-volume-resize");

@@ -156,6 +156,56 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_volume_destroy_checks_exact_pool_volume_and_logical_removal() {
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetDestroy,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["volume", "destroy", "exact/child/vol"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    let destroyed = json!({
+        "ok": true, "operation": "destroy", "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "name": "child/vol", "type": "volume", "id": "11111111-2222-3333-4444-555555555555",
+        "destroyed_entries": 1,
+        "reclaim": {"authority": "pool-delete", "secure_erasure": false, "pending_plans": 1},
+    });
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("name", json!("vol"), "requested volume and operation"),
+        ("type", json!("filesystem"), "requested volume and operation"),
+        ("id", json!("invalid"), "requested volume and operation"),
+        ("destroyed_entries", json!(0), "one logical deletion"),
+        ("reclaim", json!({"authority": "pool-delete", "secure_erasure": true}), "one logical deletion"),
+    ] {
+        let mut reply = destroyed.clone();
+        reply[field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("id").is_none() && report.get("reclaim").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::ok_machine_json(destroyed.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, destroyed);
+    for response in [
+        LivePoolAdminResponse::command_report_machine_json(1, destroyed.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "destroy failed", destroyed.to_string()),
+    ] {
+        let (output, report) = run(response);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("destroyed_entries").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error(1, "volume is read-only"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "volume is read-only", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_volume_resize_checks_exact_pool_volume_and_geometry() {
     let run = |response| {
         let root = tempfile::tempdir().unwrap();

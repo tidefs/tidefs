@@ -5409,6 +5409,42 @@ mod tests {
 
     #[cfg(feature = "block-volume")]
     #[test]
+    fn standalone_block_destroy_reports_the_open_pool_and_logical_removal() {
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path().join("member.img");
+        fs::File::create(&device).unwrap().set_len(64 << 20).unwrap();
+        let mut runtime = PoolRuntime::open_block_devices(
+            dir.path(), &[device], "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let id = DatasetId::from_bytes([7; 16]);
+        runtime.create_volume("vol", id, 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let pool_uuid = hex_uuid(&runtime.pool().pool_guid());
+        let runtime = Arc::new(tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime));
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetDestroy, "tank");
+        request.output = LivePoolAdminOutput::MachineJson;
+        request.args = LivePoolAdminArgs([
+            ("name".into(), LivePoolAdminArg::String("vol".into())),
+            ("type".into(), LivePoolAdminArg::String("volume".into())),
+        ].into_iter().collect());
+        let response = standalone_block_admin_request(&request, &runtime);
+        assert_eq!(response.exit_code, 0, "{response:?}");
+        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+            panic!("expected a volume destroy receipt: {response:?}");
+        };
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["pool_name"], "tank", "{value}");
+        assert_eq!(value["pool_uuid"], pool_uuid, "{value}");
+        assert_eq!(value["id"], id.to_string(), "{value}");
+        assert_eq!(value["destroyed_entries"], 1, "{value}");
+        assert_eq!(value["reclaim"]["secure_erasure"], false, "{value}");
+        assert!(!runtime.lock().unwrap().dataset_catalog().contains("vol"));
+    }
+
+    #[cfg(feature = "block-volume")]
+    #[test]
     fn standalone_block_owner_routes_volume_clone_and_snapshot_to_active_export_admission() {
         use std::fs::OpenOptions;
 
