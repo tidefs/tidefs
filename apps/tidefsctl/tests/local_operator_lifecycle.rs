@@ -12099,6 +12099,45 @@ fn live_pool_export_preserves_the_outcome_when_json_stdout_fails() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_export_preserves_completion_when_text_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-text-report");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let owner = ready_pool_status(&pool.name);
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let pid = owner["pid"].as_u64().unwrap();
+    assert_eq!(u64::from(pool.child.as_ref().unwrap().id()), pid);
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    assert!(claim.is_file());
+    let file = pool.mount.join("file");
+    let contents = b"synced before text export";
+    fs::write(&file, contents).unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = ctl().args(["pool", "export", &pool.name]).stdout(Stdio::from(full))
+        .output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("failed to write live Pool export text to stdout:"), "{error}");
+    assert!(error.contains(&format!("Pool {:?} ({uuid}): live owner shutdown and Pool export completed", pool.name)), "{error}");
+    assert!(error.contains(&format!("owner (pid {pid})")), "{error}");
+    assert!(!error.contains("panicked"), "{error}");
+
+    let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(status["state"], "EXPORTED", "{status}");
+    assert!(!claim.exists());
+    assert!(!file.exists());
+    // The test helper waits for the former foreground owner to exit cleanly
+    // before starting this import.
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(file).unwrap(), contents);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_pool_export_reports_mounts_drained_before_a_busy_sibling() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "partial-export-drain");
