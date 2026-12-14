@@ -10761,12 +10761,12 @@ impl LocalObjectStore {
     /// One exact current-epoch body and at most its immediately following
     /// receipt. A relocated inventory entry is not an append candidate.
     pub(crate) fn unselected_raw_prepare(
-        &self, key: ObjectKey, receipt: ObjectKey, floor: u64,
+        &self, key: ObjectKey, receipt: ObjectKey,
     ) -> Option<(ObjectLocation, Option<ObjectLocation>)> {
-        let active = self.raw_span.filter(|active| active.epoch() != 0)?;
+        let active = self.raw_span?;
         let [body] = self.version_locations(key) else { return None; };
         let append_birth = |loc: ObjectLocation| {
-            loc.sequence >= floor && loc.record_offset >= active.start
+            loc.record_offset >= active.start
                 && loc.record_offset.checked_add(Self::checked_record_total_len_u64(loc.payload_len))
                     .is_some_and(|end| end <= self.current_offset)
                 && self.location_of(loc.key) == Some(loc)
@@ -10919,7 +10919,7 @@ impl LocalObjectStore {
         for &(body, copy) in unpublished {
             let receipt = crate::pool::placement_receipt_object_key(body.key);
             if [body.key, receipt].into_iter().any(|key| self.raw_named_birth_held(key))
-                || self.unselected_raw_prepare(body.key, receipt, body.sequence) != Some((body, copy))
+                || self.unselected_raw_prepare(body.key, receipt) != Some((body, copy))
                 || omitted_keys.contains(&body.key)
             {
                 return Ok(None);

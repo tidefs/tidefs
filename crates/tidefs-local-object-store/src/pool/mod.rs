@@ -19871,15 +19871,22 @@ impl Pool {
             {
                 return None;
             }
-            let floor = *selected.get(&self.device_guid_for_index(idx))?;
-            let (body, copy) = member.unselected_raw_prepare(key, receipt, floor)?;
+            let (body, copy) = member.unselected_raw_prepare(key, receipt)?;
+            // A selected omission is separate authority. Keep the stricter
+            // birth test when the surviving pair may belong to that split.
+            if self.raw_mirror_split_omission(key).is_some()
+                && body.sequence < *selected.get(&self.device_guid_for_index(idx))?
+            {
+                return None;
+            }
             Some((idx, body, copy))
         })
     }
 
     /// Clear only the exact, unreachable one-member prepares of an immutable
-    /// retry. The typed owner supplies the selected frontiers and the full
-    /// retry shape under its exclusive write authority.
+    /// retry. The typed owner must first exclude every current root and
+    /// hold. A later unrelated root can have advanced the sequence frontier
+    /// past an unpublished body. The frontier alone does not select it.
     pub fn abandon_raw_mirror_dependency_prepares(
         &mut self,
         current_digest: [u8; 32],
@@ -19894,7 +19901,8 @@ impl Pool {
         self.ensure_writable("abandon raw mirror dependency prepares")?;
         if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
             || self.persisted_label_epoch != Some(self.placement_epoch)
-            || self.replacement_evidence.is_some() || selected.len() != 2 || prepares.len() > 64
+            || self.replacement_evidence.is_some() || self.missing_member_rebuild_active
+            || prepares.len() > 64
         {
             return Err(invalid());
         }
@@ -19919,8 +19927,9 @@ impl Pool {
             if store.get_at_location(body)? != bytes { return Err(invalid()); }
             if copy.is_some() {
                 let (receipt, stored) = self.read_raw_mirror_pair(idx, key)?.ok_or_else(invalid)?;
-                if receipt.epoch != predecessor.epoch || receipt.generation <= predecessor.generation
-                    || stored != bytes
+                if receipt.epoch != predecessor.epoch || stored != bytes
+                    || (self.raw_mirror_split_omission(key).is_some()
+                        && receipt.generation <= predecessor.generation)
                 {
                     return Err(invalid());
                 }
