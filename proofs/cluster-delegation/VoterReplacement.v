@@ -259,3 +259,67 @@ Proof.
   apply saved_route_requires_exact_final_identity in Route as [Final _].
   rewrite Final in Live. contradiction.
 Qed.
+
+Module SiteLoss.
+(* Rename the retiring slot to Three. Each slot belongs to one site.
+   For a fixed candidate and round, ready is an upper bound on usable
+   replies before applying the cut, not evidence that anyone has voted. *)
+Definition remaining (site : slot -> nat) (ready : slot -> Prop) down s :=
+  ready s /\ site s <> down.
+
+Lemma pair a b c (answers : slot -> Prop) :
+  a <> b -> a <> c -> b <> c ->
+  majority [a; b; c] answers <->
+  (answers a /\ answers b) \/ (answers a /\ answers c) \/ (answers b /\ answers c).
+Proof.
+  intros AB AC BC. split.
+  - intros (x & y & D & X & Y & A & B). simpl in X, Y.
+    destruct X as [<-|[<-|[<-|[]]]], Y as [<-|[<-|[<-|[]]]]; intuition.
+  - intros [[A B]|[[A C]|[B C]]];
+      [exists a, b | exists a, c | exists b, c]; simpl; tauto.
+Qed.
+
+Theorem joint_shapes answers :
+  quorum Joint answers <->
+    (answers One /\ answers Two) \/
+    ((answers One \/ answers Two) /\ answers Three /\ answers Four).
+Proof.
+  unfold quorum, old, next.
+  rewrite (pair One Two Three), (pair One Two Four); try discriminate. tauto.
+Qed.
+
+Definition separate (site : slot -> nat) third :=
+  site One <> site Two /\ site One <> site third /\ site Two <> site third.
+
+Lemma triple site ready third :
+  One <> third -> Two <> third ->
+  (forall down, majority [One; Two; third] (remaining site ready down)) <->
+  separate site third /\ ready One /\ ready Two /\ ready third.
+Proof.
+  intros A B. split.
+  - intro Q.
+    pose proof (proj1 (pair One Two third _ ltac:(discriminate) A B) (Q (site One))) as X.
+    pose proof (proj1 (pair One Two third _ ltac:(discriminate) A B) (Q (site Two))) as Y.
+    unfold remaining in X, Y. unfold separate. intuition congruence.
+  - unfold separate. intros [[S [T U]] [X [Y Z]]] down.
+    apply (pair One Two third); try discriminate; auto.
+    unfold remaining. destruct (Nat.eq_dec (site One) down),
+      (Nat.eq_dec (site Two) down); intuition congruence.
+Qed.
+
+Theorem joint_after_any_site site ready :
+  (forall down, quorum Joint (remaining site ready down)) <->
+  separate site Three /\ separate site Four /\ (forall s, ready s).
+Proof.
+  pose proof (triple site ready Three ltac:(discriminate) ltac:(discriminate)) as O.
+  pose proof (triple site ready Four ltac:(discriminate) ltac:(discriminate)) as N.
+  split.
+  - intro Q. destruct (proj1 O (fun d => proj1 (Q d))) as [S [A [B C]]].
+    destruct (proj1 N (fun d => proj2 (Q d))) as [T [_ [_ D]]].
+    split; [exact S|]. split; [exact T|]. now intros [].
+  - intros [S [T R]] down. split; [apply O|apply N]; auto.
+Qed.
+
+Print Assumptions joint_shapes.
+Print Assumptions joint_after_any_site.
+End SiteLoss.

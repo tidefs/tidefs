@@ -582,6 +582,72 @@ intersection and proves that a passing candidate covers both paths under
 the physical loss. It assumes correct route, takeover and funding inputs.
 It does not prove election, replay capacity, service time or site isolation.
 
+#### Check both voting sets before changing sites
+
+**A fourth voter does not require a fourth site.** Consider the planned
+[block replacement](CLUSTERED_BLOCK_OPERATIONS.md#replace-one-original-voter).
+Call the continuing voters A and B, the retiring voter C and the incoming
+voter D. The voting sets are ABC and ABD. Put A, B and C at different
+sites. Putting D at C's site leaves A and B in both sets if that site
+fails. Putting D at A's site leaves B and C after losing A's site.
+That pair is a majority of ABC, but only B belongs to ABD.
+Even a complete copy of the volume on each survivor cannot fix that.
+
+For datasets that require recovery after any one site loss, qualify the
+decision group **before** committing a replacement intent. This is a
+design requirement, not a check provided by today's cluster setup.
+
+1. Get the exact original and proposed sets from [membership](../crates/tidefs-membership-epoch/src/block_cutover.rs).
+   Bind each seat to its verified incarnation and site, including the
+   candidate. Do not infer independence from different endpoints, disks
+   or credentials. Check all affected datasets' requirements. A local
+   Pool needs no voting group. A node cannot relax a dataset's policy.
+2. With one site per voter and otherwise intact routes, require three
+   distinct sites **within each triple**. This is exact for retaining
+   both majorities across any single site loss. A voter already unable
+   to reply breaks this guarantee: losing one other voter in its triple
+   leaves at most one. That is different from asking whether today's
+   voters can still commit. For correlated failures or routes that change
+   on failover, check each scenario and recovery candidate separately.
+3. For a particular joint round, count only the replies usable by that
+   candidate in that round. The minimal sets are **AB, ACD and BCD**.
+   Count a shared seat once in each set it belongs to. Never combine
+   different leaders' observations. Use the same rule with predicted
+   arrivals for planning only: if replies are in flight together, the
+   first possible majority in each triple arrives with its second reply.
+   The later of those two times limits the joint round. For A, B, C, D
+   at 1, 80, 2, 40 ms respectively, the limit is 40 ms, not 2. Compare
+   with actual durable replies, retries and time to resume after a cut.
+4. Feed that result into the [whole-route check](#check-one-recovery-route-end-to-end).
+   Recheck topology and the exact plan before [recording intent](../crates/tidefs-pool-log/src/voter.rs).
+   If a change invalidates a saved plan, retain the hold and reconcile
+   the committed phase. Do not rewrite the intent, force a new roster,
+   or treat a qualifying set as a vote. Keep [consensus](../openspec/changes/design-verified-tidefs/cluster-protocol.md#membership-ownership-and-cache-domains)
+   responsible for actual elections and commits. During joint membership
+   only A and B satisfy `holds_service`. The operator's
+   [maintenance path](../crates/tidefs-pool-log/src/write_rpc/acquire.rs) is distinct.
+   No holder resumes under the joint configuration.
+
+Use the two fixed triples directly. For a larger majority group of `n`
+distinct seats, tally eligible voters by site in one pass. Subtract the
+largest site count from the eligible total and compare with `floor(n/2)+1`
+for **each** set. Keep the denominator fixed. This costs one counter per
+represented site, not a scan of all disks per write. Cache only the static
+group layout under the exact membership and topology. Refresh eligibility,
+routes and budgets. If the mapping is incomplete, refuse qualification.
+
+[SiteLoss.joint_shapes and joint_after_any_site](../proofs/cluster-delegation/VoterReplacement.v)
+prove the joint reply rule and single-site test for a fixed set of eligible
+voters before the loss. On Linux, an enumeration using `BlockVoting::sets`
+and `holds_service` from `71309142a` checked all three retiring slots and
+16 reply masks. For each retirement, assign each seat one of four labeled
+sites, try all 16 eligibility masks and remove each site in turn. Across
+49,152 cases, accepting any two voters would admit 13,500 false majorities.
+Requiring three would refuse 2,700 valid ones. The per-triple site check
+matched all 12,288 groups of four cuts. With all voters eligible, 144 of 768
+assignments passed every cut, 72 with C and D together. This exercises the
+Rust membership projection, not real sites, elections or acknowledged I/O.
+
 ## Turn intent into a durable placement
 
 1. **Inventory.** Nodes provide stable device identities and incarnations,

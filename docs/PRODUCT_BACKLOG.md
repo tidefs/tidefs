@@ -1621,9 +1621,17 @@ evidence that it used combined file preparation.
      keeping votes reachable. Refuse service, restore the route, verify the
      last synced bytes and make a successor edit. Compare cached decisions
      with a full walk before and after a topology change.
-     **Taken — session six:** specify the site-loss check for the
-     decision group during block voter replacement. Cover the joint
-     configuration in the placement contract and voter model only.
+   - **[Qualify the decision group before moving a voter](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-both-voting-sets-before-changing-sites).**
+     Pool placement and membership: bind both voter sets to verified
+     sites before intent. Reject a candidate sharing a continuing voter's
+     site for a one-site recovery promise. Test the retiring site as a
+     positive control for voting, then check replay and data separately.
+     Extend the [joint restart](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter):
+     lose each site in turn, including both changing seats together.
+     Check the exact hold, both majorities, last synced bytes and the
+     first successor write after confirmed replacement and resume. Time
+     the slowest required reply and recovery. Virtual cuts alone do not
+     qualify independent sites.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
      The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      checks admission before commit at exact fit and one frame short. Fresh
