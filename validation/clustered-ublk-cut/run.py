@@ -4197,7 +4197,8 @@ def main():
     if opts.stream_sibling:
         require(opts.blocks == 2 and opts.rxe_root and opts.reader_host_ram == 'none' and
                 opts.reader_cache_frames is None and not opts.read_window_order and
-                not any(type(v) is bool and v and k != 'stream_sibling_reverse' for k, v in vars(opts).items()),
+                not any(type(v) is bool and v and k not in ('stream_sibling_reverse', 'stream_sibling_diagnostics')
+                        for k, v in vars(opts).items()),
                 '--stream-sibling requires RXE and --blocks 2 without other scenarios')
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
