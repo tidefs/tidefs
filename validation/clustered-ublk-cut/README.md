@@ -2695,3 +2695,30 @@ file, not a second clustered attachment. The live-pack Rocq audit and
 the local `quota-owner` and `layered` ublk regressions also passed.
 This test does not qualify live quota reconfiguration, physical NVMe,
 limits across filesystems or nodes, or performance against kernel RBD.
+
+## Share node disk pages with a local pack
+
+Use `experiment/shared-node-disk` at `tidefs/tidefs@9121f4768` with the
+same two-block warm-minority setup and quota modules as the previous
+experiment. Both consumers run on the reader VM. The local canonical
+ublk volume retains a verified 12 KiB pack on one ext4 device. The
+clustered ublk reader uses an anonymous 64 KiB extent on another. Both
+reserve pages from the same `/run/tidefs/cache-pack-pages` inode and each
+still has to satisfy its own filesystem's project and group quotas.
+The tested Linux kernel was `7.0.0-44-generic`; the optimized CLI SHA-256
+was `cefe75fc12276e1238dc708aa05146328087aba6ed6387e0cf17133fd9a5a044`.
+
+| `--peer-disk` arm | Result | Summary log SHA-256 |
+| --- | --- | --- |
+| `node-full` | At 16 pages, the local pack's three-page range prevents a 16-page reservation. The reader incurs no disk charge and serves exact data over RXE. | `58c6e850ecaf917a12c5b2cd094532691db47c3ecc5adffcd8469d21a8784e98` |
+| `node-room` | At 32 pages, locks cover pages 0–2 and 3–18. Draining the local pack leaves the peer's range held and still prevents a policy resize. | `f62e09ca4d011df94d101c63ba1fc167831d6434142212599f4c2349de131caa` |
+| `node-drain` | The peer extent closes, disk charges return to baseline, the last page range disappears, and the policy can be resized. The source and reader both return their grants through quorum. | `553fd4aa1fa459927398dadc4cec58770549926d35ae2f198d37f8f3c4ee7897` |
+| `node-absent` | With no node policy, the reader bypasses disk and serves exact bytes over RXE. | `2e39af336097147ed030609f37287ca457df3db1446d0847962a1e9a1c578330` |
+| `group-full` | Disk quota still refuses allocation with node pages available. | `a91470dc5536755e7b005b6dfa9668e298e88c88ebc4d0737978a4d32906153e` |
+
+The minority arms still return Linux `EIO` without publishing bytes. The
+Rocq audit checked that the sum of the two owners' disjoint ranges cannot
+exceed the policy. This is a node limit on logical pages held by
+participating owners sharing one `/run`, not an aggregate accounting of
+all physical disk blocks or a cluster-wide limit. Physical NVMe and
+competitive performance remain unqualified.

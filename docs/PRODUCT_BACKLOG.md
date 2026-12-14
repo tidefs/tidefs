@@ -28772,9 +28772,14 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
-**Taken — Pool cache delivery: share node disk pages between local packs and peer readers.**
-Use the existing host page policy alongside kernel project and group quotas.
-Check actual consumers on separate backing filesystems. Keep runtime experimental.
+**Experimental — share node disk pages between local packs and peer readers.**
+In the [Linux ublk trial](../validation/clustered-ublk-cut/README.md#share-node-disk-pages-with-a-local-pack),
+a local pack and a clustered reader used separate ext4 filesystems and one
+node page policy. With 16 pages configured, the pack's three pages blocked
+the reader's 16-page extent despite free disk quota. At 32 pages both
+retained disjoint ranges. Closing the reader returned its disk and node
+charges without changing grant return rules. Runtime remains at
+`tidefs/tidefs@9121f4768`; the node policy does not enforce a cluster cap.
 
 **Experimental — charge managed reader disk to project and group quotas.**
 The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-project-and-group-quotas-for-the-device-tier)
