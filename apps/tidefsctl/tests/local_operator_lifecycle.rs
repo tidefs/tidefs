@@ -9430,6 +9430,58 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_export_leaves_siblings_mounted_when_an_ancestor_covers_a_mount() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-covered-parent");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let parent = work.path().join("parent");
+    let explicit = parent.join("explicit");
+    fs::create_dir_all(&explicit).unwrap();
+    let early = format!("{}/early", pool.name);
+    let late = format!("{}/late", pool.name);
+    json(ctl().args(["filesystem", "create", &early, "--no-mount"]));
+    json(ctl().args(["filesystem", "mount", &early]).arg(&explicit));
+    json(ctl().args(["filesystem", "create", &late]));
+
+    let sibling_file = pool.mount.join("late/file");
+    let explicit_file = explicit.join("file");
+    for (path, contents) in [(&sibling_file, b"late"), (&explicit_file, b"seed")] {
+        fs::write(path, contents).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+        File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
+    }
+
+    let cover = TestTmpfs::mount(&parent, "1m");
+    fs::create_dir(&explicit).unwrap();
+    fs::write(&explicit_file, b"host-owned").unwrap();
+    let refused = ctl().args(["pool", "export", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(fs::read(&sibling_file).unwrap_or_else(|error| {
+        panic!("export detached the visible sibling: {error}; {refused:?}")
+    }), b"late");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("shutdown_completed").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains("hidden by an ancestor mount") && error.contains(explicit.to_str().unwrap()), "{error}");
+    assert_eq!(ready_pool_status(&pool.name)["pid"], pool.child.as_ref().unwrap().id());
+    assert_eq!(fs::read(&explicit_file).unwrap(), b"host-owned");
+
+    drop(cover);
+    assert_eq!(fs::read(&explicit_file).unwrap(), b"seed");
+    let exported = json(ctl().args(["pool", "export", &pool.name]));
+    assert_eq!(exported["shutdown_completed"], true, "{exported}");
+    pool.mount_again(&["--read-only"]);
+    json(ctl().args(["filesystem", "mount", &early]).arg(&explicit));
+    assert_eq!(fs::read(sibling_file).unwrap(), b"late");
+    assert_eq!(fs::read(explicit_file).unwrap(), b"seed");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_explicit_path_is_replaced() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-replaced-path");
