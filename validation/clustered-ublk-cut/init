@@ -937,8 +937,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             insmod /quota_tree.ko && insmod /quota_v2.ko || fail 'load matching quota modules'
         fi
         mount -t ext4 -o prjquota,grpquota "$tier_device" /tier || fail 'mount independent cache tier'
-        if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ]; then
+        reuse_quota=0
+        if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ] ||
+           { [ "$mode:$slot:${live_disk_surrender:-0}" = read-off-node-disk:7:1 ] &&
+             { [ -e /tier/private ] || [ -e /tier/neighbor ]; }; }; then
             [ -d /tier/private ] && [ -d /tier/neighbor ] || fail 'missing preserved quota roots'
+            reuse_quota=1
         else
             mkdir -m 700 /tier/private /tier/neighbor || fail 'create quota roots'
         fi
@@ -946,7 +950,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         [ "$peer_disk" != wrong-owner ] || marker_pool=$other_pool
         neighbor_project=22
         [ "$peer_disk" != project-full ] || neighbor_project=21
-        if [ "$mode:$slot:$source" != read-off-node-disk:7:1 ]; then
+        if [ "$reuse_quota" = 0 ]; then
             tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
             tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
         fi

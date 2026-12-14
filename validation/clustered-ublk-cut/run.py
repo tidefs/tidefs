@@ -503,6 +503,8 @@ def stage(opts, report, tmp):
             if tier_guest(opts, slot):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
+                if opts.live_disk_surrender:
+                    role_env.write('live_disk_surrender=1\n')
                 if opts.nvme_loss_modules and slot == DISK_OWNER:
                     role_env.write('nvme_cache_loss=1\n')
                     if opts.nvme_local_drain:
