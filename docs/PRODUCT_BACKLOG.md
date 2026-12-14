@@ -5519,6 +5519,10 @@ confirmed that offline `--force` now refuses without member writes. The exact
 root and index remained selected, and deletion worked after restoring the
 index bytes. This checks the selected index, not its pages or space reuse.
 
+**Taken — session e384, refuse filesystem destruction with an unreadable selected reclaim page.**
+Exercise a readable index with a damaged page on an exported Pool. This is
+destruction admission, not ordinary queue turnover or space reuse.
+
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
