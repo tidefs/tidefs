@@ -86,10 +86,13 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
-              configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False):
+              configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False,
+              replace_pair=False, pair_fault=None):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
+    require(not replace_pair or (paired and configured and replace is None and board_map is not None),
+            'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     require(not bridge_loss or tap, 'bridge loss requires TAP')
     sessions = (session, session) if isinstance(session, int) else session
@@ -149,13 +152,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
         if bridge_loss:
             model_mode = '--bridge-loss'
         model_args = [card, *map(str, fds), model_mode]
-        if replace is not None:
+        if replace_pair or replace is not None:
             request, model_control = pair(socket.SOCK_SEQPACKET)
-            mode_arg = '--cut-rebind-reply' if cut_rebind_reply else '--replace'
+            mode_arg = pair_fault or ('--cut-rebind-reply' if cut_rebind_reply else '--replace')
             model_args = [card, *map(str, fds), mode_arg, str(model_control.fileno())]
             fds += (model_control.fileno(),)
         model = launch(model_args, stdin=sp.DEVNULL, pass_fds=fds)
-        if replace is not None:
+        if replace_pair or replace is not None:
             model_control.close()
             request.settimeout(120)
         if board_map is not None:
@@ -168,6 +171,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             reports = None
             if configured:
                 args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind, open_ports, paired)
+                if replace_pair:
+                    args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -202,19 +207,57 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 time.sleep(0.1)
             check_unprivileged(broker)
         guest_input = sp.DEVNULL
-        if replace is not None:
+        if replace_pair or replace is not None:
             guest_input, guest_output = pair()
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
                                   ' tidefs-' + mode, guest_input)
-        if replace is not None:
+        if replace_pair or replace is not None:
             guest_input.close()
+        if replace is not None:
             steps = replace(stack, peer, attachments, owners, links, ctl, request, guest_output)
         for sock in (*blk, *fs):
             sock.close()
+        def reported():
+            return [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines(keepends=True)
+                    if line.endswith(b'\n')]
+
+        def await_reports(count):
+            deadline = time.monotonic() + 120
+            while len(report := reported()) < count:
+                require(broker.poll() is None and time.monotonic() < deadline,
+                        'paired management did not report progress')
+                time.sleep(0.1)
+            return report
+
         try:
+            replaced = False
             until = time.monotonic() + 600
             while True:
                 data = os.pread(serial.fileno(), 1 << 20, 0).splitlines()
+                if replace_pair and not replaced and b'SERIAL: pair unbound' in data:
+                    for device in (b'B', b'F'):
+                        request.sendall(device)
+                        require(request.recv(1) == device, 'paired FLR did not drain')
+                        fence_input.sendall(device)
+                    first = await_reports(3)
+                    require(first[0] == dict(event='admitted', block=sessions[0] - 1, file=sessions[1] - 1)
+                            and [event['event'] for event in first[1:]] == ['handback', 'handback']
+                            and first[1]['closed'] == first[2]['closed'], 'missing clean paired return')
+                    fence_input.sendall(b'P')
+                    if pair_fault:
+                        require(broker.wait(timeout=120) != 0 and reported() == first,
+                                'unconfirmed pair reported admission')
+                        # The model witnesses the supervisor withholding
+                        # traffic on its separate platform stream.
+                        fences.shutdown(socket.SHUT_WR)
+                        require(model.wait(timeout=120) == 0, 'paired fault was not observed on the card')
+                        stop(vm)
+                        break
+                    successor = await_reports(4)
+                    require(successor[3] == dict(event='admitted', block=sessions[0], file=sessions[1]),
+                            'wrong paired rebind report')
+                    replaced = True
+                    guest_output.sendall(b'go\n')
                 if replace is not None and steps(data):
                     require(cut_rebind_reply and model.wait(timeout=120) == 0 and
                             broker.wait(timeout=120) != 0, 'unconfirmed rebind unexpectedly succeeded')
@@ -260,6 +303,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         for device in order:
                             require(fences.recv(1) == device, 'wrong model fence receipt')
                             fence_input.sendall(device)
+                        if replace_pair:
+                            fence_input.shutdown(socket.SHUT_WR)
                         require((broker.wait(timeout=120) != 0) == bridge_loss,
                                 'wrong configured management outcome')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
@@ -275,7 +320,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                     if broker and not configured:
                         require(broker.wait(timeout=120) == 0, 'serial management failed')
                     if configured:
-                        actual = [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines()]
+                        actual = reported()
+                        if replace_pair:
+                            require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
+                                    'paired rebind lost the durable generation floor')
+                            actual = actual[3:]
                         require(len(actual) == 3 - int(bridge_loss) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
                         if paired:

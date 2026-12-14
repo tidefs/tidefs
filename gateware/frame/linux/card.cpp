@@ -296,6 +296,8 @@ struct Board {
 
     int serial = -1, fences = -1, supervisor = -1;
     bool cut_retirement_reply = false, cut_rebind_reply = false, bridge_loss = false;
+    bool cut_pair_reply = false, cut_pair_install = false;
+    unsigned serial_offset = 0;
     bool refused_ambiguous_return = false;
     tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
     static int read_serial(void *context) {
@@ -303,17 +305,27 @@ struct Board {
         uint8_t byte;
         ssize_t n;
         do { n = read(board.serial, &byte, 1); } while (n < 0 && errno == EINTR);
-        return n == 1 ? byte : -1;
+        if (n != 1) return -1;
+        if (board.serial_offset++ == 12 && byte == 6 && board.cut_pair_install)
+            board.lose_reply = 60; // Lose the second grant's install ACK.
+        return byte;
     }
     static bool reply_serial(void *context, const uint8_t *bytes, unsigned count) {
         auto &board = *static_cast<Board *>(context);
         bool retired = board.cut_retirement_reply && board.provisioning.retired[0];
-        bool admitted = board.cut_rebind_reply && bytes[12] == 4 && bytes[13] == TIDEFS_ACK;
+        bool admitted = ((board.cut_rebind_reply && bytes[12] == 4) ||
+                         (board.cut_pair_reply && bytes[12] == 6)) && bytes[13] == TIDEFS_ACK;
+        board.serial_offset = 0;
+        if (board.cut_pair_install && bytes[12] == 6) {
+            require(bytes[13] == TIDEFS_UNCERTAIN && board.provisioning.retired[0] &&
+                    board.provisioning.retired[1] && !board.c.net_online && !board.c.file_online,
+                    "second grant ambiguity enabled a link");
+        }
         if (board.bridge_loss && bytes[12] == 2 && bytes[13] == TIDEFS_BAD_STATE)
             board.refused_ambiguous_return = true;
         if (admitted)
             require(!board.provisioning.retired[0] && board.c.net_online && board.c.file_online,
-                    "reply cut before block replacement took effect");
+                    "reply cut before replacement took effect");
         if (retired || admitted) {
             require(write(board.serial, bytes, 13) == 13, "failed to cut serial reply");
             // Let the host consume the partial reply before the PTY closes.
@@ -324,10 +336,11 @@ struct Board {
         return write(board.serial, bytes, count) == ssize_t(count);
     }
 
-    static void enable(void *context, bool files, bool allow) {
+    static void enable(void *context, unsigned mask, bool allow) {
         auto &board = *static_cast<Board *>(context);
         if (allow) ++board.enable_calls;
-        (files ? board.c.file_online : board.c.net_online) = allow;
+        if (mask & 1) board.c.net_online = allow;
+        if (mask & 2) board.c.file_online = allow;
     }
     static tidefs_result transfer(void *context, bool write, unsigned at, uint32_t data,
                                   uint32_t *reply) {
@@ -567,8 +580,10 @@ struct Board {
                 require(write(supervisor, &selected, 1) == 1, "lost platform FLR completion");
             }
             if (fds[7].revents && !tidefs_provision_once(&provisioning)) {
-                require(cut_rebind_reply && !provisioning.retired[0] && c.net_online && c.file_online,
-                        "live serial command failed");
+                require(((cut_rebind_reply || cut_pair_reply) && !provisioning.retired[0] &&
+                         c.net_online && c.file_online) ||
+                        (cut_pair_install && provisioning.retired[0] && provisioning.retired[1] &&
+                         !c.net_online && !c.file_online), "live serial command failed");
                 return;
             }
             if (fds[4].revents) net.receive(false);
@@ -596,7 +611,7 @@ struct Board {
             }
             for (bool order : {false, true}) {
                 bool files = order != bridge_loss;
-                enable(this, files, false);
+                enable(this, 1u << files, false);
                 reset(files, true);
                 if (serial < 0) {
                     confirmed(tidefs_retire(&bus, files, 4096), "single-session test retirement");
@@ -672,7 +687,10 @@ int main(int argc, char **argv) try {
     }
     bool cut_retirement_reply = argc == 8 && string(argv[7]) == "--cut-retirement-reply";
     bool cut_rebind_reply = argc == 9 && string(argv[7]) == "--cut-rebind-reply";
-    bool live_provision = cut_rebind_reply || (argc == 9 && string(argv[7]) == "--replace");
+    bool cut_pair_reply = argc == 9 && string(argv[7]) == "--cut-pair-reply";
+    bool cut_pair_install = argc == 9 && string(argv[7]) == "--cut-pair-install";
+    bool live_provision = cut_rebind_reply || cut_pair_reply || cut_pair_install ||
+                          (argc == 9 && string(argv[7]) == "--replace");
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
     bool provision = live_provision || cut_retirement_reply || bridge_loss || (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
@@ -685,6 +703,8 @@ int main(int argc, char **argv) try {
         board.bridge_loss = bridge_loss;
         board.cut_retirement_reply = cut_retirement_reply;
         board.cut_rebind_reply = cut_rebind_reply;
+        board.cut_pair_reply = cut_pair_reply;
+        board.cut_pair_install = cut_pair_install;
         if (live_provision) board.supervisor = stoi(argv[8]);
         board.serial = stoi(argv[5]);
         board.fences = stoi(argv[6]);

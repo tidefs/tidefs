@@ -368,6 +368,36 @@ def recover_bridge(kernel, initrd, card, peer, live, members, raw):
     print('PASSED verified block successor read the write whose stable replies were lost')
 
 
+def paired_root_probe(peer, raw, member, attachments, *, probe=False, fence=b'R', reason=None):
+    def state():
+        return [entry[2].read_bytes() for entry in attachments], member_state(member)
+    before = state()
+    with ExitStack() as stack:
+        master, slave = pty.openpty()
+        stack.callback(os.close, master)
+        stack.callback(os.close, slave)
+        links = []
+        for _ in attachments:
+            card_frame, owner_frame = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            stack.enter_context(card_frame)
+            links.append(stack.enter_context(owner_frame))
+        args, fds = launch_config(stack, peer, os.ttyname(slave), raw, attachments, links, paired=True)
+        if probe:
+            args.insert(-1, '--probe-paired-root')
+        result = sp.run(args, input=fence, capture_output=True, pass_fds=fds, timeout=120)
+        require(not select.select([master], [], [], 0)[0], 'probe or refusal sent a board command')
+        if reason is not None:
+            require(result.returncode != 0 and not result.stdout and reason in result.stderr,
+                    f'unexpected paired recovery refusal: {result.stderr!r}')
+        else:
+            require(result.returncode == 0, f'paired root probe failed: {result.stderr!r}')
+    require(state() == before, 'probe or refusal changed paired histories or Pool media')
+    if reason is None:
+        candidate = json.loads(result.stdout)
+        require(candidate['event'] == 'recovery_candidate', 'wrong paired root report')
+        return ROOT.pack(candidate['generation'], bytes.fromhex(candidate['digest']))
+
+
 def paired_recovery(kernel, initrd, card, peer, live, raw, member):
     run_guest(kernel, initrd, card, peer, live, 'recovery-write', 1, None,
               cut=True, board_map=raw, configured=True, paired=True)
@@ -378,35 +408,7 @@ def paired_recovery(kernel, initrd, card, peer, live, raw, member):
     retired = [(dict(selection, retired_session=1), key, history, None)
                for selection, key, history, _ in live]
 
-    def without_board(attachments, *, probe=False, fence=b'R', reason=None):
-        def state():
-            return [entry[2].read_bytes() for entry in attachments], member_state(member)
-        before = state()
-        with ExitStack() as stack:
-            master, slave = pty.openpty()
-            stack.callback(os.close, master)
-            stack.callback(os.close, slave)
-            links = []
-            for _ in attachments:
-                card_frame, owner_frame = socket.socketpair(type=socket.SOCK_SEQPACKET)
-                stack.enter_context(card_frame)
-                links.append(stack.enter_context(owner_frame))
-            args, fds = launch_config(stack, peer, os.ttyname(slave), raw, attachments, links, paired=True)
-            if probe:
-                args.insert(-1, '--probe-paired-root')
-            result = sp.run(args, input=fence, capture_output=True, pass_fds=fds, timeout=120)
-            require(not select.select([master], [], [], 0)[0], 'probe or refusal sent a board command')
-            if reason is not None:
-                require(result.returncode != 0 and not result.stdout and reason in result.stderr,
-                        f'unexpected paired recovery refusal: {result.stderr!r}')
-            else:
-                require(result.returncode == 0, f'paired root probe failed: {result.stderr!r}')
-        require(state() == before, 'probe or refusal changed paired histories or Pool media')
-        if reason is None:
-            candidate = json.loads(result.stdout)
-            require(candidate['event'] == 'recovery_candidate', 'wrong paired root report')
-            return ROOT.pack(candidate['generation'], bytes.fromhex(candidate['digest']))
-
+    without_board = partial(paired_root_probe, peer, raw, member)
     without_board(live, reason=b'SUME launcher stopped (ValueError)')
     without_board(retired, probe=True, fence=b'', reason=b'explicit platform fence')
     token = without_board(retired, probe=True)
@@ -436,6 +438,31 @@ def paired_recovery(kernel, initrd, card, peer, live, raw, member):
             last, floor, busy = load_history(state.fileno(), binding(selection))
             require(last == 2 and floor >= generation and not busy, 'paired recovery did not close both histories')
     print('PASSED paired successors read both synced datasets after a real owner loss')
+
+
+def paired_replacement(kernel, initrd, card, peer, live, raw, member):
+    run = partial(run_guest, kernel, initrd, card, peer, board_map=raw, configured=True, paired=True)
+    run(live, 'paired-replace', 2, b'PASSED Linux read both paired successors without a card reboot',
+        replace_pair=True)
+    for selection, _, history, _ in live:
+        with history.open('rb') as state:
+            require(load_history(state.fileno(), binding(selection))[::2] == (2, False),
+                    'replacement did not retire both successors')
+    for fault, session in (('--cut-pair-install', 4), ('--cut-pair-reply', 7)):
+        run(live, 'paired-replace', session, None, replace_pair=True, pair_fault=fault)
+        for selection, _, history, _ in live:
+            with history.open('rb') as state:
+                require(load_history(state.fileno(), binding(selection))[::2] == (session, True),
+                        'unconfirmed replacement did not leave both histories busy')
+        retired = [(dict(selection, retired_session=session), key, history, None)
+                   for selection, key, history, _ in live]
+        if fault == '--cut-pair-reply':
+            paired_root_probe(peer, raw, member, live, reason=b'SUME launcher stopped (ValueError)')
+        token = paired_root_probe(peer, raw, member, retired, probe=True)
+        approved = [(selection, key, history, token) for selection, key, history, _ in retired]
+        run(approved, 'paired-read', session + 1,
+            b'PASSED Linux read both datasets after the shared Pool was reopened')
+        print(f'PASSED {fault}: unresolved pair recovered from the approved root', flush=True)
 
 
 def paired_refused(peer, raw, selected, member, expected):
@@ -522,6 +549,9 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     if mode == '--paired-snapshots':
         paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member)
         return
+    if mode == '--replace-pair':
+        paired_replacement(kernel, initrd, card, peer, live, raw, member)
+        return
     if mode == '--recover-paired':
         paired_recovery(kernel, initrd, card, peer, live, raw, member)
         return
@@ -551,7 +581,7 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
-        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots'):
+        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair'):
             shared_pool(kernel, initrd, card, peer, cli, Path(work), mode)
             return
         live, members = [], []

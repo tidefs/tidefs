@@ -26,6 +26,29 @@ finish_pair() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
+*\ tidefs-paired-replace\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    $bb dd if=/expected of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    $bb dd if=/expected of=/mnt/recovered bs=4096 count=1 conv=fsync
+    $bb sync /mnt
+    $bb umount /mnt
+    for bdf in 0000:00:04.0 0000:00:04.1; do
+        echo "$bdf" >/sys/bus/pci/drivers/virtio-pci/unbind
+    done
+    echo 'SERIAL: pair unbound'
+    IFS= read -r line </dev/ttyS0
+    [ "$line" = go ]
+    for bdf in 0000:00:04.0 0000:00:04.1; do
+        echo "$bdf" >/sys/bus/pci/drivers/virtio-pci/bind
+    done
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+    $bb cmp /expected /observed
+    $bb cmp /expected /mnt/recovered
+    finish_pair
+    echo 'PASSED Linux read both paired successors without a card reboot'
+    exit 0 ;;
 *\ tidefs-serial-replace\ *|*\ tidefs-serial-loss\ *)
     step() {
         echo "$1"
