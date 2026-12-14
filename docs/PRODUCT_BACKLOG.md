@@ -4937,9 +4937,12 @@ In Linux QA, a recreated volume snapshot at the same name was refused without
 changing the selected generation or current bytes. A new admission then
 restored the replacement's exact bytes. Live rollback is unchanged.
 
-**Taken — session e384, refuse ordinary offline rollback of a voter-bound volume before activation.**
-Check the source binding during read-only preflight. Keep the recovered writer
-fence, exact snapshot identity and clustered rollback unchanged.
+**Ordinary offline volume rollback checks voter authority before activation.**
+On Linux, the old command returned the quorum refusal but still wrote to the
+member. It now refuses without member writes. An unbound sibling still rolls
+back to its saved bytes; the bound volume's root, data, and journal survive
+reopen unchanged. The recovered writer rechecks the binding and the admitted
+snapshot. Clustered rollback is unchanged.
 
 **Uncertain offline snapshot mutations hand back the import claim.** After
 member activity stops, the command releases its exact local claim without
