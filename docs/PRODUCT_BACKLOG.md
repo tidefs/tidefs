@@ -4963,12 +4963,20 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
-**Taken — snajpagent 065d, retain carrier close failures from secondary FUSE startup.**
-After an ordinary local child or managed root remount starts a FUSE
-session, retain a failed startup join in the same owner inventory as any
-later close failure. Keep the original refusal and preserve clean export
-when no carrier starts, or when unwind closes it successfully. Exercise
-an actual failed carrier before mount identity capture on Linux.
+**Local FUSE startup failures retain the carrier's close result.**
+If a child mount or managed root remount fails before registration, the
+owner retains any failed join or filesystem close in its mount registry.
+The refusal includes the startup error and any close error. A clean unwind
+still allows export; a failed close remains visible in status and prevents
+clean export. Automatic child restore uses the same close result.
+
+Linux reproduced `EXPORTED` after a real child FUSE abort before mount
+identity capture. With the fix, export refused, the label stayed `ACTIVE`,
+and a fresh owner reopened the child and exported after the test detached
+the exact disconnected mount. The clean control still exported. Six
+focused Linux lifecycle tests and Clippy passed on `3a28a7d19` with the
+fix. Rocq checked `MixedCarrierExport.v`. Runtime and proof `7b61f5a7f`;
+regression `015b5418e`.
 
 **Live Pool status reports a recorded filesystem close failure.**
 After a real Linux child FUSE abort, repair and export refused but status
