@@ -53,6 +53,11 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
+**Taken — snajpagent 326b, check live `block local-packs` report delivery.**
+Distinguish a failed stdout write from an owner refusal. Preserve the observed
+outcome of a confirmed mutation on stderr, including a reopen warning when
+reported, without treating a failed status write as a mutation.
+
 **Live local pack configuration refuses Linux iSCSI backing.** The standalone
 ublk owner rejects the mount and its bind alias before selection. On the
 same descriptor, independent pack placement and a synced write still work;
