@@ -10949,6 +10949,60 @@ fn automatic_child_mount_refuses_a_duplicate_before_preparing_directories() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_creation_reserves_only_the_exact_pool_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "nested-root");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let target = |path| format!("{}/{path}", pool.name);
+    let root = pool.mount.join("pool-root-file");
+    fs::write(&root, b"canonical root").unwrap();
+    File::open(&root).unwrap().sync_all().unwrap();
+    let root_id = json(ctl().args(["filesystem", "get", &pool.name, "identity.guid"]));
+    let canonical = target("root");
+    for args in [
+        ["filesystem", "create", &canonical, "--no-mount", "--json"],
+        ["volume", "create", &canonical, "--size=4MiB", "--json"],
+    ] {
+        let out = ctl().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(report["error"].as_str().unwrap().contains("root"), "{report}");
+    }
+    assert!(!pool.mount.join("root").exists());
+
+    let parent = target("parent");
+    let block_parent = target("block-parent");
+    json(ctl().args(["filesystem", "create", &parent]));
+    json(ctl().args(["filesystem", "create", &block_parent, "--no-mount"]));
+    let filesystem = target("parent/root");
+    let volume = target("block-parent/root");
+    let mount = pool.mount.join("parent/root");
+    let created = json(ctl().args(["filesystem", "create", &filesystem]));
+    assert_eq!(created["name"], "parent/root", "{created}");
+    assert_eq!(created["mountpoint"], serde_json::json!(&mount), "{created}");
+    let block = json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    assert_eq!(block["name"], "block-parent/root", "{block}");
+    let file = mount.join("data");
+    fs::write(&file, b"nested filesystem").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&file).unwrap(), b"nested filesystem");
+    assert_eq!(fs::read(&root).unwrap(), b"canonical root");
+    for (kind, target, id) in [
+        ("filesystem", pool.name.as_str(), &root_id["value"]),
+        ("filesystem", filesystem.as_str(), &created["id"]),
+        ("volume", volume.as_str(), &block["id"]),
+    ] {
+        assert_eq!(json(ctl().args([kind, "get", target, "identity.guid"]))["value"], *id);
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn automatic_child_mount_refuses_a_covered_parent_before_create() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "covered-auto-child");
