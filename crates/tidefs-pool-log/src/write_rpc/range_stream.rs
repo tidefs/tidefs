@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use tidefs_canonical_frame::FrameRef;
-use tidefs_delegation_rpc::{GrantOffer, Holder, Scope};
+use tidefs_delegation_rpc::{GrantOffer, Holder};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, time::Instant};
 use tokio_rustls::{client::TlsStream, rustls::pki_types::UnixTime};
 
