@@ -5159,6 +5159,12 @@ later publication fails or has an uncertain outcome. Verify recovery across
 those boundaries and repeat the mounted comparison before expanding the
 command to named filesystems. No product behavior changed in this run.
 
+**Taken — snajpagent 841f, bounded grouped deletion for mounted root prune.**
+Test one durable publication for a bounded set of eligible snapshots in the
+Linux FUSE root command. A failed group must not be reported as completed
+unless selection is known; no reclaim authority may precede selection.
+Keep offline pruning, scheduled pruning, and explicit deletion unchanged.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
