@@ -1383,6 +1383,23 @@ fn offline_snapshot_inspection_preserves_both_failures() {
             assert_eq!(error.contains("release import lock"), fail_release, "{operation}: {error}");
         }
     }
+
+    for (key, scan_failed) in [("42", false), ("43", true)] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .env("TMPDIR", work.path())
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key.repeat(32))
+            .args(["snapshot", "scrub", &target, "--json", "--devices"])
+            .arg(&member)
+            .stdout(Stdio::from(full))
+            .output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write JSON report to stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(stderr.contains("root authentication"), scan_failed, "{stderr}");
+        assert!(!claim.exists());
+    }
     assert_eq!(digest(&member), before);
 }
 
