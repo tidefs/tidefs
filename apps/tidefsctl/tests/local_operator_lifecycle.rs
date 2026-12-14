@@ -14249,6 +14249,95 @@ fn offline_filesystem_snapshot_destroy_refuses_an_unreadable_manifest_before_wri
 }
 
 #[test]
+fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_filesystem::{
+        transaction_manifest_object_key, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "prune-snapshot-manifest");
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let open = |policy| {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &metadata,
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::replicated(1),
+            StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            policy,
+        ).unwrap()
+    };
+    let (key, manifest, selected) = {
+        let mut root = open(RecoveryPolicy::default());
+        root.create_file("/payload", 0o644).unwrap();
+        root.write_file("/payload", 0, b"first!").unwrap();
+        let first = root.create_snapshot("first").unwrap();
+        root.replace_file("/payload", b"second").unwrap();
+        let second = root.create_snapshot("second").unwrap();
+        root.replace_file("/payload", b"newest").unwrap();
+        root.create_snapshot("newest").unwrap();
+        root.replace_file("/payload", b"current").unwrap();
+        root.sync_all().unwrap();
+        assert_ne!(first.source_transaction_id, second.source_transaction_id);
+        let key = transaction_manifest_object_key(second.source_transaction_id);
+        let runtime = root.pool_runtime();
+        let manifest = runtime.pool().get_with_current_receipt(DeviceIoClass::Metadata, key)
+            .unwrap().unwrap().0;
+        let selected = ["root@first", "root@second", "root@newest"].map(|name| {
+            let id = runtime.dataset_catalog().snapshot_lookup(name).unwrap();
+            (id, *runtime.dataset_root(id).unwrap())
+        });
+        root.close_mounted().unwrap();
+        (key, manifest, selected)
+    };
+    let at = record_payload_offset(&pool.member, &key.as_bytes32(), &manifest);
+    raw.write_all_at(&[manifest[0] ^ 1], at).unwrap();
+    raw.sync_all().unwrap();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let prune = || {
+        ctl().args(["snapshot", "prune", &pool.name, "--keep-latest", "1", "--devices"])
+            .arg(&pool.member)
+            .output().unwrap()
+    };
+    let refused = prune();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK));
+    raw.write_all_at(&manifest[..1], at).unwrap();
+    raw.sync_all().unwrap();
+
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("strict read"), "{refused:?}");
+    assert!(no_write, "refused snapshot prune wrote to the Pool member: {refused:?}");
+    {
+        let root = open(RecoveryPolicy::ReadOnly);
+        for (id, retained) in &selected {
+            assert_eq!(root.pool_runtime().dataset_root(*id), Some(retained));
+        }
+        assert_eq!(root.read_file("/payload").unwrap(), b"current");
+    }
+    let report = String::from_utf8(success(prune())).unwrap();
+    assert!(report.contains("pruned snapshots: first,second"), "{report}");
+    let mut root = open(RecoveryPolicy::ReadOnly);
+    for (id, _) in &selected[..2] {
+        assert!(root.pool_runtime().dataset_root(*id).is_none());
+    }
+    assert_eq!(root.pool_runtime().dataset_root(selected[2].0), Some(&selected[2].1));
+    assert_eq!(root.extract_snapshot_file_from_open_pool("newest", "/payload").unwrap(), b"newest");
+    assert_eq!(root.read_file("/payload").unwrap(), b"current");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest() {
     use std::os::unix::fs::FileExt;
