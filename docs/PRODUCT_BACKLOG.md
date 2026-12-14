@@ -42452,9 +42452,11 @@ placed 5.143 of 6.674 seconds outside prepare and selection in the batch.
 Predecessor verification took 0.396 seconds. Exact reopen passed. Separate
 existence checks, append, and readback before choosing an optimization.
 
-**Taken — snajpagent: separate the mounted dependency batch phases.**
-Attribute the batch's residual time on the same paced mirror and check
-the exact reopened state. Leave standalone FLUSH and the live path unchanged.
+**Measured — preflighted appends dominate the remaining batch time.**
+The [pinned trace](../validation/sustained-mirror-zvol/README.md#attribute-the-dependency-append-cost)
+placed 4.302 of 5.781 seconds in the append helper and 0.305 seconds in
+placement planning. Receipt lookup and readback were not isolated. Exact
+reopen passed, and the live path and acknowledgment rules did not change.
 
 **Not shipped — same-commit reuse of the selected reclaim queue.**
 The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)

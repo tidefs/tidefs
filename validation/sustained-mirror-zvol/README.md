@@ -220,6 +220,37 @@ or power-loss durability.
 Trace SHA-256: `f1b42516c74945e7c7f66375f11af62a46f3b28bff1578718787b2141f51ec31`.
 Transcript SHA-256: `c736aad24a9041b8ff2ab1a15c8960e303234d370759b6e0e7fb3510595a441d`.
 
+#### Attribute the dependency append cost
+
+On the same `tidefs/tidefs@e041b4e02` ELF, the trace matched all 12,289
+volume syncs and retained all 640,196 records. After the last file reply,
+11,349 volume replies spent 21.357 s in `fsync`. Of those, 11,335 took the
+probed shared prepare and selection path. Each made four dependency
+placement calls and four preflighted append calls.
+
+| Work inside the dependency batch, outside prepare and selection | Seconds |
+| --- | ---: |
+| Preflighted append helper | 4.302 |
+| Placement planner | 0.305 |
+| Work not separated by these probes | 1.173 |
+
+The append helper accounted for 74% of the batch interval. Its time
+includes allocating the receipt generation, hashing the payload, and
+staging the replicas and their receipts. It is not a measurement of
+device writes alone. Receipt lookup and post-prepare readback did not
+have uniquely resolved probes in this trace; their cost is not zero.
+
+Price whether appending a whole prepared batch can avoid repeated member
+setup while retaining exact per-object receipts and both durability
+stages. Extra per-object workers would compete for the same two members
+and do not remove that work. This trace gives no reason to remove
+verification or change the acknowledgment floor. All writes completed;
+clean reimport verified the live data, saved views, clone, untouched
+ranges, and rollback. This was not a throughput or power-loss test.
+
+Trace SHA-256: `f85ed351ff31066f349ee0dbaf784ce5d74a67ab511d4d00d4ed4b9533e5116b`.
+Transcript SHA-256: `36c9ecf17e27976d3456ec2f216b01d039eb912935120ba2ea2d6e9a67ce1208`.
+
 ### Three matched mixed trials on 0c2830283
 
 **Clean recovery passed. Performance failed.** All six fresh mirrors
