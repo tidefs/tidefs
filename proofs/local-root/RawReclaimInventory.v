@@ -255,3 +255,63 @@ Print Assumptions recovery_does_not_restage_a_reachable_image.
 Print Assumptions return_needs_settled_window_and_no_pin.
 Print Assumptions return_does_not_fund_two_owners.
 End FixedWorkspace.
+
+Module ClosedIngestProjection.
+
+(* Exact rows include address, width, checksum, and selection kind; birth
+   is member-scoped. The writer has already authenticated the dead set
+   against all live closures and pins. Selection does not decide liveness. *)
+Record row := Row { birth : nat; key : nat; exact_row : nat }.
+
+Definition omitted dead r := existsb (Nat.eqb (birth r)) dead.
+Definition project dead rows := filter (fun r => negb (omitted dead r)) rows.
+
+Theorem projection_keeps_exactly_the_non_dead_rows dead rows r :
+  In r (project dead rows) <-> In r rows /\ ~ In (birth r) dead.
+Proof.
+  unfold project, omitted. rewrite filter_In, negb_true_iff.
+  assert (Exists : existsb (Nat.eqb (birth r)) dead = true <-> In (birth r) dead).
+  { rewrite existsb_exists. setoid_rewrite Nat.eqb_eq. split.
+    - intros [x [I <-]]. exact I.
+    - intro I. exists (birth r). auto. }
+  destruct (existsb (Nat.eqb (birth r)) dead); simpl in *; intuition discriminate.
+Qed.
+
+Example projection_omits_a_birth_not_every_row_with_the_same_key :
+  project [7] [Row 7 11 31; Row 8 11 57; Row 9 13 74] =
+  [Row 8 11 57; Row 9 13 74].
+Proof. reflexivity. Qed.
+
+(* Self rows belong to the completion root and its receipt. Their
+   checksums are not part of the root's projected-inventory commitment.
+   Recovery must authenticate them explicitly, not mask and forget them.
+   The seal is an abstract exact identity of the other projected rows. *)
+Record expected := Expect {
+  projected_seal : nat;
+  completing_receipt : nat;
+  next_birth : nat
+}.
+
+Definition accepts expected reclaim_image seal receipt frontier settled geometry self_rows :=
+  reclaim_image && (seal =? projected_seal expected) &&
+  (receipt =? completing_receipt expected) && (frontier =? next_birth expected) &&
+  settled && geometry && self_rows.
+
+Theorem recovery_requires_projection_and_the_unmasked_completion
+    expected reclaim_image seal receipt frontier settled geometry self_rows :
+  accepts expected reclaim_image seal receipt frontier settled geometry self_rows = true ->
+  reclaim_image = true /\ seal = projected_seal expected /\ receipt = completing_receipt expected /\
+  frontier = next_birth expected /\ settled = true /\ geometry = true /\ self_rows = true.
+Proof. unfold accepts. rewrite !andb_true_iff, !Nat.eqb_eq. tauto. Qed.
+
+Example matching_projection_does_not_authorize_an_unchecked_completion :
+  accepts (Expect 8 9 10) true 8 9 10 true true false = false.
+Proof. reflexivity. Qed.
+
+Example a_partially_installed_reclaim_cannot_expose_the_return :
+  accepts (Expect 8 9 10) true 8 9 10 false true true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions projection_keeps_exactly_the_non_dead_rows.
+Print Assumptions recovery_requires_projection_and_the_unmasked_completion.
+End ClosedIngestProjection.

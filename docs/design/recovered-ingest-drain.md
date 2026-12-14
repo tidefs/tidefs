@@ -1524,6 +1524,53 @@ Derive the returned ranges from the selected geometry, not by adding a
 refund on every open. The `I2` scratch is now selected metadata and is
 still occupied, not part of the return.
 
+#### Check the retained inventory without the old log
+
+Under retained write custody, compute `I2` by removing only authorized log
+births from the exact `I1` inventory. `I2` keeps the same next record birth
+and leaves `R1` selected at the same receipt ceiling. Preserve the layout,
+every other row (including its address and kind), and unrelated inventory
+metadata. A key is not a birth: dropping one historical row must not remove
+or promote another row for the same key. Reject relocation or any change
+to the projection inputs between preparing the completion and staging
+`I2`; do not derive a different return under the same assignment.
+
+Commit to the ordered non-self rows and their count in a separate digest
+domain. Bind the member, layout, frontier, other inventory metadata, and the
+exact scratch and return geometry to that commitment in the completing
+root. Exclude only the two preassigned completion and receipt rows: their
+checksums would make the root depend on itself. Independently require
+those two rows by address, birth, length and kind, then verify the actual
+completion and its receipt under the existing `R1` choice. A matching
+projection cannot stand in for that verification. Compute the commitment
+as part of the inventory traversal; do not materialize a second inventory
+or read the dropped payloads to compute it. Use the fixed byte and row
+limits for the inventory, and charge this pass to the background turn,
+not to each append. The pass is still linear in retained rows, so do not
+use it to serialize unrelated members or repeat it for every open handle.
+
+On cold `I2/R1`, check the projection of the sealed checkpoint, not the
+Store history after append replay. Later ordinary appends can change
+that history and overwrite returned log bytes. Compare the committed
+frontier with the inventory header before replay, and check the exact
+window and scratch against the descriptor. Verify both selector pairs
+before exposing the return. Existing raw decode checks image integrity
+and row geometry, but does not check this Pool-specific projection.
+
+The current raw transition preserves its hold; ordinary writable Pool
+open refuses any selected hold. Reclaim needs a dedicated held transition
+and startup path. Give `I2` a distinct descriptor-authenticated marker
+that routes even a mixed `I1`/`I2` span pair through guarded startup.
+Readers that do not implement this marker must refuse it rather than
+opening it as an ordinary checkpoint.
+Do not treat the absence of the old hold as permission to append. Keep
+the fence until that startup verifies the selected `I2/R1` and both
+selector pairs. Keep the first carrier on `R1` through the returned-range
+trial. A later receipt choice or ordinary checkpoint must not erase the
+recovery evidence before a durable handoff to ordinary admission; that
+handoff is not part of this design slice. Do not infer it from an in-memory
+successful check. No marker or fence is implemented here.
+
 In the first trial, return one exact aligned range through the settled
 ordinary append window. Do not also count it as protected workspace.
 To reserve it for a later assignment instead would require keeping it
@@ -1539,6 +1586,12 @@ recoverable predecessor or pin blocks reuse, and that recovery cannot
 restage an installed inventory. It assumes verified geometry and exact
 observations; it does not prove that the current allocator offers them.
 
+[RawReclaimInventory.ClosedIngestProjection](../../proofs/local-root/RawReclaimInventory.v)
+checks that the projection retains exactly the non-dead rows and that a
+matching projection alone cannot authorize recovery. The model assumes an
+authenticated dead set and an exact projection identity; it does not prove
+the wire encoding, digest, or Store replay implementation.
+
 Try this on the disposable raw singleton with a typed completion root,
 both cleanup queues pending, and an exact-fit scratch reservation. Refuse
 one allocation unit short or the same free byte count split into unusable
@@ -1549,6 +1602,11 @@ exact; a retained pin must prevent the return. After settlement, let an
 ordinary allocation cross the returned interval while preserving the
 selected descriptor. Then test a second funded cycle rather than assuming
 the occupied `I2` scratch is back in reserve. This Runtime test is open.
+For cold `I2/R1`, add controls that change an unrelated row or the frontier
+under a valid Store image seal, or alter a completion row excluded from the
+projection. Refuse each without exposing the return. The positive control
+must reopen after reusing the range and verify the projection without
+reading the old log.
 
 A private raw Store test on 64 MiB Linux file and loop block members
 checked the geometry for one encoded reclaim image: the aligned scratch
