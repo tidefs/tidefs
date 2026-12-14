@@ -5486,6 +5486,11 @@ QA, a change to the second selected root left both targets and the selected
 generation unchanged, even though the names still matched. Fresh admission
 deleted the expected snapshots. No-op, live, and scheduled pruning are unchanged.
 
+**Taken — snajpagent 841f, retained-manifest admission for offline prune.**
+Authenticate every target before opening a writable Pool and recheck the
+recovered set before deleting the first target. An unreadable later target
+must leave all targets selected without writing any Pool member.
+
 **Named manual snapshot pruning awaits faster root pruning.** In five
 alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
 at `fc22fb2cc` pruned eight snapshots in a median of 596 ms (13.43 snapshots/s),
