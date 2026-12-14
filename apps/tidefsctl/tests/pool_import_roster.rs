@@ -604,6 +604,63 @@ fn offline_integrity_setup_failure_uses_the_requested_format() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_integrity_reports_both_filesystem_and_claim_release_failures() {
+    let work = tempfile::tempdir().unwrap();
+    let name = "integrity-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let ctl = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command
+    };
+    let created = ctl().args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let created = ctl().args(["filesystem", "create", &format!("{name}/data"), "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let library = import_claim_unlink_fault(work.path());
+    let before = digest(&member);
+
+    for (json, fail_release) in [(true, false), (true, true), (false, true)] {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", name, "--dataset", "missing"]);
+        if json {
+            command.arg("--json");
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        let output = command.arg("--devices").arg(&member).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        if fail_release {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+        assert_eq!(digest(&member), before);
+        let error = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["pass"], false, "{report}");
+            assert!(report.get("verifier").is_none() && report.get("pool_uuid").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(error.contains("absent from the canonical catalog"), "{error}");
+        assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+    }
+}
+
+#[test]
 fn offline_pool_property_setup_refusals_use_the_requested_format() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);

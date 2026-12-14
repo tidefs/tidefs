@@ -10784,10 +10784,11 @@ now refuses in text and JSON without changing the record or member bytes.
 With no record, the exact exported filesystem still verifies. Live checks
 and explicit recovery are unchanged.
 
-**Taken — snajpagent ba0690, preserve offline integrity verifier and release errors.**
-When offline `pool integrity-check` cannot open the selected filesystem
-after admitting its Store and claim removal also fails, report both errors.
-Keep the existing refusal format and never report a verifier result.
+**Offline Pool integrity reports filesystem and claim release failures together.**
+When `pool integrity-check` admits the Store but cannot open the selected
+filesystem, a claim-removal failure no longer hides the filesystem error.
+Linux verified both errors in JSON and text, no verifier result, and unchanged
+member bytes. The command still fails; it does not recover the retained claim.
 
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
