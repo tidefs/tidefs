@@ -459,49 +459,38 @@ impl VfsLocalFileSystem {
             .any(|active_inode| *active_inode == inode)
     }
 
-    /// Walk the entire directory tree from root, populating the path cache.
-    /// Called once on first cache miss.
-    fn rebuild_path_cache(&self) {
-        let mut cache = self.path_cache.borrow_mut();
+    /// Find a live binding under this mount. The traversal is scratch; a
+    /// miss must not turn unrelated paths into residents of the cache.
+    fn find_inode_path(&self, inode: InodeId) -> Result<String, Errno> {
         let fs = self.fs.borrow();
-
-        // BFS from root.
-        let mut queue: Vec<(InodeId, String)> = Vec::new();
         let root_path = self.root_path();
-        queue.push((ROOT_INODE_ID, root_path.clone()));
-
-        // When a dataset root is configured, also register the real pool
-        // inode for the root directory so inode-based operations
-        // (list_dir_by_inode) can resolve it back to the dataset path.
-        if self.dataset_root_path.is_some() {
-            if let Ok(record) = fs.stat(&root_path) {
-                cache.insert(record.inode_id, root_path);
-            }
+        if self.dataset_root_path.is_some()
+            && fs.stat(&root_path).is_ok_and(|record| record.inode_id == inode)
+        {
+            return Ok(root_path);
         }
-
-        while let Some((_dir_id, dir_path)) = queue.pop() {
-            let entries = match fs.list_dir(&dir_path) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
+        let mut dirs = vec![root_path];
+        let mut found = None;
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = fs.list_dir(&dir) else { continue };
             for entry in entries {
-                let child_path = if dir_path == "/" {
-                    if let Ok(s) = std::str::from_utf8(&entry.name) {
-                        format!("/{s}")
-                    } else {
-                        continue;
+                let Ok(name) = std::str::from_utf8(&entry.name) else { continue };
+                let directory = entry.kind() == NodeKind::Dir;
+                if entry.inode_id == inode {
+                    let path = join_child_path(&dir, name);
+                    if directory {
+                        return Ok(path);
                     }
-                } else if let Ok(s) = std::str::from_utf8(&entry.name) {
-                    format!("{dir_path}/{s}")
-                } else {
-                    continue;
-                };
-                cache.insert(entry.inode_id, child_path.clone());
-                if entry.kind() == NodeKind::Dir {
-                    queue.push((entry.inode_id, child_path));
+                    // A file can have several names. Preserve the previous
+                    // walk's last alias without keeping any other path.
+                    found = Some(path);
+                }
+                if directory {
+                    dirs.push(join_child_path(&dir, name));
                 }
             }
         }
+        found.ok_or(Errno::ENOENT)
     }
 
     /// Resolve an `InodeId` to its absolute path.
@@ -519,11 +508,9 @@ impl VfsLocalFileSystem {
             }
         }
 
-        // Cache miss — rebuild from root and check again.
-        self.rebuild_path_cache();
-
-        let cache = self.path_cache.borrow();
-        cache.get(&inode_id).cloned().ok_or(Errno::ENOENT)
+        let path = self.find_inode_path(inode_id)?;
+        self.path_cache.borrow_mut().insert(inode_id, path.clone());
+        Ok(path)
     }
 
     fn parent_and_child_records(
@@ -7331,22 +7318,15 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(attr);
         }
 
-        let mut rebuilt = false;
-        let (attr, replacement) = loop {
+        let mut discovered = None;
+        let (attr, replacement) = {
             let cache = self.path_cache.borrow();
             let parent_path = if parent == ROOT_INODE_ID {
-                Some(self.dataset_root_path.as_deref().unwrap_or("/"))
+                self.dataset_root_path.as_deref().unwrap_or("/")
+            } else if let Some(path) = cache.get(&parent) {
+                path
             } else {
-                cache.get(&parent).map(String::as_str)
-            };
-            let Some(parent_path) = parent_path else {
-                if rebuilt {
-                    return Err(Errno::ENOENT);
-                }
-                drop(cache);
-                self.rebuild_path_cache();
-                rebuilt = true;
-                continue;
+                discovered.insert(self.find_inode_path(parent)?)
             };
 
             let name_str = child_name_to_str(name)?;
@@ -7373,8 +7353,11 @@ impl VfsEngine for VfsLocalFileSystem {
                 .and_then(|suffix| suffix.strip_prefix('/'))
                 == Some(name_str);
             let replacement = (!already_selected).then(|| join_child_path(parent_path, name_str));
-            break (attr, replacement);
+            (attr, replacement)
         };
+        if let Some(path) = discovered {
+            self.path_cache.borrow_mut().insert(parent, path);
+        }
         if let Some(path) = replacement {
             self.path_cache.borrow_mut().insert(attr.inode_id, path);
         }
@@ -22728,6 +22711,36 @@ mod tests {
     }
 
     // ── Path cache tests ─────────────────────────────────────────────
+
+    #[test]
+    fn path_cache_misses_keep_only_successful_requested_bindings() {
+        let (engine, _td) = temp_dataset_fs("named");
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let left = engine.mkdir(root, b"left", 0o755, &ctx()).unwrap().inode_id;
+        let right = engine.mkdir(root, b"right", 0o755, &ctx()).unwrap().inode_id;
+        let (leaf, _) = engine.create(left, b"file", 0o600, 0, &ctx()).unwrap();
+        engine.link(leaf.inode_id, right, b"alias", &ctx()).unwrap();
+        engine.reset_path_cache();
+        let keys = || engine.path_cache.borrow().keys().copied().collect::<BTreeSet<_>>();
+
+        assert_eq!(engine.lookup(left, b"missing", &ctx()).unwrap_err(), Errno::ENOENT);
+        assert_eq!(keys(), BTreeSet::from([root]));
+        assert_eq!(engine.lookup(left, b"file", &ctx()).unwrap().inode_id, leaf.inode_id);
+        assert_eq!(keys(), BTreeSet::from([root, left, leaf.inode_id]));
+        assert_eq!(engine.inode_path(leaf.inode_id).unwrap(), "/named/left/file");
+        assert_eq!(engine.lookup(right, b"alias", &ctx()).unwrap().inode_id, leaf.inode_id);
+        assert_eq!(engine.inode_path(leaf.inode_id).unwrap(), "/named/right/alias");
+
+        engine.reset_path_cache();
+        assert_eq!(engine.inode_path(leaf.inode_id).unwrap(), "/named/left/file");
+        assert_eq!(keys(), BTreeSet::from([root, leaf.inode_id]));
+        engine.reset_path_cache();
+        assert_eq!(engine.inode_path(right).unwrap(), "/named/right");
+        assert_eq!(keys(), BTreeSet::from([root, right]));
+        let actual_root = engine.fs.borrow().lookup("/named").unwrap();
+        assert_eq!(engine.inode_path(actual_root).unwrap(), "/named");
+        assert_eq!(keys(), BTreeSet::from([root, actual_root, right]));
+    }
 
     #[test]
     fn path_cache_populated_for_new_inodes() {

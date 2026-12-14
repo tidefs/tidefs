@@ -117,3 +117,19 @@ Print Assumptions matches_exact.
 Print Assumptions retained_same_reply_and_selected_path.
 Print Assumptions exact_path_requires_no_replacement.
 Print Assumptions refused_lookup_never_changes_path.
+
+(* A walk proposes one binding; its unrelated observations are not cache
+   entries. A successful child lookup may also keep the recovered parent. *)
+Definition cold_fill (parent child : nat) (accepted : bool) : list nat :=
+  if accepted then [parent; child] else [].
+
+Theorem cold_fill_only_requested parent child accepted inode :
+  In inode (cold_fill parent child accepted) -> inode = parent \/ inode = child.
+Proof. destruct accepted; simpl; intuition congruence. Qed.
+
+Theorem cold_fill_refusal_keeps_no_binding parent child :
+  cold_fill parent child false = [].
+Proof. reflexivity. Qed.
+
+Print Assumptions cold_fill_only_requested.
+Print Assumptions cold_fill_refusal_keeps_no_binding.
