@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat Lia List.
-Require FilesystemApply FilesystemRead RecallWorker ReleaseReceipt.
+Require FilesystemApply FilesystemRead RecallWorker ReleaseReceipt QuorumCut.
 
 (* A transport failure may conceal a committed rename. No subsequent
    namespace operation may start while the exact pending request is unresolved. *)
@@ -392,10 +392,10 @@ Proof.
 Qed.
 
 Definition overwrite_preflight s live wanted trace reply :=
-  checked_inode_size s live wanted 3 trace reply.
+  checked_inode_size s live wanted (length QuorumCut.inode_rechecks) trace reply.
 Theorem overwrite_requires_fresh_inode s live wanted trace reply size :
   overwrite_preflight s live wanted trace reply = Some size ->
-  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 5 /\
   reply = Some (wanted, size).
 Proof. apply checked_inode_size_exact. Qed.
 
@@ -420,7 +420,7 @@ Definition resize_preflight s live fenced wanted trace reply target :=
 Theorem resize_requires_fresh_inode s live fenced wanted trace reply target changed :
   resize_preflight s live fenced wanted trace reply target = Some changed ->
   s = Idle /\ live = true /\ fenced = false /\ final_answer trace = true /\
-  sweeps trace <= 4 /\ exists n, reply = Some (wanted, n) /\ changed = negb (Nat.eqb n target).
+  sweeps trace <= 5 /\ exists n, reply = Some (wanted, n) /\ changed = negb (Nat.eqb n target).
 Proof.
   unfold resize_preflight.
   destruct (overwrite_preflight _ _ _ _ _) as [n|] eqn:E; try discriminate.
@@ -431,12 +431,12 @@ Qed.
 
 Theorem resize_skip_exact s live fenced wanted trace reply target :
   resize_preflight s live fenced wanted trace reply target = Some false <->
-  s = Idle /\ live = true /\ fenced = false /\ barrier_ok 3 trace = true /\
+  s = Idle /\ live = true /\ fenced = false /\ barrier_ok (length QuorumCut.inode_rechecks) trace = true /\
   reply = Some (wanted, target).
 Proof.
   unfold resize_preflight, overwrite_preflight, checked_inode_size. split.
   - destruct s, live, fenced; cbn [may_start may_observe andb negb]; try discriminate.
-    destruct (barrier_ok 3 trace) eqn:B; try discriminate.
+    destruct (barrier_ok (length QuorumCut.inode_rechecks) trace) eqn:B; try discriminate.
     destruct reply as [[inode n]|]; try discriminate.
     destruct (Nat.eqb inode wanted) eqn:E; try discriminate.
     apply Nat.eqb_eq in E. intros [= H]. apply negb_false_iff in H.
@@ -446,7 +446,7 @@ Proof.
 Qed.
 
 Theorem changed_length_needs_resize wanted current target trace :
-  current <> target -> barrier_ok 3 trace = true ->
+  current <> target -> barrier_ok (length QuorumCut.inode_rechecks) trace = true ->
   resize_preflight Idle true false wanted trace (Some (wanted, current)) target = Some true.
 Proof.
   intros H B. apply Nat.eqb_neq in H. unfold resize_preflight, overwrite_preflight, checked_inode_size.

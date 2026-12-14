@@ -8,6 +8,22 @@ use tidefs_delegation_rpc::{
 use tidefs_local_member::NamedFile;
 use tokio::time::{sleep_until, timeout_at, Instant};
 
+struct ElectionWait {
+    offsets_ms: &'static [u64],
+    limit: Duration,
+}
+
+const STANDARD_WAIT: ElectionWait = ElectionWait {
+    offsets_ms: &[250, 1_750, 2_500],
+    limit: LIMIT,
+};
+// Only the read-only, zero-byte check before overwrite or resize waits
+// through another split. Keep every other observation and edit on its limit.
+const BEFORE_EDIT_WAIT: ElectionWait = ElectionWait {
+    offsets_ms: &[250, 1_750, 2_500, 4_000],
+    limit: Duration::from_millis(4_500),
+};
+
 struct SweepFailure {
     error: io::Error,
     closures: u8,
@@ -269,7 +285,7 @@ impl FilesystemQueue<'_> {
         let start = Instant::now();
         if self.pending.is_some() {
             let reply = self
-                .through_election(start, async |q| {
+                .through_election(start, STANDARD_WAIT, async |q| {
                     q.check_writer()?;
                     q.edit_once(None).await
                 })
@@ -319,18 +335,19 @@ impl FilesystemQueue<'_> {
     /// Check the inode before an overwrite or resize. No operation ID or
     /// pending edit is created while waiting for a verified inode.
     pub async fn inode_before_edit(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
-        self.observe_inode(inode, false).await
+        self.observe_inode(inode, false, BEFORE_EDIT_WAIT).await
     }
 
     /// Fetch file attributes without fetching file bytes or replaying an edit.
     pub async fn file_attributes(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
-        self.observe_inode(inode, true).await
+        self.observe_inode(inode, true, STANDARD_WAIT).await
     }
 
     async fn observe_inode(
         &mut self,
         inode: Nz,
         require_refused: bool,
+        wait: ElectionWait,
     ) -> io::Result<Option<NamedFile>> {
         let request = FilesystemObservation::Inode {
             inode,
@@ -338,7 +355,7 @@ impl FilesystemQueue<'_> {
             size: 0,
         };
         match self
-            .observe_through_election(Instant::now(), request, require_refused)
+            .observe_with_wait(Instant::now(), request, require_refused, wait)
             .await?
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),
@@ -353,7 +370,18 @@ impl FilesystemQueue<'_> {
         request: FilesystemObservation<'_>,
         require_refused: bool,
     ) -> io::Result<FilesystemResult> {
-        self.through_election(start, async |q| {
+        self.observe_with_wait(start, request, require_refused, STANDARD_WAIT)
+            .await
+    }
+
+    async fn observe_with_wait(
+        &mut self,
+        start: Instant,
+        request: FilesystemObservation<'_>,
+        require_refused: bool,
+        wait: ElectionWait,
+    ) -> io::Result<FilesystemResult> {
+        self.through_election(start, wait, async |q| {
             q.observe_once(request, require_refused, |result| result)
                 .await
         })
@@ -366,17 +394,17 @@ impl FilesystemQueue<'_> {
     async fn through_election<T>(
         &mut self,
         start: Instant,
+        wait: ElectionWait,
         mut sweep: impl AsyncFnMut(&mut Self) -> Result<T, SweepFailure>,
     ) -> io::Result<T> {
         self.first_failed_route = None;
-        let deadline = start + LIMIT;
+        let deadline = start + wait.limit;
         let mut failure = match sweep(self).await {
             Ok(result) => return Ok(result),
             Err(failure) => failure,
         };
-        // Allow a quick reconnect, then a normal election and a split vote.
         // Skip missed slots rather than bunching probes after a slow sweep.
-        for offset in [250, 1_750, 2_500] {
+        for &offset in wait.offsets_ms {
             let wake = start + Duration::from_millis(offset);
             if !failure.only_interruptions || failure.closures < 2 || wake >= deadline {
                 break;

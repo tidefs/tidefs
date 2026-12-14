@@ -298,15 +298,25 @@ lost reply would leave the kernel with a stale EOF. At `8d19be61f`,
 stopping the leader just before `pwrite` caused the inode check to fail
 before the pair could elect a successor. No edit was submitted.
 
-Use the same bounded wait as the sync barrier for this zero-byte inode
-observation. Check the original inode, writer pin and selected root on
+Use the sync barrier's recheck condition for this zero-byte inode
+observation, with one additional recheck for repeated split votes.
+Keep the 250, 1,750 and 2,500 ms checks. If all sweeps still report
+transport interruptions with at least two closed routes, start one last
+check at 4,000 ms and accept an extra result only before 4,500 ms.
+The earlier schedule exhausted its last check before the surviving
+voters committed new terms at 2.981 and 3.719 seconds. A sustained outage
+can now spend one more sweep, at most three route calls, on the serial
+mount. The initial sweep retains its limits; the later deadline covers
+only the extra observation work, not the edit. Do not extend the wait
+for sync, pathname lookup, directory listings, file attributes or data reads.
+
+Check the original inode, writer pin and selected root on
 each sweep. Accept only the final matching file result. Missing inodes,
 unresolved edits and invalid handles cannot start an overwrite. Perform
 the size comparison and submit the edit once, outside the wait. The
 existing exact-request rule still applies if the leader disappears
 *during* the edit. Do not retry an uncertain mutation as a new write.
 
-Attribute lookups keep their original wait.
 The healthy write still needs one observation and one edit. An election
 can delay other calls on this serial mount. Reject the change if the
 surviving journals do not contain exactly the original edit and the one
@@ -617,10 +627,10 @@ at 750 and 720 ms. A difference of 30 ms can disappear while a voter
 persists its vote and opens a new TLS connection.
 
 For filesystem voters only, separate the possible repeat intervals. Keep
-the common lease, the 720 ms exclusive upper bound and the holder's
-[observation budget](#sync-after-a-filesystem-leader-disappears). Leave
-control and block voters alone. Do not trigger an election from a client
-or extend the write deadline.
+the common lease and the 720 ms exclusive upper bound. Leave control
+and block voters alone. The holder does not trigger an election or
+extend a submitted edit's deadline. The [pre-edit observation](#overwrite-after-a-filesystem-leader-disappears)
+can make one more check through repeated split votes.
 
 | Slot | Heartbeat (ms) | Minimum timeout (ms) | Tick (ms) | Repeat after a split (ms) |
 | --- | ---: | ---: | ---: | --- |

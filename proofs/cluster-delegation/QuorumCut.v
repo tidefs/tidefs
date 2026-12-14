@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import WriteHistory.
+From Stdlib Require Import Sorting.Sorted.
 Import ListNotations.
 (* A new round needs two distinct authenticated slots. No delayed response
    from an earlier round counts. Contact is an observation, not an election:
@@ -81,8 +82,22 @@ Proof.
  - simpl in R. intuition discriminate.
 Qed.
 
-(* The edit admission loop starts with three rechecks. It consumes one
-   only after an insufficient round, never after rejection or a decision. *)
+(* These extra start times apply only to the zero-byte inode check, not
+   to sync, pathname lookup or data reads. Time is measured in ms from
+   before the first sweep. The extra deadline does not bound that sweep
+   or the edit following a successful check. *)
+Definition inode_rechecks := [250; 1750; 2500; 4000].
+Definition inode_recheck_deadline := 4500.
+
+Theorem inode_rechecks_strictly_before_deadline :
+  StronglySorted lt inode_rechecks /\
+  Forall (fun ms => ms < inode_recheck_deadline) inode_rechecks.
+Proof. unfold inode_rechecks, inode_recheck_deadline.
+  repeat first [solve [apply Nat.ltb_lt; vm_compute; reflexivity] | constructor].
+Qed.
+
+(* The inode check consumes one extra sweep only after an insufficient
+   round, never after rejection or a decision. *)
 Inductive edit_check (cut origin:replica) (deadline elapsed:nat) :
   nat -> list check_outcome -> Prop :=
  | EditConfirmed left a f i : fresh cut origin a -> f <= i -> elapsed < deadline ->
@@ -90,12 +105,13 @@ Inductive edit_check (cut origin:replica) (deadline elapsed:nat) :
  | EditRechecked left tail : edit_check cut origin deadline elapsed left tail ->
      edit_check cut origin deadline elapsed (S left) (Insufficient :: tail).
 
-Theorem edit_check_bounded_and_fresh cut origin deadline elapsed rounds :
- edit_check cut origin deadline elapsed 3 rounds ->
- length rounds <= 4 /\ authorized_check cut origin deadline elapsed rounds.
+Theorem edit_check_bounded_and_fresh cut origin elapsed rounds :
+ edit_check cut origin inode_recheck_deadline elapsed (length inode_rechecks) rounds ->
+ length rounds <= 5 /\ authorized_check cut origin inode_recheck_deadline elapsed rounds.
 Proof.
- replace 4 with (S 3) by reflexivity. generalize 3 as left.
- intros left H. induction H as [left a f i Q A T | left tail H [L P]].
+ change (edit_check cut origin inode_recheck_deadline elapsed 4 rounds ->
+         length rounds <= S 4 /\ authorized_check cut origin inode_recheck_deadline elapsed rounds).
+ generalize 4 as left. intros left H. induction H as [left a f i Q A T | left tail H [L P]].
  - split; [simpl; lia|]. exists 0, a, f, i. auto.
  - split; [simpl; lia|]. destruct P as (count & a & f & i & -> & P).
    exists (S count), a, f, i. simpl. auto.
