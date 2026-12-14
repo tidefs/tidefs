@@ -156,6 +156,37 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
     return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
 }
+/* FIRST follows a hole at the aligned start of this 128 KiB window. */
+static int read_window(const char *disk, unsigned long populated, int wide, int refuse) {
+    enum { BLOCKS = 32, BYTES = BLOCKS * BLOCK };
+    const uint64_t first = FIRST - 1;
+    const off_t offset = first * BLOCK;
+    _Alignas(BLOCK) unsigned char page[BYTES];
+    unsigned char want[BYTES] = {0};
+    if (populated >= BLOCKS || first % BLOCKS) return 2;
+    for (unsigned long i = 1; i <= populated; i++) {
+        pattern(first + i);
+        memcpy(want + i * BLOCK, expected, BLOCK);
+    }
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open read window", first);
+    if (refuse) {
+        if (pread(fd, page, BYTES, offset) != -1 || errno != EIO)
+            fail("expected EIO for the wide direct read", first);
+    } else {
+        const size_t step = wide ? BYTES : BLOCK;
+        uint64_t start = monotonic_ns();
+        for (size_t i = 0; i < BYTES; i += step) {
+            if (pread(fd, page + i, step, offset + i) != (ssize_t)step)
+                fail("read window", first + i / BLOCK);
+        }
+        const uint64_t elapsed = monotonic_ns() - start;
+        if (memcmp(page, want, BYTES)) { errno = EILSEQ; fail("window contents", first); }
+        printf("CUT-WINDOW-NS %s %llu\n", wide ? "wide" : "split", (unsigned long long)elapsed);
+    }
+    if (close(fd)) fail("close read window", first);
+    return 0;
+}
 static int time_direct_reads(const char *disk, unsigned long blocks, unsigned samples) {
     uint64_t block = FIRST + blocks - 1;
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
@@ -530,6 +561,14 @@ int main(int argc, char **argv) {
         unsigned long blocks = strtoul(argv[3], &end, 10);
         if (blocks != 3 || *end) return 2;
         return time_direct_reads(argv[2], blocks, !strcmp(argv[1], "time-direct-first") ? 1 : 16);
+    }
+    if (argc == 4 && (!strcmp(argv[1], "window-wide") || !strcmp(argv[1], "window-split") ||
+                      !strcmp(argv[1], "window-refuse"))) {
+        char *end;
+        unsigned long blocks = strtoul(argv[3], &end, 10);
+        if (*end || blocks != 2) return 2;
+        return read_window(argv[2], blocks, strcmp(argv[1], "window-split") != 0,
+                           strcmp(argv[1], "window-refuse") == 0);
     }
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");

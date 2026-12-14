@@ -1820,6 +1820,20 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     fi
     if [ "$mode" = read-warm-minority ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        if [ -n "${read_window_order:-}" ]; then
+            sys=/sys/class/block/ublkb0
+            diskseq=$(cat "$sys/diskseq") || fail 'read window disk identity'
+            consumer direct-sweep /dev/ublkb0 "$count" || fail 'prime exact warm data blocks'
+            echo "CUT-WINDOW-ARM $(cat "$sys/queue/max_sectors_kb")"
+            for kind in $read_window_order; do
+                IFS= read -r action </dev/ttyS0 && [ "$action" = "WINDOW-$kind" ] || fail 'missing read window command'
+                read -r ios merged sectors rest < "$sys/stat" || fail 'read disk counters before window'
+                consumer "window-$kind" /dev/ublkb0 "$count" || fail 'exact direct read window'
+                read -r end_ios merged end_sectors rest < "$sys/stat" || fail 'read disk counters after window'
+                kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'read window changed device'
+                echo "CUT-WINDOW-DONE $kind $((end_ios - ios)) $((end_sectors - sectors))"
+            done
+        fi
         if [ "$host_ram" != none ]; then
             outcome=reserved
             case "$host_ram" in full|peer-full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;;
@@ -2016,6 +2030,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
+        elif [ -n "${read_window_order:-}" ]; then
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer window-refuse /dev/ublkb0 "$count" || fail 'wide direct read did not return EIO in minority'
+            busybox dmesg -n 4 || fail 'restore console log level'
+            echo CUT-WINDOW-MINORITY-EIO
         elif [ -n "${long_fragments:-}" ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'

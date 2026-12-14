@@ -468,6 +468,9 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
+            if opts.read_window_order and slot == 6:
+                order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
+                role_env.write(f"read_window_order='{order}'\n")
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -3094,6 +3097,27 @@ def run(opts, tmp, expiry_window):
                          lambda: lab.has(6, 'CUT-LEADER-HOLE-EXACT'), 30, holders=(6,))
                 commands.write(b'VERIFY-LEADER-RECOVERY\n')
         if opts.warm_minority_read:
+            if opts.read_window_order:
+                lab.wait('warm read window armed', lambda: lab.has(6, 'CUT-WINDOW-ARM '), 90)
+                [limit] = [line.split()[1] for line in lab.lines[6] if line.startswith('CUT-WINDOW-ARM ')]
+                order = ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide')
+                for kind in order:
+                    start = len(lab.lines[6])
+                    rx, control = lab.roce.copy(), lab.traffic.copy()
+                    lab.vm[6].stdin.write(f'WINDOW-{kind}\n'.encode())
+                    lab.vm[6].stdin.flush()
+                    marker = f'CUT-WINDOW-DONE {kind} '
+                    lab.wait(marker, lambda: lab.has(6, marker), 90, holders=(6,))
+                    [done] = [line for line in lab.lines[6][start:] if line.startswith(marker)]
+                    [elapsed] = [int(line.split()[2]) for line in lab.lines[6][start:]
+                                 if line.startswith(f'CUT-WINDOW-NS {kind} ')]
+                    ios, sectors = map(int, done.split()[2:])
+                    tx = sum(lab.traffic[6, s] - control[6, s] for s in votes)
+                    replies = sum(lab.traffic[s, 6] - control[s, 6] for s in votes)
+                    require(sectors == 256 and ios > 0 and tx > 0 and replies > 0 and lab.roce == rx,
+                            f'{kind}: expected exact warm direct read and voter traffic without peer payload')
+                    print(f'READ-WINDOW {kind} max_kib={limit} ios={ios} sectors={sectors} '
+                          f'voter_tx={tx} voter_rx={replies} elapsed_ns={elapsed}', flush=True)
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             bound_fuse = opts.reader_host_ram in ('fuse-bound-policy', 'fuse-bound-runtime')
             peer_pressure = opts.reader_host_ram in ('peer-last', 'peer-full')
@@ -3678,6 +3702,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
+                        help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
@@ -3937,6 +3963,11 @@ def main():
     require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
             opts.mixed_zero_head == 'local' and opts.switch_trace),
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
+    if opts.read_window_order:
+        require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
+                opts.reader_cache_frames is None and not opts.peer_resident_bytes and
+                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.peer_resident_bytes:
         require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 32 and
                 opts.reader_cache_frames is None and not any(value is True and name != 'warm_minority_read'
