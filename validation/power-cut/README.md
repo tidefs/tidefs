@@ -619,6 +619,42 @@ reservation held from the first retirement through recreation.
 | B-first cut and cold recovery | `cfe41a95bf908366a57f516cc1dfc981ba1cc1e329f67619fd50617ceb8ce57c` |
 | B-first stopped-pair inspection | `752709d418a94811b69336ffe41426deba949ec74485fca2f5eb2e296915da16` |
 
+###### Mounted cold retry after a cut recreating the same page
+
+The first-selector cuts above both contained the same five-entry reclaim
+page, with different surviving receipt generations. A private typed
+PoolRuntime probe on `tidefs/tidefs@fab4ade97` copied those images and
+stopped a second time during recreation of that exact page. It retained
+each stopped image before retry. Directly retrying the typed queue update
+preserved the predecessor and verified the new page and receipt on both
+members in all eight cases. The wrapper's final relative-path hash check
+failed after the probes ran; the same manifest verified from its own
+working directory, and the original stopped images remained unchanged.
+
+The signed `fab4ade97` CLI and packaged Linux 7.3.8 then cold-mounted
+fresh copies of those images. Both member orders verified the exact
+acknowledged FUSE and ublk prefix (796 or 808 operations). Their next
+mounted sync behaved differently from the direct typed retry:
+
+| Second cut | Mounted retry in both member orders |
+| --- | --- |
+| First selector on the peer completing the original omission | The next write synced. Clean export and a second cold boot verified the new prefix and saved file. |
+| New page body only | `EIO`: background mirror checkpoint fenced on the receiptless record. |
+| New page and receipt | `EIO`: the checkpoint could not authenticate the absent peer for this newer birth. |
+| Full page and index prepare on one member | Same `EIO`; the new queue was not selected. |
+
+The second cut came from the typed probe, not the mounted workload. The
+cold import and retry use the mounted carriers. Strict readers must
+continue refusing incomplete pairs. The checkpoint must not consume an
+old omission or credit freed space from a new unpublished birth without
+its own evidence. This does not qualify funding across the first split,
+physical power loss or a stale-omission test against a released new birth.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Typed probe (eight retry cases) | `36f40723325dfaf1c8d6ec491ea0d475cc36acd632fb95e7bb0a48e8dff76447` |
+| Signed cold recovery and next mounted sync | `3068927798199778a23bfb49691c44c7a45608c4c6bcd1d4a841f1c1e9486dda` |
+
 A separate Pool probe at `tidefs/tidefs@31c72e5b6` reopened fresh writable
 copies of the stopped images for each attempt. A normal Pool barrier
 repaired A's selector mate without retiring the pair on B. The strict

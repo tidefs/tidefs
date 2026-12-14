@@ -1137,12 +1137,14 @@ evidence that it used combined file preparation.
      package passed the original replay and both fresh member orders,
      including a clean export and a second cold read without replay.
      **Taken — session four, recurring mirror reclaim page:** use the
-     authenticated stopped pairs to cut the same mounted queue page
-     during recreation in both member orders. Keep funding from the first
-     retirement through retry and check that stale retirement cannot
-     consume the new birth after its subsequent release. The fresh
-     ordinary prepare cuts do not cover those conditions, selected-debt
-     layout, mapped singleton pages, or early file-grant inventory.
+     [signed cold replay after a second cut](../validation/power-cut/README.md#mounted-cold-retry-after-a-cut-recreating-the-same-page)
+     verified all acknowledged data. Both peer-selector cuts recovered,
+     but six one-member prepare cuts fenced the next mounted sync. The
+     direct typed retry passed and missed the background failure. Fix
+     mirror retirement's treatment of the exact unpublished dependency;
+     keep strict reads, the first-split reserve and stale-birth checks.
+     Selected-debt layout, mapped singleton pages, and early file-grant
+     inventory are not covered by the fresh ordinary prepare cuts.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into

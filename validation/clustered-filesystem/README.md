@@ -701,6 +701,12 @@ It used the same installed bytes as the [local mirror recovery](../power-cut/REA
 | Overwrite console | `dc4933fb71ab344d1749642841a80df3b4b995e277146e27fceccdbd379a61c2` |
 | Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
 
+The signed `tidefs/tidefs@8cf126e28` CLI also passed both arms on Linux
+7.3.8 after the clustered block frame admission change (combined run
+SHA-256 `7a96d0d0c82e35bcc6519a52d6dffdf3dc4bb174faef80118952e708dc044e7b`). The same
+[offline installation](../clustered-ublk-cut/README.md#signed-pair-refusal-and-uncut-restart-after-tls-moved-first)
+had a separate intermittent clustered block RXE failure.
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode
