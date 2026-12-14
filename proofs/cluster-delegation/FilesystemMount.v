@@ -582,3 +582,23 @@ Theorem exact_refusal_silences_size_report prior next s :
     true true FilesystemApply.RefuseEdit prior next) in
   size_report true (negb (clear_size_fence Pending decision)) s = None.
 Proof. reflexivity. Qed.
+
+(* Local retention is a further admission for a captured directory, never
+   an admission for the pending edit's sync-only recovery handle. *)
+Definition bounded_root s handles majority cell rows :=
+  match s with
+  | Pending => open_root s handles majority rows
+  | _ => open_root s (handles && cell) majority rows
+  end.
+Theorem pending_open_ignores_cache_credit majority cell rows :
+  bounded_root Pending true majority cell rows = Some SyncOnly.
+Proof. reflexivity. Qed.
+Theorem bounded_capture_has_no_authority_from_cell handles majority cell rows h s reply :
+  bounded_root Idle handles majority cell rows = Some h ->
+  root_page h s false = Some reply -> False.
+Proof. destruct handles, majority, cell; simpl; try discriminate.
+  intros [= <-]. now rewrite minority_never_serves_directory.
+Qed.
+Theorem capture_weight_fits cap used added :
+  used <= cap -> added <= cap - used -> used + added <= cap.
+Proof. lia. Qed.

@@ -158,6 +158,11 @@ impl Client {
 }
 
 impl FilesystemQueue<'_> {
+    /// Resource scope from the authenticated queue, never a caller-selected alias.
+    pub fn dataset_identity(&self) -> ([u8; 16], [u8; 16]) {
+        (self.client.domain.pool, self.client.domain.dataset)
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
