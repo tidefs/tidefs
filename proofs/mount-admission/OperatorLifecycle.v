@@ -800,6 +800,16 @@ Proof. unfold live_owner_reply_accepted. rewrite andb_true_iff. tauto. Qed.
 
 Print Assumptions live_owner_reply_requires_terminator.
 
+(* Decoding and dispatch require a complete request frame, even when the
+   bytes preceding EOF form a valid request. *)
+Definition live_owner_request_dispatch terminated valid := terminated && valid.
+
+Theorem unterminated_live_owner_request_never_dispatches valid :
+  live_owner_request_dispatch false valid = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unterminated_live_owner_request_never_dispatches.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=

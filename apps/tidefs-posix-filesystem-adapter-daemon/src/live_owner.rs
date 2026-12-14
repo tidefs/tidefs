@@ -1553,6 +1553,9 @@ fn handle_client(
     let mut line = String::new();
     let response = match reader.read_line(&mut line) {
         Ok(0) => live_admin_malformed("empty live-owner request"),
+        Ok(_) if !line.ends_with('\n') => {
+            live_admin_malformed("incomplete live-owner request: missing newline terminator")
+        }
         Ok(_) => match decode_live_pool_admin_request(&line) {
             Ok(request) => dispatch_request(
                 request,
