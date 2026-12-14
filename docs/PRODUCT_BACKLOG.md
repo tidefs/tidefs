@@ -57020,10 +57020,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: verify sparse file copies through virtio-fs.**
-Exercise Linux `copy_file_range` through the card and the named filesystem
-owner. Check that copied holes stay sparse and committed data survives a
-cold reopen. Fix any gap on that path rather than relying on a host mount.
+**Taken — FPGA gateware maintainer: verify flagged renames through virtio-fs.**
+Exercise Linux `renameat2` through the card and named owner. Verify that
+`RENAME_NOREPLACE` leaves both names intact and `RENAME_EXCHANGE` swaps
+names without changing open-file identities. Check the names and payloads
+after a cold reopen without a host mount.
+
+Linux sent one 384 KiB `FUSE_COPY_FILE_RANGE` request through the LiteX
+card model. After cold reopen, both files retained the hole and a change
+to the destination had not changed the source. The separate block payload
+also survived. No production code change was needed.
 
 The shared-Pool launcher can retire and rebind both functions without
 rebooting the card. Linux reprobed both and read the synchronized data.
