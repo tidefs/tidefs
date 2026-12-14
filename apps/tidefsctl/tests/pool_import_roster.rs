@@ -695,7 +695,7 @@ fn offline_integrity_setup_failure_uses_the_requested_format() {
     let expected_path = blocked.join("tidefs-offline-pools").join(uuid_hex(&pool.uuid));
     let before = members.each_ref().map(|member| digest(member));
 
-    for json in [true, false] {
+    for (json, full_stdout) in [(true, false), (false, false), (true, true)] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         cmd.env("TMPDIR", &blocked)
             .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
@@ -703,9 +703,13 @@ fn offline_integrity_setup_failure_uses_the_requested_format() {
         if json {
             cmd.arg("--json");
         }
+        if full_stdout {
+            cmd.stdout(File::options().write(true).open("/dev/full").unwrap());
+        }
         let output = cmd.arg("--devices").args(&members).output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let error = if json {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        let error = if json && !full_stdout {
             assert!(output.stderr.is_empty(), "expected JSON refusal on stdout: {output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["pool"], pool.name, "{report}");
@@ -717,7 +721,12 @@ fn offline_integrity_setup_failure_uses_the_requested_format() {
             report["error"].as_str().unwrap().to_owned()
         } else {
             assert!(output.stdout.is_empty(), "{output:?}");
-            String::from_utf8(output.stderr).unwrap()
+            if full_stdout {
+                assert!(stderr.contains("failed to write stdout: No space left on device"), "{stderr}");
+                assert!(!stderr.contains("panicked"), "{stderr}");
+                assert!(!stderr.contains("(completed)"), "{stderr}");
+            }
+            stderr.into_owned()
         };
         assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
         assert!(error.contains(expected_path.to_str().unwrap()), "{error}");
@@ -954,7 +963,7 @@ fn offline_dataset_inventory_preserves_catalog_and_claim_release_failures() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires /dev/full, cc, and an isolated writable /run/tidefs"]
 fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
     let work = tempfile::tempdir().unwrap();
     let name = "integrity-completed-release";
@@ -999,7 +1008,7 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
     assert!(created.status.success(), "{created:?}");
     let library = import_claim_unlink_fault(work.path());
     let before = digest(&member);
-    let check = |json: bool, fail_release: bool| {
+    let check = |json: bool, fail_release: bool, full_stdout: bool| {
         let mut command = ctl();
         command.args(["pool", "integrity-check", name, "--dataset", "data"]);
         command.args(json.then_some("--json"));
@@ -1008,12 +1017,10 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
                 .env("LD_PRELOAD", &library)
                 .env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
+        if full_stdout {
+            command.stdout(File::options().write(true).open("/dev/full").unwrap());
+        }
         let output = command.arg("--devices").arg(&member).output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(i32::from(fail_release)),
-            "{output:?}"
-        );
         if fail_release {
             assert!(fs::symlink_metadata(&claim).unwrap().is_file());
             fs::remove_file(&claim).unwrap(); // Only this test's exact disposable claim.
@@ -1021,10 +1028,16 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
             assert!(!claim.exists(), "{}", claim.display());
         }
         assert_eq!(digest(&member), before);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(fail_release || full_stdout)),
+            "{stderr}"
+        );
         output
     };
 
-    let clean = check(true, false);
+    let clean = check(true, false, false);
     let clean: serde_json::Value = serde_json::from_slice(&clean.stdout).unwrap();
     assert_eq!(clean["pass"], true, "{clean}");
     assert_eq!(clean["dataset_path"], "data", "{clean}");
@@ -1032,7 +1045,7 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
     assert!(clean["verifier"]["selected_root"].is_object(), "{clean}");
     assert!(clean.get("claim_release_error").is_none());
 
-    let failed = check(true, true);
+    let failed = check(true, true, false);
     for line in String::from_utf8_lossy(&failed.stderr).lines() {
         assert_eq!(line, "recovery: policy=read-only skips commit_group journal recovery");
     }
@@ -1050,7 +1063,7 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
         assert_eq!(failed[field], clean[field], "{field}: {failed}");
     }
 
-    let failed = check(false, true);
+    let failed = check(false, true, false);
     let text = std::str::from_utf8(&failed.stdout).unwrap();
     assert!(
         text.contains("scope:         filesystem dataset 'data'"),
@@ -1062,7 +1075,40 @@ fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
         String::from_utf8_lossy(&failed.stderr).contains("release import lock"),
         "{failed:?}"
     );
-    let retried = check(true, false);
+    for (json, fail_release) in [(true, false), (false, false), (true, true), (false, true)] {
+        let output = check(json, fail_release, true);
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("failed to write stdout: No space left on device"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(
+            stderr.contains("pool integrity-check: integrity-completed-release"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(clean["pool_uuid"].as_str().unwrap()),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("scope:         filesystem dataset 'data'"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("verifier:      "), "{stderr}");
+        assert_eq!(
+            stderr.matches("release import lock").count(),
+            usize::from(fail_release),
+            "{stderr}"
+        );
+        let verdict = if fail_release { "no" } else { "yes" };
+        assert!(
+            stderr.contains(&format!("pass:          {verdict}")),
+            "{stderr}"
+        );
+    }
+    let retried = check(true, false, false);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&retried.stdout).unwrap()["pass"],
         true
