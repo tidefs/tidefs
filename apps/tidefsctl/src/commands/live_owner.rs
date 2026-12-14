@@ -719,6 +719,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
         } else if (command, operation) == ("pool", "export") {
             write_live_export_json_or_exit(&route, &out, message);
+        } else if is_scrub_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "scrub", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1363,7 +1365,7 @@ fn print_live_owner_response(
     let volume_scrub_json = route.json && (route.command, route.operation) == ("volume", "scrub");
     if volume_scrub_json && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
         let report = parse_live_volume_scrub_report(&response.body, route, exit_code == 0)?;
-        println!("{report:#}");
+        write_live_report_json_or_exit(route, &report, "scrub", None);
         return Ok(exit_code);
     }
     let pool_scrub_json = route.json && (route.command, route.operation) == ("pool", "scrub");
@@ -1417,7 +1419,7 @@ fn print_live_owner_response(
                 return Err(malformed("live Pool scrub verdict did not match the exit status"));
             }
         }
-        println!("{value:#}");
+        write_live_report_json_or_exit(route, &value, "scrub", None);
         return Ok(exit_code);
     }
     let pool_import_or_export = matches!((route.command, route.operation), ("pool", "import" | "export"));
@@ -2021,6 +2023,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_scrub_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("pool" | "volume" | "snapshot", "scrub"))
 }
 
 fn is_scoped_inventory_route(route: &LivePoolRoute<'_>) -> bool {

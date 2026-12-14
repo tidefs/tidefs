@@ -1062,7 +1062,7 @@ Qed.
 
 Print Assumptions live_direct_status_requires_timely_identified_reply.
 
-(* Direct status, property and scoped inventory replies share the checked output path. *)
+(* Direct status, properties, scoped inventory and scrub share the checked output path. *)
 Definition live_report_json_exit owner_exit written flushed :=
   if written && flushed then owner_exit else 1.
 
@@ -1078,6 +1078,12 @@ Theorem live_report_json_preserves_owner_exit_only_after_flush owner_exit writte
 Proof. unfold live_report_json_exit. now intros ->. Qed.
 
 Print Assumptions live_report_json_preserves_owner_exit_only_after_flush.
+
+Theorem live_report_json_delivers_owner_exit_after_flush owner_exit written flushed :
+  (written && flushed) = true -> live_report_json_exit owner_exit written flushed = owner_exit.
+Proof. unfold live_report_json_exit. now intros ->. Qed.
+
+Print Assumptions live_report_json_delivers_owner_exit_after_flush.
 
 (* EOF can leave parseable JSON but cannot complete a newline-framed reply. *)
 Definition live_owner_reply_accepted terminated valid := terminated && valid.
