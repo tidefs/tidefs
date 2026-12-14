@@ -5013,6 +5013,10 @@ or changing either image. Named-only and exact-device requests still reuse
 the same PID. A background startup still refuses a different Pool with the
 same name. Foreground admission and mountpoint cleanup are unchanged.
 
+**Taken — snajpagent bb61, identify repeated device paths in background Pool import refusals.**
+Name the repeated path before scanning, starting a new owner, or reusing an
+existing owner. Keep unlabeled-device and physical-overlap checks unchanged.
+
 **Background Pool import identifies rejected member paths.**
 Text and JSON errors name each supplied path without a selected label and
 distinguish blank images from invalid labels. Linux tests verify that refusals
