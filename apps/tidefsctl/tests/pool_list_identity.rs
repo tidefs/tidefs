@@ -713,6 +713,47 @@ fn live_volume_destroy_checks_exact_pool_volume_and_logical_removal() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_dataset_create_and_resize_text_preserve_owner_confirmations() {
+    for (args, request, text) in [
+        (&["filesystem", "create", "exact/child"][..], LivePoolAdminCommand::DatasetCreate,
+            "filesystem 'child' created in imported pool 'exact'\n  mountpoint: /mnt/exact/child"),
+        (&["volume", "create", "exact/disk", "--size", "8KiB"][..], LivePoolAdminCommand::DatasetCreate,
+            "volume 'disk' created in imported pool 'exact'\n  size=8 KiB  block_size=4 KiB"),
+        (&["volume", "resize", "exact/disk", "--size", "16KiB"][..], LivePoolAdminCommand::DatasetResize,
+            "volume 'disk' resized in imported pool 'exact'\n  size=16 KiB  block_size=4 KiB"),
+    ] {
+        let run = |response, fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), args, false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        let normal = run(LivePoolAdminResponse::ok_text(text), false);
+        assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+        assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+        let failed = run(LivePoolAdminResponse::ok_text(text), true);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {error}");
+        let operation = args[1];
+        assert!(error.starts_with(&format!("tidefsctl dataset {operation}: failed to write live {operation} text to stdout:")), "{error}");
+        assert_eq!(error.split_once('\n').unwrap().1, format!("{text}\n"));
+
+        let refused = run(LivePoolAdminResponse::error(2, "owner declined publication"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: owner declined publication"), "{error}");
+        assert!(!error.contains("failed to write") && !error.contains(text), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_create_and_resize_preserve_outcomes_on_stdout_failure() {
     for (args, request, kind, operation, outcome) in [

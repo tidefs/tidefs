@@ -17769,33 +17769,60 @@ fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_create_and_resize_survive_failed_json_delivery() {
+    check_live_dataset_create_and_resize_delivery(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_create_and_resize_survive_failed_text_delivery() {
+    check_live_dataset_create_and_resize_delivery(false);
+}
+
+fn check_live_dataset_create_and_resize_delivery(machine: bool) {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "dataset-receipt-delivery");
     json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
     let filesystem = format!("{}/child", pool.name);
     let volume = format!("{}/disk", pool.name);
-    let confirm = |args: &[&str], outcome: &str| {
+    let confirm = |args: &[&str], json_outcome: &str, text_outcome: &str, details: &str| {
         let full = File::options().write(true).open("/dev/full").unwrap();
-        let output = ctl().args(args).arg("--json").stdout(Stdio::from(full)).output().unwrap();
+        let mut command = ctl();
+        command.args(args).stdout(Stdio::from(full));
+        if machine {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-        assert!(stderr.contains("failed to write live dataset JSON to stdout:"), "{stderr}");
-        assert!(stderr.contains(outcome) && !stderr.contains("panicked"), "{stderr}");
+        if machine {
+            assert!(stderr.contains("failed to write live dataset JSON to stdout:"), "{stderr}");
+            assert!(stderr.contains(json_outcome), "{stderr}");
+        } else {
+            let (diagnostic, receipt) = stderr.split_once('\n').unwrap();
+            let operation = args[1];
+            assert!(diagnostic.starts_with(&format!("tidefsctl dataset {operation}: failed to write live {operation} text to stdout:")), "{stderr}");
+            assert!(receipt.starts_with(&format!("{text_outcome} in imported pool '{}'\n", pool.name)), "{stderr}");
+            assert!(receipt.contains(details), "{stderr}");
+        }
+        assert!(!stderr.contains("panicked"), "{stderr}");
     };
-    confirm(&["filesystem", "create", &filesystem], "filesystem \"child\" created");
+    confirm(&["filesystem", "create", &filesystem], "filesystem \"child\" created",
+        "filesystem 'child' created", &format!("\n  mountpoint: {}\n", pool.mount.join("child").display()));
     assert!(pool.mount.join("child").is_dir());
     let guid = |kind, target| json(ctl().args([kind, "get", target, "identity.guid"]))["value"].clone();
     let child_id = guid("filesystem", &filesystem);
     assert!(child_id.is_string(), "{child_id}");
     let capacity = || json(ctl().args(["volume", "get", &volume, "space.capacity"]))["value"].clone();
-    confirm(&["volume", "create", &volume, "--size", "4MiB"], "volume \"disk\" created with 4194304 bytes");
+    confirm(&["volume", "create", &volume, "--size", "4MiB"], "volume \"disk\" created with 4194304 bytes",
+        "volume 'disk' created", "size=4 MiB  block_size=4 KiB");
     assert_eq!(capacity(), 4 << 20);
     let volume_id = guid("volume", &volume);
     assert!(volume_id.is_string(), "{volume_id}");
-    confirm(&["volume", "resize", &volume, "--size", "8MiB"], "volume \"disk\" resized to 8388608 bytes");
+    confirm(&["volume", "resize", &volume, "--size", "8MiB"], "volume \"disk\" resized to 8388608 bytes",
+        "volume 'disk' resized", "size=8 MiB  block_size=4 KiB");
     assert_eq!(capacity(), 8 << 20);
     pool.export();
     pool.mount_again(&[]);
