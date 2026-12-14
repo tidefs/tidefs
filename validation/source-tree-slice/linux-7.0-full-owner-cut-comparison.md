@@ -320,3 +320,44 @@ performance parity. The 600-second limit applies to extraction alone.
 | --- | --- |
 | Paired run log | `47c568efe8bf1e465e21b4e2d3060d2d2f14d2258f8a98864a2147dbf2a62a8d` |
 | Paired probe/write/verify initramfs | `55c8da33067d664c3aa038b2898474ffc84f24deb8ea3194bc847eab491575cc` |
+
+### Place the client and owner on guest CPUs
+
+Three comparisons used the same 8,192-file prefix and the exact installed
+`7d4224525789` binary. The verifier and every live FUSE owner task used
+one or two guest CPUs after writable import reached readiness. Every arm
+used a fresh write boot, the stock final sync and cut, and a fresh verify
+boot. The client stayed on the same guest CPU within each comparison;
+OpenZFS used the pinned client and had no userspace owner to pin. Nothing
+pinned the hypervisor threads or altered the mount, write, or sync path.
+
+All nine arms checked 8,597 paths, the inode-stat oracle, the symlink
+target, and 31,239,519 file bytes on each of two passes. All TideFS arms
+killed the exact owner after acknowledged file and directory syncs and
+observed exit 137 before the guest cut. Each verification guest exported
+cleanly. No TideFS byte pass completed a guest-carrier read. OpenZFS
+completed 8,200 reads on each first byte pass and zero on each second.
+
+| Guest CPU / arm order | TideFS single CPU, first / second (s) | TideFS separate CPUs, first / second (s) | OpenZFS, first / second (s) |
+| --- | ---: | ---: | ---: |
+| 0 / ZFS, same, split | 4.056532 / 3.355861 | 7.454687 / 7.226892 | 7.094378 / 1.265682 |
+| 1 / split, ZFS, same | 3.344610 / 3.442498 | 7.053835 / 7.172143 | 7.315689 / 1.172219 |
+| 0 / same, split, ZFS | 3.367818 / 3.824384 | 7.024188 / 6.733849 | 6.764828 / 1.331278 |
+| Median | 3.367818 / 3.442498 | 7.053835 / 7.172143 | 7.094378 / 1.265682 |
+
+Across warm passes, client CPU time was 1.63–1.89 s on the same CPU
+and 3.51–3.77 s on separate CPUs. Summed owner task runtime was
+1.73–1.94 s and 3.54–3.74 s, respectively. All seven owner tasks appeared
+in both snapshots in each arm. Summed owner run-queue wait increased
+from 0.07–0.11 s on separate CPUs to 0.80–0.90 s on one CPU. Task times
+can overlap and the snapshot windows include small costs around the timed
+call. Neither their sum nor their difference partitions elapsed time.
+The comparison does not isolate cache-line migration, scheduler wakeups,
+clock accounting, client kernel work, or other per-request costs. It
+supports investigating serial request traffic, not a production pinning
+change or a full-archive performance claim.
+
+| Diagnostic result | SHA-256 |
+| --- | --- |
+| 64-file three-arm smoke log | `22e540706bd66147352e14c7c1e6c8789d0830ec8f836551d27428db8174cbc2` |
+| 8,192-file nine-arm comparison log | `c1e716879e9a2765a3375fab993f9261ec039525b23fcdf74d3aacc3d049d87e` |
