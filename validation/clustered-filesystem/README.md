@@ -484,6 +484,40 @@ open preserved the original length and bytes. The next write received
 missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
 passed the committed case and both refusal cases on one exact CLI.
 
+### Recover a pending edit without directory RAM
+
+Use the runner from `experiment/cluster-directory-sync-ram` at
+`tidefs/tidefs@8f4b648a3`. Run `--mounted --truncate-open --reply-cut reopen`
+with `--directory-ram-pressure control` on `tidefs/tidefs@d746ecda7` and
+`--directory-ram-pressure bounded` on the experiment. Give each run private
+mount and network namespaces and a fresh tmpfs at `/run`.
+
+On Linux `6.8.0-147-generic`, the runner occupied the only host RAM slot.
+The stock mount still captured a listing. The candidate refused a new
+listing with `ENOMEM` but read exact file bytes. After the truncating open
+lost its reply, the candidate still admitted 64 sync-only handles. Those
+handles kept no listing or RAM cell. With one voter online, `fsync`
+returned `EIO`. Once quorum returned, the same handle recovered the exact
+committed decision without a second edit. The next holder found the same
+empty inode after cold restart and committed grant return.
+
+Once the test released the slot, a normal directory handle reserved one
+128 KiB dataset cell and released it on last close. The no-policy run
+also preserved old and fresh listings across rename and restart, refused
+minority reads, and committed handback. The focused adapter test and full
+cluster-delegation Rocq audit passed. The experiment bounds retained
+listings on one node; it does not qualify performance, total memory, or
+cluster-wide accounting.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `f2a7213a3dfd73a53f1032661321c8cf53a68932dd5379072a357d6379fafb97` |
+| Candidate CLI | `aa3dbcf290fd98b605a900f0237ed288f4685181737ad32fbf1b919c2ff7adfc` |
+| Fixture | `2fbc9b17ae403da4acd09a3b1a1bede457b0be9fcdddbb520e5f36412486e3c3` |
+| Control console | `0ddd2a04b51cb16992db830218641edd044e587b693b87546a1a8fc4b1accf53` |
+| Candidate console | `fe6106fd2a9308b7cafe1dcff520ecc8f78dd6d12dc4570e02418b0d329b5b65` |
+| No-policy console | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
+
 ### Clustered syncfs on the signed packaged kernel
 
 The [signed `887aa49cd` install](../offline-transfer/README.md#local-recovery-and-administration-on-signed-887aa49cd)
