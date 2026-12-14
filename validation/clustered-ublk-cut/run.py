@@ -29,7 +29,9 @@ SUCCESSOR_SOURCE = 1
 SOURCE_TEST_IP = '192.0.2.22'
 
 
-def gid(slot):
+def gid(slot, mapped=False):
+    if mapped:
+        return f'::ffff:192.0.2.{slot}'
     return f'fe80::ff:fe00:c{slot:02x}'
 
 
@@ -354,7 +356,7 @@ def stage(opts, report, tmp):
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
                               'state_dir': '/state/private/source' if opts.source_state_missing else '/state/private',
                               'sink': READERS[sink-1],
-                              'local_gid': gid(slot), 'sink_gid': gid(target), 'listen': f'{addr}:19203'}
+                              'local_gid': gid(slot, opts.rxe_mapped_gid), 'sink_gid': gid(target, opts.rxe_mapped_gid), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                     readers += f'source_target={target}\n'
                     if opts.source_state_missing:
@@ -364,7 +366,8 @@ def stage(opts, report, tmp):
                 if slot == target:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
-                              'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
+                              'source_name': f'r{sender}', 'source_gid': gid(src, opts.rxe_mapped_gid),
+                              'local_gid': gid(66 if opts.rxe_mapped_gid == 'missing' else slot, opts.rxe_mapped_gid)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
@@ -637,6 +640,7 @@ class Lab:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
                     + (' tfs_rx_route_cut=1' if self.opts.first_rx_route_cut and mode == 'read-minority' else '')
+                    + (' tfs_rxe_mapped_gid=1' if self.opts.rxe_mapped_gid else '')
                     + (' tfs_source_pipe_full=1' if self.opts.source_pipe_full and mode == 'source' else '')
                     + (f' tfs_seed_cut={self.opts.seed_install_interrupt}' if mode in ('seed-interrupt', 'seed-resume') else '')
                     + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
@@ -924,7 +928,9 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if ((self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes or
+                         self.opts.rxe_mapped_gid == 'missing') and slot == 6 and segment and
+                            segment[1] == 19203 and segment[2] & 2):
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -1043,6 +1049,10 @@ class Lab:
                                 print(f'HOST: voter {slot} kernel cut before second write reply delivery', flush=True)
                                 break  # take_down removed a wire from this iteration.
                             continue
+                        if self.opts.rxe_mapped_gid and roce:
+                            require(frame[12:14] == b'\x08\x00' and
+                                    frame[26:34] == bytes((192, 0, 2, slot, 192, 0, 2, dest)),
+                                    'unexpected GIDs on RXE payload wire')
                         try:
                             wire.send(frame)
                         except (BlockingIOError, ConnectionRefusedError) as e:
@@ -3193,7 +3203,9 @@ def run(opts, tmp, expiry_window):
             ready = 'CUT-SOURCE-PIPE-GRANTED' if opts.source_pipe_full else 'cluster frame source: grant '
             lab.wait('source grant', lambda: lab.has(source, ready), 60, holders=(source,))
         mode = 'read'
-        if opts.rxe_source_kill:
+        if opts.rxe_mapped_gid == 'missing':
+            mode = 'read-missing-gid'
+        elif opts.rxe_source_kill:
             mode = 'read-source-kill'
         elif opts.rxe_cut:
             mode = 'read-cut'
@@ -3224,6 +3236,18 @@ def run(opts, tmp, expiry_window):
         elif opts.source_reply_cut or opts.sink_ready_cut or opts.source_pre_tls_pair_cut:
             mode = 'read-ready-pipe' if opts.sink_ready_pipe_full else 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
+        if opts.rxe_mapped_gid == 'missing':
+            lab.wait('missing GID refused and sink returned', lambda: 6 not in lab.vm, 90, holders=(6,))
+            require(lab.has(6, 'CUT-MISSING-GID-RETURNED') and not lab.roce and not lab.frame_connects,
+                    'the wrong GID started peer traffic or retained the sink grant')
+            with lab.vm[source].stdin as commands:
+                commands.write(b'STOP-SOURCE\n')
+            lab.wait('source return after missing GID', lambda: source not in lab.vm, 90, holders=(source,))
+            require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+                    lab.has(source, 'CUT-SOURCE-DONE') and len(lab.boot_ids) == opts.guests + 3,
+                    'no committed source return on independent boots')
+            print('PASS: missing local GID returned EIO without peer traffic and both grants returned', flush=True)
+            return
         if opts.hold_source_recall:
             read_during_source_recall(lab, source)
             return
@@ -4028,6 +4052,9 @@ def run(opts, tmp, expiry_window):
                   dict(lab.dropped_rxe), flush=True)
             if opts.withdraw:
                 print('PASS: queued writer withdrew with no device; source remained pinned', flush=True)
+        elif opts.rxe_mapped_gid:
+            print('PASS: exact blocks after all three voters restarted, over the configured non-default RXE GIDs',
+                  flush=True)
         else:
             print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
 
@@ -4052,6 +4079,8 @@ def main():
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
     parser.add_argument('--source-pipe-full', action='store_true',
                         help='keep frame-source voter stderr full through the first read and grant return')
+    parser.add_argument('--rxe-mapped-gid', nargs='?', const='present', choices=('present', 'missing'),
+                        help='select a non-default IPv4-mapped GID (missing: refuse at the sink)')
     parser.add_argument('--source-port-busy', action='store_true',
                         help='occupy the frame port while reopening the second voter needed for quorum')
     parser.add_argument('--source-state-missing', action='store_true',
@@ -4519,11 +4548,12 @@ def main():
                 '--source-route-expiry requires the isolated two-block RXE fixture')
     for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full',
                      'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing',
-                     'source_client_only', 'reader_source_name'):
+                     'source_client_only', 'reader_source_name', 'rxe_mapped_gid'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}
             require(opts.blocks == 2 and opts.rxe_root and not conflicting and
+                    (not opts.rxe_mapped_gid or recovery == 'rxe_mapped_gid') and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
     opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.late_writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else

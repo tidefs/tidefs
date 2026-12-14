@@ -61,6 +61,7 @@ source=0
 successor_probe=0
 test_expiry=
 rx_route_cut=0
+rxe_mapped_gid=0
 source_pipe_full=0
 seed_cut=payload
 for word in $(cat /proc/cmdline); do
@@ -69,6 +70,7 @@ for word in $(cat /proc/cmdline); do
         tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
         tfs_rx_route_cut=1) rx_route_cut=1;;
+        tfs_rxe_mapped_gid=1) rxe_mapped_gid=1;;
         tfs_source_pipe_full=1) source_pipe_full=1;;
         tfs_seed_cut=*) seed_cut=${word#*=};;
         tfs_successor_probe=*) successor_probe=${word#*=};;
@@ -148,12 +150,29 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
     for neighbor in $remote; do
+        if [ "$rxe_mapped_gid" = 1 ]; then
+            ip-full -4 neigh replace "192.0.2.$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv4 neighbor'
+        fi
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done
     gid=$(cat /sys/class/infiniband/rxe0/ports/1/gids/0) || fail 'read RXE link GID'
     case "$gid" in
         ''|0000:0000:0000:0000:0000:0000:0000:0000) fail 'RXE link has no GID';;
     esac
+    if [ "$rxe_mapped_gid" = 1 ]; then
+        octet=$(printf '%02x' "$slot")
+        expected="0000:0000:0000:0000:0000:ffff:c000:02$octet"
+        [ "$gid" != "$expected" ] || fail 'configured RXE GID is the default'
+        found=
+        for entry in /sys/class/infiniband/rxe0/ports/1/gids/*; do
+            if [ "$(cat "$entry")" = "$expected" ]; then
+                found=${entry##*/}
+                break
+            fi
+        done
+        [ -n "$found" ] || fail 'non-default RXE GID not present'
+        printf 'CUT-RXE-MAPPED-GID %s %s %s\n' "$slot" "$found" "$expected"
+    fi
     info=$(ibv_devinfo -d rxe0) || fail 'open RXE provider'
     printf '%s\n' "$info" | grep PORT_ACTIVE || fail 'RXE provider inactive'
     printf 'CUT-RXE-GID %s %s\n' "$slot" "$gid"
@@ -1233,7 +1252,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -2384,6 +2403,21 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
         echo 'CUT-SINK-DONE'
         poweroff -f
+    fi
+    if [ "$mode" = read-missing-gid ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        ! grep -Fxq '0000:0000:0000:0000:0000:ffff:c000:0242' /sys/class/infiniband/rxe0/ports/1/gids/* ||
+            fail 'the configured missing GID is present'
+        busybox dmesg -n 3 || fail 'set console log level'
+        consumer direct-refuse-eio /dev/ublkb0 1 || { cat /holder.log; fail 'missing GID did not return exact EIO'; }
+        wait "$pid" || { cat /holder.log; fail 'missing GID left an unclean reader drain'; }
+        cat /holder.log
+        grep -Fq 'Cannot assign requested address' /holder.log || fail 'missing GID did not reach provider lookup'
+        check_reader_return
+        [ ! -S "$socket" ] && [ ! -e /dev/ublkb0 ] || fail 'missing GID left a disk or socket'
+        echo 'CUT-MISSING-GID-RETURNED'
+        poweroff -f
+        exit 0
     fi
     if [ "$mode" = read-cut ] || [ "$mode" = read-source-kill ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'

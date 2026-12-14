@@ -1228,9 +1228,17 @@ validate the route and source key without opening a device, journal, or socket.
 The fixture's `run.py` emits both routes. Keep local keys and state private and
 durable. Do not delete activation markers to retry or infer a return from process exit.
 Control uses mutually authenticated TLS. Cold payloads require a working
-verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
+verbs route; there is no TCP payload fallback. The clustered path uses the
+first verbs adapter, port 1. Set `local_gid` to the exact GID on that port;
+its table index need not be zero. A missing GID refuses cold I/O rather
+than using the default address. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance
 acceptance result.
+
+With `--rxe-root --blocks 2`, add `--rxe-mapped-gid` to check exact recovery
+using non-default IPv4-mapped GIDs in both directions. Use
+`--rxe-mapped-gid=missing` to check that an absent sink GID returns `EIO`
+without changing the buffer, opening a frame connection, or sending payload.
 
 With `--warm-minority-read --blocks 3`, add `--reader-cache-frames 2` to
 check that the last block hits, the first block requires a peer read, and
