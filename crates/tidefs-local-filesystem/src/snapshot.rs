@@ -440,6 +440,7 @@ impl LocalFileSystem {
     pub(crate) fn list_attached_snapshots_checked(
         &self,
         secondary: &[[u8; 16]],
+        qualify_origin: bool,
     ) -> Result<Vec<SnapshotDescriptor>> {
         let mut snapshots = Vec::new();
         let mut expected = std::collections::BTreeMap::new();
@@ -451,6 +452,11 @@ impl LocalFileSystem {
                 let mut descriptor = snapshot_descriptor(record);
                 if path != "root" {
                     descriptor.name = format!("{path}@{}", descriptor.name);
+                    // JSON matches the exported selector. Human output keeps
+                    // its existing local origin spelling.
+                    if qualify_origin {
+                        descriptor.origin = descriptor.origin.map(|origin| format!("{path}@{origin}"));
+                    }
                 }
                 descriptor
             }));
@@ -1485,6 +1491,42 @@ pub struct SnapshotDescriptor {
     pub source_transaction_id: u64,
     pub source_generation: u64,
     pub created_at_generation: u64,
+}
+
+/// Machine representation of a local volume snapshot.
+pub fn volume_snapshot_json(summary: &tidefs_pool_runtime::VolumeSnapshotSummary) -> serde_json::Value {
+    serde_json::json!({
+        "path": summary.path,
+        "id": summary.snapshot_id.to_string(),
+        "source": summary.source_path,
+        "source_id": summary.source_dataset_id.to_string(),
+        "source_kind": "volume",
+        "source_generation": summary.source_generation,
+        "snapshot_generation": summary.snapshot_generation,
+        "size": summary.geometry.capacity_bytes,
+        "block_size": summary.geometry.block_size_bytes,
+    })
+}
+
+/// Render a checked ordinary snapshot inventory without changing row order.
+pub fn snapshot_inventory_json(
+    snapshots: &[SnapshotDescriptor],
+    volumes: &[tidefs_pool_runtime::VolumeSnapshotSummary],
+) -> serde_json::Value {
+    let snapshots: Vec<_> = snapshots
+        .iter()
+        .map(|entry| serde_json::json!({
+            "name": entry.name,
+            "kind": entry.kind.label(),
+            "origin": entry.origin,
+            "hold_count": entry.hold_count,
+            "source_transaction_id": entry.source_transaction_id,
+            "source_generation": entry.source_generation,
+            "created_at_generation": entry.created_at_generation,
+        }))
+        .collect();
+    let volume_snapshots: Vec<_> = volumes.iter().map(volume_snapshot_json).collect();
+    serde_json::json!({"snapshots": snapshots, "volume_snapshots": volume_snapshots})
 }
 
 fn ensure_snapshot_authority_consistent(

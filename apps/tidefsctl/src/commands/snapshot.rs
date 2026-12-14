@@ -228,8 +228,8 @@ pub struct SnapshotListArgs {
     pub devices: Option<Vec<PathBuf>>,
     #[command(flatten)]
     canonical: CanonicalSnapshotMember,
-    /// Print the verified canonical snapshot inventory as JSON.
-    #[arg(long, requires = "canonical_member")]
+    /// Print the snapshot inventory as JSON.
+    #[arg(long)]
     json: bool,
 }
 
@@ -1951,20 +1951,6 @@ fn volume_snapshot_line(summary: &VolumeSnapshotSummary) -> String {
     )
 }
 
-fn volume_snapshot_json(summary: &VolumeSnapshotSummary) -> serde_json::Value {
-    serde_json::json!({
-        "path": summary.path,
-        "id": summary.snapshot_id.to_string(),
-        "source": summary.source_path,
-        "source_id": summary.source_dataset_id.to_string(),
-        "source_kind": "volume",
-        "source_generation": summary.source_generation,
-        "snapshot_generation": summary.snapshot_generation,
-        "size": summary.geometry.capacity_bytes,
-        "block_size": summary.geometry.block_size_bytes,
-    })
-}
-
 fn print_volume_snapshot_outcome(outcome: &str, summary: &VolumeSnapshotSummary, json: bool) {
     if json {
         println!(
@@ -1972,7 +1958,7 @@ fn print_volume_snapshot_outcome(outcome: &str, summary: &VolumeSnapshotSummary,
             serde_json::json!({
                 "ok": true,
                 "outcome": outcome,
-                "snapshot": volume_snapshot_json(summary),
+                "snapshot": tidefs_local_filesystem::volume_snapshot_json(summary),
             })
         );
     } else {
@@ -1987,7 +1973,7 @@ fn print_volume_snapshot_destroy(result: &VolumeSnapshotDestroyResult, json: boo
             serde_json::json!({
                 "ok": true,
                 "outcome": "logically destroyed",
-                "snapshot": volume_snapshot_json(&result.snapshot),
+                "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
                 "reclaim": super::dataset::volume_reclaim_json(&result.reclaim),
             })
         );
@@ -2141,15 +2127,15 @@ fn handle_list(args: SnapshotListArgs) {
         let pool = args
             .pool
             .as_deref()
-            .unwrap_or_else(|| volume_snapshot_exit("list", "pool is required".into(), false));
+            .unwrap_or_else(|| volume_snapshot_exit("list", "pool is required".into(), args.json));
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
-            "snapshot", "list", pool, false, LivePoolAdminArgs::default(),
+            "snapshot", "list", pool, args.json, LivePoolAdminArgs::default(),
         );
     }
 
     let (mut snapshots, volume_snapshots) =
         if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
-            list_exported_pool_snapshots(pool, devices)
+            list_exported_pool_snapshots(pool, devices, args.json)
         } else {
             let fs = open_filesystem(
                 args.backing_dir.as_ref(),
@@ -2159,27 +2145,34 @@ fn handle_list(args: SnapshotListArgs) {
                 RecoveryPolicy::ReadOnly,
             );
             list_filesystem_pool_snapshots(&fs)
-                .unwrap_or_else(|error| volume_snapshot_exit("list", error, false))
+                .unwrap_or_else(|error| volume_snapshot_exit("list", error, args.json))
         };
     snapshots.sort_by(|a, b| {
         a.created_at_generation
             .cmp(&b.created_at_generation)
             .then_with(|| a.name.cmp(&b.name))
     });
-    print_snapshot_list(snapshots, volume_snapshots);
+    if args.json {
+        println!("{}", tidefs_local_filesystem::snapshot_inventory_json(&snapshots, &volume_snapshots));
+    } else {
+        print_snapshot_list(snapshots, volume_snapshots);
+    }
 }
 
 fn list_exported_pool_snapshots(
     pool: &str,
     devices: &[PathBuf],
+    json: bool,
 ) -> (Vec<SnapshotDescriptor>, Vec<VolumeSnapshotSummary>) {
-    let config = scan_device_pool_config(pool, devices, "list");
-    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+    let config = read_snapshot_pool_config(pool, devices)
+        .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
+    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "snapshot",
         "list",
         pool,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
+        json,
         LivePoolAdminArgs::default(),
     );
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", "list", &config.pool_uuid);
@@ -2241,21 +2234,21 @@ fn list_exported_pool_snapshots(
     );
     match inspected {
         Ok(Ok(snapshots)) => snapshots,
-        Ok(Err(error)) => volume_snapshot_exit("list", error, false),
+        Ok(Err(error)) => volume_snapshot_exit("list", error, json),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
                 "snapshot",
                 "list",
                 pool,
                 pool_uuid,
-                false,
+                json,
                 LivePoolAdminArgs::default(),
             )
         }
         Err(error) => volume_snapshot_exit(
             "list",
             format!("offline Pool inspection refused: {error}"),
-            false,
+            json,
         ),
     }
 }

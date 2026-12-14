@@ -57,3 +57,26 @@ Theorem entry_row_keeps_catalog_metadata {Path Name : Type}
 Proof. reflexivity. Qed.
 
 Print Assumptions entry_row_keeps_catalog_metadata.
+
+(* The JSON projection consumes admitted filesystem and volume rows, not
+   the carrier that supplied them. A refusal has no inventory rows. *)
+Inductive Inventory (FilesystemRow VolumeRow Failure : Type) :=
+  | Listed (filesystems : list FilesystemRow) (volumes : list VolumeRow)
+  | Refused (reason : Failure).
+
+Definition json_inventory {F V E : Type} (outcome : Inventory F V E) :=
+  match outcome with
+  | Listed _ _ _ filesystems volumes => Some (filesystems, volumes)
+  | Refused _ _ _ _ => None
+  end.
+
+Theorem json_preserves_admitted_rows {F V E : Type} filesystems volumes :
+  json_inventory (Listed F V E filesystems volumes) = Some (filesystems, volumes).
+Proof. reflexivity. Qed.
+
+Theorem refused_inventory_has_no_rows {F V E : Type} (reason : E) :
+  json_inventory (Refused F V E reason) = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions json_preserves_admitted_rows.
+Print Assumptions refused_inventory_has_no_rows.

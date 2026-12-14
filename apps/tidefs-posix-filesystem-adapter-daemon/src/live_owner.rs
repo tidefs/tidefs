@@ -3497,7 +3497,7 @@ fn standalone_block_admin_request(
                     json!({
                         "ok": true,
                         "outcome": "logically destroyed",
-                        "snapshot": standalone_volume_snapshot_json(&result.snapshot),
+                        "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
                         "reclaim": standalone_reclaim_json(
                             result.reclaim.candidate_objects,
                             result.reclaim.handed_off_objects,
@@ -3532,7 +3532,7 @@ fn standalone_block_admin_request(
                     json!({
                         "ok": true,
                         "outcome": "restored",
-                        "snapshot": standalone_volume_snapshot_json(&result.snapshot),
+                        "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
                         "size": result.geometry.capacity_bytes,
                         "generation": result.generation,
                         "resize_generation": result.resize_generation,
@@ -3556,14 +3556,7 @@ fn standalone_block_admin_request(
         }
         LivePoolAdminCommand::SnapshotList => match runtime.list_volume_snapshots() {
             Ok(snapshots) if wants_json => LivePoolAdminResponse::ok_machine_json(
-                json!({
-                    "snapshots": [],
-                    "volume_snapshots": snapshots
-                        .iter()
-                        .map(standalone_volume_snapshot_json)
-                        .collect::<Vec<_>>(),
-                })
-                .to_string(),
+                tidefs_local_filesystem::snapshot_inventory_json(&[], &snapshots).to_string(),
             ),
             Ok(snapshots) if snapshots.is_empty() => LivePoolAdminResponse::ok_text("no snapshots"),
             Ok(snapshots) => LivePoolAdminResponse::ok_text(
@@ -3599,7 +3592,7 @@ fn standalone_volume_snapshot_response(
             json!({
                 "ok": true,
                 "outcome": outcome,
-                "snapshot": standalone_volume_snapshot_json(&summary),
+                "snapshot": tidefs_local_filesystem::volume_snapshot_json(&summary),
             })
             .to_string(),
         ),
@@ -3688,21 +3681,6 @@ fn standalone_volume_snapshot_line(summary: &PoolVolumeSnapshotSummary, units: B
         units.display(summary.geometry.capacity_bytes),
         units.display(u64::from(summary.geometry.block_size_bytes)),
     )
-}
-
-#[cfg(feature = "block-volume")]
-fn standalone_volume_snapshot_json(summary: &PoolVolumeSnapshotSummary) -> serde_json::Value {
-    json!({
-        "path": summary.path,
-        "id": summary.snapshot_id.to_string(),
-        "source": summary.source_path,
-        "source_id": summary.source_dataset_id.to_string(),
-        "source_kind": "volume",
-        "source_generation": summary.source_generation,
-        "snapshot_generation": summary.snapshot_generation,
-        "size": summary.geometry.capacity_bytes,
-        "block_size": summary.geometry.block_size_bytes,
-    })
 }
 
 fn unsupported_admin_command_response(request: &LivePoolAdminRequest) -> LivePoolAdminResponse {

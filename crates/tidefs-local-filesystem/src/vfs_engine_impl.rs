@@ -3375,7 +3375,7 @@ impl SharedPoolDatasetOwner {
     /// Report from the mounted engines while the caller retains their registry.
     pub fn live_snapshot_list(&self, secondary: &[[u8; 16]], wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let fs = self.borrow();
-        let mut snapshots = match fs.list_attached_snapshots_checked(secondary) {
+        let mut snapshots = match fs.list_attached_snapshots_checked(secondary, wants_json) {
             Ok(snapshots) => snapshots,
             Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
         };
@@ -3390,28 +3390,7 @@ impl SharedPoolDatasetOwner {
                 .then_with(|| a.name.cmp(&b.name))
         });
         if wants_json {
-            let values: Vec<_> = snapshots
-                .iter()
-                .map(|summary| {
-                    json!({
-                        "name": summary.name,
-                        "kind": summary.kind.label(),
-                        "origin": summary.origin,
-                        "hold_count": summary.hold_count,
-                        "source_transaction_id": summary.source_transaction_id,
-                        "source_generation": summary.source_generation,
-                        "created_at_generation": summary.created_at_generation,
-                    })
-                })
-                .collect();
-            let volume_values = volume_snapshots
-                .iter()
-                .map(volume_snapshot_json)
-                .collect::<Vec<_>>();
-            return live_admin_ok_json(json!({
-                "snapshots": values,
-                "volume_snapshots": volume_values,
-            }));
+            return live_admin_ok_json(crate::snapshot_inventory_json(&snapshots, &volume_snapshots));
         }
         if snapshots.is_empty() && volume_snapshots.is_empty() {
             return live_admin_ok_text("no snapshots");
@@ -6795,20 +6774,6 @@ fn volume_snapshot_line(summary: &tidefs_pool_runtime::VolumeSnapshotSummary, un
     )
 }
 
-fn volume_snapshot_json(summary: &tidefs_pool_runtime::VolumeSnapshotSummary) -> Value {
-    json!({
-        "path": summary.path,
-        "id": summary.snapshot_id.to_string(),
-        "source": summary.source_path,
-        "source_id": summary.source_dataset_id.to_string(),
-        "source_kind": "volume",
-        "source_generation": summary.source_generation,
-        "snapshot_generation": summary.snapshot_generation,
-        "size": summary.geometry.capacity_bytes,
-        "block_size": summary.geometry.block_size_bytes,
-    })
-}
-
 fn volume_snapshot_response(
     outcome: &str,
     summary: &tidefs_pool_runtime::VolumeSnapshotSummary,
@@ -6819,7 +6784,7 @@ fn volume_snapshot_response(
         return live_admin_ok_json(json!({
             "ok": true,
             "outcome": outcome,
-            "snapshot": volume_snapshot_json(summary),
+            "snapshot": crate::volume_snapshot_json(summary),
         }));
     }
     live_admin_ok_text(format!("{} {outcome}", volume_snapshot_line(summary, units)))
@@ -6834,7 +6799,7 @@ fn volume_snapshot_destroy_response(
         return live_admin_ok_json(json!({
             "ok": true,
             "outcome": "logically destroyed",
-            "snapshot": volume_snapshot_json(&result.snapshot),
+            "snapshot": crate::volume_snapshot_json(&result.snapshot),
             "reclaim": volume_reclaim_json(&result.reclaim),
         }));
     }
