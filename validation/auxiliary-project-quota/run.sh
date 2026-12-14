@@ -74,7 +74,7 @@ if [ "${3-}" = shared-project ] || [ "${3-}" = shared-inodes ] || [ "${3-}" = an
     if [ "${3-}" = shared-inodes ]; then "$root/quota" --inodes "$dev" 21 3; fi
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in mirror-readback) left_kib=1024;; custody-*) left_kib=64;; quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|retire-quota-owner|retire-quota-charge|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) left_kib=20;; install-pack-charge) left_kib=40;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; anonymous-*-eio*|reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
+    case ${3-} in node-quota-loss) left_kib=20;; mirror-readback) left_kib=1024;; custody-*) left_kib=64;; quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|retire-quota-owner|retire-quota-charge|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) left_kib=20;; install-pack-charge) left_kib=40;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; anonymous-*-eio*|reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi
@@ -83,7 +83,7 @@ case ${3-} in
         chgrp 24601 "$tier/a" "$tier/b"
         chmod g+s "$tier/a" "$tier/b"
         group_kib=32
-        if [ "${3-}" = node-quota-loss ]; then group_kib=20; fi
+        if [ "${3-}" = node-quota-loss ]; then group_kib=28; fi
         if [ "${3-}" = retire-quota-owner ] || [ "${3-}" = retire-quota-charge ] || [ "${3-}" = receipt-quota-owner ] || [ "${3-}" = receipt-quota-limit ] || [ "${3-}" = receipt-quota-charge ] || [ "${3-}" = install-pack-charge ]; then group_kib=48; fi
         "$root/quota" --group "$dev" 24601 "$group_kib";;
 esac

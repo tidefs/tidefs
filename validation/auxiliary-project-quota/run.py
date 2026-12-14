@@ -2919,18 +2919,21 @@ def node_quota_loss(left, right):
     owner_attr = 'user.tidefs.pack-quota-owner'
     required = '--require-pack-node-custody'
     group = '24601'
+    # The ext4 directory and its quota-owner xattr each cost one page.
+    directory_pages, pack_pages = 2, 3
+    full_pages = 2 * directory_pages + pack_pages
     policy = Path('/run/tidefs/cache-pack-pages')
     assert not policy.exists()
     for vol in (left, right):
         os.setxattr(vol.directory, owner_attr, f'v1:{vol.target.replace("/", ":")}:{vol.project}:{group}'.encode())
 
     def strict(vol):
-        return {'quota_identity': f'{vol.project}:{group}', 'quota_max_kib': f'{16 if vol is left else 40}:20',
+        return {'quota_identity': f'{vol.project}:{group}', 'quota_max_kib': f'{20 if vol is left else 40}:28',
                 'require_quota_owner': True, 'mirror': (required,)}
 
     def group_charge(expected):
         row = sp.check_output([ROOT / 'quota', '--group', DEVICE, group], text=True, timeout=10)
-        assert tuple(map(int, row.split())) == (20, expected * BLOCK), row
+        assert tuple(map(int, row.split())) == (28, expected * BLOCK), row
 
     def node_ranges():
         rows = [line.split() for line in Path('/proc/locks').read_text().splitlines()]
@@ -2939,7 +2942,7 @@ def node_quota_loss(left, right):
 
     args = [CLI, 'block', 'attach', right.target, *right.common, '--pack-follow',
             '--pack-copy-dir', right.directory, '--pack-bytes', '12288', '--pack-quota-identity',
-            f'{right.project}:{group}', '--pack-quota-max-kib', '40:20', '--require-pack-quota-owner']
+            f'{right.project}:{group}', '--pack-quota-max-kib', '40:28', '--require-pack-quota-owner']
     slots = Path('/sys/class/ublk-char')
     before = set(slots.iterdir())
     member = hashlib.sha256(right.image.read_bytes()).digest()
@@ -2947,7 +2950,7 @@ def node_quota_loss(left, right):
     assert refused.returncode != 0 and 'auxiliary pack node custody policy required' in refused.stdout, refused.stdout
     assert set(slots.iterdir()) == before and not right.packs()
     assert hashlib.sha256(right.image.read_bytes()).digest() == member
-    group_charge(2)
+    group_charge(2 * directory_pages)
     sp.run([CLI, 'pool', 'cache-pack-pages', '3', '--initialize'], check=True, timeout=15)
     st = policy.stat()
     assert st.st_size == 3
@@ -2960,8 +2963,8 @@ def node_quota_loss(left, right):
     with contextlib.ExitStack() as owner:
         a, alog = owner.enter_context(left.attached('tier-owner', follow=True, crash=True, **strict(left)))
         old = installed(left, a, 0x21)
-        assert node_ranges() == held and left.packs() == {old} and quota(21) == 4 * BLOCK
-        group_charge(5)
+        assert node_ranges() == held and left.packs() == {old} and quota(21) == (directory_pages + pack_pages) * BLOCK
+        group_charge(full_pages)
         with right.attached('tier-waiter', follow=True, gate=gate, **strict(right)) as (b, blog):
             seq = right.diskseq
             for _ in range(10):
@@ -2974,9 +2977,9 @@ def node_quota_loss(left, right):
                     # No owner can hold the old lease now. Observe a new trial's
                     # lease pinned at a real EDQUOT from the shared disk tier.
                     until((gate / 'refused').exists, blog.read_text)
-                    assert node_ranges() == held and not right.packs() and quota(22) == BLOCK
-                    assert left.packs() == {old} and quota(21) == 4 * BLOCK
-                    group_charge(5)
+                    assert node_ranges() == held and not right.packs() and quota(22) == directory_pages * BLOCK
+                    assert left.packs() == {old} and quota(21) == (directory_pages + pack_pages) * BLOCK
+                    group_charge(full_pages)
                     exact(b, 0x32)
                     with left.attached('tier-cold', readonly=True) as (cold, _):
                         exact(cold, 0x21)
@@ -2986,21 +2989,21 @@ def node_quota_loss(left, right):
                     (gate / 'release').touch()
                     until((gate / 'retry-refused').exists, blog.read_text)
                     assert os.fstat(pin.fileno()).st_nlink == 0 and not right.packs()
-                    group_charge(5)
-                    assert quota(21) == 4 * BLOCK and right.diskseq == seq
+                    group_charge(full_pages)
+                    assert quota(21) == (directory_pages + pack_pages) * BLOCK and right.diskseq == seq
                     exact(b, 0x32)
-                    print('GROUP EDQUOT after owner loss and again after unlink; 20 KiB still charged', flush=True)
+                    print('GROUP EDQUOT after owner loss and again after unlink; 28 KiB still charged', flush=True)
                 finally:
                     (gate / 'release').touch(exist_ok=True)
             replacement = installed(right, b, 0x32)
             assert replacement.exists() and node_ranges() == held and right.diskseq == seq
-            assert quota(21) == BLOCK and quota(22) == 4 * BLOCK
-            group_charge(5)
+            assert quota(21) == directory_pages * BLOCK and quota(22) == (directory_pages + pack_pages) * BLOCK
+            group_charge(full_pages)
         report = blog.read_text()
         assert re.search(r'auxiliary pack node custody bypasses=[1-9]\d*', report), report
         assert re.search(r' quota_bypasses=[2-9]\d*| quota_bypasses=1\d+', report), report
     assert not node_ranges() and not left.packs() and not right.packs()
-    group_charge(2)
+    group_charge(2 * directory_pages)
     sp.run([CLI, 'snapshot', 'rollback', snap, *left.common], check=True, timeout=30)
     for vol, value in ((left, 0x21), (right, 0x32)):
         with vol.attached('tier-final', readonly=True) as (cold, _):
