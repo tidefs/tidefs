@@ -22,6 +22,54 @@ mod replay_roster;
 use replay_roster::{digest, fixture, AMBIGUOUS, CAPACITY, NAME, POOL};
 
 #[test]
+fn pool_scan_refusal_identifies_exact_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let work = tempfile::tempdir().unwrap();
+    let paths = [
+        OsStr::from_bytes(b"member-\x80\nnext"),
+        OsStr::from_bytes(b"member-\x81\nnext"),
+    ];
+    let escaped = [r#""member-\x80\nnext""#, r#""member-\x81\nnext""#];
+    let refusal = |paths: &[&OsStr], json| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.current_dir(work.path()).args(["pool", "scan"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd.arg("--devices").args(paths).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("devices").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(error.lines().count(), 1, "{error:?}");
+        error
+    };
+
+    for (path, expected) in paths.into_iter().zip(escaped) {
+        for json in [false, true] {
+            let error = refusal(&[path], json);
+            assert!(error.contains(&format!("I/O error on {expected}: open:")), "{error:?}");
+        }
+    }
+    let [first, second] = paths.map(|path| work.path().join(path));
+    fs::write(&first, []).unwrap();
+    fs::hard_link(&first, &second).unwrap();
+    for json in [false, true] {
+        let error = refusal(&paths, json);
+        assert!(error.contains(&format!("{} and {} name the same Pool member backing", escaped[0], escaped[1])), "{error:?}");
+    }
+    assert_eq!(fs::metadata(&first).unwrap().len(), 0);
+}
+
+#[test]
 fn pool_scan_text_keeps_each_identity_on_one_line() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

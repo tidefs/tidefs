@@ -3481,10 +3481,11 @@ distinct filenames rendering identically. Text inventory now quotes and
 escapes ambiguous paths and names, including invalid UTF-8 bytes in paths.
 Ordinary printable fields, JSON, and label selection are unchanged.
 
-**Taken — snajpagent ba0690, exact member paths in ordinary Pool scan refusals.**
-Apply the inventory's path escaping rule to discovery errors so text and
-JSON diagnostics distinguish exact paths. Keep the error schema and
-discovery decisions unchanged.
+**Ordinary Pool scan refusals identify exact member paths.** Linux reproduced
+an open error that lost the original path byte and split across two lines.
+Open and duplicate-backing refusals now preserve distinct escaped paths in
+text and JSON. Discovery decisions, the JSON schema, and diagnostics with
+ordinary printable paths are unchanged.
 
 **Pool scan reports whole-scan refusals as JSON.** The Linux ordinary and
 canonical checks verified exit status 1 and an error object without device

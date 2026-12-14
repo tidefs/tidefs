@@ -35,7 +35,9 @@ pub use segment::{
     SegmentDescriptor, SegmentScanError, SegmentState, SegmentTable, SegmentTableReader,
 };
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -1712,22 +1714,37 @@ pub enum ScanError {
     },
 }
 
+/// Render one inventory or diagnostic field without losing path bytes or
+/// allowing embedded controls to break the output line.
+pub fn scan_text_field(value: &OsStr) -> Cow<'_, str> {
+    match value.to_str() {
+        Some(text) if !text.contains(|ch: char| {
+            ch.is_control() || matches!(ch, '"' | '\u{2028}' | '\u{2029}')
+        }) => text.into(),
+        // Debug quotes and escapes the whole field, including invalid UTF-8
+        // bytes. A literal quote cannot be mistaken for an opening delimiter.
+        _ => format!("{value:?}").into(),
+    }
+}
+
 impl std::fmt::Display for ScanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { path, msg } => write!(f, "I/O error on {}: {msg}", path.display()),
+            Self::Io { path, msg } => {
+                write!(f, "I/O error on {}: {msg}", scan_text_field(path.as_os_str()))
+            }
             Self::Label(e) => write!(f, "label error: {e}"),
             Self::DuplicateBacking { first, repeated } => write!(
                 f,
                 "{} and {} name the same Pool member backing",
-                first.display(),
-                repeated.display()
+                scan_text_field(first.as_os_str()),
+                scan_text_field(repeated.as_os_str())
             ),
             Self::FallbackRosterDisagreement { first, conflicting } => write!(
                 f,
                 "fallback Pool topology rosters disagree on {} and {}",
-                first.display(),
-                conflicting.display()
+                scan_text_field(first.as_os_str()),
+                scan_text_field(conflicting.as_os_str())
             ),
             Self::UnsupportedLabelVersion {
                 path,
@@ -1736,7 +1753,7 @@ impl std::fmt::Display for ScanError {
             } => write!(
                 f,
                 "unsupported label version {version} on {} at label offset {offset}",
-                path.display()
+                scan_text_field(path.as_os_str())
             ),
             Self::InvalidLabelExtension {
                 path,
@@ -1745,17 +1762,17 @@ impl std::fmt::Display for ScanError {
             } => write!(
                 f,
                 "{error} on {} at label offset {offset}",
-                path.display()
+                scan_text_field(path.as_os_str())
             ),
             Self::CompletedEvacuationEvidence { path, offset, msg } => write!(
                 f,
                 "{msg} on {} at label offset {offset}",
-                path.display()
+                scan_text_field(path.as_os_str())
             ),
             Self::LabelEvidence { path, msg } => write!(
                 f,
                 "completed evacuation label evidence on {}: {msg}",
-                path.display()
+                scan_text_field(path.as_os_str())
             ),
         }
     }
