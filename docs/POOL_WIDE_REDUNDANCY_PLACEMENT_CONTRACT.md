@@ -1987,7 +1987,8 @@ Show the blocking constraint, affected views and remaining migration work.
   root. Keep the old promise. During convergence, new writes must satisfy
   both policies, or quiesce writes before beginning. Refuse if staging,
   recovery, retirement and [outstanding grants](#fund-the-first-write-after-a-mirror-upgrade)
-  cannot be funded together.
+  cannot be funded together. If the plan spends a return from an earlier
+  move, [check the order](#order-copies-before-spending-the-last-slot) first.
 - **Move:** copy and verify bounded regions. Check exact source generation
   and policy at install. If an overlapping write won, discard the stale
   proposal after terminal I/O and reconsider just that region. A staged copy
@@ -2006,6 +2007,101 @@ Show the blocking constraint, affected views and remaining migration work.
   clones and outstanding workers. Deduplication must preserve every owner's
   constraints or use separate objects. Recompute the common obligation only
   when the last dependent reference leaves.
+
+### Order copies before spending the last slot
+
+Suppose A has one free slot and B has none. A rebalance must move a file
+copy from B to A and a volume copy from A to B. A third copy must leave a
+retiring disk for A. All three fit in the end. Evacuate first and neither of the other
+copies can start. Move the file first, then the volume, then evacuate.
+Each step needs a free destination **before** it releases the old copy.
+If the file's old slot stays pinned, even that order fails.
+
+At `a1735a64a` [Pool::prepare_device_removal](../crates/tidefs-local-object-store/src/pool/mod.rs)
+fences the departing member and visits current receipts in key order. It
+can skip rewriting an unaffected object verified on a survivor. It passes the
+current receipt and surviving indices to `put_pool_wide_with_durability`.
+It does not plan this exchange. Keep the direct path when all copies can
+be staged together. In particular, a pure evacuation cannot spend space
+on the fenced disk. Run the following check in the common Pool planner
+when a proposed **fixed** assignment depends on intermediate reuse.
+Neither the FUSE nor the ublk queue knows which slots both can spend.
+
+**Count only guaranteed returns.** Use independent moves, each spending
+one interchangeable physical slot on a particular member and returning
+at most one. Check every intermediate placement against active obligations,
+including shares and failure domains. Keep the exact occurrence, source
+receipt, version and actual destination. Model each move as `s → d`, where
+`d` pays and `s` gets the return. For an addition or a nonreusable source,
+use a common sink as `s`. This is a counter, never a physical target. The
+[pinned upgrade walk](#finish-a-live-upgrade-without-restarting-the-walk)
+cannot spend its pinned seed. A queued deletion, an append hole or a
+return that needs space from another move also earns **zero** credit.
+
+For `free` use slots reserved for this plan after funding grants, metadata,
+replay, failed attempts and [reclaim to a safe stop](design/pool-writeback-and-reuse.md#fund-reclaim-to-the-next-safe-stop).
+Start the sink at zero. Use checked counts and keep parallel copies distinct.
+
+1. Compute `final[v] = free[v] + returns[v] − spends[v]`. A negative
+   result identifies a shortage at `v`. Otherwise start a breadth-first
+   walk at every positive final count, including the sink if positive.
+   Follow `s → d`. Assign each reached vertex its distance from these
+   starts. Every destination must be reached. Two full disks swapping
+   copies pass the count but fail this test, even with an idle third disk.
+2. Queue moves by destination. At any destination with free space, take
+   moves with `rank[s] >= rank[d]` before those with `rank[s] < rank[d]`.
+   The latter send a free slot toward a vertex that can keep it at the
+   end. In the example the sink, A and B have ranks 0, 1 and 2. Spending
+   A's slot on evacuation first would consume its only way out too soon.
+3. Simulate to completion before committing to the plan. At execution
+   reserve `d`, copy and verify, select the new reference, then credit a
+   real `s` only when the allocator confirms reuse under the same reservation.
+   Wait for predecessor retirement, pins and outstanding I/O. If a reader
+   can delay release indefinitely, plan without the return. Never let a
+   sibling spend a promised slot between these steps.
+
+[MoveOrder.exact and preserve](../proofs/local-root/PolicyUpgrade.v) prove
+that a complete order exists exactly when the counts balance and each
+destination ending full has a move to a lower rank **in the direction
+space travels**. In any successful order its last such spend releases
+space that must either stay free or be spent later. Conversely, the queue
+rule preserves an exit until the last spend. A nonempty blocked remainder
+would have equal spends and returns everywhere, so following those exits
+would decrease rank forever. The proof covers serial slot accounting,
+not the allocator, publication, crash recovery or concurrent execution.
+
+An independent search tried ready moves recursively, caching equal residual
+states. Enumerate multisets of `(s,d)` in lexicographic order, sink last,
+including self moves and parallel edges. With three members, zero
+to five moves and zero to two free slots per member, the queue agreed on
+all 167,076 inputs. With four members, up to four moves and zero or one
+slot each, it agreed on all 170,016. Of the 73,937 feasible cases, taking
+the first ready pair in input order stranded 9,199. These are model cases,
+not observed rates of Pool failures.
+
+**Bound the work.** For a small plan try the existing order against a
+private copy of the counters first. If it stalls, start again from the
+original counts. With dense local indices, adjacency lists, two queues
+per destination and one ready entry per eligible member, construction
+and scheduling take `O(moves + touched members)` time and scratch. Charge
+ID translation separately. Reuse the receipt walk, not a second fleet
+scan. On a small node cap the window before allocating. Across sites,
+schedule independent groups in parallel only with disjoint reservations
+and compatible publications. Share a plan across workers, not forecasts
+of free space from each site. A single circulating slot serializes a chain
+even with unlimited workers. Price the copy, barriers and reclaim delay
+against staging with more headroom.
+
+Do not treat a truncated window, a failed assignment or a timeout as proof
+that the Pool is full. Try other legal targets or fund a temporary copy
+and check every step. For unequal frames, coupled stripe moves or returns
+that depend on a group checkpoint, quote the full physical sequence or
+refuse before prepare. On a stale receipt, lost reservation or uncertain
+selection, stop dependent moves. Resolve the selected state under the
+writer fence, charge retained copies and rebuild the remaining order from
+verified receipts and allocator state. Queue positions confer no recovery
+authority. A mandatory resume after a cut must have funding that survives
+reopen before the removal intent can be published.
 
 ### Keep shared bytes protected after promotion or rollback
 

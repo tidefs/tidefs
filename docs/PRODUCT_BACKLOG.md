@@ -1525,9 +1525,17 @@ evidence that it used combined file preparation.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
-   - **Taken — session six:** specify how the common Pool planner orders
-     copy-before-retire moves near capacity. Check when the final layout
-     fits but the move order strands file or volume copies.
+   - **Pool planner and reclaim:** [order copies before spending the last slot](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#order-copies-before-spending-the-last-slot).
+     Extend [mounted removal and resume](../validation/mounted-removal-resume/README.md)
+     with the file and volume exchange plus a departing member. Force the
+     evacuation key first. Check actual reusable space after each move.
+     Repeat with a snapshot pin, a stale receipt and a cut between selection
+     and reuse. Require a funded resume or refusal before intent, never
+     double credit. On reopen scrub both views and verify synced bytes,
+     receipts and roster. Compare key order, planned order and full staging
+     at equal protection. Measure complete removal, recovery, peak space,
+     file sync and volume FLUSH tails. Keep the direct path if planning
+     neither admits more safe work nor improves end-to-end time.
    - **[Fund the first write after a mirror upgrade](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#fund-the-first-write-after-a-mirror-upgrade).**
      Preallocate through FUSE, hold a sibling ublk write and request two
      copies without changing the reserved byte count. Vary only the domains
