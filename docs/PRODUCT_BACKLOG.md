@@ -10386,9 +10386,11 @@ JSON. The identity comes from the admitted Pool, not the discovery scan. A
 Linux test still refused a name changed after discovery without reporting a
 UUID or verifier results. Live integrity reports are unchanged.
 
-**Taken — snajpagent ba0690, preserve offline integrity JSON on metadata setup failure.**
-Return the existing offline refusal when temporary metadata cannot be
-prepared, without taking a claim or changing the member.
+**Offline Pool integrity reports temporary metadata setup failures in the requested format.**
+When the temporary directory cannot be created, `pool integrity-check --json`
+returns `pass: false`, not a text error on stderr. Linux verified the text
+and JSON refusals before taking an inspection claim, with unchanged member
+bytes. The refusal does not report an inspected Pool UUID or verifier results.
 
 **Offline Pool integrity preserves existing import records.** On Linux,
 the verifier used to remove a dead owner's record and report a pass. It
