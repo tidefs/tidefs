@@ -1058,7 +1058,8 @@ fn inspect_offline_catalog(
     let (config, selected) = scan_device_pool_config(pool, devices, surface, json);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error, json));
     let result = tidefs_pool_import::with_exported_pool(
         devices, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
