@@ -1015,6 +1015,25 @@ peer payload. The command can publish the complete roster after the
 reader drains and returns its grant. This is a node policy, not a
 quorum-enforced cache limit.
 
+### Measure how Linux splits a warm 128 KiB read
+
+Run with `--rxe-root <rxe-root> --blocks 2 --member-mib 192
+--warm-minority-read --read-window-order wide-first`. Run again with
+`split-first` to reverse the order. The aligned window contains two
+populated blocks and 30 holes. Both reads use `O_DIRECT` on the same
+live ublk device and check every byte. The runner reports Linux read
+completions and sectors, voter packets, and elapsed time. It checks that
+neither warm read sends peer payload. A separate 4 KiB read still has to
+return `EIO` with one voter.
+
+On Linux `7.0.0-44-generic` with the CLI from `tidefs/tidefs@31b2c7713`,
+all three boots reported a 4 KiB queue limit and 32 completions for each
+128 KiB window, regardless of syscall count. Voter packet counts are not
+witness counts. The elapsed times (wide/split: 306/313, 223/237, and
+245/254 ms) varied too much to qualify a speedup. An exploratory wide
+minority read did not return within the runner's 30-second deadline;
+only the single-block minority refusal is established here.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

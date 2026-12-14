@@ -27774,10 +27774,14 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery: measure clustered ublk read splitting.**
-Compare a single aligned 128 KiB direct read with 32 separate 4 KiB reads
-on the installed managed reader. Count Linux completions and voter and
-peer traffic on a warm range. Do not change witness, source, or grant policy.
+**Measured — Linux splits a warm 128 KiB managed read into 32 requests.**
+On three separate boots, one aligned 128 KiB direct read and 32 separate
+4 KiB reads each completed 32 device reads. Both returned exact bytes
+with voter traffic and no peer payload. A 4 KiB warm read still failed
+with one voter. A separate 128 KiB minority probe exceeded the runner's
+deadline. The [window comparison](../validation/clustered-ublk-cut/README.md#measure-how-linux-splits-a-warm-128-kib-read)
+is a baseline, not a performance pass. It did not change the runtime or
+qualify a cluster RAM limit.
 
 **Not qualified — ordered peer RAM against kernel RBD.** Three fresh
 Linux ublk runs with one cluster RAM slot preserved exact reads, avoided
