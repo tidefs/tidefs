@@ -229,6 +229,9 @@ Close the block users, run `tidefsctl vol detach <pool>/<volume>` for each
 attached volume, and then retry export.
 If no owner is running and you export with `--devices`, supply every current
 Pool member. `--force` does not bypass this check.
+Use `pool export --json` to read the result in a script. Only the live
+userspace owner reports `shutdown_completed`; an offline export reports the
+result of the label operation, not a shutdown.
 To reopen an exported pool, set the same authentication key and run
 `tidefsctl pool import <pool> --devices <device>...`. This starts the
 userspace owner and mounts the root filesystem. Use `--mountpoint <path>`

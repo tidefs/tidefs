@@ -54,6 +54,26 @@ Theorem clean_label_requires_both_close_results carriers_drained filesystem_clos
   carriers_drained = true /\ filesystem_closed = true.
 Proof. apply andb_true_iff. Qed.
 
+(* The JSON receipt identifies the completed route. Only the live userspace
+   owner reports shutdown completion; neither offline labels nor the kernel
+   control reply establish that fact. *)
+Inductive ExportCarrier := UserspaceOwner | OfflineLabels | KernelOwner.
+
+Definition export_receipt (carrier : ExportCarrier) (completed : bool) :=
+  if completed then Some carrier else None.
+
+Theorem export_receipt_requires_completion carrier result :
+  export_receipt carrier result = Some carrier <-> result = true.
+Proof. destruct result; simpl; split; congruence. Qed.
+
+Theorem exported_shutdown_receipt_identifies_userspace_owner carrier result :
+  export_receipt carrier result = Some UserspaceOwner ->
+  carrier = UserspaceOwner /\ result = true.
+Proof. destruct result; simpl; congruence || (intro H; inversion H; auto). Qed.
+
+Print Assumptions export_receipt_requires_completion.
+Print Assumptions exported_shutdown_receipt_identifies_userspace_owner.
+
 (* This is teardown after admission has closed, not a busy export
    request. A failed secondary close cannot waive disposing block custody. *)
 Definition drain_after_shutdown (secondary_ok block_ok : bool) :=

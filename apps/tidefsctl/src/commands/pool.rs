@@ -277,6 +277,10 @@ pub enum PoolCommand {
         /// Force export even if storage objects are mounted or exported
         #[arg(long = "force")]
         force: bool,
+
+        /// Output the export result as JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// Check the mounted filesystem, or one filesystem on an exported Pool
@@ -612,7 +616,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             devices,
             force,
             owner,
-        } => handle_pool_export(pool_name, devices, force, owner),
+            json,
+        } => handle_pool_export(pool_name, devices, force, owner, json),
         PoolCommand::Destroy {
             pool_name,
             devices,
@@ -2073,7 +2078,13 @@ fn print_offline_integrity_json(
 // pool export
 // ---------------------------------------------------------------------------
 
-fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: bool, owner: ImportOwner) {
+fn handle_pool_export(
+    pool_name: String,
+    devices: Option<Vec<PathBuf>>,
+    force: bool,
+    owner: ImportOwner,
+    json: bool,
+) {
     let _guard = super::authz::require_local_only("pool export");
 
     if matches!(owner, ImportOwner::Kernel) {
@@ -2083,10 +2094,18 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
             super::kernel_pool::export(&pool_name)
         };
         if let Err(error) = result {
-            eprintln!("tidefsctl pool export: {error}");
-            process::exit(1);
+            exit_pool_export_error(&pool_name, json, error);
         }
-        println!("pool exported by kernel: {pool_name}");
+        if json {
+            println!("{}", serde_json::json!({
+                "pool_name": pool_name,
+                "operation": "export",
+                "state": "Exported",
+                "owner_kind": "kernel",
+            }));
+        } else {
+            println!("pool exported by kernel: {pool_name}");
+        }
         return;
     }
 
@@ -2097,21 +2116,17 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
                 "pool",
                 "export",
                 &pool_name,
-                false,
+                json,
                 pool_export_live_args(force),
             );
         }
     };
 
     let (config, selected) = named_device_pool_config(&device_paths, &pool_name)
-        .unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool export: {error}");
-            process::exit(1);
-        });
+        .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, error));
     // The live owner receives only the export options, not the supplied paths.
     if config.device_tree.leaf_count() != device_paths.len() {
-        eprintln!("tidefsctl pool export: every supplied device must be a selected Pool member");
-        process::exit(1);
+        exit_pool_export_error(&pool_name, json, "every supplied device must be a selected Pool member");
     }
     super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "pool",
@@ -2119,30 +2134,47 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
         &pool_name,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
-        false,
+        json,
         || {
             verify_live_pool_member_inputs(&config, &selected)
-                .unwrap_or_else(|error| {
-                    eprintln!("tidefsctl pool export: {error}");
-                    process::exit(1);
-                });
+                .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, error));
             pool_export_live_args(force)
         },
     );
 
     let lock_dir = PathBuf::from("/run/tidefs/import");
     match tidefs_pool_import::pool_export(&device_paths, &lock_dir, config.pool_uuid, &pool_name, force) {
+        Ok(()) if json => println!("{}", serde_json::json!({
+            "pool_name": pool_name,
+            "pool_uuid": hex_guid(&config.pool_uuid).replace('-', ""),
+            "operation": "export",
+            "state": "Exported",
+            "state_source": "offline-explicit-devices",
+            "force_requested": force,
+        })),
         Ok(()) => {
             println!("pool exported: {pool_name}");
             if force {
                 println!("  (forced)");
             }
         }
+        Err(err) if json => exit_pool_export_error(&pool_name, true, err),
         Err(err) => {
             eprintln!("tidefsctl: pool export failed: {err}");
             process::exit(1);
         }
     }
+}
+
+fn exit_pool_export_error(pool: &str, json: bool, error: impl std::fmt::Display) -> ! {
+    if json {
+        println!("{}", serde_json::json!({
+            "ok": false, "command": "pool", "operation": "export", "pool_name": pool, "error": error.to_string(),
+        }));
+    } else {
+        eprintln!("tidefsctl pool export: {error}");
+    }
+    process::exit(1);
 }
 
 // ---------------------------------------------------------------------------
