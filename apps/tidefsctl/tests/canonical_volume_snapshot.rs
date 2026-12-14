@@ -113,8 +113,17 @@ fn capture_overwrite_reopen_and_rollback_preserve_the_snapshot() {
     f.write_all_at(b"!", offset + HEADER_BYTES as u64).unwrap();
     f.sync_all().unwrap();
     drop(f);
-    refused(status(&damaged), "DigestMismatch");
     let bad_bytes = fs::read(&damaged).unwrap();
+    let out = status(&damaged);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["command"], "pool", "{report}");
+    assert_eq!(report["operation"], "status", "{report}");
+    assert!(report["error"].as_str().is_some_and(|error| error.contains("DigestMismatch")), "{report}");
+    assert!(report.get("datasets").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    assert_eq!(fs::read(&damaged).unwrap(), bad_bytes);
     refused(command(&damaged, "rollback", &snap), "DigestMismatch");
     assert_eq!(fs::read(&damaged).unwrap(), bad_bytes);
     success(command(&path, "rollback", &snap));
