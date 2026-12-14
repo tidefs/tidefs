@@ -3571,9 +3571,13 @@ fn standalone_block_admin_request(
                     json!({
                         "ok": true,
                         "operation": "destroy",
+                        "pool": runtime.pool().config().name,
+                        "pool_name": runtime.pool().config().name,
+                        "pool_uuid": hex_uuid(&runtime.pool().pool_guid()),
                         "name": name,
                         "type": "volume",
                         "id": result.dataset_id.to_string(),
+                        "destroyed_entries": 1,
                         "reclaim": standalone_reclaim_json(
                             result.reclaim.candidate_objects,
                             result.reclaim.handed_off_objects,

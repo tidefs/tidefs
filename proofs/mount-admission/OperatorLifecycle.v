@@ -1213,6 +1213,25 @@ Qed.
 
 Print Assumptions live_volume_resize_requires_exact_pool_volume_and_geometry.
 
+Definition live_volume_destroy_receipt expected reply legacy_name volume reported_volume
+    successful pool_delete removed secure_erasure :=
+  live_dataset_creation_receipt expected reply legacy_name volume reported_volume successful &&
+  pool_delete && Nat.eqb removed 1 && negb secure_erasure.
+
+Theorem live_volume_destroy_requires_exact_logical_removal
+    expected reply legacy_name volume reported_volume successful pool_delete removed secure_erasure :
+  live_volume_destroy_receipt expected reply legacy_name volume reported_volume
+    successful pool_delete removed secure_erasure = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ volume = reported_volume /\
+  successful = true /\ pool_delete = true /\ removed = 1 /\ secure_erasure = false.
+Proof.
+  unfold live_volume_destroy_receipt. rewrite !andb_true_iff, Nat.eqb_eq, negb_true_iff.
+  intros [[[Receipt Authority] Count] Erasure].
+  apply live_dataset_creation_requires_exact_pool_and_requested_object in Receipt. tauto.
+Qed.
+
+Print Assumptions live_volume_destroy_requires_exact_logical_removal.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=
