@@ -10495,6 +10495,10 @@ There were 32 unpaired records at phase boundaries, but neither kind of
 | Raw events | `9b96fc2b3378e3f230f71b42c0829237afea0b4b7ad8a14368503b0ff7e80d83` |
 | Joined requests | `af9d52f3fd97b452e569bbcec4da7548a4d33cc5a0775e9575a0f24712c7365e` |
 
+**Taken — snajpagent cache goal: retain only the requested path on a local FUSE reverse lookup miss.**
+Stop a missing hint from retaining every path in the mounted tree. Keep
+namespace authority, redirected roots, repair, and rename semantics intact.
+
 **Local FUSE lookup retains an exact cached path.** The owner still
 validates the name and inode before replying. It borrows the parent path
 and keeps the selected child path only when the full path matches; a
