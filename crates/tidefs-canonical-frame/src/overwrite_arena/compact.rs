@@ -363,6 +363,46 @@ impl Format {
         Ok((state, frames))
     }
 
+    /// Fold two ordered, disjoint edits into one checkpoint in the other
+    /// bank. Each tuple names an exclusive birth ceiling reserved for that
+    /// edit at admission. Neither edit has its own selectable generation.
+    pub fn fold_pair(
+        self,
+        choice: Choice,
+        previous: ArenaRef,
+        before: &State,
+        view: Retained,
+        [(first_end, first), (second_end, second)]: [(u64, Edit); 2],
+    ) -> Result<(State, [Frame; CHECKPOINT_PAGES])> {
+        let root = choice.root;
+        let bank = BANK_PAGES as u64;
+        if index(root.slot)? != 0
+            || root.slot / bank == previous.slot / bank
+            || root.epoch != previous.epoch
+            || (first.first == 2) == (second.first == 2)
+            || !(previous.sequence < first_end && first_end < second_end)
+            || second_end != root.sequence
+        {
+            return Err(Error::Edit);
+        }
+        index(previous.slot)?;
+        let older = choice.generation.checked_sub(1).ok_or(Error::Edit)?;
+        self.validate(before, view, older, previous)?;
+        let mut after = before.clone();
+        self.apply_edit(
+            choice,
+            (previous.sequence, first_end),
+            before,
+            &mut after,
+            view,
+            first,
+        )?;
+        self.apply_edit(choice, (first_end, second_end), before, &mut after, view, second)?;
+        self.validate(&after, view, choice.generation, root)?;
+        let frames = self.serialize_checkpoint(choice, &after)?;
+        Ok((after, frames))
+    }
+
     fn serialize_checkpoint(
         self,
         choice: Choice,
@@ -603,14 +643,35 @@ impl Format {
         view: Retained,
         edit: Edit,
     ) -> Result<State> {
+        let mut after = before.clone();
+        if choice.root.epoch != previous.epoch || choice.root.sequence <= previous.sequence {
+            return Err(Error::Edit);
+        }
+        self.apply_edit(
+            choice,
+            (previous.sequence, choice.root.sequence),
+            before,
+            &mut after,
+            view,
+            edit,
+        )?;
+        self.validate(&after, view, choice.generation, choice.root)?;
+        Ok(after)
+    }
+
+    fn apply_edit(
+        self,
+        choice: Choice,
+        (birth_floor, birth_ceiling): (u64, u64),
+        before: &State,
+        after: &mut State,
+        view: Retained,
+        edit: Edit,
+    ) -> Result<()> {
         let [Some(first), second] = edit.replace else {
             return Err(Error::Edit);
         };
-        if edit.first >= 3
-            || (second.is_some() && edit.first != 0)
-            || choice.root.epoch != previous.epoch
-            || choice.root.sequence <= previous.sequence
-        {
+        if edit.first >= 3 || (second.is_some() && edit.first != 0) {
             return Err(Error::Edit);
         }
         let start = edit.first as usize;
@@ -618,15 +679,15 @@ impl Format {
         if before.inodes[inode] != edit.old_inode {
             return Err(Error::Edit);
         }
-        let mut after = before.clone();
         for (i, pair) in [Some(first), second].into_iter().flatten().enumerate() {
             let new = pair.new;
             if before.mappings[start + i] != pair.old
                 || pair.old.grain >= self.grains as u64
                 || new.grain >= self.grains as u64
                 || new.epoch != choice.root.epoch
-                || new.sequence <= previous.sequence
-                || new.sequence >= choice.root.sequence
+                || new.sequence <= birth_floor
+                || new.sequence >= birth_ceiling
+                || before.allocations[new.grain as usize] != Allocation::default()
                 || after.allocations[new.grain as usize] != Allocation::default()
             {
                 return Err(Error::Edit);
@@ -661,8 +722,7 @@ impl Format {
             version: edit.old_inode.version.checked_add(1).ok_or(Error::Edit)?,
             changed_ns: edit.changed_ns,
         };
-        self.validate(&after, view, choice.generation, choice.root)?;
-        Ok(after)
+        Ok(())
     }
 
     /// Read only the winning checkpoint and its exact, contiguous prefix.
@@ -698,3 +758,7 @@ impl Format {
         Ok((state, retained))
     }
 }
+
+#[cfg(test)]
+#[path = "checkpoint_group_tests.rs"]
+mod checkpoint_group_tests;

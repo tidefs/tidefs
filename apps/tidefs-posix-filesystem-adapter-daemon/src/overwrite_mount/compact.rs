@@ -63,6 +63,7 @@ struct Mount {
     fenced: bool,
     writes: VecDeque<WriteJob>,
     write_limit: usize,
+    checkpoint_group: bool,
     control: Option<Control<Publication, io::Result<Completed>>>,
     trace: Option<Trace>,
 }
@@ -184,13 +185,16 @@ impl Mount {
                 return Ok(());
             }
             let done = result?;
-            if !self
-                .writes
-                .front()
-                .is_some_and(|job| matches!(job.phase, WritePhase::Publishing))
+            let width = done.width();
+            if self.writes.len() < width
+                || !self
+                    .writes
+                    .iter()
+                    .take(width)
+                    .all(|job| matches!(job.phase, WritePhase::Publishing))
             {
                 return Err(io::Error::other(
-                    "compact completion has no publishing flight",
+                    "compact completion has no matching publishing prefix",
                 ));
             }
             let generation = done.generation();
@@ -198,33 +202,49 @@ impl Mount {
                 .as_mut()
                 .expect("compact owner")
                 .collect_publication(done)?;
-            let job = self.writes.pop_front().expect("settled publication");
-            let row = self
-                .trace
-                .as_ref()
-                .map(|_| job.timing.row(generation, job.ino, job.count));
-            Self::settle_write(job, None);
-            if let (Some(row), Some(trace)) = (row, &mut self.trace) {
-                trace.record(row);
+            for job in self.writes.drain(..width) {
+                let row = self
+                    .trace
+                    .as_ref()
+                    .map(|_| job.timing.row(generation, job.ino, job.count));
+                Self::settle_write(job, None);
+                if let (Some(row), Some(trace)) = (row, &mut self.trace) {
+                    trace.record(row);
+                }
             }
         }
-        if let Some(job) = self
+        if self
             .writes
-            .front_mut()
-            .filter(|job| matches!(job.phase, WritePhase::Ready(_)))
+            .front()
+            .is_some_and(|job| matches!(job.phase, WritePhase::Ready(_)))
         {
-            let WritePhase::Ready(placement) =
-                std::mem::replace(&mut job.phase, WritePhase::Publishing)
-            else {
-                unreachable!()
+            let (first, second) = {
+                let mut ready = |index: usize| {
+                    let job = self.writes.get_mut(index)?;
+                    if !matches!(job.phase, WritePhase::Ready(_)) {
+                        return None;
+                    }
+                    let WritePhase::Ready(placement) =
+                        std::mem::replace(&mut job.phase, WritePhase::Publishing)
+                    else {
+                        unreachable!()
+                    };
+                    job.timing.eligible = trace::now_if(self.trace.is_some());
+                    Some(placement)
+                };
+                let first = ready(0).expect("ready compact head");
+                let second = if self.checkpoint_group { ready(1) } else { None };
+                (first, second)
             };
-            job.timing.eligible = trace::now_if(self.trace.is_some());
+            let width = 1 + usize::from(second.is_some());
             let work = self
                 .reader
                 .as_mut()
                 .expect("compact owner")
-                .begin_publication(placement)?;
-            job.timing.dispatch = trace::now_if(self.trace.is_some());
+                .begin_publication(first, second)?;
+            for job in self.writes.iter_mut().take(width) {
+                job.timing.dispatch = trace::now_if(self.trace.is_some());
+            }
             self.control
                 .as_ref()
                 .expect("compact publisher")
@@ -625,6 +645,10 @@ pub fn run(
                 .into(),
         );
     }
+    let checkpoint_group = overlap && std::env::var_os("TIDEFS_COMPACT_QA_CHECKPOINT_GROUP").is_some();
+    if checkpoint_group && std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some() {
+        return Err("single-write timing cannot measure a checkpoint group".into());
+    }
     let trace = writable
         .then(|| std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE"))
         .flatten()
@@ -650,6 +674,7 @@ pub fn run(
         fenced: false,
         writes: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
         write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
+        checkpoint_group,
         control,
         trace,
     };

@@ -2,7 +2,7 @@
 //! Disjoint body flights with one ordered Pool publisher.
 use super::{mount_read::Reader, *};
 use host::{Lane, Pending, Status, Ticket};
-use std::{collections::VecDeque, os::fd::BorrowedFd};
+use std::{collections::VecDeque, os::fd::BorrowedFd, sync::Arc};
 use tidefs_canonical_frame::overwrite_arena::compact::{
     Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES, DELTAS,
 };
@@ -32,6 +32,7 @@ impl Reservation {
 }
 
 pub(super) struct Writer {
+    lifetime: Arc<()>,
     head: Choice,
     view: Retained,
     pending: VecDeque<Reservation>,
@@ -42,7 +43,34 @@ pub(super) struct Writer {
     revalidate_fold: bool,
 }
 
+struct Turn {
+    first: Placement,
+    second: Option<Placement>,
+}
+
+impl Turn {
+    fn placements(&self) -> impl Iterator<Item = &Placement> {
+        std::iter::once(&self.first).chain(self.second.iter())
+    }
+
+    fn grants(&self) -> impl Iterator<Item = Reservation> + '_ {
+        self.placements().map(|p| p.grant)
+    }
+
+    fn matches(&self, writer: &Writer) -> bool {
+        self.placements().enumerate().all(|(i, placed)| {
+            Arc::ptr_eq(&placed.lifetime, &writer.lifetime)
+                && writer.pending.get(i) == Some(&placed.grant)
+        })
+    }
+
+    fn root_sequence(&self) -> u64 {
+        self.second.as_ref().unwrap_or(&self.first).grant.root_sequence
+    }
+}
+
 pub struct MountedWrite {
+    lifetime: Arc<()>,
     pending: Pending,
     grant: Reservation,
     custody: File,
@@ -56,8 +84,9 @@ pub enum WriteResult {
 }
 
 pub struct Placement {
+    lifetime: Arc<()>,
     grant: Reservation,
-    custody: File,
+    _custody: File,
 }
 
 impl MountedWrite {
@@ -89,8 +118,9 @@ impl MountedWrite {
             Some(Status::Busy) => Some(WriteResult::Busy),
             Some(Status::Failed(_)) => Some(WriteResult::Failed),
             Some(Status::Done) => Some(WriteResult::Ready(Placement {
+                lifetime: self.lifetime.clone(),
                 grant: self.grant,
-                custody: self.custody.try_clone()?,
+                _custody: self.custody.try_clone()?,
             })),
         })
     }
@@ -99,13 +129,13 @@ impl MountedWrite {
 pub struct Publication {
     publisher: Publisher,
     source: File,
-    _custody: File,
+    turn: Turn,
     format: Format,
     geometry: Geometry,
+    predecessor: Choice,
     next: Choice,
     state: State,
     view: Retained,
-    grant: Reservation,
     closure: Closure,
     checkpoint: bool,
     replay_verification: bool,
@@ -163,16 +193,20 @@ impl Closure {
 
 pub struct Completed {
     publisher: Publisher,
+    predecessor: Choice,
     next: Choice,
     state: State,
     closure: Closure,
-    grant: Reservation,
-    _custody: File,
+    turn: Turn,
 }
 
 impl Completed {
     pub fn generation(&self) -> u64 {
         self.next.generation
+    }
+
+    pub fn width(&self) -> usize {
+        1 + usize::from(self.turn.second.is_some())
     }
 }
 
@@ -216,6 +250,7 @@ impl Reader {
             live,
             serial: 0,
             writer: Some(Writer {
+                lifetime: Arc::new(()),
                 head,
                 view,
                 pending: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
@@ -331,6 +366,7 @@ impl Reader {
         w.frontier = root_sequence;
         w.pending.push_back(grant);
         Ok(Some(MountedWrite {
+            lifetime: w.lifetime.clone(),
             pending,
             grant,
             custody,
@@ -357,12 +393,17 @@ impl Reader {
     /// The mount refuses an edit while that inode has any READ, then blocks
     /// new same-inode reads until collection. Other inodes only read live
     /// births. Thus an already-dead non-retained row is not locally pinned.
-    pub fn begin_publication(&mut self, placed: Placement) -> io::Result<Publication> {
+    pub fn begin_publication(
+        &mut self,
+        first: Placement,
+        second: Option<Placement>,
+    ) -> io::Result<Publication> {
+        let turn = Turn { first, second };
         let w = self
             .writer
             .as_mut()
             .ok_or_else(|| io::Error::other("not a writable compact claim"))?;
-        if w.pending.front() != Some(&placed.grant) {
+        if !turn.matches(w) {
             return Err(io::Error::other("different compact placement"));
         }
         let publisher = w
@@ -377,7 +418,7 @@ impl Reader {
         }
         let bank = w.head.root.slot / BANK_PAGES as u64 * BANK_PAGES as u64;
         let index = w.head.root.slot - bank;
-        let checkpoint = index == BANK_PAGES as u64 - 1;
+        let checkpoint = turn.second.is_some() || index == BANK_PAGES as u64 - 1;
         let slot = if checkpoint {
             BANK_PAGES as u64 - bank
         } else if index == 0 {
@@ -385,7 +426,7 @@ impl Reader {
         } else {
             w.head.root.slot + 1
         };
-        let sequence = placed.grant.root_sequence;
+        let sequence = turn.root_sequence();
         let generation = w
             .head
             .generation
@@ -415,8 +456,7 @@ impl Reader {
                 sequence: a.sequence,
                 digest: [0; 32],
             });
-        let grant = placed.grant;
-        let edit = Edit {
+        let mut edit = |grant: Reservation| Edit {
             first: grant.mapping as u64,
             old_inode: self.live.inodes[grant.inode()],
             changed_ns: generation,
@@ -438,10 +478,23 @@ impl Reader {
         let encode_error = |e| io::Error::other(format!("compact edit: {e:?}"));
         let source = self.member.file.try_clone()?;
         let closure = w.closure.as_mut().expect("unique compact closure");
+        let first = turn.first.grant;
+        let first_edit = edit(first);
         let state = if checkpoint {
-            let (state, frames) = if w.revalidate_fold {
+            let (state, frames) = if let Some(second) = &turn.second {
+                let second = second.grant;
+                format
+                    .fold_pair(
+                        next,
+                        w.head.root,
+                        &self.live,
+                        w.view,
+                        [(first.root_sequence, first_edit), (second.root_sequence, edit(second))],
+                    )
+                    .map_err(encode_error)?
+            } else if w.revalidate_fold {
                 let state = format
-                    .apply(next, w.head.root, &self.live, w.view, edit)
+                    .apply(next, w.head.root, &self.live, w.view, first_edit)
                     .map_err(encode_error)?;
                 let frames = format
                     .encode_checkpoint(next, &state, w.view)
@@ -449,7 +502,7 @@ impl Reader {
                 (state, frames)
             } else {
                 format
-                    .fold_edit(next, w.head.root, &self.live, w.view, edit)
+                    .fold_edit(next, w.head.root, &self.live, w.view, first_edit)
                     .map_err(encode_error)?
             };
             next.root = format.reference(next.root, &frames[0]);
@@ -459,11 +512,11 @@ impl Reader {
             state
         } else {
             let state = format
-                .apply(next, w.head.root, &self.live, w.view, edit)
+                .apply(next, w.head.root, &self.live, w.view, first_edit)
                 .map_err(encode_error)?;
             let mut frame = Box::new([0; FRAME_BYTES]);
             next.root = format
-                .encode_delta(next, w.head.root, edit, &mut frame)
+                .encode_delta(next, w.head.root, first_edit, &mut frame)
                 .map_err(encode_error)?;
             if closure.deltas.len() >= DELTAS {
                 return Err(io::Error::other("compact closure is full"));
@@ -474,13 +527,13 @@ impl Reader {
         Ok(Publication {
             publisher: w.publisher.take().expect("unique compact publisher"),
             source,
-            _custody: placed.custody,
+            turn,
             format,
             geometry: self.member.geometry,
+            predecessor: w.head,
             next,
             state,
             view: w.view,
-            grant,
             closure: w.closure.take().expect("unique compact closure"),
             checkpoint,
             replay_verification: w.replay_verification,
@@ -491,15 +544,17 @@ impl Reader {
         let w = self.writer.as_mut().expect("writable compact claim");
         if w.publisher.is_some()
             || w.closure.is_some()
-            || w.pending.front() != Some(&done.grant)
-            || done.grant.root_sequence != done.next.root.sequence
+            || w.head != done.predecessor
+            || !done.turn.matches(w)
+            || done.turn.root_sequence() != done.next.root.sequence
             || w.head.generation.checked_add(1) != Some(done.next.generation)
         {
             return Err(io::Error::other("unexpected compact publication result"));
         }
+        let width = done.width();
         w.publisher = Some(done.publisher);
         w.closure = Some(done.closure);
-        w.pending.pop_front();
+        drop(w.pending.drain(..width));
         w.head = done.next;
         self.live = done.state;
         Ok(())
@@ -533,7 +588,7 @@ impl Publication {
                         .verify(&self.source, candidate, self.state.view.slot)?;
                 }
                 let mut body = vec![0; GRAIN_BYTES as usize];
-                for locator in self.grant.births.iter() {
+                for locator in self.turn.grants().flat_map(|grant| grant.births.iter()) {
                     self.source.read_exact_at(
                         &mut body,
                         self.geometry
@@ -549,11 +604,11 @@ impl Publication {
             .map_err(|e| io::Error::other(format!("compact publication: {e:?}")))?;
         Ok(Completed {
             publisher: self.publisher,
+            predecessor: self.predecessor,
             next: self.next,
             state: self.state,
             closure: self.closure,
-            grant: self.grant,
-            _custody: self._custody,
+            turn: self.turn,
         })
     }
 }
