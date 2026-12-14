@@ -6492,10 +6492,12 @@ capacity, and both hashes stayed unchanged. Valid growth from 8 MiB to
 16 MiB survived a cold reopen. The recovered writer still validates
 geometry. Live resize and mapped-tail admission are unchanged.
 
-**Taken — snajpagent ba0690, distinguish offline dataset creation and volume resize from failed claim release.**
-Reuse the label-export distinction from offline rename and destroy. Verify
-committed creation, committed resize, and unchanged resize without reporting
-a success receipt. Leave canonical, live, and property-update paths unchanged.
+**Offline creation and resize distinguish verified export from failed claim release.**
+On Linux, forced claim-removal errors after volume creation and resize left
+the labels `EXPORTED` and the committed capacity visible after reopening.
+Both commands reported the commit and the cleanup error and exited 1. An
+equal-size resize reported the original refusal and the cleanup error without
+changing member bytes or mtime. Actual label-export failures are unchanged.
 
 **Ordinary offline volume resize preserves the result when stdout fails.**
 On Linux, undeliverable text and JSON receipts left the selected size and

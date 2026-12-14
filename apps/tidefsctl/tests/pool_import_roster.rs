@@ -2931,7 +2931,6 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     let created = json(&mut command(&["pool", "create", pool, "--file-devices", "--no-mount"]));
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let claim = Path::new("/run/tidefs/import").join(uuid);
-    let volume = json(&mut command(&["volume", "create", &source, "--size", "1MiB"]));
     let sibling = format!("{pool}/sibling");
     let retained = json(&mut command(&["volume", "create", &sibling, "--size", "1MiB"]));
     let fault = import_claim_unlink_fault(work.path());
@@ -2948,10 +2947,38 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
         output
     };
 
+    let output = fail_release(&["volume", "create", &source, "--size", "1MiB", "--json"]);
+    let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("dataset creation committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+    let volume = json(&mut command(&["volume", "get", &source, "identity.guid"]));
+    assert!(volume["value"].is_string(), "{volume}");
+    let capacity = || json(&mut command(&["volume", "get", &source, "space.capacity", "--units", "raw"]));
+    assert_eq!(capacity()["value"], 1 << 20);
+
+    let output = fail_release(&["volume", "resize", &source, "--size", "2MiB"]);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("resize committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+    assert_eq!(capacity()["value"], 2 << 20);
+
+    let stamp = || (digest(&member), fs::metadata(&member).unwrap().modified().unwrap());
+    let before = stamp();
+    let output = fail_release(&["volume", "resize", &source, "--size", "2MiB", "--json"]);
+    let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("already matches committed capacity") && error.contains("release refused import claim"), "{error}");
+    assert!(!error.contains("resize committed") && !error.contains("Pool export"), "{error}");
+    assert_eq!(stamp(), before);
+
     let output = fail_release(&["volume", "rename", &source, &renamed]);
     assert!(output.stdout.is_empty(), "{output:?}");
     let found = json(&mut command(&["volume", "get", &renamed, "identity.guid"]));
-    assert_eq!(found["value"], volume["id"], "{found}");
+    assert_eq!(found["value"], volume["value"], "{found}");
     let catalog = json(&mut command(&["dataset", "list", "--pool", pool]));
     assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == source), "{catalog}");
     let error = String::from_utf8_lossy(&output.stderr);
