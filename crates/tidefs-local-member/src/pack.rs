@@ -554,7 +554,7 @@ impl PackDirectory {
         }
         #[cfg(target_os = "linux")]
         let mut custody = None;
-        for part in include!("pack_prepare_order.in") {
+        for part in include!("auxiliary_prepare_order.in") {
             match part {
                 Part::Reserve => {
                     #[cfg(target_os = "linux")]

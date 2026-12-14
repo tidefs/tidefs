@@ -98,7 +98,8 @@ Redirect "authority_unlink" Eval vm_compute in (concat " && " (map retire_name r
    on either side of any step covers lost completions as well as clean cuts. *)
 Module Preparation.
 Inductive op := Reserve | Body | Header | Sync | Link.
-Definition schedule := [Reserve; Body; Header; Sync; Link].
+Definition member_schedule := [Body; Header; Sync; Link].
+Definition auxiliary_schedule := Reserve :: member_schedule.
 Record state := st { body:bool; header:bool; stable:bool; named:option bool }.
 Definition step s op := match op with
  | Reserve => s
@@ -108,7 +109,7 @@ Definition step s op := match op with
  | Link => st (body s) (header s) (stable s)
                (match named s with None => Some (stable s) | occupied => occupied end)
  end.
-Definition cut initial n := fold_left step (firstn n schedule) (st false false false initial).
+Definition cut initial n := fold_left step (firstn n auxiliary_schedule) (st false false false initial).
 Theorem no_partial_name n : named (cut None n)=None \/ named (cut None n)=Some true.
 Proof. destruct n as [|[|[|[|[|[|n]]]]]];cbn;auto. Qed.
 Theorem no_replacement valid n : named (cut (Some valid) n)=Some valid.
@@ -132,8 +133,12 @@ Theorem all_steps_expose_stable : named (cut None 5)=Some true.
 Proof. reflexivity. Qed.
 Definition spelling op := match op with Reserve=>"Part::Reserve"|Body=>"Part::Body"|Header=>"Part::Header"
  | Sync=>"Part::Sync"|Link=>"Part::Link" end.
-Redirect "pack_prepare_order" Eval vm_compute in
+Definition spell_schedule schedule :=
  (String.append "[" (String.append (concat ", " (map spelling schedule)) "]")).
+Redirect "pack_prepare_order" Eval vm_compute in
+ (spell_schedule member_schedule).
+Redirect "auxiliary_prepare_order" Eval vm_compute in
+ (spell_schedule auxiliary_schedule).
 End Preparation.
 (* Rust's unlinked bit is set only by a successful unlink under the
    exact-inode guard. The open inode and exclusive directory custody remain
