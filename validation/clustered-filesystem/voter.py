@@ -249,6 +249,8 @@ def main():
                    help='test bounded observation TLS reuse and force a warm stream closed')
     p.add_argument('--check-read-report', action='store_true',
                    help='check the stopped holder reports the first failed range read')
+    p.add_argument('--check-rename-report', action='store_true',
+                   help='check the stopped holder reports the first failed rename stage')
     p.add_argument('--abort-full-stderr', action='store_true',
                    help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--fuse-device-preflight', action='store_true',
@@ -403,6 +405,11 @@ def main():
                                        and ((args.observe_stream and not args.reply_cut)
                                             or (args.reply_cut == 'retry' and not args.observe_stream))):
         p.error('--check-read-report needs a mounted overwrite with --observe-stream or --reply-cut retry')
+    if args.check_rename_report and (not args.mounted or args.overwrite or args.resize
+                                     or args.rename_preflight or args.truncate_open
+                                     or not (args.rename_election == 'minority'
+                                             or (args.reply_cut == 'retry' and not cut_leader))):
+        p.error('--check-rename-report needs --mounted with --rename-election minority or --reply-cut retry')
     if args.abort_full_stderr and (not args.mounted or not args.overwrite or cut_leader or waiter
                                   or args.reply_cut or args.observe_stream):
         p.error('--abort-full-stderr requires a separate --mounted --overwrite run')
@@ -1278,6 +1285,13 @@ def main():
             raise
         return target, proc, log
 
+    def check_rename_report(log, stage, route):
+        lines = [line for line in log.read_text().splitlines() if 'first rename EIO' in line]
+        prefix = f'cluster filesystem-mount: first rename EIO during {stage} '
+        require(len(lines) == 1 and re.fullmatch(re.escape(prefix) + r'\([A-Za-z]+\); ' + route, lines[0]),
+                f'wrong first rename report: {lines!r}')
+        print(lines[0], flush=True)
+
     def gate_environment(arm, held, resume):
         shim = args.work / 'fuse-open-gate.so'
         sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -1951,8 +1965,13 @@ def main():
                 require(os.fstat(fd).st_ino == before.st_ino, f'{opcode} returned the wrong inode')
                 check_contents(fd)
                 os.fsync(fd)
+                if args.check_rename_report:
+                    require('first rename EIO' not in log.read_text(), 'rename diagnostic written while mounted')
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'writer did not return after {opcode}: {log.read_text()}')
+            if args.check_rename_report:
+                check_rename_report(log, 'name check; edit not submitted',
+                                    rf'first failed route: voter {leader} \(ConnectionRefused\)')
             if is_lookup:
                 lines = [line for line in log.read_text().splitlines() if 'first lookup EIO' in line]
                 prefix = 'cluster filesystem-mount: first lookup EIO during LOOKUP '
@@ -3267,8 +3286,13 @@ def main():
         check_size_warning(log)
         if args.check_read_report:
             require('first read EIO' not in log.read_text(), 'read diagnostic written while mounted')
+        if args.check_rename_report:
+            require('first rename EIO' not in log.read_text(), 'rename diagnostic written while mounted')
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        if args.check_rename_report:
+            check_rename_report(log, 'edit; a request is pending',
+                                r'first failed route: voter [123] during reply on (?:new|reused) stream \([A-Za-z]+\)')
         if args.check_read_report:
             lines = [line for line in log.read_text().splitlines() if 'first read EIO' in line]
             prefix = 'cluster filesystem-mount: first read EIO during READ '
@@ -3317,6 +3341,8 @@ def main():
             print('cluster FUSE retained write and cold resize followed the inode after name reuse', flush=True)
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
+        if args.check_rename_report:
+            require('first rename EIO' not in log2.read_text(), 'healthy successor emitted a rename error')
         if args.check_read_report:
             require('first read EIO' not in log2.read_text(), 'healthy successor emitted a read error')
         if args.check_sync_report:

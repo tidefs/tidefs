@@ -2700,6 +2700,21 @@ With OpenRaft `0.9.26` on both builds, the baseline returned `EIO` in
 all three first calls succeeded in 1.943–2.102 seconds. A lone voter
 still refused. These trials on one Linux VM are not a timing bound.
 
+#### Identify the first failed rename
+
+After unmount and the grant-return attempt, the holder reports the first
+failed rename. The report distinguishes a name check that failed before
+submission from an edit error and says whether a request was pending
+at the time. It includes the first failed voter route when available,
+but omits both names. A pending-request report does not establish that
+the rename committed.
+
+Run `--mounted --check-rename-report --rename-election minority` to
+verify a failed name check with no edit. Use `--mounted
+--check-rename-report --reply-cut retry` to lose the reply to a committed
+rename. Directory `fsync` recovered that rename without another edit,
+and the successor read the same bytes after all voters restarted.
+
 ### Open a new directory handle during a leader election
 
 Run `--mounted --opendir-election majority`. The test holder pauses on

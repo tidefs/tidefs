@@ -55233,16 +55233,16 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
-**Taken — session 6952, distinguish clustered FUSE rename failure stages.**
-Report the first failed rename after unmount, separating a name check
-from an edit failure without recording names or changing retries.
-
 **Clustered FUSE rename preflight after leader loss.** The
 [mounted test](../validation/clustered-filesystem/README.md#check-rename-operands-during-a-leader-election)
 cuts the leader after the kernel sends `RENAME`. The first call failed
 in both baseline runs and succeeded in all three trials with the bounded
 name check. Each successful trial committed exactly one edit. A lone
 voter still refuses; edit submission and exact retry are unchanged.
+The [stopped-holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-rename)
+distinguishes a failed name check from a failed edit. The Linux tests
+verified no edit in the first case and one exact edit after recovery
+from a lost reply in the second.
 
 **Compact clustered FUSE rename preflight.** The voter returns both
 inode IDs from one verified namespace instead of sending the directory.
