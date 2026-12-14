@@ -986,3 +986,51 @@ idle or operation deadlines, nor a reconnect policy.
 | 36-run timing log with raw syscall samples | `74c92ffce1fff1ffc6e9217c00268d45acd2ec7fae0f65e75e172e11d069ef7e` |
 | Eighteen paired one-shot write regressions | `dbe253fe6dc6d38b24ee18f66731e9b81fbcc6baa8ab491e668f3f46d23cf773` |
 | Nine paired read/sync regressions and 89 focused checks | `fbd25af9781dcefa7ae942dd4d055d7cfcb8b85e091a0d7d54297b31188fba28` |
+
+## Prepare two writes in one mounted Pool
+
+Two ordinary buffered `pwrite` calls to different, already-open files
+reached separate codec workers in the shared service. Both overwrote an
+aligned 128 KiB first chunk of a two-chunk file. An unrelated 4 KiB read
+finished on the same mount while both workers waited. A second write to
+the queue head's exact range returned `EAGAIN` after the original
+`pwrite` replied but before its `fsync`. The test does not claim that
+Linux dispatched concurrent buffered writes to the same inode.
+
+The fixture released the later worker first and observed its ready
+result in the adapter. Neither the worker nor its ready result could
+change the selected root. The owner admitted and materialized the
+first write, then selected it on that handle's `fsync`. A read-only
+import saw exactly the earlier overwrite and the later file's old
+bytes, even if the later `pwrite` was now admitted. In three healthy
+runs the second `fsync` selected the later overwrite. In three other
+runs a real kernel interrupt marked the exact later request after
+preparation. That `pwrite` returned `EINTR` and the earlier overwrite
+remained the only selected change. Read-only imports and repair-enabled
+reopens checked exact file contents, unchanged tails and peer data, and
+the exact distinct worker encoding for each selected overwrite.
+
+The ordering control changed the queue to choose any ready result.
+It let the later write dirty the owner before the earlier write could
+enter. The clean-owner check then rejected the earlier `pwrite` with
+`EIO`; the test failed there. The control did not reach a successful
+`fsync`, so it proves nothing about control media recovery. The
+[abstract pair model](../../proofs/local-root/OrderedPreparedWritePair.v)
+checks the owner gate, the selected prefix and cancellation before
+admission. It does not model kernel dispatch or storage persistence.
+
+This test uses two bounded channels from one mount to the same write
+service, with no mount-local workers. The fixture serializes admission
+and forces a successful `fsync` between the two admissions. It does not
+qualify an overlapping dirty transaction, deadlines, service restart,
+crash recovery at selector write, or concurrent throughput. Its
+unrelated read uses the ordinary mount path; it does not demonstrate
+simultaneous use of the experimental shared read and write services.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `f6cdacd012dcfdf8704ae5dae38871735ae6ff68` |
+| Linux adapter executable with `data-policy` | `1a1c5f1b08c13fdf147a0d95765cb72f9386a54c6899eac22c120d9a3c3df3c4` |
+| Six mounted ordering and cancellation cases | `ae1a21880facdd004c51945436b34c02cce0a9a10c2646c1760e94723b910ae9` |
+| Out-of-order admission control | `a9cdba4ea84c2c3bbd4da6f9061518e090585ba02aecd898c065e2d982ca7028` |
+| Thirty paired write and nine paired read/sync regressions | `540529d714ec8a029e5803da073f969036bbbfa89e3471e10b56108f1c51eecc` |

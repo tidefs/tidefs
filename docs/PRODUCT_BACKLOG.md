@@ -19071,8 +19071,11 @@ The [shared codec write trial](../validation/mounted-successor-ingress/README.md
 recovered exact bytes but found no consistent gain for one mounted
 128 KiB overwrite plus `fsync`. The [connection reuse trial](../validation/mounted-successor-ingress/README.md#reuse-the-write-connection)
 found no consistent gain either. Keep both experiments off `master`.
-Next, qualify multiple outstanding preparations with ordered admission
-and exact recovery before comparing concurrent throughput.
+The [two-write fixture](../validation/mounted-successor-ingress/README.md#prepare-two-writes-in-one-mounted-pool)
+kept a later preparation outside the Pool until an earlier `fsync` and
+recovered exact bytes after cancellation. It still requires a clean
+owner at each admission and one `fsync` per write. Qualify queued
+successors and service-loss recovery before comparing concurrent throughput.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An

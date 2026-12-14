@@ -325,10 +325,16 @@ without giving up ordered admission and selection.
 The [persistent connection trial](../../validation/mounted-successor-ingress/README.md#reuse-the-write-connection)
 removed per-write connection setup and the separate grant round trip.
 It kept worker capacity independent of idle sessions, but did not
-consistently improve the serial write-and-sync cycle. The next trial
-must let a Pool keep multiple preparations outstanding and measure
-whether overlapping them pays for the handoff. Keep admission,
-materialization and root selection under one Pool authority.
+consistently improve the serial write-and-sync cycle.
+
+The [two-write trial](../../validation/mounted-successor-ingress/README.md#prepare-two-writes-in-one-mounted-pool)
+kept two writes to different files outstanding on one mount. The later
+result arrived first, but the owner admitted it only after the earlier
+write was selected. In a separate run, kernel interruption discarded
+that ready result without changing the selected prefix. This is a
+clean-owner fixture with one `fsync` per write. Next, preserve the same
+prefix across service loss and exercise bounded successors without
+requiring each caller to sync before the next write can be admitted.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
