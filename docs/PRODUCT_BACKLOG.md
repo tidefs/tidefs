@@ -31089,6 +31089,11 @@ losing a final release. [Paired warm reopens](../validation/mounted-ram-admissio
 rose from 2,542 to 3,066.5/s. Results alongside OpenZFS varied, with
 TideFS at 10.9% of its median rate. Writable imports kept all flushes.
 
+**Taken — session 1550, fixed Linux directory listings.** Allow the
+kernel to reuse a completed listing across authorized opens on a fixed
+local read-only import. Keep writable, guest, and strict mounts on
+their existing paths.
+
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),
 Linux served the data without another owner read. Throughput rose from
