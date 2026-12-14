@@ -5929,6 +5929,11 @@ wrote nothing to either member. After repair, both routes pruned exactly the
 two older snapshots and preserved the newest snapshot and live bytes. This
 does not scrub file data or change grouped singleton pruning.
 
+**Taken — snajpagent 841f, check kept manifests before mirrored snapshot destroy.**
+Use the mirror reclaim preflight before deleting a single filesystem
+snapshot, live or offline. Preserve the target when a different retained
+manifest is unreadable, and refuse offline before member writes.
+
 **Named manual snapshot pruning awaits faster root pruning.** In five
 alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
 at `fc22fb2cc` pruned eight snapshots in a median of 596 ms (13.43 snapshots/s),
