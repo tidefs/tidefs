@@ -16,3 +16,13 @@ Theorem names_revalidated entries :
 Proof. induction entries; simpl; constructor; auto. Qed.
 Theorem unsupported_refusal entries : fence false entries = entries.
 Proof. reflexivity. Qed.
+
+(* An error can leave either namespace in memory. Inode paths are derived
+   state: discard them after attempting a replacement, before serving lookups. *)
+Definition path_after_rollback {Path : Type}
+    (selected : option Path) (_cached : option Path) (_reported_success : bool) := selected.
+
+Theorem rollback_error_uses_selected_path {Path : Type}
+    (selected cached : option Path) :
+  path_after_rollback selected cached false = selected.
+Proof. reflexivity. Qed.

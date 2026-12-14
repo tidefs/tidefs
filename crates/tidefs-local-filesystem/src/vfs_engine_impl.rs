@@ -3093,9 +3093,10 @@ impl VfsLocalFileSystem {
         match source {
             LiveSnapshotSource::MountedFilesystem { snapshot } => {
                 let rollback = self.fs.borrow_mut().rollback_to_snapshot(snapshot);
+                // A publication error can leave the replacement namespace live.
+                self.reset_path_cache();
                 match rollback {
                     Ok(report) => {
-                        self.reset_path_cache();
                         live_admin_ok_text(format!(
                             "rolled back to snapshot '{}' (generation {} -> {}, restored source gen {}, {} snapshot entries)",
                             report.snapshot.name,
