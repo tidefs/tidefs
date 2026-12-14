@@ -27682,10 +27682,13 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-**Taken — snajpagent a013, partial hole copy into an open unlinked destination.**
-Check the Linux FUSE sparse copy after the destination loses its last name.
-Preserve its descriptor identity and allocation behavior, and leave the
-replacement pathname and whole-file clone path alone.
+**A partial hole copy also follows an open unlinked destination.**
+After the destination name was reused, the Linux FUSE baseline charged the
+open file 48 blocks. The inode-based edit retained 24 blocks and the exact
+copied bytes. The replacement file was unchanged before and after clean
+reopen. The [FUSE fixture](../validation/fuse-zero-range-growth/) checks both
+unlink cases and the existing injected write error. It does not test power
+loss or change whole-file clone admission.
 
 **A partial hole copy follows the open source after unlink.**
 After the source name was reused for a different file, the Linux FUSE

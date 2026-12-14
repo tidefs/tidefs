@@ -54,3 +54,7 @@ Use `--unlinked-hole-copy` to copy a hole through an open source descriptor
 after unlinking the source and giving its name to a different file. Check
 the retained source bytes, the replacement file, and the destination's
 exact bytes and block count after clean reopen.
+
+Use `--unlinked-dest-hole-copy` for an unlinked destination. The open
+destination must retain the expected sparse allocation, and the file that
+reuses its name must remain unchanged after clean reopen.
