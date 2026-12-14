@@ -17180,6 +17180,12 @@ and cleanup on ENOSPC passed. Root metadata and deduplication keys still use
 memory, and copying to FUSE requires temporary host space. Incremental,
 VFSSEND2, offline, and remote send are unchanged.
 
+**Taken — snajpagent a013, bounded live incremental VFSSEND1 file sends.**
+Use the full send's private stage for incremental VFSSEND1 without changing
+base-root admission, retained root order, or verification of omitted content.
+Preserve the wire bytes and same-mount publication. Other formats and offline
+carriers are outside this slice.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
