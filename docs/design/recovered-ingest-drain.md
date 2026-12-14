@@ -734,6 +734,75 @@ or inconsistent state, fence new writes and preserve its debt for
 recovery rather than dropping it. No current carrier implements this
 completion assignment.
 
+#### Bind the assignment without storing its own receipt digest
+
+Keep the assignment in the typed canonical Pool root that freezes the
+stream. Use one bounded, versioned record. An absent record is not an
+empty hold when a selected frozen head requires it. The first carrier
+admits one assignment and no change of member, topology, or policy while
+it is live.
+
+| Store in the assignment | Recover from the retained owner |
+| --- | --- |
+| Pool and member identity, topology, stream birth, terminal head identity and exact interval | Verify the retained member and the selected typed composition before binding the assignment. |
+| The containing root's expected Pool generation and raw root and receipt birth numbers, allocated for this publication | Match the observed numbers and take the actual predecessor receipt digest from the verified selector and exact records. Do not store that digest in the root it authenticates. |
+| Exact dependency identities, or references to immutable roots that authenticate the same bounded closure | Resolve those identities through the selected inventory and authenticate the frames on the retained member. Physical offsets of existing dependency records are observations, not durable identity. |
+| Completion's assigned record births and receipt generation, framing version and deterministic inputs, and exact reserved workspace ranges | Rebuild the same framed image from the bound predecessor and dependencies. Revalidate alignment, exact fit, and exclusion of the reserved ranges in every recoverable view before any write. |
+
+Reserve the enclosing publication's own record births after settling
+any earlier refill or administrative writes. If the owner cannot keep
+those births for this publication, do not select the assignment. The
+completion has a separate receipt generation. Do not use the Pool's
+semantic generation, a Store record number, and a receipt generation
+interchangeably. Copying an old assignment into a newly born root does
+not renew it. To change it requires a new admission, not a second use
+of its generation or workspace.
+
+For the first singleton, identify a dependency by its key, member-local
+birth and authenticated content, scoped by the selected Pool, member and
+topology. Verify both the payload and its placement receipt where the
+contract requires an exact receipted dependency. A content digest or an
+ordinary immutable-object reference alone does not distinguish an
+equal-content replacement with a different birth. When inventory
+relocation preserves a verified birth, use its resolved address rather
+than rejecting it solely because the offset moved. This does not allow
+topology change, substituted bytes, or reuse of a different birth.
+Check that the resolved set is exactly the required closure; a successful
+check of a subset is not enough. Keep a bound on dependency count and
+framed bytes so an untrusted descriptor cannot enlarge the verification.
+
+The assigned workspace is different: its addresses are part of the
+contract, not a lookup result. Moving a dependency does not move the
+workspace, and spare bytes elsewhere do not replace it. If the previous
+recoverable inventory can still allocate or replay the proposed range,
+first publish and settle an inventory that excludes it. Do not count the
+assignment's own root as proof of that exclusion. On cold reopen, verify
+the same ranges against the selected inventory and every still-recoverable
+predecessor. Do not allocate another range on a mismatch.
+
+The successor may carry the now-known predecessor receipt digest: it is
+not the successor's own digest. Bind it and the frozen assignment identity
+to the completion and its retained charge, so recovery does not have to
+read a retired log to identify the work. This does not make the successor
+selectable before its inventory and receipt are both verified.
+
+Verify the bounded closure and the workspace once at assignment and
+again on recovery, not on each streaming write. Reuse the inventory
+already loaded by startup rather than persisting a second physical map.
+That keeps CPU and I/O bounded on inexpensive hardware. Peers must not
+serialize on a cluster-wide dependency walk; this singleton proof does
+not qualify a distributed or recurring ingest path. If the closure
+requires scanning unrelated data or cannot be bounded at the declared
+guarantee, use direct placement. No format bit or wire encoding is
+allocated by this design.
+
+`RecoveredIngestDrain.BindFrozenAssignment` checks the identity and range
+rules given an authenticated root and verified inventory. The first
+carrier test must compare relocation with replacement at equal content,
+and refuse an assignment copied to a new root birth or redirected to an
+equally large range. Refusal must leave the image and both queues
+unchanged. This is not yet a carrier result.
+
 #### Retry in a range excluded from ordinary replay
 
 Reserve one fixed physical range in the selected assignment. Align and

@@ -187,6 +187,89 @@ Print Assumptions typed_bytes_and_identity_share_one_selection.
 Print Assumptions equal_bytes_do_not_substitute_a_later_birth.
 End ReadSelectedRoot.
 
+Module BindFrozenAssignment.
+(* Numbers known before the enclosing publication contain no digest of
+   its own bytes. [member_scope] includes Pool, member and topology. *)
+Record slot := Slot {
+  member_scope : nat;
+  pool_generation : nat;
+  payload_birth : nat;
+  receipt_birth : nat
+}.
+Record selected_root := SelectedRoot {
+  position : slot;
+  verified_receipt_digest : nat
+}.
+Record dependency := Dependency { key : nat; birth : nat; content : nat }.
+Record located := Located { identity : dependency; offset : nat }.
+Record range := Range { start : nat; width : nat }.
+
+Definition same_slot expected observed :=
+  (member_scope expected =? member_scope observed) &&
+  (pool_generation expected =? pool_generation observed) &&
+  (payload_birth expected =? payload_birth observed) &&
+  (receipt_birth expected =? receipt_birth observed).
+
+(* [verified] means this selected root actually authenticated the
+   assignment bytes. It is not a predicate supplied by those bytes. *)
+Definition bind slot_from_assignment observed verified :=
+  if verified && same_slot slot_from_assignment (position observed)
+  then Some observed else None.
+
+Theorem bind_checks_the_exact_enclosing_slot expected observed verified bound :
+  bind expected observed verified = Some bound <->
+  bound = observed /\ verified = true /\ expected = position observed.
+Proof.
+  assert (Exact : same_slot expected (position observed) = true <-> expected = position observed).
+  { destruct expected, (position observed). unfold same_slot; simpl.
+    rewrite !andb_true_iff, !Nat.eqb_eq. split.
+    - intros [[[-> ->] ->] ->]; reflexivity.
+    - intros [= -> -> -> ->]; auto. }
+  unfold bind. rewrite <- Exact. destruct verified, (same_slot expected (position observed));
+    simpl; split; intros H; intuition congruence.
+Qed.
+
+Theorem different_containing_birth_refuses expected observed verified :
+  payload_birth expected <> payload_birth (position observed) ->
+  bind expected observed verified = None.
+Proof.
+  intros Different. unfold bind, same_slot. apply Nat.eqb_neq in Different.
+  rewrite Different, andb_false_r. now destruct verified.
+Qed.
+
+Definition same_dependency expected current :=
+  (key expected =? key (identity current)) &&
+  (birth expected =? birth (identity current)) &&
+  (content expected =? content (identity current)).
+
+Theorem relocating_a_verified_dependency_keeps_its_identity expected dep old new :
+  same_dependency expected (Located dep old) = same_dependency expected (Located dep new).
+Proof. reflexivity. Qed.
+
+Theorem equal_content_at_another_birth_refuses expected current :
+  birth expected <> birth (identity current) -> same_dependency expected current = false.
+Proof.
+  intros Different. unfold same_dependency. apply Nat.eqb_neq in Different.
+  now rewrite Different, andb_false_r.
+Qed.
+
+Definition reuses_workspace assigned recovered excluded :=
+  excluded && (start assigned =? start recovered) && (width assigned =? width recovered).
+
+Theorem retry_requires_the_same_excluded_range assigned recovered excluded :
+  reuses_workspace assigned recovered excluded = true -> assigned = recovered /\ excluded = true.
+Proof.
+  destruct assigned, recovered. unfold reuses_workspace; simpl.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[H ->] ->]. auto.
+Qed.
+
+Print Assumptions bind_checks_the_exact_enclosing_slot.
+Print Assumptions different_containing_birth_refuses.
+Print Assumptions relocating_a_verified_dependency_keeps_its_identity.
+Print Assumptions equal_content_at_another_birth_refuses.
+Print Assumptions retry_requires_the_same_excluded_range.
+End BindFrozenAssignment.
+
 Inductive startup := Unfunded | Funded (remaining : nat).
 Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
 
