@@ -8480,10 +8480,10 @@ A separate diagnostic cut identified a source block-witness timeout and
 no RXE payload; it did not reproduce the signed TLS EOF. A
 [repeat after native pre-vote](../validation/clustered-ublk-cut/README.md#complete-voter-restart-with-native-pre-vote)
 passed three stock-kernel runs, including 1,024 exact blocks over RXE and
-both grant returns. Keep this arm open
-for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
-lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
-rejoin arm is separate.
+both grant returns. Keep this arm open for a packaged-kernel repeat with
+source and reader consoles and switch metadata. On builds that authenticate
+before checking the pair, distinguish TLS setup, the live pair check, and the
+block witness. The source-Raft split and rejoin arm is separate.
 
 The [independent signed repeat](../validation/clustered-ublk-cut/README.md#signed-full-restart-stopped-at-block-2125)
 failed at block 2,125 after all three voters restarted with no link cut.
@@ -8495,25 +8495,25 @@ failed authority check. Session four is running full TCP and matched shorter
 TCP/RXE controls on the signed mirror-fix package. Session nine retains
 production ownership of the source and quorum recovery.
 
-**Taken — session nine, authenticate the block frame demand before the live pair check.**
-The installed pair-cut fixture gets no source TLS payload when the source's
-pre-TLS quorum lookup is unavailable. Use the existing sealed sink pin for
-TLS and keep the live pair, witness and provider checks before SEND. This
-is not an attribution of the intermittent signed failure.
-
-**Fixed — the block frame source reports pair refusals before TLS.**
-A checked absence and a failed lookup now produce different diagnostics. In
-the [installed Linux comparison](../validation/clustered-ublk-cut/README.md#frame-source-pair-check-before-tls),
-the old source closed the connection without a reason. The new source
-reported an unconfirmed pair. The cold ublk read refused without RXE, the
-reader returned its grant, and the source returned after traffic resumed.
-The ordinary restart check still read exact bytes over RXE. This makes the failure stage visible; it
-does not identify the cause of the uncut signed restart failure.
+**Fixed — authenticate the block frame demand before the live pair check.**
+The source uses the sink certificate pinned in the deployment for mutual TLS.
+It still checks the exact live pair and block witness before setting up RDMA.
+A checked absence and a failed lookup remain distinct. The
+[installed Linux comparison](../validation/clustered-ublk-cut/README.md#frame-source-pair-check-after-tls)
+withheld the source's pair lookup. The old CLI stopped before TLS. The new
+CLI completed TLS, reported the unconfirmed pair before SEND, and refused the
+cold read with `EIO` without new RXE traffic. Both grants returned. Uncut
+stock-kernel runs read 2 and 128 exact blocks and returned both grants after
+all three voters restarted. Rocq checked that a successful handshake alone
+cannot admit a send. The intermittent signed restart failure remains open.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
-| Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
+| Previous installed CLI, cut comparison | `326ed94d4c1ebe2e4d80fd47f942957a4edf9df3ce05b9ddd55d292571a25c88` |
+| Installed candidate CLI | `2c46c5d533cdc05efd02ecd53f999cb57165aa344d95fb7e14ec0e4f6d3216fe` |
+| Cut and uncut two-block runs | `8c93123ef3bbfc8fca8d27efb151b7b725a4597f1b6e44e08df4747d60d5b1f6` |
+| Uncut 128-block run on 1,536 MiB members | `829015e4e9e77a48d361018dfe476c23059db880b226d2e1bbfefc5242f7fbc5` |
+| Earlier pre-TLS diagnostic comparison | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
 **Fixed — a wrong frame-source name is refused before reader attachment.**
 The prior CLI exposed a Linux ublk device with a source name that did not
