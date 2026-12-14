@@ -77,6 +77,7 @@ thiserror = "2"
 
 [features]
 default = []
+native-checkpoint-probe = ["tidefs-pool-runtime/root-sync-fault"]
 encryption = ["dep:tidefs-encryption"]
 replication-io = ["dep:tidefs-send-stream", "dep:tidefs-receive-stream"]
 quorum-write = ["dep:tidefs-quorum-write-runtime"]

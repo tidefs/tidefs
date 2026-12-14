@@ -603,7 +603,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
         mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append,
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "native-checkpoint-probe")))]
         false,
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
@@ -637,7 +637,7 @@ fn stage_filesystem_checkpoint<'q>(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
-    #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
+    #[cfg(all(target_os = "linux", any(test, feature = "native-checkpoint-probe")))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let source_dataset_id = state.dataset_id();
     let (prior, mut obsolete) =
@@ -714,7 +714,7 @@ fn stage_filesystem_checkpoint<'q>(
         && mounted_reclaim_queue.is_some()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "native-checkpoint-probe")))]
     if capture_combined && !try_combined {
         return Err(FileSystemError::Unsupported {
             operation: "park mounted sync",
@@ -793,7 +793,7 @@ fn stage_filesystem_checkpoint<'q>(
                 };
                 return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
             }
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(target_os = "linux", any(test, feature = "native-checkpoint-probe")))]
             if capture_combined {
                 return Err(FileSystemError::Unsupported {
                     operation: "park mounted sync",
@@ -1915,6 +1915,9 @@ pub(crate) fn next_mounted_commit_transaction_id(
 
 #[cfg(all(test, target_os = "linux"))]
 mod mounted_reclaim_test;
+
+#[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+pub mod native_checkpoint_probe;
 
 #[cfg(test)]
 mod prior_manifest_tests {

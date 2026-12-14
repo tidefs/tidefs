@@ -3148,6 +3148,9 @@ const WRITE_CACHE_RECONCILIATION_STRIPES: usize = 256;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "fuse_vfs_adapter/parked_sync_probe.rs"]
 mod parked_sync_probe;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "fuse_vfs_adapter/native_checkpoint_probe.rs"]
+mod native_checkpoint_probe;
 
 /// Extends lower write ordering through adapter dirty-mirror reconciliation
 /// for the same inode. Stripe collisions only reduce concurrency; the fixed
@@ -3377,6 +3380,8 @@ pub struct FuseVfsAdapter {
     write_cache_reconciliation: Arc<WriteCacheReconciliationGates>,
     #[cfg(all(test, target_os = "linux"))]
     parked_sync_probe: Option<parked_sync_probe::Probe>,
+    #[cfg(all(test, target_os = "linux"))]
+    native_checkpoint_probe: Option<native_checkpoint_probe::Probe>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -3502,6 +3507,8 @@ impl FuseVfsAdapter {
             write_cache_reconciliation: Arc::new(WriteCacheReconciliationGates::default()),
             #[cfg(all(test, target_os = "linux"))]
             parked_sync_probe: None,
+            #[cfg(all(test, target_os = "linux"))]
+            native_checkpoint_probe: None,
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
             getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
@@ -3711,6 +3718,11 @@ impl FuseVfsAdapter {
 
     fn admit_fuse_request(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
         use crate::observability::FuseAdmissionReason;
+
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(probe) = &self.native_checkpoint_probe {
+            probe.admit(op)?;
+        }
 
         if self.read_only && op.requires_writable_mount() {
             return Err(Errno::EROFS);
@@ -9904,15 +9916,30 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         use std::os::fd::AsFd;
+        if let Some(fd) = self.native_checkpoint_probe.as_ref().and_then(|probe| probe.completion_fd()) {
+            return Some(fd);
+        }
         self.parked_sync_probe.as_ref().map(|probe| probe.wake().as_fd())
     }
 
     #[cfg(all(test, target_os = "linux"))]
     fn collect_completions(&mut self) -> std::io::Result<()> {
+        if let Some(mut probe) = self.native_checkpoint_probe.take() {
+            let result = probe.collect(self);
+            self.native_checkpoint_probe = Some(probe);
+            return result;
+        }
         if let Some(probe) = self.parked_sync_probe.take() {
             probe.collect(self)?;
         }
         Ok(())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn completion_source_lost(&mut self, _error: std::io::Error) {
+        if let Some(probe) = &mut self.native_checkpoint_probe {
+            probe.lose_source();
+        }
     }
 
     fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
@@ -9975,6 +10002,9 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        #[cfg(all(test, target_os = "linux"))]
+        let checkpoint_result = self.native_checkpoint_probe.as_mut().map_or(Ok(()), |probe| probe.drain());
+
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -9990,6 +10020,8 @@ impl Filesystem for FuseVfsAdapter {
 
         // A named guest closes through its Pool owner after both queues
         // stop. A host mount still reports the fallible teardown result.
+        #[cfg(all(test, target_os = "linux"))]
+        checkpoint_result?;
         if self.guest_transport {
             Ok(())
         } else {
@@ -10574,6 +10606,13 @@ impl Filesystem for FuseVfsAdapter {
         } else {
             ("fsync", &crate::observability::HIST_FSYNC)
         };
+        #[cfg(all(test, target_os = "linux"))]
+        if self.native_checkpoint_probe.as_ref().is_some_and(|probe| probe.armed(ino, datasync)) {
+            let mut probe = self.native_checkpoint_probe.take().unwrap();
+            probe.begin(self, &ctx, ino, fh, reply);
+            self.native_checkpoint_probe = Some(probe);
+            return;
+        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(mut probe) = self.parked_sync_probe.take() {
             if probe.park(self, &ctx, ino, fh, datasync, reply) {

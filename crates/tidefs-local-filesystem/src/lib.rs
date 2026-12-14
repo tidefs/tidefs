@@ -323,6 +323,9 @@ mod orphan_cleanup;
 pub mod page_cache;
 pub mod parity_raid;
 mod persistence;
+#[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+#[doc(hidden)]
+pub use persistence::native_checkpoint_probe;
 pub mod posix_acl;
 mod quota;
 #[cfg(feature = "replication-io")]

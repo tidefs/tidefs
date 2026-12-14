@@ -92,6 +92,7 @@ full = [
 ]
 
 [dev-dependencies]
+tidefs-local-filesystem = { workspace = true, features = ["native-checkpoint-probe"] }
 tidefs-pool-runtime = { workspace = true, features = ["root-sync-fault"] }
 tidefs-validation = { workspace = true }
 tempfile = { workspace = true }
