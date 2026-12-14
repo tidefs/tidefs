@@ -46319,6 +46319,12 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
+**Taken — standalone mirror reads with two allocations and outer holes (snajpagent).**
+Keep the current two leases, 64 KiB request and one-block interior gap.
+Let an unrelated write sync while the second receipt is held; verify
+both allocations before returning any bytes, and keep mounted reads
+and wider gaps on the existing path.
+
 **A bounded standalone mirror read can verify two allocations across a leaf boundary off-lock.**
 On Linux, a sibling write synced during the held second receipt read;
 the baseline waited. After a damaged peer receipt, the guarded reader

@@ -329,10 +329,10 @@ include adjacent holes within one leaf or across two checked leaves when
 exactly one plain span intersects the range. Add the zero padding only
 after verifying the whole allocation. A clean standalone range of up to
 64 KiB can also read two distinct plain allocations in one leaf or one
-in each of two adjacent leaves. The range must begin and end in the two
-spans, with at most one intervening hole block. The same two member leases
-cover both bindings; verify both receipt pairs and both whole allocations
-before returning either slice. Keep packed reads and other shapes guarded.
+in each of two adjacent leaves. Verified outer holes can pad the request;
+keep the interior gap to one block. The same two member leases cover both
+bindings; verify both receipt pairs and both whole allocations before
+returning any slices or zeros. Keep packed reads and other shapes guarded.
 
 For a clean, positioned FUSE overwrite on a complete raw mirror, verify
 both copies of a bounded predecessor manifest outside the owner. Check
