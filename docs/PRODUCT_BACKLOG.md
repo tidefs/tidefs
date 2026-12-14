@@ -737,11 +737,22 @@ the symptom, but the original run has no stopped journals to confirm the
 same cause. The original timeout trace has SHA-256
 `686409639dc172dd83eecc7fbc39647110d32827d5dbe2b973ae4e60f50a2581`.
 
-**Taken — session nine, report published block credentials when stdout fails.**
-The installed `init-ca`, `request`, and `issue` commands panic after naming
-and syncing the new bundle if stdout is full. Report the published path
-without changing custody, replacing an identity, or claiming enrollment.
-Use those same bundles to provision a cluster in the Linux test.
+**Fixed — report published block credentials when stdout fails.**
+The old CLI panicked after syncing a new credential bundle. On stdout
+failure, `init-ca`, `request`, and `issue` now exit 1 and report the published
+path on stderr. A published bundle does not enroll anyone.
+
+The [installed Linux regression](../validation/clustered-ublk-cut/README.md#prepare-the-initial-voter-media)
+verified private key permissions and confirmed that exact retries refused to
+replace any bundle or file. The same credentials provisioned a TCP cluster;
+a reader verified both acknowledged ublk blocks after all three voters
+restarted. The ordinary control and Rocq checks also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Prior CLI panics on all three credential commands | `44d4856452129e05e7f7fe2044264e90810c761664df25d41380b3787bee90d3` |
+| Installed candidate CLI | `1f5e47f9bba598e5da8a04e5fd49deed13e338fcc4aa79a8386e7e7a82f8f53f` |
+| Full stdout and ordinary Linux controls | `c26c1aa3e3b7fbf825740637d244203b1ff6e94f47d6bbd5a740704ea9fa2195` |
 
 **Fixed — retry a saved block successor route after a lost receipt.**
 The [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)

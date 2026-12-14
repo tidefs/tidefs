@@ -72,11 +72,36 @@ def certificates(out, readers=0):
 
 
 def block_credentials(cli, out, readers, operator=False, learners=0, replacement=False,
-                      expiring_leaves=(), source_client_only=False):
+                      expiring_leaves=(), source_client_only=False, stdout_full=False):
     # Each role gets its own request and key. Only the public request goes
     # through the issuer, and only the leaf and the public CA go back.
-    def credential(*args):
-        quiet(cli, 'cluster', 'volume-credentials', *args)
+    def credential(command, bundle, *args):
+        cmd = [cli, 'cluster', 'volume-credentials', command, bundle, *args]
+        if not stdout_full:
+            quiet(*cmd)
+            return
+
+        with open('/dev/full', 'wb') as full:
+            result = sp.run(cmd, stdout=full, stderr=sp.PIPE, text=True)
+        require(result.returncode == 1 and f'credential bundle published at {bundle};' in result.stderr and
+                'could not deliver its path to stdout' in result.stderr and 'panicked' not in result.stderr,
+                f'{command} did not report its receipt failure: {result.returncode} {result.stderr!r}')
+        names = {'init-ca': {'ca.der', 'ca.key'}, 'request': {'request.der', 'private.key'},
+                 'issue': {'leaf.der'}}[command]
+        require(bundle.stat().st_mode & 0o777 == 0o700 and {p.name for p in bundle.iterdir()} == names,
+                f'{command} did not publish the expected owner-only bundle')
+        def identity():
+            return bundle.stat().st_ino, {
+                p.name: (p.stat().st_ino, p.stat().st_mode & 0o777, hashlib.sha256(p.read_bytes()).digest())
+                for p in bundle.iterdir()
+            }
+        before = identity()
+        require(all(mode == 0o600 for name, (_, mode, _) in before[1].items() if name.endswith('.key')),
+                f'{command} exposed a private key')
+        repeat = sp.run(cmd, capture_output=True, text=True)
+        require(repeat.returncode == 1 and f'os error {errno.EEXIST}' in repeat.stderr and not repeat.stdout,
+                f'{command} did not refuse the existing bundle: {repeat.returncode} {repeat.stderr!r}')
+        require(identity() == before, f'{command} retry changed the published bundle')
 
     offline, hosts = out / 'offline', out / 'hosts'
     for location in (offline, hosts):
@@ -103,6 +128,8 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
                        '--role', cert_role, '--days', days,
                        *(() if cert_role in ('holder', 'operator') else ('--name', 'learner' if prefix == 'l' else name)))
             shutil.copyfile(issued / 'leaf.der', out / f'{name}.der')
+    if stdout_full:
+        print('HOST: full stdout reported each published credential bundle; retries left them unchanged', flush=True)
     return hosts
 
 
@@ -245,7 +272,8 @@ def stage(opts, report, tmp):
         expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
-                                         expiring_leaves=expiring_leaves, source_client_only=opts.source_client_only)
+                                         expiring_leaves=expiring_leaves, source_client_only=opts.source_client_only,
+                                         stdout_full=opts.credential_stdout_full)
 
     if opts.consensus_reissue:
         offline = certs / 'offline'
@@ -4392,6 +4420,8 @@ def main():
                         help='restart an original voter with a same-key service reissue, then serve exact ublk data')
     parser.add_argument('--service-expiry', action='store_true',
                         help='recover with the original majority after the third holder-service certificate expires')
+    parser.add_argument('--credential-stdout-full', action='store_true',
+                        help='lose the bundle receipts, then enroll using those exact credentials')
     parser.add_argument('--deployment-stdout-full', action='store_true',
                         help='lose the provisioning path receipt and start the cluster from the reported bundle')
     parser.add_argument('--credential-preflight', action='store_true',
@@ -4822,10 +4852,11 @@ def main():
         require(offline_check == 'block_replace' and not opts.rebuild_promoted_member,
                 '--replacement-reader requires --block-replace with RXE and no member rebuild')
         opts.reader_cache_frames = 2
-    if opts.deployment_stdout_full:
-        require(opts.blocks == 2 and not opts.rxe_root and
-                not any(value is True for name, value in vars(opts).items() if name != 'deployment_stdout_full'),
-                '--deployment-stdout-full requires an isolated two-block case')
+    for check in ('credential_stdout_full', 'deployment_stdout_full'):
+        if getattr(opts, check):
+            require(opts.blocks == 2 and not opts.rxe_root and
+                    not any(value is True for name, value in vars(opts).items() if name != check),
+                    f'--{check.replace("_", "-")} requires an isolated two-block case')
     if opts.geometry_local:
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],

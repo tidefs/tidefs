@@ -405,6 +405,13 @@ keep a complete named bundle; if no bundle was named, retry. An abandoned
 `.volume-credentials-*` directory can contain a private key. Remove it only
 after confirming no credential command is still using it.
 
+If stderr reports that a credential bundle was published but its path could
+not be printed, keep the bundle with its owner and verify it before use. Do
+not generate another identity to replace it. The published bundle does not
+enroll a voter or holder. Run `--credential-stdout-full --blocks 2` to
+exercise this failure and start the cluster with the exact bundles already
+published.
+
 Set certificate lifetimes for the intended deployment. Issuing another leaf
 is not a renewal or replacement procedure for an enrolled voter: restarting
 with a new consensus certificate is refused by the fixed roster.
