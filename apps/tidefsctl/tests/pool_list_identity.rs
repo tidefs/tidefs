@@ -580,6 +580,7 @@ fn live_dataset_get_checks_pool_object_type_and_property() {
 fn live_dataset_inventory_checks_each_batch_before_printing_or_merging() {
     let row = |pool: &str, uuid: &str| json!({
         "pool": pool, "pool_uuid": uuid, "name": pool, "path": "", "type": "filesystem",
+        "id": "00000000-0000-0000-0000-000000000000",
     });
     let report = |pool: &str, uuid: &str, items: Value| json!({
         "ok": true, "pool": pool, "pool_name": pool, "pool_uuid": uuid, "items": items,
@@ -640,6 +641,70 @@ fn live_dataset_inventory_checks_each_batch_before_printing_or_merging() {
     let (output, actual) = run(LivePoolAdminResponse::ok_machine_json(completed.to_string()));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(actual, completed);
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_inventory_requires_distinct_paths_and_stable_ids_in_each_pool() {
+    let root_id = "00000000-0000-0000-0000-000000000000";
+    let child_id = "12345678-0000-0000-0000-000000000001";
+    let other_id = "12345678-0000-0000-0000-000000000002";
+    let row = |pool: &str, uuid, path: &str, id| json!({
+        "pool": pool, "pool_uuid": uuid, "type": "filesystem", "path": path, "id": id,
+        "name": if path.is_empty() { pool.to_owned() } else { format!("{pool}/{path}") },
+    });
+    let serve = |root: &Path, pool, uuid, items| serve_reply(root, pool, uuid, LivePoolAdminCommand::DatasetList,
+        LivePoolAdminOutput::MachineJson, LivePoolAdminResponse::ok_machine_json(json!({
+            "ok": true, "pool_name": pool, "pool": pool, "pool_uuid": uuid, "items": items,
+        }).to_string()));
+    let root = tempfile::tempdir().unwrap();
+    let primary = row("exact", EXACT, "", root_id);
+    let sibling = row("sibling", NO_STATUS, "", root_id);
+    let owners = [
+        serve(root.path(), "exact", EXACT, json!([primary])),
+        serve(root.path(), "sibling", NO_STATUS, json!([sibling])),
+        serve(root.path(), "ambiguous", WRONG_UUID, json!([
+            row("ambiguous", WRONG_UUID, "one", child_id),
+            row("ambiguous", WRONG_UUID, "two", child_id),
+        ])),
+    ];
+    let output = run_command(root.path(), &["dataset", "list"], true);
+    for owner in owners {
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    }
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["items"], json!([primary, sibling]), "{report}");
+    assert!(report["errors"][0].as_str().unwrap().contains("duplicate dataset path or ID"), "{report}");
+
+    let child = row("exact", EXACT, "child", child_id);
+    let mut missing_id = child.clone();
+    missing_id.as_object_mut().unwrap().remove("id");
+    for (items, error) in [
+        (json!([child, row("exact", EXACT, "child", other_id)]), Some("duplicate dataset path or ID")),
+        (json!([primary, primary]), Some("duplicate dataset path or ID")),
+        (json!([missing_id]), Some("invalid dataset ID")),
+        (json!([row("exact", EXACT, "child", root_id)]), Some("invalid dataset ID")),
+        (json!([row("exact", EXACT, "", child_id)]), Some("invalid dataset ID")),
+        (json!([row("exact", EXACT, "child", "eeeeeeeeEEEE-00000000-0000-0000-0000")]), Some("invalid dataset ID")),
+        (json!([primary, child]), None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve(root.path(), "exact", EXACT, items.clone());
+        let output = run_command(root.path(), &["filesystem", "list", "--pool", "exact"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if let Some(error) = error {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(report.get("items").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(error), "{report}");
+        } else {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(report["items"], items, "{report}");
+        }
+    }
 }
 
 #[test]
