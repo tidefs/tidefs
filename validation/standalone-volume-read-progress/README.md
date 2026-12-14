@@ -75,6 +75,13 @@ Replace `--mapped-padding` with `--absent-neighbor left` or
 hole. Both placements require overlap and exact data and zeros on the
 candidate, including after a damaged peer receipt forces guarded fallback.
 
+For the bounded mirror pair with outer holes, use `--short-padded-pair
+same` or `--short-padded-pair cross` instead of `--mapped-padding`. Both
+read 20 KiB in one request. The candidate must let the sibling sync during
+the held second receipt and recover exact bytes with a damaged peer
+receipt. Use `--short-padded-pair wide-gap` without `--require-overlap`
+to verify that a two-block interior gap still holds the owner.
+
 Use `--full-padded-pair` to hold the second allocation's receipt in the
 same 1 MiB range. Use `--full-padded-triple` without `--require-overlap`
 for the guarded control with three allocations.
