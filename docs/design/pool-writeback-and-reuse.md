@@ -1124,6 +1124,23 @@ recovery floors and exact write quote. Require all 64 pages at volume
 `ENOSPC`, a successful first export, and exact cold readback. Measure the
 volume bytes and barrier latency lost to holding that window.
 
+Two more passes on `tidefs/tidefs@b0dbe5fb0` varied the synced
+volume prefix before spending the same scattered grants. At 61,472,768
+volume bytes, both synced all 64 pages and exported on the first attempt.
+At 61,997,056 bytes, they synced 52 and 53 pages; one first export failed.
+At 62,259,200 the results were 35 and 34 pages. At 62,390,272 they
+were 23 and 26, with one first export failure. Uncapped repeats synced
+26 and 9 pages. All ten cold readbacks matched every file and volume byte
+and the exact remaining reservations, including after both refused exports.
+These manual stop points do not establish a safe fixed reserve.
+
+With the same binary and the existing `TIDEFS_CONTENT_CHUNK_SIZE=4096`
+setting from pool creation, both full-volume scattered runs synced all
+64 pages, at 62,521,344 and 62,455,808 volume bytes. Both controls
+also passed. All first exports and cold readbacks succeeded with no file
+reservation left. This isolates record size in this fixture; it does not
+make the setting a fix for existing nonempty layouts or test a crash cut.
+
 #### Keep the first export payable
 
 At `c7c1caa73` the [mounted owner](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
