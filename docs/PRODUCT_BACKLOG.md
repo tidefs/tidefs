@@ -51587,6 +51587,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
+**Taken — session 6952, clustered FUSE cold cutover with a committed rename.**
+Open copies of a stopped OpenRaft `0.9.26` cluster with `0.10.2`.
+Check that the exact rename, member bytes, and prior grant return
+survive the cutover. Use a new FUSE holder and do not bootstrap.
+
 **Four-kernel clustered FUSE cold quorum with pre-vote.** The
 [raw-member VM test](../validation/clustered-filesystem/README.md#retain-handles-through-a-full-voter-restart-with-pre-vote)
 refused I/O with one voter. After all three voters restarted, the same
