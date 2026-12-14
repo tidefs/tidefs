@@ -22956,10 +22956,11 @@ lengths, overflow, and incomplete coverage of the terminal's declared
 length. The filesystem still needs to compare those spans with the
 signed successor layout and verify unrelated state is unchanged.
 
-**Taken — snajpagent: retain direct coverage operands in the signed graph walk.**
-Capture the destination's whole plain chunk rows during existing reads,
-and test the ordered join on the closed Linux member. Keep the final
-coverage verdict disabled until unrelated signed state is compared.
+**Closed ingest tests the ordered join against signed chunk rows.**
+The graph walk exposes verified chunk rows without a second read. Linux
+file and loop tests match the exact ordered rows for an existing empty
+file and reject wrong inode, reorder, and same-length substitution.
+The join stays test-only until unrelated signed state is compared.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

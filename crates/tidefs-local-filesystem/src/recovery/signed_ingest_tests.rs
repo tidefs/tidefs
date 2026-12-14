@@ -52,17 +52,66 @@ fn prepare_composition(inner: &[u8], base: DatasetRootRef, next: DatasetRootRef,
     bytes
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalCase { Exact, WrongKey, Reordered, Substituted, WrongInode }
+
 #[test]
 fn closed_ingest_authenticates_both_signed_graphs() {
-    inspect_signed_graphs(false);
+    inspect_signed_graphs(TerminalCase::Exact);
 }
 
 #[test]
 fn closed_ingest_refuses_a_successor_signed_with_another_key() {
-    inspect_signed_graphs(true);
+    inspect_signed_graphs(TerminalCase::WrongKey);
 }
 
-fn inspect_signed_graphs(wrong_successor_key: bool) {
+#[test]
+fn closed_ingest_refuses_reordered_signed_rows() {
+    inspect_signed_graphs(TerminalCase::Reordered);
+}
+
+#[test]
+fn closed_ingest_refuses_substituted_signed_rows() {
+    inspect_signed_graphs(TerminalCase::Substituted);
+}
+
+#[test]
+fn closed_ingest_refuses_a_different_destination_inode() {
+    inspect_signed_graphs(TerminalCase::WrongInode);
+}
+
+// This joins only the target's signed content with the frozen terminal.
+// A match makes no statement about unrelated filesystem state.
+fn inspect_target_rows(pool: Pool, key: RootAuthenticationKey) -> Result<Option<bool>> {
+    PoolRuntime::inspect_ingest_graph(pool, |mut reads| {
+        let (base, successor) = reads.roots();
+        let target = reads.frozen_stream().0;
+        let id = InodeId::new(target.inode);
+        let mut observed = Vec::new();
+        let before = signed_graph::read_graph(base, key, &mut reads, |_, _, _| Ok(()),
+            |reads, object, _| Ok(reads.read(object)?), |_| Ok(()))?;
+        let after = signed_graph::read_graph(successor, key, &mut reads, |_, _, _| Ok(()),
+            |reads, object, _| Ok(reads.read(object)?), |chunk| {
+                if chunk.inode == id && decode_content_chunk_frame(chunk.frame)?.algorithm == ContentCompressionAlgorithm::None {
+                    observed.push((chunk.offset, chunk.len, chunk.key));
+                }
+                Ok(())
+            })?;
+        let matches_inode = |state: &FileSystemState, size| state.inodes.get(&id).is_some_and(|inode| {
+            inode.kind() == NodeKind::File && inode.nlink > 0
+                && inode.generation.get() == target.inode_generation && inode.size == size
+        });
+        let (_, frozen) = reads.frozen_stream();
+        Ok(matches_inode(&before, 0) && matches_inode(&after, target.logical_len)
+            && observed.len() == frozen.len()
+            && observed.iter().zip(frozen).all(|(&(offset, len, key), row)| {
+                offset == row.logical_offset && len == row.logical_len
+                    && reads.assigned_birth(key) == Some(&row.operand)
+            }))
+    })
+}
+
+fn inspect_signed_graphs(case: TerminalCase) {
     let tmp = tempfile::tempdir().unwrap();
     let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_SIGNED_INGEST_MEMBER") {
         let path = PathBuf::from(path);
@@ -80,6 +129,19 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     let mut runtime = PoolRuntime::open_block_devices(tmp.path(), std::slice::from_ref(&path), "tank",
         Default::default(), &options).unwrap();
     let mut state = initial_state_for_dataset(dataset);
+    let id = state.allocate_inode_id();
+    let root = state.inode_authority.root_inode_id();
+    let mut inode = state.inodes[&root].clone();
+    inode.inode_id = id;
+    inode.facets = NodeKind::File.to_facets();
+    inode.mode = mode_for_kind(NodeKind::File, 0o644);
+    inode.nlink = 1;
+    let name = b"destination".to_vec();
+    let entry = NamespaceEntry { name: name.clone(), inode_id: id, generation: inode.generation,
+        facets: inode.facets, mode: inode.mode };
+    Arc::make_mut(&mut state.inodes).insert(id, inode.clone());
+    Arc::make_mut(&mut state.directories).get_mut(&root).unwrap().insert(name, entry.clone());
+    state.record_directory_add(root, 1, 1, &entry);
     let (signed, entries) = stage_initial_filesystem_transaction(runtime.pool(), &state, 1, key).unwrap();
     let base = runtime.create_dataset_with_initial_metadata("root", dataset, DatasetType::Filesystem,
         tidefs_pool_runtime::DatasetCreateProperties::check(Vec::new()).unwrap(),
@@ -95,7 +157,38 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     graph_rows.extend(entries.iter().map(|(key, _)| assigned(&pool, *key)));
 
     state.generation += 1;
-    let staged_key = if wrong_successor_key { wrong } else { key };
+    let grain = 512_u32;
+    inode.size = 2 * u64::from(grain);
+    inode.data_version = 2;
+    Arc::make_mut(&mut state.inodes).insert(id, inode.clone());
+    let keyspace = FilesystemObjectKeyspace::new(dataset);
+    let mut operands = Vec::new();
+    let mut chunks = Vec::new();
+    for (index, fill) in [(0, 0x31), (1, 0x32)] {
+        let object = keyspace.content_chunk(id, inode.data_version, index);
+        let frame = encode_content_chunk(&inode, index, &vec![fill; grain as usize], &ContentCompressionPolicy::off()).unwrap();
+        let (_, receipt) = pool.put_with_receipt(DeviceIoClass::Data, object, &frame).unwrap();
+        chunks.push(ContentChunkRef { chunk_index: index, data_version: inode.data_version, len: grain,
+            checksum: checksum64(&frame), placement_receipt_generation: receipt.generation });
+        operands.push(assigned(&pool, object));
+    }
+    let layout_key = keyspace.content(id, inode.data_version);
+    let layout = encode_content_manifest(&ContentManifestObject {
+        inode_id: id, data_version: inode.data_version, file_size: inode.size, chunk_size: grain, chunks,
+    });
+    pool.put_with_receipt(DeviceIoClass::Data, layout_key, &layout).unwrap();
+    graph_rows.push(assigned(&pool, layout_key));
+    graph_rows.extend_from_slice(&operands);
+    if case == TerminalCase::Substituted {
+        let object = ObjectKey::from_name(b"equal-width alternate frozen operand");
+        let frame = encode_content_chunk(&inode, 0, &vec![0xb2; grain as usize], &ContentCompressionPolicy::off()).unwrap();
+        pool.put_with_receipt(DeviceIoClass::Data, object, &frame).unwrap();
+        assert_eq!(frame.len() as u64, operands[0].payload_len);
+        operands[0] = assigned(&pool, object);
+    } else if case == TerminalCase::Reordered {
+        operands.reverse();
+    }
+    let staged_key = if case == TerminalCase::WrongKey { wrong } else { key };
     let (staged, entries) = stage_initial_filesystem_transaction(&pool, &state, 2, staged_key).unwrap();
     let body = encode_root_commit(&staged);
     let successor = PoolRuntime::dataset_root_reference(dataset, DatasetRootKind::Filesystem, staged.generation, &body);
@@ -151,11 +244,6 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(landing.start..excluded + (128 << 10))).unwrap();
     let inventory = pool.raw_primary_store().ingest_inventory_identity_for_test().unwrap();
 
-    // Intentionally unrelated stream content: this carrier tests graph
-    // authentication only, and cannot return a stream-coverage verdict.
-    let operand = ObjectKey::from_name(b"opaque frozen stream operand");
-    pool.put_with_receipt(DeviceIoClass::Data, operand, b"frozen stream").unwrap();
-    let operand = assigned(&pool, operand);
     let mut label = [0; 32];
     label[..8].copy_from_slice(b"TFSIFRZ2");
     label[8..24].copy_from_slice(dataset.as_bytes());
@@ -167,13 +255,16 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     terminal.extend_from_slice(base.object_key.as_bytes());
     terminal.extend_from_slice(&base.digest);
     terminal.extend_from_slice(&base.semantic_generation.to_le_bytes());
-    for value in [7_u64, 3, operand.payload_len] {
+    let target_inode = if case == TerminalCase::WrongInode { root } else { id };
+    for value in [target_inode.get(), inode.generation.get(), inode.size] {
         terminal.extend_from_slice(&value.to_le_bytes());
     }
-    terminal.extend_from_slice(&1_u16.to_le_bytes());
-    terminal.extend_from_slice(&operand.payload_len.to_le_bytes());
-    terminal.extend_from_slice(operand.key.as_bytes());
-    write_identity(&mut terminal, operand);
+    terminal.extend_from_slice(&(operands.len() as u16).to_le_bytes());
+    for operand in operands {
+        terminal.extend_from_slice(&u64::from(grain).to_le_bytes());
+        terminal.extend_from_slice(operand.key.as_bytes());
+        write_identity(&mut terminal, operand);
+    }
     pool.put_with_receipt(DeviceIoClass::Data, terminal_key, &terminal).unwrap();
     let head = assigned(&pool, terminal_key);
     let member = head.member;
@@ -230,13 +321,14 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     let opened = PoolRuntime::open(inspect()).unwrap();
     assert_eq!(opened.dataset_root(dataset), Some(&base));
     let checked = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), key);
-    if wrong_successor_key {
+    if case == TerminalCase::WrongKey {
         // The predecessor and raw pair are valid. Only filesystem
         // verification of the successor can refuse this assignment.
         let error = checked.unwrap_err();
         assert!(error.to_string().contains("root authentication code"), "{error}");
     } else {
         assert_eq!(checked.unwrap(), Some(()));
+        assert_eq!(inspect_target_rows(inspect(), key).unwrap(), Some(case == TerminalCase::Exact));
     }
     let error = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), wrong).unwrap_err();
     assert!(error.to_string().contains("root authentication code"), "{error}");
