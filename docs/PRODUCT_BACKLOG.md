@@ -22,11 +22,10 @@ filesystem hosting a loop image. After restoring barriers, the original
 live descriptor can move a pack; separate guest cuts recover exact live
 and snapshot images. See the [direct and loop checks](../validation/pack-power/README.md#require-ext4-write-barriers-for-local-pack-custody).
 
-**Taken — session 926a: check SCSI debug disks for named pack custody.**
-Try ext4 on Linux `scsi_debug` on the local ublk path. If the owner accepts
-volatile custody, refuse live placement and cold attach while preserving
-persistent ext4 and the original volume descriptor. No format or write
-ordering changes.
+**Local ublk packs refuse SCSI debug disks.** Live configuration and cold
+attach reject Linux `scsi_debug` even below device mapper and with a custom
+SCSI product label. Persistent virtio-SCSI remains eligible. See the
+[matched Linux checks](../validation/pack-power/README.md#refuse-linux-scsi-debug-pack-backing).
 
 **Local ublk packs refuse Linux null block devices.** Live placement and
 cold attach reject an ext4 filesystem on `null_blk`, including a custom

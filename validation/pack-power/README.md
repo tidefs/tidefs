@@ -1434,6 +1434,39 @@ missing packs and does not qualify physical power loss or throughput.
 | Fixed CLI | `637b0694493270afb5550062ff1cd46d9c19ce28969a656022cd57d4fccb7790` |
 | Five live/cold runs | `775b350c48bbbccb1d6e5cbd7dba3ef32572ceedd2caf5126a41b6657b7a8cb2` |
 
+### Refuse Linux SCSI debug pack backing
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL scsi-debug-backing`
+on Linux/KVM. The stock CLI from `tidefs/tidefs@c45489bb7` accepted a
+64 KiB pack on ext4 over dm-linear backed by `scsi_debug`. The original
+ublk descriptor read the moved bytes. After the guest cut, a new SCSI
+debug disk at the same path did not contain the sealed pack, and cold
+attach refused with missing bytes.
+
+The fixed CLI checks the kernel's SCSI host driver, not the disk name
+or the configurable product label. It rejects the debug disk directly
+and through dm-linear. The fixture then moves a pack to persistent
+virtio-SCSI and syncs new bytes on the original descriptor at disk
+sequence 12. On a separate boot, cold attach refuses an exact copy of
+the sealed backing on the debug disk without changing the raw Pool
+member. With persistent backing restored, a fresh attachment verifies
+the full 64 MiB live and 64 MiB snapshot images and rejects the previous
+attachment instance.
+
+The release build from `tidefs/tidefs@51fdb7524` passed on Linux
+`7.0.0-44-generic`, as did the custom-name `null_blk` and persistent
+virtio-blk controls. The checked backing rule assumes a complete, stable
+graph and faithful kernel observations. This prevents unsafe placement;
+it does not recover already missing packs or qualify write performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock CLI | `45bd17e06c86c696b7000b8b813c1e4d8a78da203503eb83312f01e3fecec216` |
+| Stock write console | `d7f8129a67b9aa1992cd45e2f8f42b819ce316ca22cdb8b30d6563b897fabcdd` |
+| Stock cold console | `6cae48eade6453bbbc44821be2c7e7b7962ee614f59643fd7f700bfc7d823300` |
+| Fixed CLI | `53fd14998e98b24ff292064e0bc1130f7a0e6a9ada3f789225c098383c44f763` |
+| Three live/cold runs | `fbba5c72209aac1efce52af480be02718495496e9dff1820205f119e867beb22` |
+
 ## Share RAM with replayable frame images
 
 Compare `tidefs/tidefs@277a3f685` with `tidefs/tidefs@055fe8bec` on
