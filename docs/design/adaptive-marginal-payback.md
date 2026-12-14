@@ -115,6 +115,69 @@ limit and that a late duplicate release cannot free a later allocation.
 It assumes accurate charges, terminal collection and a single serialized
 owner. It does not bound latency or prove the rate is profitable.
 
+## Keep a read trial separate from a durable tier move
+
+Start with one immutable extent and a bounded read-only copy. Serve it
+through the existing verified-cache checks, with the selected placement
+as the fallback. The trial spends optional copy, service, and capacity
+credit but does not change the root, receipts, or required failure set.
+It can show whether a different device or route saves foreground wait.
+It cannot show that the target can replace a required copy or shard.
+When credit runs out or evidence expires, stop issuing new trial work.
+Keep issued work charged through terminal collection. Do not
+adopt the cache copy as durable placement in the first carrier: its
+verification, lifetime, and flush rules differ from those of a Pool
+allocation.
+
+A durable move needs its own fresh decision. Compare moving against the
+policy already serving the extent, including keeping a successful read
+copy. Charge the proposed move for source reads, transforms, destination
+writes and verification, selection, and retirement. Count pinned source
+space through release, not just through the selecting barrier. Do not
+count the same saved read as both cache payback and move payback. If that
+comparison cannot establish a benefit for the move, keep the current
+placement. A required protection repair does not wait for this comparison.
+
+Require the exact current source and placement policy, destination
+failure-domain assignment, and full overlap reservation before issuing
+the first durable stage. Include the old source, the staged destination,
+and the metadata and service needed to finish or abandon the attempt.
+Keep the [foreground, acknowledged drain, and repair reserves](deferred-service-budget.md#set-the-budgets-where-work-competes)
+outside that quote. Refresh evidence on a change that affects the
+comparison. At selection, recheck the selected predecessor, required
+protections, and retained grant. A stale attempt can finish collection but cannot
+select a replacement or spend its remaining grant on a reverse move.
+
+Publish only through the existing Pool placement and signed root path.
+Verify the destination at the same guarantees before selecting a successor
+and its [exact retirement debt](deferred-service-budget.md#select-retirement-debt-with-the-move)
+together. Before selection, recovery uses
+the old placement. After selection, verify the selected successor; do
+not fall back to the old copy to hide a broken successor. Keep the source
+charged while any reader, snapshot, recoverable predecessor, or issued
+operation can use it. Free it only when ordinary reclaim verifies that
+the exact source birth is no longer reachable and its custody has ended.
+A selected move and physically reusable space are separate results.
+
+On a cheap host, bypass a move when one extent cannot fit alongside its
+old copies and reserves. A route that cannot yield at a bounded extent
+boundary is not a candidate for online movement. At wider scale, quote
+the shared queues, links, and publisher as well as both endpoints; one
+slow barrier can put unrelated checkpoint clients behind the move. Keep
+the policy off the per-request path, and let independent resource owners
+advance without a Pool-wide movement queue. These rules give the move a
+chance to pay at equal guarantees; they do not establish an advantage
+over OpenZFS or Ceph.
+
+[AdaptiveTierMove.v](../../proofs/local-root/AdaptiveTierMove.v) checks
+separate durable admission and the distinction between selected debt and
+released capacity. It assumes verified budget, topology, and reachability
+inputs. First validate a paused or failed move before selection, a cut
+after selection with an old pin still held, and successful source reuse
+only after ordinary reclaim. Use the same offered read and checkpoint
+load for the incumbent control and report retained bytes, issued work,
+and foreground delay through cleanup. This design does not enable a move.
+
 ## Reject the design if the comparison costs more than it saves
 
 Start with a bounded offline comparison of the existing carrier controls.
