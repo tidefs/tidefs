@@ -3460,6 +3460,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, Linux mount inventory under an ancestor cover.**
+Check the visible mount ancestry before reporting local FUSE paths in Pool
+status and dataset inventory. Verify that a bind over a parent directory
+hides the reports without stopping the owner. Leave import reuse and teardown
+admission unchanged.
+
 **Live Pool status checks the managed Linux FUSE root mount.**
 The running session used to supply a mountpoint and carrier capacity even
 when a bind mount covered that path. Linux QA verified that status reports
