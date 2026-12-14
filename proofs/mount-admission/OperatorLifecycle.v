@@ -870,6 +870,26 @@ Qed.
 
 Print Assumptions live_import_reuse_requires_exact_receipt.
 
+(* Member admission belongs to the explicit-device client. The owner
+   accepts mode arguments, but not member paths, and retains its devices. *)
+Definition explicit_live_import_reuse local_admission has_member_paths
+    success expected reply reuse_receipt :=
+  (local_admission && negb has_member_paths) &&
+  live_pool_import_reuse success expected reply reuse_receipt.
+
+Theorem explicit_live_import_requires_local_admission_without_wire_paths
+    local_admission has_member_paths success expected reply reuse_receipt :
+  explicit_live_import_reuse local_admission has_member_paths
+    success expected reply reuse_receipt = true ->
+  local_admission = true /\ has_member_paths = false /\ reply = Some expected.
+Proof.
+  unfold explicit_live_import_reuse. rewrite !andb_true_iff.
+  intros [[Admitted Pathless] Reused]. apply negb_true_iff in Pathless.
+  apply live_import_reuse_requires_exact_receipt in Reused. tauto.
+Qed.
+
+Print Assumptions explicit_live_import_requires_local_admission_without_wire_paths.
+
 (* An exported-state report requires a receipt for the selected Pool and
    completion of shutdown, not merely acceptance of the request. *)
 Definition live_pool_export_receipt success expected reply export_result requested completed :=

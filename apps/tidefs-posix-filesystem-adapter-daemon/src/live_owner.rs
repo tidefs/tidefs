@@ -4632,13 +4632,9 @@ fn validate_request_arg_names(
 fn pool_import_request_args(
     args: &LivePoolAdminArgs,
 ) -> Result<(bool, bool, Option<&str>), LivePoolAdminError> {
-    validate_request_arg_names(
-        args,
-        &["read_only", "no_mount", "devices", "mountpoint"],
-    )?;
+    validate_request_arg_names(args, &["read_only", "no_mount", "mountpoint"])?;
     let read_only = request_arg_bool(args, "read_only")?.unwrap_or(false);
     let no_mount = request_arg_bool(args, "no_mount")?.unwrap_or(false);
-    request_arg_string_array(args, "devices")?;
     let mountpoint = request_arg_str(args, "mountpoint")?;
     if no_mount && mountpoint.is_some() {
         return Err(LivePoolAdminError::malformed("'no_mount' and 'mountpoint' cannot be used together"));
@@ -4706,25 +4702,6 @@ fn request_arg_u16(
             })
         })
         .transpose()
-}
-
-fn request_arg_string_array(
-    args: &LivePoolAdminArgs,
-    name: &str,
-) -> Result<(), LivePoolAdminError> {
-    match args.0.get(name) {
-        None | Some(LivePoolAdminArg::Null) => Ok(()),
-        Some(LivePoolAdminArg::Array(values))
-            if values
-                .iter()
-                .all(|value| matches!(value, LivePoolAdminArg::String(_))) =>
-        {
-            Ok(())
-        }
-        Some(_) => Err(LivePoolAdminError::malformed(format!(
-            "live-owner request argument '{name}' must be an array of strings"
-        ))),
-    }
 }
 
 fn hex_uuid(uuid: &[u8; 16]) -> String {
@@ -6008,12 +5985,12 @@ mod tests {
         let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolImport, "tank");
         request.args.0.insert(
             "devices".to_string(),
-            LivePoolAdminArg::Array(vec![LivePoolAdminArg::Bool(true)]),
+            LivePoolAdminArg::Array(vec![LivePoolAdminArg::String("/dev/member".into())]),
         );
 
         let message = assert_typed_malformed(already_owned(&request, &manifest, true));
 
-        assert!(message.contains("argument 'devices' must be an array of strings"));
+        assert!(message.contains("unsupported argument 'devices'"));
 
         request.args.0.clear();
         request.args.0.insert("no_mount".into(), LivePoolAdminArg::U64(1));

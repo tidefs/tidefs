@@ -1298,12 +1298,6 @@ fn handle_pool_import(
             });
             owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
         }
-        owner_args.0.insert(
-            "devices".into(),
-            LivePoolAdminArg::Array(devices.iter()
-                .map(|path| LivePoolAdminArg::String(path.display().to_string()))
-                .collect()),
-        );
         super::live_owner::route_imported_with_format_and_args(
             "pool", "import", &pool_name, config.pool_uuid, json, owner_args,
         );
