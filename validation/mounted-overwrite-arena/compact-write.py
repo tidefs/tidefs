@@ -579,6 +579,77 @@ def prepaid_saturation(case, held, prepaid):
     print(f"PASS held Pool {peer}: prepaid pressure refused after worker success and before selection", flush=True)
 
 
+def prepaid_full_listener(case, held, prepaid):
+    assert prepaid
+    peer = 1 - held
+    case.lane("read")
+    broker = case.lane("write", held_pool=held, prepaid=True)
+    lead, guest = (case.mount(idx, separate=True, prepaid=True) for idx in (held, peer))
+    endpoint = case.sockets / "arena-write.sock"
+    before = case.choices(peer)
+    idle = []
+    broker.send_signal(signal.SIGSTOP)
+
+    def stopped():
+        event = os.waitid(os.P_PID, broker.pid, os.WSTOPPED | os.WNOHANG)
+        return event is not None and event.si_code == os.CLD_STOPPED
+
+    try:
+        until(stopped, "WRITE broker did not stop")
+        for _ in range(64):
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+            idle.append(sock)
+            error = sock.connect_ex(str(endpoint))
+            if error == errno.EAGAIN:
+                break
+            assert error == 0, error
+        else:
+            raise AssertionError("WRITE backlog did not fill")
+        assert len(idle) > 1
+        fails(case.alpha(peer, ord("X")), errno.EAGAIN)
+        assert guest.poll() is None and case.choices(peer) == before
+        for grain in (3, 4):
+            case.grain(peer, grain, 0)
+        for idx in (held, peer):
+            exact(case.read(idx, "beta"), b"C" * GRAIN)
+    finally:
+        for sock in idle:
+            sock.close()
+        broker.send_signal(signal.SIGCONT)
+
+    # Wait until the dispatcher accepts and closes a fresh short packet.
+    # Closing all idle clients did not itself join their queued sockets.
+    def broker_drained():
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK) as probe:
+            error = probe.connect_ex(str(endpoint))
+            if error == errno.EAGAIN:
+                return False
+            assert error == 0, error
+            probe.settimeout(3)
+            assert probe.send(b"?") == 1
+            assert probe.recv(1) == b""
+            return True
+
+    until(broker_drained, "WRITE backlog did not reopen")
+
+    exact(case.alpha(peer, ord("Y")), b"")
+    assert case.head(peer) == (4, 15, 2, 3)
+    case.check_wire(peer, [2 * GRAIN, 2 * GRAIN])
+    trace = case.path / "write.rows"
+    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+    until(lambda: trace.stat().st_size >= wire["BROKER"].size, "retry receipt missing")
+    row, = wire["broker_rows"](trace)
+    check_width_receipt(row, case.ids[peer], guest.pid, 1, 3, 2, 1)
+    case.stop(held, lead)
+    case.stop(peer, guest)
+    cold = case.mount(peer, writable=False)
+    case.check_alpha(peer, ord("Y"))
+    exact(case.read(peer, "beta"), b"C" * GRAIN)
+    case.stop(peer, cold)
+    print(f"PASS held Pool {peer}: full WRITE listener refuses before posting; retry keeps exact first birth",
+          flush=True)
+
+
 def check_restart_receipts(rows, ids, held, new_pid, peer_pid, *, peer_epoch=2):
     first, second = rows
     assert new_pid != peer_pid
@@ -1245,7 +1316,8 @@ def main():
         if width_trial:
             entries = ("hold-a", "hold-b")
         if args.prepaid:
-            entries = tuple(f"{mode}-{role}" for mode in ("saturation", "turnover", "restart") for role in ("a", "b"))
+            entries = tuple(f"{mode}-{role}" for mode in ("saturation", "backlog", "turnover", "restart")
+                            for role in ("a", "b"))
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
@@ -1255,8 +1327,8 @@ def main():
             try:
                 if args.prepaid:
                     mode, role = entry.split("-")
-                    run = {"saturation": prepaid_saturation, "turnover": protected_owner_death,
-                           "restart": queued_offer_restart}[mode]
+                    run = {"saturation": prepaid_saturation, "backlog": prepaid_full_listener,
+                           "turnover": protected_owner_death, "restart": queued_offer_restart}[mode]
                     run(case, held=int(role == "b"), prepaid=True)
                 elif args.queued_offer_restart:
                     queued_offer_restart(case, held=int(entry == "hold-b"))

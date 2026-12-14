@@ -213,7 +213,10 @@ This mode checks mount refusal without a broker and takeover after old
 providers drain. The saturation case parks selection before the witness,
 after the broker completed the body. The second write must still get
 local `EAGAIN` without posting a body or advancing its birth sequence.
-The other Pool can publish while selection is parked. The restart case
+The other Pool can publish while selection is parked. The backlog case
+fills the live WRITE listener with idle connections. It requires a local
+`EAGAIN`, continued READ, and a successful retry on the same mount with
+its original birth sequence after the listener drains. The restart case
 leaves a WRITE unread. The surviving mount must reject a
 WRITE after losing its old grant. Reopen it before testing a fresh
 registration. The trial assumes cooperating compact mounts. It does
