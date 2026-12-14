@@ -755,6 +755,56 @@ Print Assumptions capacity.
 Print Assumptions grant.
 End CapacityProfile.
 
+Module FlatCredit.
+Import MixedSpace.
+
+(* The local roster has no branch caps. Keep only the w-1 largest
+   balances, in decreasing order. The rest need not be sorted. *)
+Fixpoint leading (heads rest : list nat) :=
+  match heads with
+  | [] => True
+  | x :: xs => (forall c, In c (xs ++ rest) -> c <= x) /\ leading xs rest
+  end.
+Fixpoint credit (heads rest : list nat) :=
+  match heads with
+  | [] => space rest
+  | _ :: xs => Nat.min (space (heads ++ rest) / S (length heads)) (credit xs rest)
+  end.
+
+Lemma bounds n xs : Nat.min n (space xs) <= total xs (Nat.min n) <= space xs.
+Proof. unfold total, space. induction xs; cbn [fold_right]; lia. Qed.
+
+Lemma uncapped n xs : (forall c, In c xs -> c <= n) -> total xs (Nat.min n) = space xs.
+Proof.
+  unfold total, space. induction xs as [|x xs IH]; cbn [fold_right]; [auto|].
+  intro H. rewrite IH by (intros; apply H; now right).
+  rewrite Nat.min_r by (apply H; now left). reflexivity.
+Qed.
+
+(* Same supply test as Uniform on distinct eligible leaves. Removing
+   the largest member reduces the required width by one. If even it
+   cannot spend n slots, every balance contributes its full value. *)
+Theorem capacity n heads rest : leading heads rest ->
+  (n <= credit heads rest <->
+   S (length heads) * n <= total (heads ++ rest) (Nat.min n)).
+Proof.
+  induction heads as [|x xs IH].
+  - pose proof (bounds n rest). cbn [credit length app Nat.mul]. lia.
+  - intros [H L]. cbn [credit length app]. rewrite Nat.min_glb_iff, (IH L).
+    set (ys := xs ++ rest) in *.
+    assert (D : n <= space (x :: ys) / S (S (length xs)) <->
+                S (S (length xs)) * n <= space (x :: ys)).
+    { split; [intro B|apply Nat.div_le_lower_bound; lia].
+      eapply Nat.le_trans; [apply Nat.mul_le_mono_l; exact B|apply Nat.Div0.mul_div_le]. }
+    rewrite D. pose proof (bounds n ys).
+    change (space (x :: ys)) with (x + space ys).
+    change (total (x :: ys) (Nat.min n)) with (Nat.min n x + total ys (Nat.min n)).
+    rewrite Nat.mul_succ_l. destruct (le_dec n x); [lia|].
+    rewrite uncapped by (intros; specialize (H _ ltac:(eassumption)); lia). lia.
+Qed.
+Print Assumptions capacity.
+End FlatCredit.
+
 Module MixedWidths.
 Import CapacityProfile.
 Section View.

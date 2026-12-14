@@ -64,6 +64,7 @@ use crate::{
 use tidefs_block_allocator::{BlockAllocator, BlockId, TrimRequest};
 use tidefs_durability_layout::{
     DurabilityLayoutV1, DurabilityPolicy, FailureDomainLevel, FailureDomainV1,
+    MAX_FAILURE_DOMAIN_TARGETS,
 };
 #[cfg(any(feature = "distributed-repair", test))]
 mod parity_workers;
@@ -18446,6 +18447,19 @@ impl Pool {
     pub fn raw_data_append_credit(&self) -> Result<Option<u64>> {
         let required = self.properties.redundancy_policy.total_targets()?;
         let receipt = self.placement_receipt_record_bytes()?;
+        // Receipt sizing validates the layout width. Only wider rosters
+        // with a choice of targets need more than one maximum.
+        let members = self.class_map.get(IoClass::Data);
+        let mut wide;
+        let mut largest = [0u64];
+        let leaders = if required == 1 || members.len() <= required {
+            &mut largest[..0]
+        } else if required == 2 {
+            &mut largest[..]
+        } else {
+            wide = [0u64; MAX_FAILURE_DOMAIN_TARGETS as usize - 1];
+            &mut wide[..required - 1]
+        };
         // Inspection does not arm a generation allocator. A subsequent cold
         // writer must start above the durable ceiling, not at the zero cursor.
         if self.ingest_startup_inspection && self.reserved_placement_receipt_generation_through >= u64::MAX - 1 {
@@ -18459,8 +18473,7 @@ impl Pool {
         // the largest: its siblings' credit would be lost on overflow.
         let mut sum = 0_u128;
         let mut min = u64::MAX;
-        let mut max = 0_u64;
-        for &idx in self.class_map.get(IoClass::Data) {
+        for &idx in members {
             if self
                 .allocation_fenced_device_guid
                 .is_some_and(|guid| self.device_guids.get(idx) == Some(&guid))
@@ -18493,7 +18506,14 @@ impl Pool {
             count += 1;
             sum += u128::from(payload_credit);
             min = min.min(payload_credit);
-            max = max.max(payload_credit);
+            // Descending, with multiplicity. A smaller balance contributes
+            // to the sum even when it displaces none of the leaders.
+            let mut next = payload_credit;
+            for leader in leaders.iter_mut() {
+                if next > *leader {
+                    std::mem::swap(leader, &mut next);
+                }
+            }
         }
         if count < required || !all_can_publish_receipt {
             return Ok(Some(0));
@@ -18509,16 +18529,24 @@ impl Pool {
             return Ok(Some(0));
         }
         let logical_targets = self.properties.redundancy_policy.logical_data_width();
-        // Each mirror pair consumes two bytes in total and at least one
-        // outside the largest tail. With exactly two members this reduces
-        // to the same minimum as any layout needing all eligible targets.
+        // Outside the k largest balances each stripe still needs w-k
+        // distinct members (TargetBatch.FlatCredit.capacity). Convert
+        // shard bytes to logical bytes only after finding the tightest cut.
         let shard_bytes = if count == required {
-            min
-        } else if self.properties.redundancy_policy == PoolRedundancyPolicy::replicated(2) {
-            u64::try_from((sum / 2).min(sum - u128::from(max))).unwrap_or(u64::MAX)
+            u128::from(min)
+        } else if required == 1 {
+            sum
+        } else if required == 2 {
+            (sum / 2).min(sum - u128::from(leaders[0]))
         } else {
-            u64::try_from(sum).unwrap_or(u64::MAX) / required as u64
+            let mut credit = sum / required as u128;
+            for (i, &leader) in leaders.iter().enumerate() {
+                sum -= u128::from(leader);
+                credit = credit.min(sum / (required - i - 1) as u128);
+            }
+            credit
         };
+        let shard_bytes = u64::try_from(shard_bytes).unwrap_or(u64::MAX);
         Ok(Some(shard_bytes.saturating_mul(logical_targets)))
     }
 
@@ -36216,6 +36244,39 @@ mod tests {
             let [a, b, c] = tails;
             let expected = if sizes == [4, 3, 3] { (a + b + c) / 2 } else { a + b };
             assert_eq!(pool.raw_data_append_credit().unwrap(), Some(expected), "{sizes:?}");
+        }
+    }
+
+    #[test]
+    fn raw_data_credit_respects_each_distinct_target_in_wider_layouts() {
+        for policy in [PoolRedundancyPolicy::replicated(3), PoolRedundancyPolicy::erasure(2, 1)] {
+            for sizes in [[16, 8, 2, 2], [2, 8, 2, 16], [2, 16, 2, 2], [4, 4, 4, 4]] {
+                let root = tempfile::tempdir().unwrap();
+                let mut config = two_regular_file_pool_config(root.path());
+                for name in ["pool2.img", "pool3.img"] {
+                    config.devices.push(regular_file_device_config(root.path().join(name)));
+                }
+                for (device, mib) in config.devices.iter().zip(sizes) {
+                    create_regular_file_device_with_size(&device.path, mib << 20);
+                }
+                let properties = PoolProperties { redundancy_policy: policy, ..Default::default() };
+                let mut pool = Pool::create(config, properties, &StoreOptions::default()).unwrap();
+                pool.put(IoClass::Data, ObjectKey::from_name(b"prime"), b"prime").unwrap();
+                let receipt = pool.placement_receipt_record_bytes().unwrap();
+                let mut tails = [0; 4];
+                for (tail, device) in tails.iter_mut().zip(&pool.devices) {
+                    let (capacity, free) = device.store().pool_member_append_capacity().unwrap();
+                    *tail = data_append_credit(capacity, free) - receipt;
+                }
+                // Independent supply test: a device can contribute at most
+                // one byte to each three-byte stripe, in any member order.
+                let fits = |n: u64| tails.iter().map(|&tail| tail.min(n)).sum::<u64>() >= 3 * n;
+                let credit = pool.raw_data_append_credit().unwrap().unwrap();
+                let width = policy.logical_data_width();
+                assert_eq!(credit % width, 0);
+                let n = credit / width;
+                assert!(fits(n) && !fits(n + 1), "{policy:?} {tails:?} {n}");
+            }
         }
     }
 

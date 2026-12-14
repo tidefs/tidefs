@@ -16,6 +16,28 @@ kills the owner after acknowledged sync. Fresh import must preserve the
 exact accepted bytes, repeat `EDQUOT` on the child, and return `ENOSPC` on the
 unlimited filesystem. The default file-member case still uses clean export.
 
+## Three copies on four uneven members
+
+Run the [fixture](run.py) with `--uneven-triple`, then repeat with
+`--uneven-triple --inherited` to kill the owner before import. The three
+reports described [below](#two-copies-on-uneven-members) must agree. On
+512, 256, 64 and 64 MiB members, each `replicated=3` write needs at
+least one of the 64 MiB members. Even before overhead the limit is
+128 MiB. Subtracting just the largest member would miss the failure.
+
+On Linux `7.0.0-44-generic` with Rust 1.88 dev builds of `tidefsctl` and
+`block-volume`, `5ca47fc92` reported 305,438,720 bytes and granted
+160 MiB. Reopen preserved that reservation and reported another 92,114,944
+bytes free. With the [distinct target limit](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#how-much-space-can-each-dataset-use),
+all three reports showed 128,913,408 bytes before the clean case. Both
+cases returned `ENOSPC` and kept zero size and blocks through reopen.
+The child recovered its exact 1 MiB and still returned `EDQUOT`.
+
+As a positive control, change only the four sizes to 224 MiB each and
+require success, size 167,772,160 and `st_blocks` 327,680 before and after
+reopen. This passed with clean export. Neither the control nor the bound
+establishes how much of a grant can be written under competing load.
+
 ## Two copies on uneven members
 
 Run the same [fixture](run.py) with `--uneven-mirror` instead of `--loop`.

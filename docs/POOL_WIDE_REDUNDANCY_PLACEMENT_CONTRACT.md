@@ -1495,6 +1495,31 @@ ceiling. Real records are indivisible. The [mounted check](../validation/local-f
 now refuses an impossible grant. The bound cannot establish that an extent
 fits or that a reservation can survive the next publication.
 
+**Wider local layouts.** On `5ca47fc92`, `replicated=3` on 512, 256,
+64 and 64 MiB members reported 305,438,720 bytes available and granted
+160 MiB. At least one of the three copies must land on the two small
+members. Even empty, they can hold only 128 MiB between them. Checking
+just the largest member would still allow `(256 + 64 + 64) / 2 = 192` MiB.
+
+Use the [capacity profile](#answer-repeated-capacity-queries-without-polling-every-disk)
+for the flat roster. For width `w`, subtract the `k` largest eligible
+balances from the sum and divide what remains by `w - k`, rounding down.
+Take the minimum for `0 <= k < w`. Each stripe needs at least `w - k`
+distinct targets outside any `k` members. For erasure coding, multiply
+the resulting **shard** credit by the data width only after division.
+[`FlatCredit.capacity`](../proofs/local-root/TargetBatch.v) proves that
+this minimum matches the equal-slot supply test on a flat roster.
+
+Keep the minimum when all members are required, the sum for one copy
+and one maximum for two. For wider choices keep only the `w - 1` largest
+balances in the existing member walk. This costs `O(D w)` comparisons
+for `D` members and at most 63 counters, with no second read or persistent
+index. Do not mix balances across revisions. Reject an answer above the
+bound on any reporting path, a successful impossible grant, or refusal
+of the same request on a balanced control with enough space. Retest
+after a clean export and an owner kill. These are checks on admission,
+not evidence of safe turnover or faster writes.
+
 **A reservation must remain spendable.** On `0c2830283`, a [160 MiB grant](../validation/local-fuse-quota/README.md#spending-the-reservation)
 survived reopen but ran out of space after 67 MiB. Trace the decision from
 `begin_range_mutation` through `PoolRuntime::check_unwritten_growth`.
