@@ -1500,7 +1500,7 @@ fn supervised_import_exits_only_after_external_unmount_or_export() {
 
 #[cfg(feature = "block-volume")]
 #[test]
-#[ignore = "requires FUSE and ublk safe stop on an isolated Linux guest"]
+#[ignore = "requires FUSE, /dev/full, and ublk safe stop on an isolated Linux guest"]
 fn named_volume_detach_preserves_owner_sibling_and_data() {
     use std::os::unix::fs::FileExt;
 
@@ -1568,7 +1568,9 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     held.read_exact_at(&mut readback, 0).unwrap();
     assert_eq!(readback, bytes);
     drop(held);
-    success(ctl().args(["vol", "detach", &targets[0]]).output().unwrap());
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let lost = ctl().args(["vol", "detach", &targets[0]])
+        .stdout(Stdio::from(full)).output().unwrap();
     assert!(first.0.wait().unwrap().success());
     assert_eq!(status()["pid"], imported["pid"]);
     assert_eq!(status()["block_attachments"].as_array().unwrap().len(), 1);
@@ -1581,12 +1583,18 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     File::open(first_reopened).unwrap().read_exact_at(&mut readback, 0).unwrap();
     assert_eq!(readback, bytes);
     for target in &targets {
-        success(ctl().args(["vol", "detach", target]).output().unwrap());
+        let receipt = success(ctl().args(["vol", "detach", target]).output().unwrap());
+        assert_eq!(receipt, format!("Detached {target}\n").into_bytes());
     }
     assert!(first_again.0.wait().unwrap().success() && second.0.wait().unwrap().success());
     assert!(status()["block_attachments"].as_array().unwrap().is_empty());
     assert_eq!(fs::read(root_marker).unwrap(), b"FUSE stays live while volumes detach");
     pool.export();
+    let diagnostic = String::from_utf8_lossy(&lost.stderr);
+    assert_eq!(lost.status.code(), Some(1), "detach confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write detach confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(&format!("Detached {}", targets[0])), "{diagnostic}");
+    assert!(!diagnostic.contains("panicked"), "{diagnostic}");
 }
 
 #[test]
