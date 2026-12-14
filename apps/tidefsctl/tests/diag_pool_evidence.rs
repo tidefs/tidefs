@@ -236,6 +236,34 @@ fn offline_pool_evidence_keeps_footer_locations_on_their_own_member() {
 }
 
 #[test]
+fn offline_pool_evidence_requires_the_complete_segment_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let segment = SegmentDescriptor::new(1, SYSTEM_AREA + 4096, 4096, SegmentState::Sealed);
+    let footer_offset = segment.end_offset() - COMMITTED_ROOT_ENTRY_SIZE as u64;
+    let mut system = build_system_area(&[segment], 0);
+    let mut footer = [0; COMMITTED_ROOT_ENTRY_SIZE];
+    write_committed_root_entry(&mut footer, 0, 41, 1, 1, footer_offset);
+
+    for (count, availability, txg) in [(2u32, "limited", None), (1, "available", Some(41))] {
+        // The second declared entry does not fit inside the system area.
+        system[8..12].copy_from_slice(&count.to_le_bytes());
+        let checksum = blake3::hash(&system[..24]);
+        system[24..56].copy_from_slice(checksum.as_bytes());
+        write_member_with_system_area(&member, 0, PoolState::Exported, &system);
+        let file = File::options().write(true).open(&member).unwrap();
+        file.write_all_at(&footer, footer_offset).unwrap();
+        file.sync_all().unwrap();
+        let before = fs::read(&member).unwrap();
+
+        let report = diag(&[&member]);
+        assert_eq!(report["availability"], availability, "{report}");
+        assert_eq!(report["entries"][0]["latest_txg"], serde_json::json!(txg));
+        assert_eq!(fs::read(&member).unwrap(), before);
+    }
+}
+
+#[test]
 fn offline_pool_evidence_requires_the_footer_to_fit_in_its_segment() {
     let temp = tempfile::tempdir().unwrap();
     let member = temp.path().join("member");

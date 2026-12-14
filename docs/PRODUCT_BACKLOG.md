@@ -3552,9 +3552,12 @@ overflowing end offsets before seeking. An exact-width footer still works,
 including after an invalid segment descriptor. This is diagnostic evidence,
 not verification of the full Store.
 
-**Taken — snajpagent ba0690, bound offline segment-table reads to complete entries.**
-Check the declared extent and require the complete table to fit before
-reading entries. Read table bytes, not the remaining system-area padding.
+**Offline footer evidence requires the complete declared segment table.**
+On Linux, `diag --devices` reported a footer from a table that declared two
+entries with room for only one. The scanner now checks the declared system
+area against the device and rejects a table that cannot fit. It reads the
+header and table rather than the reserved padding. A complete table still
+supplies its footer; the scan does not modify the device.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
