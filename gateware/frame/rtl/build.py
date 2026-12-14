@@ -8,6 +8,7 @@ from pathlib import Path
 from litex.gen.fhdl import verilog
 from migen import ClockDomain, Signal
 
+from board import BoardCard
 from block import BlockControl, BlockPlan, VolumeControl
 from ddr_sim import DdrSim
 from dram import DramControl, DramFrame
@@ -37,7 +38,7 @@ TOPS = dict(management=Management, pcie_call=PcieCall, pcie_serve=PcieServe, pci
             block_plan=BlockPlan, block_control=BlockControl,
             queue_beat=QueueBeat, queue_interrupt=QueueInterrupt,
             block_span=BlockSpan, file_span=FileSpan,
-            virtio_card=VirtioCard, ddr_layout=DdrLayout, ddr_sim=DdrSim, function_state=FunctionState,
+            virtio_card=VirtioCard, board_card=BoardCard, ddr_layout=DdrLayout, ddr_sim=DdrSim, function_state=FunctionState,
             split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
             dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
             frame_hash=FrameHash, frame_check=FrameCheck,
@@ -53,7 +54,7 @@ def build(top, path, wide_ddr=False):
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
             ports.add(signal)
-    if top in ('management', 'virtio_card', 'ddr_sim'):
+    if top in ('management', 'virtio_card', 'board_card', 'ddr_sim'):
         for name, _, _ in module.bus.layout:
             signal = getattr(module.bus, name)
             signal.name_override = 'mgmt_' + name
@@ -63,10 +64,10 @@ def build(top, path, wide_ddr=False):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
         ports.add(module.cd_sys.clk)
-    if top in ('virtio_card', 'ddr_sim'):
+    if top in ('virtio_card', 'board_card', 'ddr_sim'):
         module.cd_pcie = ClockDomain('pcie', reset_less=True)
         ports.add(module.cd_pcie.clk)
-    if top in ('virtio_card', 'ddr_sim', 'mac_bridge'):
+    if top in ('virtio_card', 'board_card', 'ddr_sim', 'mac_bridge'):
         for prefix in (('',) if top == 'mac_bridge' else ('net_', 'file_')):
             for direction in ('tx', 'rx'):
                 domain = prefix + direction

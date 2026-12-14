@@ -683,20 +683,31 @@ safe physical clock crossings or board operation.
 
 ### Provision the card from LiteX
 
-Connect one trusted manager to `card.bus` in `sys`. This
-[Wishbone Classic slave](rtl/management.py) occupies 512 bytes. Decode the
-whole window outside the guest BARs. Don't expose the bus to guest DMA.
-Before enabling either driver, lock the resource map and install its grant.
-See [the management driver](#use-the-management-driver-in-board-firmware)
-and the [Linux board model](linux/card.cpp) for its bus adapter.
+Use [BoardCard](rtl/board.py) in a LiteX shell. Call
+`card.connect_ddr(soc.sdram.crossbar)` before finalization. Reserve its
+configured DDR staging region from the CPU, other DMA masters and memory
+tests. Hold `ddr_admitted` low until the platform has initialized DDR and
+verified that reservation. This signal is synchronous to `sys`; keep it
+high until a coordinated cold reset. A runtime fault requires fencing and
+recovery, not an independent reset of the controller.
 
-The generated top uses the `mgmt_` prefix. Drive `cyc` and `stb`, the
-7-bit **word** address `adr`, `we` and `dat_w`. Set `sel = 15`, `cti = 0`
-and `bte = 0`. Keep the request stable through one wait cycle and sample
-`ack` or `err` at the second rising edge. For a successful read, sample
-`dat_r` on that edge. Handle `err` as a termination, not a stall. An error
-returns zero and cancels any incomplete sequence. If you interrupt a
-sequence, write zero to word 31 before restarting it.
+Connect the trusted manager to `card.bus` in `sys`. This 512-byte window
+must not be accessible from either guest function or from guest DMA. The
+board interface decodes the full 30-bit Wishbone **word** address. The
+reference `board_card` and `ddr_sim` builds place it at byte address
+`0x20000000` and reserve DDR region 511. The lower-level `virtio_card`
+test top exposes the inner 7-bit register address instead. See
+[the management driver](#use-the-management-driver-in-board-firmware)
+and the [Linux board model](linux/card.cpp) for the bus adapter.
+
+Drive `cyc`, `stb`, `adr`, `we` and `dat_w` on the generated `mgmt_`
+ports. Set `sel = 15`, `cti = 0` and `bte = 0`. Keep the request stable
+through `ack` or `err`; the inner slave inserts one wait cycle and a
+board-side rejection can terminate immediately. Sample `dat_r` on the
+acknowledging edge. An address outside the window, an unadmitted DDR
+reservation, or a write of the wrong region returns `err` with zero
+data, without reaching the inner slave. After any failed or interrupted
+setup sequence, write zero to word 31 before restarting it.
 
 Write words 0–29, then 64–72, in order, least significant word first.
 Write 1 to word 30 to lock the map. A manager that skips the mount tag

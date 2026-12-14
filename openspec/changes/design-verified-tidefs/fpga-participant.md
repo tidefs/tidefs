@@ -146,6 +146,29 @@ refusals and lock persistence on the generated circuit. Boot Linux and
 replace both sessions through the same port. The manager, its isolation
 and its nonvolatile state remain outside the core.
 
+### Bind board management to a reserved DDR aperture
+
+Place the management slave behind a full-address decoder on a private,
+32-bit word-addressed Wishbone Classic bus. Compare all upper address
+bits before forwarding, and terminate rejected requests with `ERR` and
+zero data. Never forward a mirrored address or expose this port to the
+PCIe functions. Fix the queue aperture at elaboration; a write of a
+different region must not reach the core. The platform must reserve this
+region from all its other masters.
+
+Keep management closed until the platform certifies DDR initialization
+and reservation. Make that a synchronous startup indication, held high
+until a coordinated cold reset. DDR/link faults after admission need an
+explicit fence and recovery, not a local reset or a fabricated successful
+handback. PCIe FLR still cannot change the reserved region.
+
+Run the freestanding firmware against this board boundary before and
+after DDR admission, with an alias above the valid window and a wrong
+region. Neither function may acquire a grant on refusal. Reuse this
+boundary for the Linux carriers with a standard LiteDRAM crossbar. The
+endpoint, MACs, PHY, clocks and physical reservation remain supplied by
+the platform.
+
 ### Release the links from board firmware
 
 At `84ee04203` only a Verilator bench programs the bus from the two
