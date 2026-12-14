@@ -29669,9 +29669,11 @@ cut member pread calls by 39% for held directory listings. It refused sibling
 damage and quorum loss without changing authority. Timing variation exceeded
 5%; keep the runtime change on the experiment branch.
 
-**Taken — retain a verified clustered FUSE range under node RAM admission.**
-Try one clean range keyed to the exact mounted root. Require the current
-filesystem barrier before every hit and preserve full corruption checks.
+**Measured, not promoted — retaining one clustered FUSE range saves reply payload only.**
+[Matched Linux runs](../validation/clustered-filesystem/README.md#retained-holder-range-under-node-ram-admission)
+kept the same voter I/O and did not clear the 5% timing stability gate.
+The candidate enforced node admission and refused warm reads after
+corruption or quorum loss. No runtime change landed.
 
 **Measured — fresh confirmations dominate warm clustered FUSE namespace time.**
 [Two Linux traces](../validation/clustered-filesystem/README.md#attribute-warm-namespace-confirmations)

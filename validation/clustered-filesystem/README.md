@@ -2868,3 +2868,53 @@ or competitive performance. Both runtime prototypes remain experimental.
 | Clustered runner | `66c735b21ff723140fcb86f2073868727c6fe04041e411ebd7bd9735da9988e4` |
 | Local RAM Rocq check | `3fe43fc2d3f227e7b64c4911cbdd4476f23eeb9cd8f133e44bf593c6f3f67359` |
 | Cluster-delegation Rocq audit | `ff33b5e18f18eabd4b6656c2a3f6e243e4c31b2dc707f916b1f6c16d974a3602` |
+
+### Retained holder range under node RAM admission
+
+Compare full CLIs built from `tidefs/tidefs@8e5b30114` (control) and
+`experiment/cluster-fuse-range-cell` at `tidefs/tidefs@3bf515bca` (candidate).
+Use the candidate branch's `voter.py`. Enter private network and mount
+namespaces and mount a fresh tmpfs at `/run` in each run. Use a fresh work
+path and pass `--mounted --overwrite --read-siblings 13 --range-cell
+control|bounded --measure-read trace|time`, selecting `bounded` only for
+the candidate. The fixture refuses to initialize policy on a shared `/run`.
+
+The candidate retains at most one exact range per mount, under the
+same node and dataset RAM reservation as managed peer readers. A hit
+still checks the complete selected and retained graph at a fresh voter
+majority and publishes through the current writer gate. The experiment
+adds no wire protocol or journal record. It does not charge cluster RAM.
+
+All eight matched Linux 6.8.0-147 carrier runs passed: a full node
+retained nothing; release of node pressure admitted one cell in the
+candidate; a damaged unrelated sibling caused `EIO` on the populated
+range. Repair restored exact bytes on the same descriptor. An overwrite
+changed the bytes for the same range, and a minority could not serve that
+populated range. The cold restart and authenticated handback passed. The
+full cluster-delegation Rocq audit passed with the added publication rule.
+
+Across 64 exact 17-byte range reads, each build issued 1,792 voter-member
+`pread` calls for 7,864,320 bytes. The traced candidate avoided 29,410
+reply payload bytes across 130 confirmed hits over the whole run, which
+also exercised larger ranges. This counts omitted payload, not TCP bytes.
+
+| Exact 17-byte read metric | Control | Candidate |
+| --- | ---: | ---: |
+| Median of three 512-read runs, reads/s | 819.7 | 800.9 |
+| Median p95, ms | 1.376 | 1.342 |
+| Rate spread as percentage of median | 13.35% | 8.87% |
+| p95 spread as percentage of median | 25.22% | 22.06% |
+
+Both builds exceeded the 5% stability bound, and the candidate did not
+reduce voter I/O. Do not promote the experiment or infer a speedup over
+CephFS. A useful next experiment must reduce the authenticated voter work
+or demonstrate a benefit at larger network-bound ranges.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `b0be6d40dae9fc0deaec2c819561137178cc2f6693fa719e6dd403be76489bad` |
+| Candidate CLI | `356e598d20492fdf70d1c1b264fd2ba62fcfa619b5a6b278e422460c99655fb5` |
+| Control trace summary | `a3ba56d5231e8a4ad880a68d769471cb8269d5038de208d2bd85272b38aa6209` |
+| Candidate trace summary | `e8bb4a912e93f83fd08792daead09eba7d5c972e9257691f813c0ece5e287c30` |
+| Runner | `26fb31b38ee5039a2cd17dff9c7eb94b2ca845fbac52ecf9acdd0f19ac98aed4` |
+| Rocq audit | `a07dd21bcc5cbb17c0a0e72808e17099b91a4b713bd56370b3319fd08d567117` |
