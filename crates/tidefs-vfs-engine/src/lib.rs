@@ -1999,6 +1999,9 @@ pub trait VfsEngineStatFs: VfsEngine {
 /// Current live-owner admin/control request version.
 pub const LIVE_POOL_ADMIN_PROTOCOL_VERSION: u16 = 1;
 
+/// Maximum local live-owner request frame size, including its terminating newline.
+pub const MAX_LIVE_POOL_ADMIN_REQUEST_BYTES: usize = 1024 * 1024;
+
 /// Versioned request accepted by a live pool owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

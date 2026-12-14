@@ -19,6 +19,7 @@ use tidefs_posix_filesystem_adapter_daemon::live_owner::MAX_LIVE_OWNER_MANIFEST_
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse, LivePoolAdminResponseBody,
+    MAX_LIVE_POOL_ADMIN_REQUEST_BYTES,
 };
 
 #[derive(Debug, Clone)]
@@ -1149,16 +1150,18 @@ fn exchange_live_owner_request(
     mut stream: impl Read + Write,
     request: &LivePoolAdminRequest,
 ) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
+    let encoded = serde_json::to_string(request).map_err(|err| LiveOwnerRequestError::Owner {
+        exit_code: 2,
+        message: format!("encode live-owner request: {err}"),
+        detail: None,
+    })?;
+    if encoded.len() >= MAX_LIVE_POOL_ADMIN_REQUEST_BYTES {
+        return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(format!(
+            "live-owner request exceeds {MAX_LIVE_POOL_ADMIN_REQUEST_BYTES} bytes"
+        ))));
+    }
     stream
-        .write_all(
-            serde_json::to_string(request)
-                .map_err(|err| LiveOwnerRequestError::Owner {
-                    exit_code: 2,
-                    message: format!("encode live-owner request: {err}"),
-                    detail: None,
-                })?
-                .as_bytes(),
-        )
+        .write_all(encoded.as_bytes())
         .map_err(|err| {
             LiveOwnerRequestError::Unavailable(format!("write live-owner request: {err}"))
         })?;

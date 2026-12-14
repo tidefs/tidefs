@@ -9,9 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-#[cfg(feature = "block-volume")]
-use std::io::Read;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -44,7 +42,7 @@ use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopology
 use tidefs_vfs_engine::{
     ByteUnits, LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse, VfsEngineStatFs,
-    LIVE_POOL_ADMIN_PROTOCOL_VERSION,
+    LIVE_POOL_ADMIN_PROTOCOL_VERSION, MAX_LIVE_POOL_ADMIN_REQUEST_BYTES,
 };
 #[cfg(test)]
 use tidefs_vfs_engine::{LivePoolAdminErrorKind, LivePoolAdminResponseBody};
@@ -1554,13 +1552,22 @@ fn handle_client(
     #[cfg(feature = "block-volume")]
     let disconnect_monitor = stream.try_clone().ok();
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let response = match reader.read_line(&mut line) {
+    let mut line = Vec::new();
+    let response = match (&mut reader)
+        .take(MAX_LIVE_POOL_ADMIN_REQUEST_BYTES as u64 + 1)
+        .read_until(b'\n', &mut line)
+    {
         Ok(0) => live_admin_malformed("empty live-owner request"),
-        Ok(_) if !line.ends_with('\n') => {
+        Ok(bytes) if bytes > MAX_LIVE_POOL_ADMIN_REQUEST_BYTES => live_admin_malformed(format!(
+            "live-owner request exceeds {MAX_LIVE_POOL_ADMIN_REQUEST_BYTES} bytes"
+        )),
+        Ok(_) if !line.ends_with(b"\n") => {
             live_admin_malformed("incomplete live-owner request: missing newline terminator")
         }
-        Ok(_) => match decode_live_pool_admin_request(&line) {
+        Ok(_) => match std::str::from_utf8(&line)
+            .map_err(|err| LivePoolAdminError::malformed(format!("read live-owner request: {err}")))
+            .and_then(decode_live_pool_admin_request)
+        {
             Ok(request) => dispatch_request(
                 request,
                 manifest,

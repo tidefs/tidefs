@@ -810,6 +810,22 @@ Proof. reflexivity. Qed.
 
 Print Assumptions unterminated_live_owner_request_never_dispatches.
 
+(* The cutoff counts the entire frame; the extra observed byte distinguishes
+   a valid exact fit from a frame whose length exceeds the limit. *)
+Definition bounded_live_owner_request_dispatch length limit terminated valid :=
+  Nat.leb (Nat.min length (S limit)) limit && live_owner_request_dispatch terminated valid.
+
+Theorem oversized_live_owner_request_never_dispatches length limit terminated valid :
+  limit < length -> bounded_live_owner_request_dispatch length limit terminated valid = false.
+Proof.
+  intro TooLong. unfold bounded_live_owner_request_dispatch.
+  rewrite Nat.min_r by exact TooLong.
+  assert (Nat.leb (S limit) limit = false) as Over by (apply Nat.leb_gt; apply Nat.lt_succ_diag_r).
+  now rewrite Over.
+Qed.
+
+Print Assumptions oversized_live_owner_request_never_dispatches.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=
