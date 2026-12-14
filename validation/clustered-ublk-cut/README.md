@@ -1334,6 +1334,58 @@ throughput from 3.86 to 6.87 MiB/s. Run spread exceeded 5% on both arms.
 This comparison does not establish RBD parity or sibling latency. Keep
 the runtime experimental.
 
+### Measure a warm sibling during range reuse
+
+Connection reuse did not qualify for sibling latency isolation. Use the
+runtime from `tidefs/tidefs@1ed31d31a` (binary SHA-256 above) and runner from
+`tidefs/tidefs@5a334b8d4` (`experiment/clustered-stream-sibling`). Use fresh
+output directories for both arms:
+
+```text
+--rxe-root <rxe-root> --blocks 2 --member-mib 2048 --stream-sibling <control|stream>
+```
+
+The fixture gives two independently enrolled readers of the same volume
+separate ublk devices in one two-vCPU Linux guest. Each reader primes its
+pages from a different RXE source. Both use a 32 KiB queue cap. Only the
+load generator switches from a fresh connection per request to reuse;
+the measured reader always uses the one-call path. Each run alternates
+three solo and three overlap batches of 64 exact 128 KiB direct reads.
+During each overlap batch the load generator continuously reads 32 KiB at
+queue depth one. Pair 2 starts with overlap (`--stream-sibling-reverse`).
+The test verifies device identity, exact bytes and voter traffic, with no
+warm RXE payload. It tests workload interference on a shared host and
+voter roster, not cross-dataset cache isolation.
+
+| Arm (execution order) | Solo p95 (ms) | overlap p95 (ms) | overlap MiB/s | Log SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| 1 — control | 35.621 | 41.998 | 3.538 | `f10ab2fc1474e14711d2a5d3df9ceecfe0bc1dbca10032815e0e3bd9cb147eb0` |
+| 1 — stream | 66.299 | 741.303 | 0.390 | `093c9a8163f887ea1514bbea076c918bdc3d7569c8b6b4853f315931da05c920` |
+| 2 — stream | 44.109 | 59.149 | 2.526 | `4053128e711272dda7b807837a01971db9445d4efd79bb039d7cfc0256df104a` |
+| 2 — control | 40.606 | 50.780 | 2.967 | `c4846382f18c069ee614199dd0e87cabd302332e25a9306136663263a9fa7147` |
+| 3 — control | 49.557 | 66.227 | 2.490 | `962af774884a29247f35b1dca0496b667b1cbadfdeea7c94c1429655582f8a16` |
+| 3 — stream | 33.055 | 45.710 | 3.214 | `cf7f2250ff8599f4433c3c9b04d4e8f9290f9d9554ca0c2bf81a096cdcc54a08` |
+
+Each entry is the median of three batches. The median run put sibling p95
+under overlap at 50.78 ms with one-shot calls and 59.15 ms with reuse.
+Throughput was 2.97 and 2.53 MiB/s, respectively. Both arms exceeded the
+5% noise allowance. The stream arm opened 14 new connections per overlap
+batch in pairs 2 and 3, compared with 16–66 in pair 1. The affected stream
+run also had slower solo reads, with no competing stream traffic. These
+runs neither isolate the shared-listener cost nor hold the offered load
+rate fixed. Match the offered issue rate before measuring that cost.
+
+After timing, both readers ran verified 32 KiB reads while a writer queued.
+When recall caused `EIO`, both application buffers stayed untouched and
+there was no peer payload. A retained Linux opener held the first reader's
+return while the fixture checked the successor hadn't served. Releasing it
+let both readers drain and return, and both sources logged committed
+returns. In every run, the successor verified the original bytes, wrote
+and flushed a new block, read it back, and returned its own grant. The
+observed queue-to-verified time, including the fixture and writer work,
+was 1.06–2.90 seconds; this is not a recall latency bound. No runtime was
+promoted.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
