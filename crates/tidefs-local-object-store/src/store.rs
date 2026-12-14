@@ -20322,6 +20322,46 @@ mod block_device_open_tests {
         let i2 = writer.span_slots_for_test();
         drop(writer);
         let reclaim_before = read(scratch.clone());
+
+        // Mark the same projected inventory as ingest reclaim. The outer
+        // Store open must refuse it rather than repairing or replaying it.
+        let mut marked: [u8; raw_span_wire::DESCRIPTOR_LEN] =
+            reclaim_before[..raw_span_wire::DESCRIPTOR_LEN].try_into().unwrap();
+        marked[..8].copy_from_slice(raw_span_wire::INGEST_RECLAIM_MAGIC);
+        raw_span_wire::seal(id, &mut marked);
+        let mut selected = raw_span_wire::Selector::decode(&i2[0].1, id).unwrap();
+        selected.tip.digest.copy_from_slice(&marked[raw_span_wire::DESCRIPTOR_BODY_LEN..]);
+        let marked_slots = i2.map(|(offset, _)| (offset, selected.encode(id)));
+        disk.write_all_at(&marked, scratch.start).unwrap();
+        let invalid = (i1[1].0, [0; raw_span_wire::SELECTOR_LEN]);
+        for slots in [
+            [i1[0], marked_slots[1]],
+            [marked_slots[0], i1[1]],
+            [marked_slots[0], invalid],
+            marked_slots,
+        ] {
+            for (offset, bytes) in slots {
+                disk.write_all_at(&bytes, offset).unwrap();
+            }
+            disk.sync_all().unwrap();
+            let prefix = read(0..raw_receipt_wire::DATA_START);
+            let staged = read(scratch.clone());
+            for opened in [
+                LocalObjectStore::open_block_device_read_only_existing(
+                    &member, options.clone(), id.pool_guid, id.device_guid,
+                ),
+                LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id),
+            ] {
+                assert!(matches!(opened, Err(StoreError::InvalidOptions {
+                    reason: raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP,
+                })));
+            }
+            assert_eq!(read(0..raw_receipt_wire::DATA_START), prefix);
+            assert_eq!(read(scratch.clone()), staged);
+            assert_eq!(read(returning.clone()), log_before);
+        }
+        disk.write_all_at(&reclaim_before[..raw_span_wire::DESCRIPTOR_LEN], scratch.start).unwrap();
+
         // Both mixed pairs are recoverable as I2, but they still need mate
         // repair. Read-only inspection may not settle either pair.
         for (slots, selected) in [(i1, false), ([i1[0], i2[1]], true), ([i2[0], i1[1]], true), (i2, true)] {
