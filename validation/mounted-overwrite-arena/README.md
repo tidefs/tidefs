@@ -287,3 +287,9 @@ Use `compare.py --compare-compact writeback-phase --compact-trace <library>`
 to compare worker and publication intervals with and without the hint.
 On qualified ext4 backing, use `writeback-matched` for the untraced
 control, hint and OpenZFS arms. Both TideFS arms retain both syncs.
+
+`trace-writeback.py` uses a dedicated ext4 whole disk on the named QA
+host. It matches block requests to the file extents for one mounted
+256 KiB WRITE and reports when the requests were issued. The fixture
+parks the publisher at the witness write; use the untraced comparison
+for throughput. An early block issue is not a durability receipt.

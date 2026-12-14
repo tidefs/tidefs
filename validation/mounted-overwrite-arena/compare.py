@@ -764,15 +764,6 @@ def main():
             parser.error("compact scratch must be a fresh child of the dedicated mount")
     else:
         workdir = scratch
-    bins = (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))
-    if compact_compare:
-        bins += tuple(args.bin_dir / f"tidefs-compact-qa-{name}" for name in ("mount", "media"))
-    event(member_bytes=SIZE if not capacity else None, compact_mode=args.compare_compact, warmups=HEADROOM_WARM if headroom or capacity else WARM, steps=STEPS,
-          grids=grids if capacity else (GRANULES,),
-          headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
-          kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
-          binaries={p.name: command("sha256sum", p).decode().split()[0]
-                    for p in bins})
     workloads = LIVE_ARMS if args.compare_live_write else {"sync": ("arena",) if args.trace_barriers else ARMS}
     if args.compare_headroom:
         workloads = {"sync": LIVE_ARMS["sync"]}
@@ -806,6 +797,17 @@ def main():
             "writeback-matched": ("compact-overlap", "compact-writeback", "zfs"),
         }
         workloads = {"sync": arms[args.compare_compact]}
+    kinds = {kind for arms in workloads.values() for kind in arms}
+    bins = [args.stock] if "stock" in kinds else []
+    if any(kind.startswith("arena") for kind in kinds):
+        bins.extend(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed"))
+    if compact_compare:
+        bins.extend(args.bin_dir / f"tidefs-compact-qa-{name}" for name in ("mount", "media"))
+    event(member_bytes=SIZE if not capacity else None, compact_mode=args.compare_compact, warmups=HEADROOM_WARM if headroom or capacity else WARM, steps=STEPS,
+          grids=grids if capacity else (GRANULES,),
+          headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
+          kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
+          binaries={p.name: command("sha256sum", p).decode().split()[0] for p in bins})
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
