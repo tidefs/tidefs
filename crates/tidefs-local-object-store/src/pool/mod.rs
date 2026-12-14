@@ -13766,9 +13766,9 @@ impl Pool {
     /// Validate the two reserved landing slots of a closed predecessor.
     /// This observation grants no write custody or recovery from a successor.
     pub fn verify_ingest_startup_landing(
-        &self, hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
+        &self, inventory: [u8; 32], hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
     ) -> Result<()> {
-        self.ingest_startup_workspace_store()?.verify_ingest_landing(hold, landing)
+        self.ingest_startup_workspace_store()?.verify_ingest_landing(inventory, hold, landing)
     }
 
     fn ingest_startup_workspace_store(&self) -> Result<&LocalObjectStore> {

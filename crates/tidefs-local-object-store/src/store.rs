@@ -13049,9 +13049,14 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn verify_ingest_landing(
-        &self, hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
+        &self, inventory: [u8; 32], hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
     ) -> Result<()> {
         let span = self.check_ingest_workspace_hold(&hold)?;
+        if span.checkpoint_identity() != Some(inventory) {
+            return Err(StoreError::InvalidOptions {
+                reason: "ingest landing requires the assigned predecessor inventory",
+            });
+        }
         if landing.start.checked_add(2 * raw_span::ALIGN) != Some(landing.end)
             || (landing.start < hold.end && hold.start < landing.end)
         {
@@ -13091,6 +13096,15 @@ impl LocalObjectStore {
 
     pub(crate) fn has_ingest_workspace_hold(&self) -> bool {
         self.raw_span.is_some_and(|span| span.held_workspace().is_some())
+    }
+
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn ingest_inventory_identity_for_test(&self) -> Result<[u8; 32]> {
+        let invalid = || StoreError::InvalidOptions { reason: "fixture requires a raw checkpoint" };
+        let span = self.raw_span.ok_or_else(invalid)?;
+        span.verify_settled_selectors(&self.current_file, &self.root)?;
+        span.checkpoint_identity().ok_or_else(invalid)
     }
 
     /// Fixture setup for the closed Runtime consumer, not a hold installer.

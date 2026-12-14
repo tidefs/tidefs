@@ -29,6 +29,7 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     let end = take_u64(bytes, &mut at)?;
     let landing_start = take_u64(bytes, &mut at)?;
     let landing_end = take_u64(bytes, &mut at)?;
+    let inventory = take_array(bytes, &mut at)?;
     let dataset = DatasetId::from_bytes(take_array(bytes, &mut at)?);
     let stream = take_u64(bytes, &mut at)?;
     let head = IngestDependencyIdentity {
@@ -52,7 +53,7 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     }
     let base = root.dataset_roots.get(&dataset).filter(|base| base.kind == DatasetRootKind::Filesystem)
         .ok_or_else(invalid)?;
-    pool.verify_ingest_startup_landing(start..end, landing_start..landing_end)?;
+    pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
     // Both phases share the fixed budget. No map rows come from the envelope.
     let mut budget = DEPENDENCY_READ_CREDIT;
     let bytes = pool.read_ingest_startup_head(&head, &mut budget)?;

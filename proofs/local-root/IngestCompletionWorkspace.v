@@ -296,6 +296,22 @@ Proof.
   destruct ((r =? root) && (s =? receipt)); intuition discriminate.
 Qed.
 
+Definition inspect_predecessor expected observed settled rows :=
+  match inspect 0 0 ((expected =? observed) && settled) rows with
+  | Unused => Unused
+  | _ => Conflict
+  end.
+
+Theorem unused_binds_the_exact_inventory expected observed settled rows :
+  inspect_predecessor expected observed settled rows = Unused ->
+  expected = observed /\ settled = true /\ rows = nil.
+Proof.
+  unfold inspect_predecessor. destruct (inspect 0 0 _ rows) eqn:Checked; try discriminate.
+  intros _. apply only_a_settled_empty_landing_is_unused in Checked as [Matched Empty].
+  apply andb_true_iff in Matched as [Same Settled].
+  apply Nat.eqb_eq in Same. auto.
+Qed.
+
 Definition retry_before_receipt span predecessor_exact landing :=
   OrderedPublication.recover span Old predecessor_exact
     (match landing with Installed => true | _ => false end)
@@ -316,6 +332,7 @@ Proof. destruct span, predecessor_exact, landing; simpl; intuition discriminate.
 
 Print Assumptions installed_needs_exactly_the_assigned_pair.
 Print Assumptions only_a_settled_empty_landing_is_unused.
+Print Assumptions unused_binds_the_exact_inventory.
 Print Assumptions conflict_never_rewrites_or_selects.
 Print Assumptions installed_never_rewrites.
 Print Assumptions only_the_successor_with_both_closures_can_select.

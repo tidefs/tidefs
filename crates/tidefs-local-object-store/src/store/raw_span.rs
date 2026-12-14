@@ -228,6 +228,13 @@ impl Active {
         self.hold.map(|(start, end)| start..end)
     }
 
+    pub(super) fn checkpoint_identity(self) -> Option<[u8; 32]> {
+        self.checkpoint_metadata_end?;
+        // The seal binds the generation and exact descriptor pointer to
+        // this member. The descriptor in turn authenticates the inventory.
+        self.selection.encode(self.id).last_chunk::<32>().copied()
+    }
+
     pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
         let Some(metadata_end) = self.checkpoint_metadata_end else { return false; };
         !self.needs_repair() && valid_window(range.start, range.end, limit)
