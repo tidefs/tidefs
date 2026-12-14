@@ -6036,6 +6036,11 @@ same Pool claim and export cleanly. After deleting the original snapshot, a
 fresh read confirmed the promoted volume's capacity and the deleted clone's
 absence. Clone creation and live routing retain their existing behavior.
 
+**Taken — session e384, authenticate the retained map entry before volume clone promotion.**
+Verify the clone's current map entry point before changing lineage. The
+offline preflight and recovered writer use the same bounded check. Verify
+that a damaged entry refuses without writes and leaves promotion retryable.
+
 **Offline volume clone deletion validates reclaim candidates before activation.**
 On Linux, the old command wrote to a member before refusing a damaged clone
 payload. The same refusal now leaves the member untouched and the clone intact.
