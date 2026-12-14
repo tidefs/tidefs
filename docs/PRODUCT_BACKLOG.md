@@ -1335,6 +1335,10 @@ evidence that it used combined file preparation.
      both FLUSH and detach. The new owner recovered the prior volume page.
      Require the entire grant, both syncs, clean export and the new live
      page alongside the unchanged clone in both orders.
+     **Taken — session six:** specify and check how to price one shared
+     conversion workspace when file grants can change before a pending
+     volume sync. Cover either selection outcome in `PublicationBudget.v`
+     and the writeback design. Session two retains the runtime ledger.
      **[Protect a pending sync across reclaim](design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).**
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication
