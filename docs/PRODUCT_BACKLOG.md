@@ -3988,6 +3988,12 @@ Four focused Linux tests passed again on `a3ba5a3f3` with the fix. Focused
 Clippy passed on `03edd4b45` with the same changes, and Rocq checked
 `MixedCarrierExport.v`. Runtime and proof `e8b70434c`; regression `bb4451512`.
 
+**Taken — snajpagent 065d, omit stopped FUSE child paths from live inventory.**
+Use the request-loop state rather than thread completion to report which
+registered filesystems still serve their paths. Keep the catalog row and
+leave close, detach, and export custody unchanged. Exercise the interval
+between a real Linux child abort and the end of teardown.
+
 **Linux automatic child mounts require a visible parent.**
 An ancestor mount previously let `filesystem create` mount a child on the
 covering filesystem. Linux QA verified refusal before directory or catalog
