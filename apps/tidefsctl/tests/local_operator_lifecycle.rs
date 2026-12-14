@@ -14598,6 +14598,17 @@ fn volume_clone_and_property_commands_use_full_dataset_names() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("<pool>/<name>"));
 }
 
+fn assert_path_defrag_report_on_full_stdout(path: &Path, recursive: bool, report: &str) {
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = ctl().arg("defrag").args(recursive.then_some("--recursive")).arg(path)
+        .stdout(Stdio::from(full)).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with(&format!("tidefs defrag: failed to write report for {path:?} to stdout:")), "{stderr}");
+    assert!(stderr.ends_with(report), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn path_defrag_reports_no_change_for_existing_unmergeable_files() {
@@ -14619,10 +14630,10 @@ fn path_defrag_reports_no_change_for_existing_unmergeable_files() {
     let check = |path: &Path, expected: u64| {
         let out = defrag(path);
         assert!(out.status.success(), "defrag {}: {out:?}", path.display());
-        assert_eq!(
-            String::from_utf8(out.stdout).unwrap(),
-            format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"),
-        );
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let report = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(report, format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"));
+        assert_path_defrag_report_on_full_stdout(path, false, &report);
     };
     check(&empty, 0);
     check(&allocated, 1);
@@ -14736,10 +14747,10 @@ fn recursive_path_defrag_counts_nested_files_once() {
     let check = |path: &Path, expected: u64| {
         let out = defrag(path);
         assert!(out.status.success(), "recursive defrag {}: {out:?}", path.display());
-        assert_eq!(
-            String::from_utf8(out.stdout).unwrap(),
-            format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"),
-        );
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let report = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(report, format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"));
+        assert_path_defrag_report_on_full_stdout(path, true, &report);
     };
     check(&nested, 2);
     check(&tree, 3);
