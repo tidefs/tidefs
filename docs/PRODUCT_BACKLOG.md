@@ -4862,6 +4862,11 @@ retained snapshot, offline scrub refused it while the same-named snapshot on
 the child filesystem still passed. The member image and exported labels stayed
 unchanged. Scrub does not attempt repair.
 
+**Taken — snajpagent 1c37, exact Pool identity in offline snapshot scrub JSON.**
+Identify the opened Pool in `snapshot scrub --devices --json` results. Check
+same-name exported Pools and distinguish scan failures from refusals before
+inspection. Keep live scrub and snapshot mutations unchanged.
+
 **Exported Pools can scrub retained volume snapshots.** Linux QA verified two
 snapshots on an exported mirror. After damage to a single copy of a payload
 retained only by the older snapshot, `snapshot scrub --devices` refused that
