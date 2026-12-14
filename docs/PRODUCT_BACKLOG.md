@@ -3543,10 +3543,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, visible directly mounted Linux filesystem for Pool topology edits.**
-Check the captured mount before dispatching live device removal, replacement,
-or repair through a direct local mount. Verify refusal under an ancestor
-cover without changing rebuild-only or managed-root admission.
+**Linux Pool topology edits require a visible direct filesystem mount.**
+An ancestor cover now blocks `device remove`, `device replace`, and `pool
+repair` before they reach the storage handler of a directly mounted local
+owner. Linux QA verified that removing the cover restores normal dispatch.
+Managed-root and rebuild-only admission are unchanged.
 
 **Taken — snajpagent deeb, require an exact live Pool destroy refusal.**
 Refuse success-shaped live replies and check structured refusal identity and
