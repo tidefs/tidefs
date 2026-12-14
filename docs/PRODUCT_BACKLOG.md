@@ -7947,10 +7947,14 @@ gates. The [mounted mirror replay and fresh cuts](../validation/power-cut/README
 and [clustered FUSE overwrite and rename](../validation/clustered-filesystem/README.md#signed-repeat-on-the-landed-mirror-fix)
 also passed. The [clustered ublk repeat](../validation/clustered-ublk-cut/README.md#signed-restart-and-handoff-on-the-landed-mirror-fix)
 passed one uncut 1,024-block restart, one deliberate source-witness cut,
-and the same-descriptor minority refusal and writer handoff. This does
-not resolve the earlier intermittent uncut RXE failure or qualify the
-release signature, separate physical failure domains, or sustained
-performance.
+and the same-descriptor minority refusal and writer handoff. The
+[matched controls](../validation/clustered-ublk-cut/README.md#tcp-and-rxe-controls-on-the-same-signed-installation)
+passed over TCP at both sizes but reproduced the uncut pre-TLS reset
+and cold `EIO` over RXE at 128 blocks on the same installed bytes. The
+shorter uncut case is available for session nine's quorum and transport
+work; keep the minority and deliberate witness cuts separate. Release
+signing, separate physical failure domains, and sustained performance
+remain unqualified.
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a

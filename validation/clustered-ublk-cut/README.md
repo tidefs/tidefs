@@ -2311,6 +2311,34 @@ qualify independent physical failure domains or sustained throughput.
 | Source-witness cut | `4f088cf2d65205b5a5f10a09f99361ecabbd15e7aa7a08fac11ef76d0eb8e198` |
 | Same-descriptor minority and handoff | `671540af6cac767d1508491e0303977271f1dd1517d11123a74bfedb846a4ffa` |
 
+#### TCP and RXE controls on the same signed installation
+
+On the same signed `tidefs/tidefs@fab4ade97` installation, the full and
+128-block TCP controls recovered every block after restarting all
+three voter VMs. The 128-block RXE control synced and verified those
+blocks before restart, but the first cold read failed with `EIO` at
+block 2,122 (sector 16,976). No source link cut was armed in these three
+runs. Each control used fresh 1,536 MiB members.
+
+The reader opened 147 TCP frame-control connections to the source on
+port 19203. The source returned TCP payload on the first 146. On the
+last, it acknowledged the 233-byte ClientHello, then reset the
+connection 2.59 seconds later without sending TLS payload. This is the
+same observable boundary as the earlier uncut failure. It does not
+identify the failed quorum check or establish an RDMA transfer error:
+the trace covers TCP control, and the TCP and RXE runners do not start
+the cold source in the same order. The 1,024-block RXE pass on these
+bytes therefore does not close the intermittent first-read failure.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Combined run | `2085c4695211893469545c0ece669a896e302cc7b871364fb47bcec19d3bbfce` |
+| Full TCP restart | `4228364f087c7c4be2322af665880debead4b83acf4e2c92787dba39302cdf09` |
+| 128-block TCP restart | `bed0710f116732a3d7ad089e5118e8d1149f5f76c3ff57070c1aacd8f83c983e` |
+| 128-block RXE restart | `c8aa48a9fe1cc6726444fa4152ed3ef08aa4afa2de2beeb747ecca8bd180e1a0` |
+| RXE reader console | `7a1dd723c92dbc81032058d97878cced64f81aa8bcfb13c45f26a19658ce1794` |
+| RXE TCP trace | `5c1e663a73b812b89ed415729452fbb86e611e01de616daef25b1b4c6b56d136` |
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from
