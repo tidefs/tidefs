@@ -14018,6 +14018,8 @@ fn live_snapshot_extract_to_file_preserves_sparse_holes() {
 fn mounted_snapshot_extract_selects_the_named_filesystem() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "extract-child");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("root");
     json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
     let dataset = format!("{}/child", pool.name);
@@ -14051,8 +14053,26 @@ fn mounted_snapshot_extract_selects_the_named_filesystem() {
     success(extract(&child, &child_snapshot, Some(&output)));
     assert_eq!(fs::read(output).unwrap(), child_bytes);
 
-    success(ctl().args(["filesystem", "unmount", &dataset]).output().unwrap());
     let destination = work.path().join("must-not-be-published");
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!pool.mount.exists(), "parent cover did not hide the root");
+    for (snapshot, source) in [(&root_snapshot, "root"), (&child_snapshot, "child")] {
+        for output in [None, Some(destination.as_path())] {
+            let mut command = ctl();
+            command.args(["snapshot", "extract", snapshot, "/payload"]);
+            if let Some(path) = output {
+                command.arg("--output").arg(path);
+            }
+            let refused = command.output().unwrap();
+            assert_eq!(refused.status.code(), Some(1), "extraction accepted a covered source: {refused:?}");
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            assert!(String::from_utf8_lossy(&refused.stderr).contains(&format!("'{source}' is not mounted")), "{refused:?}");
+        }
+        assert!(!destination.exists());
+    }
+    drop(cover);
+    assert_eq!(success(extract(&child, &child_snapshot, None)), child_bytes);
+    success(ctl().args(["filesystem", "unmount", &dataset]).output().unwrap());
     for output in [None, Some(destination.as_path())] {
         let refused = extract(&pool.mount, &child_snapshot, output);
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
