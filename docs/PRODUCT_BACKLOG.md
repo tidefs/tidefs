@@ -4329,9 +4329,11 @@ creating the directory or taking a claim. The importer no longer falls back
 to the primary label for an unselected path. Degraded mirror rebuild still
 works with the selected surviving member.
 
-**Taken — snajpagent bb61, check selected foreground member capacity before setup.**
-Share the launcher's measured-capacity check with foreground import. Keep
-the importer's checks on opened devices and background diagnostics unchanged.
+**Foreground Pool import reports shortened members before setup.** On Linux,
+read-only and writable imports now report the member path and both sizes
+before creating a runtime directory or touching the import claim. The member
+image remains unchanged. Background JSON diagnostics and capacity checks on
+reopened members remain in place.
 
 **Userspace Pool import reports the owner's configured mode.** Fresh and
 reused owners report `read_only` in JSON and the import mode in text. On
