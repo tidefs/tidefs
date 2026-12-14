@@ -8684,9 +8684,11 @@ impl FuseVfsAdapter {
 
     fn maybe_update_atime_for_read_handle(&self, ino: u64, open_flags: u32, ctx: &RequestCtx) {
         // Local Linux strictatime must not count an unread open or close
-        // as a read. The engine already handles reads it actually receives.
-        if cfg!(target_os = "linux") && !self.guest_transport
-            && self.timestamp_policy == TimestampPolicy::StrictAtime
+        // as a read. A no-atime handle must not consume the relatime hint.
+        #[cfg(target_os = "linux")]
+        if !self.guest_transport
+            && (self.timestamp_policy == TimestampPolicy::StrictAtime
+                || open_flags & libc::O_NOATIME as u32 != 0)
         {
             return;
         }

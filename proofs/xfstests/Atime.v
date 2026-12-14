@@ -75,6 +75,25 @@ Print Assumptions partial_copy_open_noatime_preserves_source.
 Print Assumptions empty_partial_copy_preserves_source.
 Print Assumptions ordinary_partial_copy_uses_read_policy.
 
+(* Suppressing a lifecycle hint must not consume the pending write hint:
+   an ordinary descriptor can still use it on a later access. *)
+Definition relatime_handle_hint (local_linux open_noatime pending : bool)
+    now t :=
+  if local_linux && open_noatime then (pending, t)
+  else (false, if pending then Times now (modify t) (change t)
+              else read_time true false false Relative now t).
+
+Theorem noatime_lifecycle_preserves_times_and_hint pending now t :
+  relatime_handle_hint true true pending now t = (pending, t).
+Proof. reflexivity. Qed.
+
+Theorem ordinary_lifecycle_can_use_pending_hint now t :
+  relatime_handle_hint true false true now t = (false, Times now (modify t) (change t)).
+Proof. reflexivity. Qed.
+
+Print Assumptions noatime_lifecycle_preserves_times_and_hint.
+Print Assumptions ordinary_lifecycle_can_use_pending_hint.
+
 (* Readlink observes the link inode, not the referent. Errors do not record
    access. The regular read policy governs a successfully read link. *)
 Definition readlink_times (succeeded writable : bool) p now (link referent : @stamp Z) :=
