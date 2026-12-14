@@ -19365,6 +19365,10 @@ install an inventory that retains the predecessor closure and the sealed
 completion before issuing a successor receipt witness. Keep direct
 placement and acknowledgments unchanged; repeatable retirement is open.
 
+**Taken — snajpagent: recover the selected Pool closure after installing ingest inventory.**
+Exercise the old receipt with either recoverable span choice on a private
+singleton. Preserve an unrelated committed handoff during the read-only trial.
+
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
 consumed a sector offered for checkpoint staging. A retry workspace must
