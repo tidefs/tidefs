@@ -3289,6 +3289,7 @@ pub struct FuseVfsAdapter {
         Option<Arc<Mutex<tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker>>>,
     // The guest owner runs fallible close after the worker drops RAM.
     guest_transport: bool,
+    local_write_flags: bool,
     read_only: bool,
     /// When true, every write waits for the full fsync durability path before
     /// replying to the kernel, matching the FUSE `sync` mount option.
@@ -3400,6 +3401,7 @@ impl FuseVfsAdapter {
             background_scheduler: Arc::new(Mutex::new(None)),
             request_demand: None,
             guest_transport: false,
+            local_write_flags: false,
             read_only: false,
             writeback_cache_enabled: false,
             writeback_cache_timeout: 60,
@@ -3715,6 +3717,12 @@ impl FuseVfsAdapter {
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     pub(crate) fn for_guest_transport(mut self) -> Self {
         self.guest_transport = true;
+        self
+    }
+
+    /// The local engine accepts a per-request append decision on a live handle.
+    pub(crate) fn with_local_write_flags(mut self) -> Self {
+        self.local_write_flags = cfg!(target_os = "linux");
         self
     }
 
@@ -6301,11 +6309,18 @@ impl FuseVfsAdapter {
         // data hasn't been written through yet.  Reconcile by computing
         // the maximum end offset from the dirty-state ranges and using
         // the larger of the engine size and the dirty-tracked bound.
-        let append_requested = (resolved_open_flags & libc::O_APPEND as u32) != 0
+        let saved_append = resolved_open_flags & libc::O_APPEND as u32 != 0;
+        let current_append = (self.local_write_flags
+            && !self.guest_transport
+            && handle_allows_write
+            && request_open_flags_present
+            && write_flags & FUSE_WRITE_CACHE == 0)
+            .then_some(request_open_flags & libc::O_APPEND as u32 != 0);
+        let append_requested = current_append.unwrap_or(saved_append
             || (request_open_flags & libc::O_APPEND as u32) != 0
             || (!handle_allows_write
                 && !request_open_flags_present
-                && inode_open_state.has_writable_append);
+                && inode_open_state.has_writable_append));
         let daemon_append = append_requested && !is_writeback_cached;
         let max_dirty_end: u64 = if daemon_append && self.writeback_cache_enabled {
             self.dirty_state
@@ -6590,7 +6605,12 @@ impl FuseVfsAdapter {
                 if let Some(errno) = metadata_error {
                     Err(errno)
                 } else {
-                    match e.write(&efh, effective_offset as u64, data, ctx) {
+                    let result = if let Some(append) = current_append.filter(|&flag| flag != saved_append) {
+                        e.write_with_append(&efh, effective_offset as u64, data, append, ctx)
+                    } else {
+                        e.write(&efh, effective_offset as u64, data, ctx)
+                    };
+                    match result {
                         Ok(written) => {
                             if written > 0 {
                                 if posix_direct_io {

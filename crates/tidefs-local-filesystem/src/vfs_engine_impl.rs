@@ -7165,6 +7165,35 @@ impl VfsLocalFileSystem {
             .map_err(|_| Errno::EFBIG)
     }
 
+    fn write_impl(
+        &self,
+        fh: &EngineFileHandle,
+        mut offset: u64,
+        data: &[u8],
+        append_override: Option<bool>,
+    ) -> Result<u32, Errno> {
+        self.ensure_writable()?;
+        let live = self.validate_file_handle(fh)?;
+        if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
+            return Err(Errno::EBADF);
+        }
+        let append = append_override.unwrap_or(live.enforce_access_mode && live.open_flags & O_APPEND != 0);
+        if let Err(err) = self.fs.write_open_handle(
+            fh.inode_id, &mut offset, append, data, self.timestamp_policy,
+        ) {
+            let errno = map_errno(&err);
+            if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
+                let operation = if append { "append write" } else { "write" };
+                eprintln!(
+                    "tidefs-diagnostic: vfs {operation} error ino={} fh={} offset={} len={} errno={:?} err={:?}",
+                    fh.inode_id.get(), fh.fh_id.0, offset, data.len(), errno, err
+                );
+            }
+            return Err(errno);
+        }
+        Ok(data.len() as u32)
+    }
+
     fn read_impl(
         &self,
         fh: &EngineFileHandle,
@@ -8209,35 +8238,22 @@ impl VfsEngine for VfsLocalFileSystem {
     fn write(
         &self,
         fh: &EngineFileHandle,
-        mut offset: u64,
+        offset: u64,
         data: &[u8],
         _ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
-        self.ensure_writable()?;
-        let live = self.validate_file_handle(fh)?;
-        if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
-            return Err(Errno::EBADF);
-        }
-        let append = live.enforce_access_mode && live.open_flags & O_APPEND != 0;
-        if let Err(err) = self.fs.write_open_handle(
-            fh.inode_id, &mut offset, append, data, self.timestamp_policy,
-        ) {
-            let errno = map_errno(&err);
-            if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
-                let operation = if append { "append write" } else { "write" };
-                eprintln!(
-                    "tidefs-diagnostic: vfs {operation} error ino={} fh={} offset={} len={} errno={:?} err={:?}",
-                    fh.inode_id.get(),
-                    fh.fh_id.0,
-                    offset,
-                    data.len(),
-                    errno,
-                    err
-                );
-            }
-            return Err(errno);
-        }
-        Ok(data.len() as u32)
+        self.write_impl(fh, offset, data, None)
+    }
+
+    fn write_with_append(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        data: &[u8],
+        append: bool,
+        _ctx: &RequestCtx,
+    ) -> Result<u32, Errno> {
+        self.write_impl(fh, offset, data, Some(append))
     }
 
     fn flush(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> std::result::Result<(), Errno> {

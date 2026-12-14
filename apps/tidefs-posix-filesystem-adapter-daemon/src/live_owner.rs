@@ -797,6 +797,7 @@ impl SecondaryFilesystemMount {
             }
             let mut adapter = FuseVfsAdapter::new(Box::new(engine))
                 .map_err(|e| format!("filesystem adapter: {e:?}"))?
+                .with_local_write_flags()
                 .with_read_cache_budget(&selected)
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()

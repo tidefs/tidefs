@@ -982,6 +982,20 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<u32, Errno>;
 
+    /// Write with an append decision supplied by the mounted carrier for this
+    /// request. The handle still determines identity and write access. An
+    /// append selects live EOF under the same authority as the write.
+    fn write_with_append(
+        &self,
+        _fh: &EngineFileHandle,
+        _offset: u64,
+        _data: &[u8],
+        _append: bool,
+        _ctx: &RequestCtx,
+    ) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+
     /// Copy bytes from one open file handle to another.
     ///
     /// The default implementation uses bounded `read` + `write` chunks and

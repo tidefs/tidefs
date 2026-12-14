@@ -2165,6 +2165,9 @@ fn prepare_mount(
         .map_err(|e| format!("adapter init: {e:?}"))?
         .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
+    if !config.mount_authority.is_cluster_authorized() {
+        adapter = adapter.with_local_write_flags();
+    }
 
     if !effective_mode.read_only {
         adapter = adapter
