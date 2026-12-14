@@ -814,6 +814,7 @@ dependencies = [
  "serde",
  "smallvec",
  "tempfile",
+ "tidefs-diagnostic-output",
  "tidefs-dir-index",
  "tidefs-object-io",
  "tidefs-permission",

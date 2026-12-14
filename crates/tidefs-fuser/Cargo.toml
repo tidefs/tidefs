@@ -83,6 +83,9 @@ path = "../tidefs-xattr-storage"
 
 [dependencies.tidefs-permission]
 path = "../tidefs-permission"
+[dependencies.tidefs-diagnostic-output]
+path = "../tidefs-diagnostic-output"
+
 [dependencies.tidefs-dir-index]
 path = "../tidefs-dir-index"
 

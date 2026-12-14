@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat Lia List.
-Require FilesystemApply FilesystemRead RecallWorker ReleaseReceipt QuorumCut.
+Require FilesystemApply FilesystemRead RecallWorker ReleaseReceipt QuorumCut QueueRecall.
 
 (* A transport failure may conceal a committed rename. No subsequent
    namespace operation may start while the exact pending request is unresolved. *)
@@ -38,6 +38,19 @@ Theorem pending_blocks_observation_and_return unmounted :
 Proof. repeat split. Qed.
 Theorem unused_unmounted_queue_may_return : may_return Idle true = true.
 Proof. reflexivity. Qed.
+
+(* A pipe diagnostic is one nonblocking attempt. After it returns, the
+   stopped loop enters teardown regardless of whether the line was sent.
+   Teardown must still complete before the holder can return the grant. *)
+Definition return_after_stop_diagnostic s destroyed (output : QueueRecall.progress_result) :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError => may_return s destroyed
+  end.
+
+Theorem full_pipe_preserves_stopped_mount_return s destroyed staged :
+  return_after_stop_diagnostic s destroyed (QueueRecall.pipe_progress staged false) =
+  may_return s destroyed.
+Proof. destruct staged; reflexivity. Qed.
 
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only

@@ -280,10 +280,12 @@ impl<FS: Filesystem> Session<FS> {
         // reflect the stopped request loop before teardown completes.
         self.dispatch.readiness.loop_stopped.store(true, Ordering::Release);
         if let Err(err) = &run {
-            eprintln!(
+            // A stopped session must reach destroy and return to the holder
+            // even if its Linux stderr pipe has no reader making progress.
+            tidefs_diagnostic_output::message(format_args!(
                 "FUSE session run loop exiting on mount {}: {err}",
                 self.mountpoint.display()
-            );
+            ));
         }
         self.dispatch.destroy_once();
         let destroy = self
