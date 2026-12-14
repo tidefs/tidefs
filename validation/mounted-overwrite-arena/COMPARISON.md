@@ -569,3 +569,32 @@ part of that timing window.
 | 60-arm rerun, Linux `7.0.0-44-generic`, OpenZFS kernel `2.4.1-1ubuntu5.1` and CLI `2.2.2-0ubuntu9.5` | `a11f4888ba37e6257f81c9d16dfae76a100eb14c9d519f8f3773ac498235dabd` |
 | First run, with only the occupancy census superseded | `80d3ee56dcaee220111d5a2e53e2c5fcb9813d594daac30747b1ac1fd06deb69` |
 | Same optimized mount binary in both arena arms | `4d30683000b009d792c605ad173ceac75547f9e06c3146306af7a774a057d48f` |
+
+## Bound the headroom comparison
+
+Use `compare.py --compare-headroom` to test the held-descriptor WRITE +
+explicit `fsync` loop with the default arena, early-reply arena, OpenZFS
+`sync=standard`, and the separately reported OpenZFS `sync=always` control.
+Keep the same 69.25 MiB file and backing for each arm. Give each of one or
+two clients 32 warmup writes and 192 timed 128 KiB overwrites. Rotate arms
+for three runs. Start timing after warmup and the headroom census. Keep
+publication and filesystem backpressure in that window. Count device
+flushes and arena publications across only the timed window in this mode.
+
+Set the target to 28 grains (3.5 MiB), with a tolerance of two grains at
+the start and end. For the arena, count selected free grains and retired
+grains eligible under the retained generation, separately. A retired grain
+still requires an authenticated free transition. The client calls are
+drained at each census, so there is no outstanding read pin to count.
+Expect two immediately free grains after warmup. Require actual reuse at
+new births through the timed window. Keep the existing retirement and
+control-page limits; do not make metadata capacity fungible with data headroom.
+
+For OpenZFS, write deterministic incompressible filler after warmup and
+outside the snapshot. Sync it and use the exact dataset `available`
+value. Verify the filler, live files and retained bytes after reimport.
+Do not set a quota or tune the guest. Keep any tolerance breach or failed
+operation in the result. OpenZFS `available` and the arena's effective
+headroom are proxies: matching them does not equalize immediate placement,
+metadata reserve, occupancy fraction or allocation work. This pressure
+control does not establish full product or close-contract parity.
