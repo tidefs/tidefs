@@ -6961,6 +6961,10 @@ the Pool identity and reason on stderr. Linux verified that a headless Pool
 and a Pool with only a child filesystem mounted kept the same owner, import
 claim, and member contents. Normal output and offline destroy are unchanged.
 
+**Taken — snajpagent deeb, preserve live Pool import reuse confirmations when text stdout fails.**
+Check the text write and flush after a verified existing-owner confirmation.
+Leave fresh import, JSON, and refusals unchanged.
+
 **Live Pool import reuse reports its outcome when JSON stdout fails.**
 If writing or flushing the reuse receipt fails, the CLI exits 1 and reports
 the existing owner or its refusal on stderr. A delivery failure does not
