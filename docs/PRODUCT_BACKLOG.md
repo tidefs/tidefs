@@ -17913,12 +17913,14 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
-**Taken — session eight, separate the cold and warm archive read costs.**
-Use the unchanged two-pass source-tree oracle after the owner cut. Check
-whether the default writable mount retains any of the first pass, and split
-FUSE name, attribute, open, data and close work from carrier reads. Measure
-before changing page retention or cache credit. Leave buffered EOF-tail
-admission and the wide-directory cursor with their existing owners.
+**Measured — writable archive read costs on the 8,192-file prefix.**
+TideFS served exact bytes on both passes after the owner cut. The
+[read trace and counter samples](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-the-two-writable-read-passes)
+show no guest-carrier reads in either byte pass and no retained payload
+hits on the second pass. Less than a quarter of that warm pass fell inside
+recorded daemon callbacks. Keep the existing coherence and cache credit
+rules while separating the remaining cost. Full-tree counter sampling
+remains a separate check.
 
 **Measured — member waits inside ordinary archive closes.**
 On a pinned 8,192-file prefix, [member syncs inside completed `FLUSH` callbacks](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-member-waits-inside-close)

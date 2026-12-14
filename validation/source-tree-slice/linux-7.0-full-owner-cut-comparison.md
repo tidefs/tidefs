@@ -219,3 +219,54 @@ failure changes the separate uninstrumented TideFS correctness results.
 | Prefix run log | `c9193bdaa4324d12010eb921d4f318424121ec82c01b669e185c6efdeaaba970` |
 | Full unfiltered run log | `4dcf700afe8ea2b9cfedc79c38dd44a650647ad9c1e8be7596fbb089c8e83c51` |
 | Full filtered run log | `4221a3ae211429d5878b8770ccd0b7765e1181d4b77691a893dd7e2d860525e1` |
+
+## Measure the two writable read passes
+
+The 8,192-file prefix passed the exact owner cut and two writable readbacks
+on both filesystems with the same installed TideFS binary. Both passes
+checked 8,597 paths, all inode-stat fields, one symlink and 31,239,519
+file bytes. Two matched runs observed the read path without changing
+extraction, explicit syncs, cache policy or the owner cut.
+
+The first run sampled guest block counters and the TideFS live owner's
+cache counters outside the timed phases. TideFS's data cache missed 8,200
+requests and filled 8,187 entries on each byte pass. The second pass had
+no payload hits and evicted 8,187 entries containing 29,882,149 bytes.
+Mounted host admission was `not_configured`; the daemon cache still
+retained 1,686,329 charged bytes after each pass. The same 64-file check
+had 64 first-pass fills and 64 second-pass hits. The second traversal on
+the larger prefix is therefore not a daemon cache-hit workload.
+
+Neither TideFS byte pass completed a read on the guest carrier, on either
+run. OpenZFS completed 8,200 reads during the first byte pass and zero
+during the second, on both runs. These are whole guest-device counters.
+Zero completed reads during a pass does not mean that import never read
+these bytes or that no CPU work was spent on them.
+
+| Readback phase (s) | TideFS, counters | OpenZFS, counters | TideFS, callback trace | OpenZFS, paired control |
+| --- | ---: | ---: | ---: | ---: |
+| First list | 2.901127 | 13.057337 | 1.811935 | 1.507983 |
+| First `lstat` | 1.375162 | 1.039818 | 1.267116 | 0.581408 |
+| First byte pass | 9.794652 | 38.997667 | 7.800476 | 6.807494 |
+| Second list | 2.246556 | 1.268023 | 1.600691 | 1.217245 |
+| Second `lstat` | 1.224930 | 0.271326 | 1.206122 | 0.305135 |
+| Second byte pass | 8.460489 | 1.676027 | 7.351047 | 1.244804 |
+
+The second run also timed TideFS callbacks from delivery to just before
+the reply write. It joined both ends by FUSE request ID, including replies
+from other workers. It did not trace the write boot or OpenZFS. The union
+of callback windows covered 1.503305 s of the first byte pass and
+1.477829 s of the second. The latter comprised 8,200 `READ` requests
+(0.913501 s), 8,192 `OPEN` (0.140768 s), 8,192 `FLUSH` (0.150840 s),
+8,192 `RELEASE` (0.077798 s), plus lookups, attributes and ioctl requests.
+Every file open and read repeated. The trace does not separate client
+work, kernel delivery and reply, and scheduling outside those windows.
+The large cold OpenZFS timing spread also rules out reading the timing
+difference between the two runs as the cost of the tracer. These are
+prefix diagnostics, not acceptance measurements or a full-archive claim.
+
+| Diagnostic result | SHA-256 |
+| --- | --- |
+| Counters-only run log | `b24ef9f36b2cad097da9ff10c978ab0695f96759c3ec606117fcb3427881d75a` |
+| Callback trace run log | `77f2a8e7da4831117cfff80cedc53a73f993fa46010f2794602c0605d0ab8e33` |
+| TideFS readback trace events | `22658faa7d3c55bdd2b107d4464ea8da4abcb838e52fdecdfae7d7ce12ab2588` |

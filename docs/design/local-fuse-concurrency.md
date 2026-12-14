@@ -444,17 +444,18 @@ and Pool isolation still need carrier tests.
 
 ### Attribute the writable archive's two read passes
 
-Keep the same exact tree, mount mode and both oracle passes as the
-[full archive comparison](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md).
-Observe the owner cache and raw carrier before and after each byte pass,
-not during timed calls. Separate the kernel requests for names, attributes,
-open, data and close. A second traversal of the whole tree is not a cache
-hit test unless the counters show reuse. If the read cache is bypassed,
-identify the refusal before changing policy. If it is retaining data, check
-whether serial traversal evicts it or whether reading reused bytes still
-pays most of the cost in other callbacks. Check the learned boundary with
-real mutation and fresh reopen before changing cache behavior. Keep the
-owner's existing coherence and admission rules during measurement.
+Use the same writable mount and exact oracles after the owner cut.
+The [8,192-file archive prefix](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-the-two-writable-read-passes)
+repeated every payload read at the daemon despite no guest-carrier reads.
+The cache admitted and evicted payload in both passes; it was not disabled.
+The measured callback windows explain only 1.48 s of the 7.35 s warm byte
+pass. A cache improvement that leaves the same FUSE request traffic in
+place cannot eliminate the whole observed gap by removing time inside
+`READ` alone. The remainder includes client, kernel, scheduling and work
+outside the measured callback window. The trace does not divide it.
+Do not use these data to justify retaining mutable kernel pages. A change
+that does so needs a checked handoff for mutation and invalidation,
+including same-size writes, mmap, content replacement, and fresh reopen.
 
 ## Supporting live observation
 
