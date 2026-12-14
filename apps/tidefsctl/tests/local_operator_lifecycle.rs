@@ -12414,8 +12414,19 @@ fn live_topology_edits_refuse_a_direct_primary_after_a_failed_child_close() {
     }
     assert_repair_admission_refusal(&pool.name, &owner, "filesystem-close-failed", &abort);
     let after = ready_pool_status(&pool.name);
-    assert_eq!(after["pid"], owner["pid"], "{after}");
-    assert_eq!(after["members"], owner["members"], "{after}");
+    for field in ["pool_uuid", "pid", "mountpoint", "members", "health", "access"] {
+        assert_eq!(after[field], owner[field], "{field}: {after}");
+    }
+    assert!(owner.get("filesystem_close_error").is_none(), "{owner}");
+    let reported = after["filesystem_close_error"]
+        .as_str()
+        .expect("status must report the recorded close failure");
+    assert!(reported.starts_with("close filesystem 'child': FUSE carrier:"), "{after}");
+    assert!(reported.contains(&abort) && close.contains(reported), "{after}");
+    let status = success(ctl().args(["pool", "status", &pool.name]).output().unwrap());
+    let status = String::from_utf8(status).unwrap();
+    let expected = format!("filesystem close error: {}", reported.escape_debug());
+    assert!(status.lines().any(|line| line.trim_start() == expected), "{status}");
     assert_eq!(fs::read(payload).unwrap(), b"direct primary data");
     assert!(!candidate.exists());
     let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
