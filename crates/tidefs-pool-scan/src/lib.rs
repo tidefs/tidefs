@@ -2245,6 +2245,152 @@ pub fn linux_btrfs_block_nodes(
     Ok(Some(nodes))
 }
 
+/// Find the external journal backing a held ext4 directory. Query ext4's
+/// live devices, not the primary superblock's recorded journal number.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn linux_ext4_external_journal_block_node(
+    dir: impl std::os::fd::AsFd,
+) -> std::io::Result<Option<PathBuf>> {
+    use rustix::ioctl::{ioctl, opcode, Opcode, Updater};
+    use std::io::Error;
+
+    const EXT4_SUPER_MAGIC: u32 = 0xef53;
+    if rustix::fs::fstatfs(&dir)?.f_type as u32 != EXT4_SUPER_MAGIC {
+        return Ok(None);
+    }
+    let device = rustix::fs::fstat(&dir)?.st_dev;
+    let data = encode_fsmap_device(rustix::fs::major(device), rustix::fs::minor(device))?;
+
+    // Linux UAPI struct fsmap_head plus space for one fsmap record. Only
+    // device identity and physical bounds are needed; all reserved fields
+    // stay zero. The opcode encodes the head size, not the appended record.
+    #[derive(Clone, Copy, Default)]
+    #[repr(C)]
+    struct Mapping {
+        device: u32,
+        flags: u32,
+        physical: u64,
+        owner: u64,
+        offset: u64,
+        length: u64,
+        reserved: [u64; 3],
+    }
+    #[repr(C)]
+    struct Head {
+        input_flags: u32,
+        output_flags: u32,
+        count: u32,
+        entries: u32,
+        reserved: [u64; 6],
+        keys: [Mapping; 2],
+    }
+    #[repr(C)]
+    struct Query {
+        head: Head,
+        record: Mapping,
+    }
+    const _: () = assert!(size_of::<Head>() == 192 && size_of::<Query>() == 256);
+    const GETFSMAP: Opcode = opcode::read_write::<Head>(b'X', 59);
+    const DEVICE_NUMBERS: u32 = 1;
+
+    // ext4 reports at most one device besides its data device. Ask for the
+    // first record on either side of data, excluding its extents. ext4 only
+    // accepts a bound device that is mounted or an end-of-range sentinel.
+    let query = |lo, hi| -> std::io::Result<Option<u32>> {
+        let mut range = Query {
+            head: Head {
+                input_flags: 0,
+                output_flags: 0,
+                count: 1,
+                entries: 0,
+                reserved: [0; 6],
+                keys: [lo, hi],
+            },
+            record: Mapping::default(),
+        };
+        // SAFETY: GETFSMAP reads and updates the initialized head and at most
+        // count records. Query has exactly one such trailing record.
+        unsafe { ioctl(&dir, Updater::<GETFSMAP, Query>::new(&mut range)) }?;
+        if range.head.output_flags != DEVICE_NUMBERS {
+            return Err(Error::other(
+                "ext4 getfsmap did not return kernel device numbers",
+            ));
+        }
+        match range.head.entries {
+            0 => Ok(None),
+            1 if range.record.device != data && range.record.length != 0 => {
+                Ok(Some(range.record.device))
+            }
+            // Some kernels return a data extent that starts at physical
+            // byte zero for the inclusive high bound of the lower query.
+            1 if range.record.device == data && hi.device == data => Ok(None),
+            _ => Err(Error::other("invalid ext4 getfsmap device result")),
+        }
+    };
+    let below = query(
+        Mapping::default(),
+        Mapping {
+            device: data,
+            ..Mapping::default()
+        },
+    )?;
+    let journal = if let Some(below) = below {
+        below
+    } else if let Some(above) = query(
+        Mapping {
+            device: data,
+            physical: u64::MAX,
+            ..Mapping::default()
+        },
+        Mapping {
+            device: u32::MAX,
+            physical: u64::MAX,
+            owner: u64::MAX,
+            ..Mapping::default()
+        },
+    )? {
+        above
+    } else {
+        return Ok(None);
+    };
+    let (major, minor) = decode_fsmap_device(journal);
+    if major == 0 {
+        return Err(Error::other("external ext4 journal has no kernel major"));
+    }
+    let node = PathBuf::from(format!("/sys/dev/block/{major}:{minor}")).canonicalize()?;
+    if node.join("subsystem").canonicalize()? != Path::new("/sys/class/block") {
+        return Err(Error::other(
+            "external ext4 journal is not a kernel block node",
+        ));
+    }
+    Ok(Some(node))
+}
+
+#[cfg(target_os = "linux")]
+fn encode_fsmap_device(major: u32, minor: u32) -> std::io::Result<u32> {
+    if major == 0 || major >= (1 << 12) || minor >= (1 << 20) {
+        return Err(std::io::Error::other(
+            "ext4 data device cannot be encoded for getfsmap",
+        ));
+    }
+    let encoded = (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12);
+    if encoded == u32::MAX {
+        return Err(std::io::Error::other(
+            "ext4 data device collides with getfsmap sentinel",
+        ));
+    }
+    Ok(encoded)
+}
+
+#[cfg(target_os = "linux")]
+fn decode_fsmap_device(encoded: u32) -> (u32, u32) {
+    (
+        (encoded >> 8) & 0xfff,
+        (encoded & 0xff) | ((encoded >> 12) & 0xfff00),
+    )
+}
+
 /// Format a byte count as a human-readable string.
 fn format_size(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -3218,6 +3364,16 @@ mod tests {
         PoolLifecycleRecordV1, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE,
         POOL_LABEL_LIFECYCLE_V1_HEADER_SIZE, POOL_LABEL_V1_EXT_WIRE_SIZE,
     };
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fsmap_device_round_trips_extended_minor_and_rejects_sentinels() {
+        let device = encode_fsmap_device(259, 0x1_2345).unwrap();
+        assert_eq!(decode_fsmap_device(device), (259, 0x1_2345));
+        for (major, minor) in [(0, 0), (4095, 1_048_575), (4096, 0), (1, 1_048_576)] {
+            assert!(encode_fsmap_device(major, minor).is_err());
+        }
+    }
 
     // -- DeviceKind tests --
 

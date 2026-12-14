@@ -221,18 +221,18 @@ impl PoolVolumeBackend {
 // filesystems can hide dependencies that the block graph cannot describe.
 fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<HashSet<PathBuf>> {
     const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
-    let (mut pending, mut remaining) = match tidefs_pool_scan::linux_btrfs_block_nodes(candidate, GRAPH_EDGES)? {
-        Some(nodes) => {
-            let remaining = include!("named_pack_graph_charge_roots.inc")
-                .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
-            (nodes, remaining)
-        }
+    let nodes = match tidefs_pool_scan::linux_btrfs_block_nodes(candidate, GRAPH_EDGES)? {
+        Some(nodes) => nodes,
         None => {
             let dev = candidate.device().map_err(io::Error::other)?;
-            let node = block_path(dev).map(|p| p.canonicalize()).transpose()?;
-            (node.into_iter().collect(), GRAPH_EDGES)
+            let data = block_path(dev).map(|p| p.canonicalize()).transpose()?;
+            let journal = tidefs_pool_scan::linux_ext4_external_journal_block_node(candidate)?;
+            data.into_iter().chain(journal).collect()
         }
     };
+    let mut remaining = include!("named_pack_graph_charge_roots.inc")
+        .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
+    let mut pending = nodes;
     let mut dependencies = HashSet::new();
     while let Some(backing) = pending.pop() {
         if !dependencies.insert(backing.clone()) {
