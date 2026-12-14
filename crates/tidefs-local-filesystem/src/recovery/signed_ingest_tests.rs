@@ -53,7 +53,7 @@ fn prepare_composition(inner: &[u8], base: DatasetRootRef, next: DatasetRootRef,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TerminalCase { Exact, WrongKey, Reordered, Substituted, WrongInode }
+enum TerminalCase { Exact, WrongKey, Reordered, Substituted, WrongInode, UnrelatedInode, UnrelatedNamespace, WrongAccounting, PendingIntent }
 
 #[test]
 fn closed_ingest_authenticates_both_signed_graphs() {
@@ -80,35 +80,24 @@ fn closed_ingest_refuses_a_different_destination_inode() {
     inspect_signed_graphs(TerminalCase::WrongInode);
 }
 
-// This joins only the target's signed content with the frozen terminal.
-// A match makes no statement about unrelated filesystem state.
-fn inspect_target_rows(pool: Pool, key: RootAuthenticationKey) -> Result<Option<bool>> {
-    PoolRuntime::inspect_ingest_graph(pool, |mut reads| {
-        let (base, successor) = reads.roots();
-        let target = reads.frozen_stream().0;
-        let id = InodeId::new(target.inode);
-        let mut observed = Vec::new();
-        let before = signed_graph::read_graph(base, key, &mut reads, |_, _, _| Ok(()),
-            |reads, object, _| Ok(reads.read(object)?), |_| Ok(()))?;
-        let after = signed_graph::read_graph(successor, key, &mut reads, |_, _, _| Ok(()),
-            |reads, object, _| Ok(reads.read(object)?), |chunk| {
-                if chunk.inode == id && decode_content_chunk_frame(chunk.frame)?.algorithm == ContentCompressionAlgorithm::None {
-                    observed.push((chunk.offset, chunk.len, chunk.key));
-                }
-                Ok(())
-            })?;
-        let matches_inode = |state: &FileSystemState, size| state.inodes.get(&id).is_some_and(|inode| {
-            inode.kind() == NodeKind::File && inode.nlink > 0
-                && inode.generation.get() == target.inode_generation && inode.size == size
-        });
-        let (_, frozen) = reads.frozen_stream();
-        Ok(matches_inode(&before, 0) && matches_inode(&after, target.logical_len)
-            && observed.len() == frozen.len()
-            && observed.iter().zip(frozen).all(|(&(offset, len, key), row)| {
-                offset == row.logical_offset && len == row.logical_len
-                    && reads.assigned_birth(key) == Some(&row.operand)
-            }))
-    })
+#[test]
+fn closed_ingest_refuses_an_unrelated_inode_change() {
+    inspect_signed_graphs(TerminalCase::UnrelatedInode);
+}
+
+#[test]
+fn closed_ingest_refuses_an_unrelated_namespace_change() {
+    inspect_signed_graphs(TerminalCase::UnrelatedNamespace);
+}
+
+#[test]
+fn closed_ingest_refuses_wrong_signed_accounting() {
+    inspect_signed_graphs(TerminalCase::WrongAccounting);
+}
+
+#[test]
+fn closed_ingest_refuses_pending_intent() {
+    inspect_signed_graphs(TerminalCase::PendingIntent);
 }
 
 fn inspect_signed_graphs(case: TerminalCase) {
@@ -161,6 +150,17 @@ fn inspect_signed_graphs(case: TerminalCase) {
     inode.size = 2 * u64::from(grain);
     inode.data_version = 2;
     Arc::make_mut(&mut state.inodes).insert(id, inode.clone());
+    let mut counters = *state.space_accounting.counters();
+    counters.logical_used_bytes = inode.size + u64::from(case == TerminalCase::WrongAccounting);
+    state.space_accounting = SpaceAccounting::new(counters, SpaceDomainId::NONE);
+    if case == TerminalCase::UnrelatedInode {
+        Arc::make_mut(&mut state.inodes).get_mut(&root).unwrap().uid += 1;
+    } else if case == TerminalCase::UnrelatedNamespace {
+        let directory = Arc::make_mut(&mut state.directories).get_mut(&root).unwrap();
+        let mut renamed = directory.remove(b"destination").unwrap();
+        renamed.name = b"renamed".to_vec();
+        directory.insert(renamed.name.clone(), renamed);
+    }
     let keyspace = FilesystemObjectKeyspace::new(dataset);
     let mut operands = Vec::new();
     let mut chunks = Vec::new();
@@ -243,6 +243,9 @@ fn inspect_signed_graphs(case: TerminalCase) {
     let landing = hold.end..hold.end + 8192;
     pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(landing.start..excluded + (128 << 10))).unwrap();
     let inventory = pool.raw_primary_store().ingest_inventory_identity_for_test().unwrap();
+    if case == TerminalCase::PendingIntent {
+        pool.raw_primary_store_mut().put(keyspace.intent_log_head(), b"opaque intent head").unwrap();
+    }
 
     let mut label = [0; 32];
     label[..8].copy_from_slice(b"TFSIFRZ2");
@@ -301,6 +304,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
     frozen.extend_from_slice(&inner);
     assert_eq!(pool.put(DeviceIoClass::Data, Pool::canonical_root_key(), &frozen).unwrap().sequence, frozen_birth);
     assert_eq!(LocalFileSystem::inspect_ingest_signed_graphs(inspect(), key).unwrap(), None);
+    assert_eq!(LocalFileSystem::inspect_ingest_file_coverage(inspect(), key).unwrap(), None);
     let (_, selected) = inspect().read_ingest_startup_root().unwrap();
     let mut prepared = b"TFSICMP1".to_vec();
     prepared.extend_from_slice(&selected.receipt_digest());
@@ -328,7 +332,22 @@ fn inspect_signed_graphs(case: TerminalCase) {
         assert!(error.to_string().contains("root authentication code"), "{error}");
     } else {
         assert_eq!(checked.unwrap(), Some(()));
-        assert_eq!(inspect_target_rows(inspect(), key).unwrap(), Some(case == TerminalCase::Exact));
+    }
+    let coverage = LocalFileSystem::inspect_ingest_file_coverage(inspect(), key);
+    let refusal = match case {
+        TerminalCase::Exact => None,
+        TerminalCase::WrongKey => Some("root authentication code"),
+        TerminalCase::Reordered | TerminalCase::Substituted => Some("does not cover the ordered frozen stream"),
+        TerminalCase::WrongInode => Some("requires an existing empty destination file"),
+        TerminalCase::UnrelatedInode | TerminalCase::UnrelatedNamespace => Some("changed unrelated inode or namespace"),
+        TerminalCase::WrongAccounting => Some("changed unrelated superblock state"),
+        TerminalCase::PendingIntent => Some("requires absent filesystem companion state"),
+    };
+    if let Some(reason) = refusal {
+        let error = coverage.unwrap_err();
+        assert!(error.to_string().contains(reason), "expected {reason}, got {error}");
+    } else {
+        assert_eq!(coverage.unwrap(), Some(()));
     }
     let error = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), wrong).unwrap_err();
     assert!(error.to_string().contains("root authentication code"), "{error}");

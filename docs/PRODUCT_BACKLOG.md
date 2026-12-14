@@ -23113,11 +23113,12 @@ signed successor layout and verify unrelated state is unchanged.
 The graph walk exposes verified chunk rows without a second read. Linux
 file and loop tests match the exact ordered rows for an existing empty
 file and reject wrong inode, reorder, and same-length substitution.
-The join stays test-only until unrelated signed state is compared.
 
-**Taken — snajpagent: require unchanged signed state for closed ingest coverage.**
-Start with a bounded, single-file diagnostic. Refuse features that need
-broader comparison; do not select the successor or grant writes.
+**Closed ingest reports coverage for one previously empty file.**
+Linux file and loop tests verify exact ordered plain chunks and unchanged
+unrelated signed state. Matching chunks do not excuse unrelated inode or
+namespace changes, incorrect accounting, or pending intent. The check
+does not select the successor or grant write or acknowledgment authority.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
