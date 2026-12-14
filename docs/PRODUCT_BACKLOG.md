@@ -21008,6 +21008,10 @@ not remove a replacement record. No native claim or write access.
 It checks the exact receipted birth, stream and filesystem root under
 the existing read budget. A live publisher and replayable ACK remain off.
 
+**Taken — snajpagent: refuse ordinary writable Pool open on a recovered ingest hold.**
+Stop before receipt repair, pending-deletion cleanup or mutation admission.
+Keep closed inspection available. No guard installer or serving freeze.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
