@@ -14428,6 +14428,16 @@ fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest() {
+    check_live_mirror_snapshot_manifest(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_mirror_snapshot_prune_authenticates_the_later_target_before_deletion() {
+    check_live_mirror_snapshot_manifest(true);
+}
+
+fn check_live_mirror_snapshot_manifest(prune: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{
         transaction_manifest_object_key, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
@@ -14435,7 +14445,7 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
 
     let work = tempfile::tempdir().unwrap();
-    let mut pool = Pool::new(work.path(), "live-destroy-snapshot-manifest");
+    let mut pool = Pool::new(work.path(), "live-snapshot-manifest");
     let secondary = work.path().join("member-1");
     File::create(&secondary).unwrap().set_len(64 << 20).unwrap();
     File::options()
@@ -14467,14 +14477,19 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
         )
         .unwrap()
     };
-    let (manifest_key, manifest, saved_id, saved_root) = {
+    let (manifest_key, manifest, selected) = {
         let mut root = open(RecoveryPolicy::default());
         root.create_file("/payload", 0o644).unwrap();
-        root.write_file("/payload", 0, b"retained").unwrap();
-        let saved = root.create_snapshot("saved").unwrap();
+        root.write_file("/payload", 0, b"first!").unwrap();
+        let first = root.create_snapshot("first").unwrap();
+        root.replace_file("/payload", b"second").unwrap();
+        let second = root.create_snapshot("second").unwrap();
+        root.replace_file("/payload", b"newest").unwrap();
+        root.create_snapshot("newest").unwrap();
         root.replace_file("/payload", b"current").unwrap();
         root.sync_all().unwrap();
-        let key = transaction_manifest_object_key(saved.source_transaction_id);
+        assert_ne!(first.source_transaction_id, second.source_transaction_id);
+        let key = transaction_manifest_object_key(second.source_transaction_id);
         let runtime = root.pool_runtime();
         let manifest = runtime
             .pool()
@@ -14482,13 +14497,12 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
             .unwrap()
             .unwrap()
             .0;
-        let id = runtime
-            .dataset_catalog()
-            .snapshot_lookup("root@saved")
-            .unwrap();
-        let saved_root = *runtime.dataset_root(id).unwrap();
+        let selected = ["root@first", "root@second", "root@newest"].map(|name| {
+            let id = runtime.dataset_catalog().snapshot_lookup(name).unwrap();
+            (id, *runtime.dataset_root(id).unwrap())
+        });
         root.close_mounted().unwrap();
-        (key, manifest, id, saved_root)
+        (key, manifest, selected)
     };
     let offsets = members
         .each_ref()
@@ -14502,16 +14516,20 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
             raw.sync_all().unwrap();
         }
     };
-    let target = format!("{}@saved", pool.name);
-    let destroy = || {
-        ctl()
-            .args(["snapshot", "destroy", &target])
-            .output()
-            .unwrap()
+    let target = format!("{pool_name}@second");
+    let delete = || {
+        let mut command = ctl();
+        if prune {
+            command.args(["snapshot", "prune", &pool_name, "--keep-latest", "1"]);
+        } else {
+            command.args(["snapshot", "destroy", &target]);
+        }
+        command.output().unwrap()
     };
     pool.mount_again_on(&[], &[&secondary]);
+    assert_eq!(fs::read(pool.mount.join("payload")).unwrap(), b"current");
     write(manifest[0] ^ 1);
-    let refused = destroy();
+    let refused = delete();
     write(manifest[0]);
     let live_bytes = fs::read(pool.mount.join("payload")).unwrap();
     pool.export();
@@ -14520,17 +14538,23 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
     assert_eq!(live_bytes, b"current");
     {
         let root = open(RecoveryPolicy::ReadOnly);
-        assert_eq!(
-            root.pool_runtime().dataset_root(saved_id),
-            Some(&saved_root),
-            "failed destroy removed the retained snapshot: {refused:?}"
-        );
+        for (id, retained) in &selected {
+            assert_eq!(root.pool_runtime().dataset_root(*id), Some(retained), "{refused:?}");
+        }
     }
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("strict read"), "{refused:?}");
     pool.mount_again_on(&[], &[&secondary]);
-    success(destroy());
+    let report = String::from_utf8(success(delete())).unwrap();
+    if prune {
+        assert!(report.contains("pruned snapshots: first,second"), "{report}");
+    }
     pool.export();
-    let root = open(RecoveryPolicy::ReadOnly);
-    assert!(root.pool_runtime().dataset_root(saved_id).is_none());
+    let mut root = open(RecoveryPolicy::ReadOnly);
+    for (index, (id, retained)) in selected.iter().enumerate() {
+        let deleted = index == 1 || (prune && index == 0);
+        assert_eq!(root.pool_runtime().dataset_root(*id), (!deleted).then_some(retained));
+    }
+    assert_eq!(root.extract_snapshot_file_from_open_pool("newest", "/payload").unwrap(), b"newest");
     assert_eq!(root.read_file("/payload").unwrap(), b"current");
 }
 
