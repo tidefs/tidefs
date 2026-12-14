@@ -1833,6 +1833,15 @@ fn dispatch_request(
         None
     };
 
+    #[cfg(all(target_os = "linux", feature = "block-volume"))]
+    let block_attachment_refusal = |operation| {
+        (!topology_exports.as_deref().is_some_and(BlockExportActivity::is_quiescent_for_topology))
+            .then(|| LivePoolAdminResponse::error(
+                1,
+                format!("{operation} requires all block attachments to be closed cleanly"),
+            ))
+    };
+
     // These pool-wide mutations currently reconcile against exactly one
     // mounted engine. Serialize them with attachment and refuse while
     // another carrier can hold dirty filesystem state or cached receipts.
@@ -1866,13 +1875,8 @@ fn dispatch_request(
                     );
                 }
                 #[cfg(feature = "block-volume")]
-                if !topology_exports.as_ref().is_some_and(|exports| {
-                    !exports.closing && exports.active.is_empty() && exports.first_error.is_none()
-                }) {
-                    return LivePoolAdminResponse::error(
-                        1,
-                        format!("{operation} requires all block attachments to be closed cleanly"),
-                    );
+                if let Some(response) = block_attachment_refusal(operation) {
+                    return response;
                 }
             } else if !mounts.mounts.is_empty() {
                 return LivePoolAdminResponse::error(
@@ -1895,6 +1899,10 @@ fn dispatch_request(
                             1,
                             format!("{operation} requires all filesystems to close cleanly: {error}"),
                         );
+                    }
+                    #[cfg(feature = "block-volume")]
+                    if let Some(response) = block_attachment_refusal(operation) {
+                        return response;
                     }
                 }
             }
@@ -2324,6 +2332,13 @@ struct BlockExportActivity {
     active: BTreeMap<String, BlockAttachment>,
     closing: bool,
     first_error: Option<String>,
+}
+
+#[cfg(all(target_os = "linux", feature = "block-volume"))]
+impl BlockExportActivity {
+    fn is_quiescent_for_topology(&self) -> bool {
+        !self.closing && self.active.is_empty() && self.first_error.is_none()
+    }
 }
 
 #[cfg(feature = "block-volume")]
@@ -5978,6 +5993,15 @@ mod tests {
             Some(Err("ublk drain refused".to_string())),
         );
 
+        #[cfg(target_os = "linux")]
+        {
+            let exports = active.state.lock().unwrap();
+            // Before final teardown consumes the failure, the still-running
+            // owner must not treat a now-empty registry as a clean detach.
+            assert!(exports.active.is_empty());
+            assert!(!exports.closing);
+            assert!(!exports.is_quiescent_for_topology());
+        }
         assert_eq!(
             wait_for_block_export_stop(&active),
             Err("ublk drain refused".to_string())

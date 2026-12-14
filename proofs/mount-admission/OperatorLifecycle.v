@@ -269,14 +269,29 @@ Print Assumptions managed_relocation_and_repair_share_admission.
 
 (* An ordinary direct mount has a separate primary. An empty child registry
    does not certify that previously registered children closed cleanly. *)
-Definition direct_topology_admission visible no_children failed_fs_close :=
-  visible && no_children && negb failed_fs_close.
+Definition direct_topology_admission visible no_children failed_fs_close
+    blocks_closing block_owned failed_block_close :=
+  visible && no_children && negb failed_fs_close &&
+  negb blocks_closing && negb block_owned && negb failed_block_close.
 
-Theorem direct_topology_refuses_failed_filesystem_close visible no_children :
-  direct_topology_admission visible no_children true = false.
-Proof. unfold direct_topology_admission. now rewrite andb_false_r. Qed.
+Theorem direct_topology_refuses_failed_filesystem_close visible no_children
+    blocks_closing block_owned failed_block_close :
+  direct_topology_admission visible no_children true
+    blocks_closing block_owned failed_block_close = false.
+Proof. unfold direct_topology_admission. rewrite andb_false_r. reflexivity. Qed.
 
 Print Assumptions direct_topology_refuses_failed_filesystem_close.
+
+Theorem direct_topology_requires_clean_block_detach visible no_children
+    failed_fs_close blocks_closing block_owned failed_block_close :
+  direct_topology_admission visible no_children failed_fs_close
+    blocks_closing block_owned failed_block_close = true ->
+  blocks_closing = false /\ block_owned = false /\ failed_block_close = false.
+Proof.
+  unfold direct_topology_admission. rewrite !andb_true_iff, !negb_true_iff. tauto.
+Qed.
+
+Print Assumptions direct_topology_requires_clean_block_detach.
 
 (* An import admitted as read-only has no repair write authority even if
    a carrier is reported writable. A read-only root also refuses through
