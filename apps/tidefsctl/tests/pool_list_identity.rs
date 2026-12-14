@@ -2292,6 +2292,52 @@ fn live_pool_get_only_prints_complete_properties_on_success() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_scrub_json_requires_a_read_only_scope_and_matching_verdict() {
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolScrub,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["pool", "scrub", "exact"], true);
+        server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    let failed = json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT, "pass": false,
+        "scope": "mounted-filesystem-content", "state_source": "live-owner",
+        "repair_attempted": false, "repair_writeback": false,
+        "findings": [{"outcome": {"kind": "corrupt"}}],
+    });
+    let scope_error = "did not confirm a read-only mounted-content scan";
+    let verdict_error = "verdict did not match the exit status";
+    for (field, invalid, exit, reason) in [
+        ("scope", json!("whole-pool"), 1, scope_error),
+        ("state_source", json!("offline"), 1, scope_error),
+        ("repair_attempted", json!(true), 1, scope_error),
+        ("repair_writeback", json!(true), 1, scope_error),
+        ("pass", json!(true), 1, verdict_error),
+        ("pass", json!(false), 0, verdict_error),
+    ] {
+        let mut report = failed.clone();
+        report[field] = invalid;
+        let (output, actual) = run(LivePoolAdminResponse::command_report_machine_json(exit, report.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(actual.get("findings").is_none(), "{actual}");
+        assert!(actual["error"].as_str().unwrap().contains(reason), "{actual}");
+    }
+    let (output, actual) = run(LivePoolAdminResponse::error_machine_json(1, "scan refused", failed.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(actual.get("findings").is_none(), "{actual}");
+    assert!(actual["error"].as_str().unwrap().contains("valid diagnostic"), "{actual}");
+
+    let (output, actual) = run(LivePoolAdminResponse::error(1, "scan refused"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(actual["error"], "scan refused", "{actual}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_scrub_json_attributes_clean_and_failed_reports_to_the_exact_pool() {
     for exit in [0, 1] {
         for (name, uuid, legacy, exact) in [
@@ -2304,6 +2350,7 @@ fn pool_scrub_json_attributes_clean_and_failed_reports_to_the_exact_pool() {
             let report = json!({
                 "pool": legacy, "pool_name": name, "pool_uuid": uuid,
                 "pass": exit == 0, "scope": "mounted-filesystem-content",
+                "state_source": "live-owner", "repair_attempted": false, "repair_writeback": false,
                 "findings": if exit == 0 { json!([]) } else { json!([{"outcome": {"kind": "corrupt"}}]) },
             });
             let server = serve_reply(
