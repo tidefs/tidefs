@@ -22,6 +22,10 @@ done
 dm_linear() {
     dmsetup --noudevsync --noudevrules create "$1" --table "0 $3 linear $2 0"
 }
+dm_snapshot() {
+    dmsetup --noudevsync --noudevrules create "$1" --table "0 $dm_sectors snapshot $2 $3 $4 8"
+    dmsetup table --target snapshot "$1" | grep -q " $4 8$"
+}
 dm_path() {
     number=$(dmsetup info -c --noheadings --separator : -o major,minor "$1" | tr -d ' ')
     node=$(readlink -f "/sys/dev/block/$number")
@@ -34,6 +38,15 @@ attach_loop() {
     printf '%s\n' "$loop_node"
 }
 case "$pack_case" in
+    dm-snapshot-backing)
+        [ "$(cat /sys/block/vdc/serial)" = snapshot-origin ]
+        [ "$(cat /sys/block/vdd/serial)" = snapshot-cow ]
+        [ "$(cat /sys/block/vde/serial)" = cold-cow ]
+        for module in /dm_bufio.ko /dm_snapshot.ko; do
+            if [ -f "$module" ]; then insmod "$module"; fi
+        done
+        mkdir /dmtest
+        ;;
     f2fs-loop-backing)
         [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-f2fs ]
         for module in /f2fs-modules/*.ko; do insmod "$module"; done
@@ -132,7 +145,7 @@ target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() (
     case "$pack_case" in
-        cold-nbd-backing|volatile-backing|btrfs-backing|btrfs-loop-backing|*-barrier-*) ;;
+        cold-nbd-backing|volatile-backing|dm-snapshot-backing|btrfs-backing|btrfs-loop-backing|*-barrier-*) ;;
         *) ctl block local-packs "$target" --json "$@"; exit;;
     esac
     # The kernel can issue probe I/O during setup. Retry only an explicit
@@ -205,7 +218,7 @@ write)
         while :; do sleep 60; done
     fi
     case "$pack_case" in
-    placement|volatile-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -541,6 +554,41 @@ write)
         umount /iscsi
         timeout 20 iscsiadm --mode node --targetname "$target_iqn" --portal 127.0.0.1:3260 --logout
     fi
+    pack_dir=/backing/packs
+    if [ "$pack_case" = dm-snapshot-backing ]; then
+        dm_sectors=$(cat /sys/block/vdc/size)
+        dm_snapshot snapshot /dev/vdc /dev/vdd N
+        dm_node=$(dm_path snapshot)
+        [ "$(ls "/sys/block/${dm_node##*/}/slaves" | tr '\n' ' ')" = 'vdc vdd ' ]
+        mount -t ext4 "$dm_node" /dmtest
+        pack_dir=/dmtest/packs
+        if packs configure "$pack_dir" --instance "$inst" >/tmp/refused 2>&1; then
+            cat /tmp/refused
+            head -c 65536 /dev/urandom >/tmp/volatile.bytes
+            fd-check write 2097152 /tmp/volatile.bytes
+            packs move 2 --instance "$inst" | tee /tmp/moved
+            grep -q '"moved":[[:space:]]*true' /tmp/moved
+            [ "$(ls "$pack_dir/.selected" | wc -l)" = 1 ]
+            fd-check read 2097152 /tmp/volatile.bytes
+            [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+            touch /backing/volatile-selected
+            sync
+            echo "PACK-DM-SNAPSHOT-VOLATILE-SELECTED diskseq=$seq1"
+            echo "PACK-LIVE-CUT diskseq=$seq1"
+            while :; do sleep 60; done
+        fi
+        cat /tmp/refused
+        grep -q 'pack backing uses a transient device-mapper snapshot' /tmp/refused
+        [ -z "$(ls -A "$pack_dir")" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        umount /dmtest
+        dmsetup --noudevsync --noudevrules remove snapshot
+        # Start a persistent exception store. No boot restores the transient map.
+        dd if=/dev/zero of=/dev/vdd bs=4096 count=1 conv=fsync
+        dm_snapshot snapshot /dev/vdc /dev/vdd P
+        mount -t ext4 "$(dm_path snapshot)" /dmtest
+        echo "PACK-DM-SNAPSHOT-REFUSED diskseq=$seq1"
+    fi
     if [ "$pack_case" = volatile-backing ]; then
         insmod /brd.ko rd_nr=1 rd_size=16384
         [ "$(readlink -f /sys/block/ram0)" = /sys/devices/virtual/block/ram0 ]
@@ -617,8 +665,8 @@ write)
         pack_mount_barrier barrier
         echo "PACK-BARRIER-CONFIGURE-REFUSED diskseq=$seq1"
     fi
-    packs configure /backing/packs --instance "$inst" | tee /tmp/configured
-    grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
+    packs configure "$pack_dir" --instance "$inst" | tee /tmp/configured
+    grep -q '"directory":[[:space:]]*"'"$pack_dir"'"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
     head -c 65536 /dev/urandom >/tmp/second
     fd-check write "$((move_chunk*1048576))" /tmp/second
@@ -752,6 +800,35 @@ cold)
         sync
         echo PACK-COLD-CUSTODY-REFUSED
     fi
+    if [ "$pack_case" = dm-snapshot-backing ]; then
+        dm_sectors=$(cat /sys/block/vdc/size)
+        if [ -f /backing/volatile-selected ]; then
+            dm_snapshot snapshot /dev/vdc /dev/vdd N
+            mount -t ext4 "$(dm_path snapshot)" /dmtest
+            [ -d /dmtest/packs ] && [ -z "$(ls -A /dmtest/packs)" ]
+            if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then exit 69; fi
+            cat /tmp/custody-refused
+            grep -q 'named pack I/O.*No such file or directory' /tmp/custody-refused
+            [ ! -e /dev/ublkb0 ]
+            echo PACK-DM-SNAPSHOT-SELECTED-BYTES-LOST
+            exit 69
+        fi
+        dm_snapshot snapshot /dev/vdc /dev/vdd P
+        persistent=$(dm_path snapshot)
+        # The transient outer target presents the exact inner snapshot inodes.
+        dm_snapshot transient "$persistent" /dev/vde N
+        mount -t ext4 "$(dm_path transient)" /dmtest
+        [ "$(ls /dmtest/packs/.selected | wc -l)" = 1 ]
+        before=$(member_digest)
+        if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then exit 69; fi
+        cat /tmp/custody-refused
+        grep -q 'pack backing uses a transient device-mapper snapshot' /tmp/custody-refused
+        [ ! -e /dev/ublkb0 ] && [ "$(member_digest)" = "$before" ]
+        umount /dmtest
+        dmsetup --noudevsync --noudevrules remove transient
+        mount -t ext4 "$persistent" /dmtest
+        echo PACK-COLD-DM-SNAPSHOT-REFUSED
+    fi
     if [ "$pack_case" = volatile-backing ] && [ -f /backing/volatile-selected ]; then
         insmod /brd.ko rd_nr=1 rd_size=16384
         dd if=/volatile.raw of=/dev/ram0 bs=1048576 conv=fsync
@@ -828,7 +905,7 @@ cold)
     elif [ "$pack_case" = nbd-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         echo PACK-NBD-COLD-OK
-    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = dm-snapshot-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then

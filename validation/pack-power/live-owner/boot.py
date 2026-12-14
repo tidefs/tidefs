@@ -21,6 +21,10 @@ def start(mode):
                  '-device', 'virtio-blk-pci,drive=xfs-data,serial=tidefs-pack-xfs-data',
                  '-drive', 'file=xfs-log.raw,format=raw,if=none,id=xfs-log,cache=none',
                  '-device', 'virtio-blk-pci,drive=xfs-log,serial=tidefs-pack-xfs-log']
+    if pack_case == 'dm-snapshot-backing':
+        for disk in ('snapshot-origin', 'snapshot-cow', 'cold-cow'):
+            extra.extend(['-drive', f'file={disk}.raw,format=raw,if=none,id={disk},cache=none',
+                          '-device', f'virtio-blk-pci,drive={disk},serial={disk}'])
     with name.open('xb') as log:
         vm = sp.Popen(['qemu-system-x86_64', '-nodefaults', '-no-reboot', '-display', 'none',
             '-serial', 'stdio', '-monitor', 'none', '-nic', 'none', '-m', '1536', '-smp', '2',
@@ -85,6 +89,8 @@ try:
                 assert re.search(r'PACK-SIBLING-BACKING-REFUSED diskseq=\d+', log)
             if pack_case == 'iscsi-backing':
                 assert re.search(r'PACK-ISCSI-BACKING-REFUSED diskseq=\d+', log)
+            if pack_case == 'dm-snapshot-backing':
+                assert re.search(r'PACK-DM-SNAPSHOT-(?:REFUSED|VOLATILE-SELECTED) diskseq=\d+', log)
             if pack_case == 'volatile-backing':
                 assert re.search(r'PACK-VOLATILE-(?:BACKING-REFUSED diskseq=\d+|SELECTED-ON-RAM)', log)
             if barrier_case:
@@ -167,6 +173,8 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'sibling-backing':
         assert log.count('PACK-SIBLING-COLD-OK') == 1
+    if pack_case == 'dm-snapshot-backing':
+        assert log.count('PACK-COLD-DM-SNAPSHOT-REFUSED') == 1
     if pack_case == 'volatile-backing':
         assert log.count('PACK-COLD-VOLATILE-BACKING-REFUSED') == 1
     elif barrier_case:
@@ -199,7 +207,7 @@ try:
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
-    elif pack_case not in ('placement', 'volatile-backing', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
+    elif pack_case not in ('placement', 'volatile-backing', 'dm-snapshot-backing', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
                            'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log', 'f2fs-loop-backing', 'sibling-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
