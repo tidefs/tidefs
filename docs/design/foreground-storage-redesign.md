@@ -182,6 +182,18 @@ no fallback is allowed. Check that the native reader accepts the same
 bounded record on a fixture within its resident limit. The current native
 resident limit and compared OpenZFS durability and drain costs still apply.
 
+**Result: not shipped.** The default Strict fixture missed the first-fill
+requirement by 512 KiB, every refill had short files, and the named writer
+hit `ENOSPC` during the fourth refill. The first 4 MiB replacement refusal
+had 4,239,360 free bytes and a largest run of 4,120,576 bytes. Allocation
+of the new placement pages failed even without synchronous retirement.
+The 1 MiB environment setting restored the initial fill and named progress
+but still left four short files per refill. Both Strict runs recovered
+exact bytes and metadata for what they accepted. Reducing the number of
+records improved refill occupancy but did not make both authorities fit
+for the last replacement. Do not trade the chunked update path for this
+format on the strength of the reduced record count.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates

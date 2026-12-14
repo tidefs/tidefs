@@ -42181,16 +42181,23 @@ native modules built; that is not runtime verification. Do not select this
 format. Linux log SHA-256:
 `2160d8ec60ac3799ead2f44a8f2be48105bac33cbd6fd1506650faad9b311fb0`.
 
-**Taken — session three, one complete content object per eligible mapped
-file.** On the private mapped singleton, compare the already supported
-checksummed content object against chunk-plus-manifest publication, for
-contiguous complete writes from an empty base. Change neither the stock
-writer nor the native namespace. Keep the existing chunked path for
-sparse, transformed and incremental data. Require the exact full first
-fill, five mixed refills with named progress, cold reads and unchanged
-barriers; also measure the cost of the next 4 KiB edit. Reject a design
-that shifts an unbounded recopy to that edit or loses integrity and
-retirement evidence. See [the trial](design/foreground-storage-redesign.md#one-complete-file-as-one-placement).
+**Not shipped — one complete content object per eligible mapped file.**
+The private singleton used the existing checksummed content format in one
+placement, instead of a manifest and separately placed chunks. On the
+256 MiB Strict loop/FUSE and ublk carrier, the first fill reached
+265,814,016 bytes and refills reached 265,945,088, 266,076,160 (three times),
+and 266,207,232 bytes. Each refill had short files. There were 1,772
+successful overlapping named flushes across the first four refills;
+`pwrite` hit `ENOSPC` in the fourth. With an explicit 1 MiB chunk setting,
+the first fill reached 266,469,376 bytes; all five refills stayed short at
+266,076,160 bytes despite 2,283 overlapping named flushes and no named
+refusal. Both runs recovered exact accepted files, metadata and named
+volume bytes without read-only carrier writes. Both native modules built,
+but native recovery, the next small patch and Writeback were not exercised.
+The [placement trial](design/foreground-storage-redesign.md#one-complete-file-as-one-placement)
+did not leave enough staging space for repeatable full replacements.
+Strict logs: `e5117038d32e31151401513959802347d980deb938ad6a19c97a0b4cc2790146`
+and `ed811a5b22432c66935e6e520ea762151671464737d8c2b233ad310bcbc13f36`.
 
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
