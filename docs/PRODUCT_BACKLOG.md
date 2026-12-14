@@ -4095,6 +4095,11 @@ verify that refusal does not create a mountpoint or claim or change the
 members. A distinct roster still imports. Read-only import and live-owner
 reuse bypass this launcher check; the child still validates its own roster.
 
+**Taken — snajpagent bb61, report missing durable members before background Pool import.**
+Name missing member indices before fresh writable launch when the selected
+labels carry a durable roster. Leave legacy labels, read-only recovery, and
+live-owner reuse unchanged.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
