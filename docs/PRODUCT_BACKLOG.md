@@ -14425,6 +14425,11 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — snajpagent a013, release unwritten reservations when punching past EOF.**
+Check the Linux FUSE hole-punch operation against ext4. Release only the
+requested reservations, preserve file size and bytes outside the range, and
+verify the accounting survives a cold reopen. Ordinary EOF growth is unchanged.
+
 **Installed — FUSE ZERO_RANGE with KEEP_SIZE reserves past EOF.**
 The installed `tidefs/tidefs@5a30527c4` control reported success for an
 unfunded request and skipped allocation past EOF. `tidefs/tidefs@1ccc391e7`
