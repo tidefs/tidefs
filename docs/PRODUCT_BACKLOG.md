@@ -48422,6 +48422,13 @@ for the old leader. A lone voter could not confirm a return. A pending
 edit still prevented the old holder from starting one. Prolonged outages
 or a killed holder can still leave the next writer blocked.
 
+**Taken — session 6952, clustered FUSE voter startup with stalled stderr.**
+Check recovery of an interrupted first election on the original journal
+contents. Separately keep a failed or full diagnostic pipe from stopping
+filesystem voters before a mount. Cover `cluster voter` service progress
+and mounted recovery in `validation/clustered-filesystem`. No change to
+election settings or quorum rules.
+
 **Clustered FUSE read after leader loss.** An open file can now
 [wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
 when the preferred voter refuses the connection and both other routes
