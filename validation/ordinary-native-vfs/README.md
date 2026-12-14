@@ -217,3 +217,11 @@ payload and entry from a second native cut on the same starting image.
 Their framing and digests are valid, but the acknowledged final byte
 conflicts with the selected successor. FUSE must refuse without writing
 the member. This models a VM cut, not physical power loss.
+
+Run `--full-sync-only` to require an ordinary native `O_SYNC` overwrite
+of a small, existing extent to survive a VM cut with exact bytes and
+nanosecond mtime/ctime through both native VFS and FUSE. The failing
+selector arm requires a write error, unchanged file offset, and an
+owner fence before writable recovery. A separate two-inode arm checks
+that refusal adds no intent and that the other inode's acknowledged
+writes remain usable and recoverable.

@@ -11481,14 +11481,14 @@ manifest SHA-256 `51648b81f22184d67e0160802f0f0c0db91b032fd6fd29f1421e57c1bfaf03
 This does not extend the earlier result to physical power loss or the
 native performance gate.
 
-**Taken — session b851, M3 native `O_SYNC` overwrite completion.**
-Use an ordinary native VFS descriptor to reproduce the current refusal of
-`O_SYNC` on an existing, materialized bounded extent. A successful write
-must cover bytes and exact promised inode timestamps before returning;
-prove the completion condition, check a selector I/O failure, and reopen
-the installed package through native VFS and FUSE after a VM cut. Keep
-`O_DSYNC` on the existing data floor, and leave the format, growth editor,
-clustered custody and physical power-cut acceptance alone.
+**M3 native `O_SYNC` overwrites now complete on a selected metadata root.**
+For bounded single-extent files on the ordinary native writer, full sync
+uses the existing exact metadata checkpoint under the write lock. The file
+offset advances only after re-admission. An error after a selected data
+append fences the owner; it does not claim that the bytes were undone.
+The ordinary `O_DSYNC` data floor is unchanged. An unrelated pending
+inode or unsupported extent refuses before the append. This does not
+admit `O_SYNC` EOF growth or extend full sync to general file layouts.
 
 The same installed package mounted the named filesystem with native
 `--range-writes` and accepted `O_DSYNC` on the inode, but ordinary
@@ -11497,6 +11497,25 @@ The same installed package mounted the named filesystem with native
 source is unchanged between the signed package and the claim. Guest
 b851 `m3-native-full-sync-baseline.exKGDO`, evidence manifest SHA-256
 `06ce9fb972cb5975d3539b1df37d11fda03f46a8a5f0016b04a7468d0e00a8ed`.
+
+The QA-signed combined `48fb3132bb079e2e3ffbf20b4566f0736346ad0c` package
+installed offline and passed the receiver rows. With no separate full
+`fsync`, a completed write survived VM kill with exact bytes and
+nanosecond mtime/ctime in both native VFS and FUSE. With the next normal
+selector write failed, `write()` returned `EIO` without advancing the
+position, the owner fenced, and cold recovery selected the prepared
+successor only after writable repair. With a different pending inode,
+only that inode's two acknowledged range entries reached media and
+survived the cut. The two read-only overwrite tests also passed. The
+runtime and test patches rebased unchanged. This is not a physical
+power-cut result or a native performance pass.
+
+| QA evidence on `tidefs-dev-b851` | SHA-256 |
+| --- | --- |
+| `m3-native-full-sync-combined.5YjNRA` signed archive | `3e9e74b693bffdb8d801148145b05aa66027dcf03fbdaa9cb16a2b4b11af0ce4` |
+| Offline install and receiver checkset | `f21df1c045ba8646e94d9b01ac6211749d41b14fa685fed53dfac7ffaae8a6f7` |
+| Full sync and read-only carrier checkset | `fcabd81d310543923c5ceecf3fba410ff86072921c8abfb7820ccee272774715` |
+| `m3-native-full-sync-proof.F73MMH` abstract Coq check | `d62de432fc865ae066e3b6996ab4800aa9015dc301a6856cc37744cb309eead3` |
 
 **Installed ordinary native VFS metadata `fsync`.** After two overlapping
 `O_DSYNC` writes to an existing plain, singly linked, single-chunk file,
