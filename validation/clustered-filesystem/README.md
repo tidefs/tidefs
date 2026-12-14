@@ -1680,6 +1680,29 @@ runs checked `fsync`, minority refusal, exact cold bytes and committed
 handback. This reproduces the client-side gap, not repeated Raft votes.
 Combined run log SHA-256: `d8ffb00755e11a8dbc0a36b8e71a24004d54ca4de64eaf903de58a27983bd52a`.
 
+#### Signed first overwrite refused after two split terms
+
+On the same signed baseline (`tidefs/tidefs@963aab361`), two mounted
+trials stopped the leader process and isolated the surviving Raft
+listeners without blocking their holder routes. Both survivors voted
+for themselves in two successive terms. The original `pwrite` returned
+`EIO` at 2.511 and 2.506 seconds. The Raft routes reopened at 2.789
+seconds; both survivors recorded a newer commit by 3.146 and 3.072
+seconds, respectively.
+
+Neither refusal changed the committed command history or appended an
+uncommitted edit. A distinct write on the retained descriptor recovered;
+minority sync still refused. After all three voters restarted, a distinct
+holder checked the exact cold bytes and returned its grant. These are
+process cuts on one host, not independent power failures. They reproduce
+the late first-overwrite failure during an election. They do not establish
+an election-time bound or qualify a fix.
+
+| Baseline arm | Split terms | Log SHA-256 |
+| --- | --- | --- |
+| Stop voter 1 | 2, 3 | `1ac16ddf703acb5fda8c6e0f8256d6ce4fdbf72bcbfc2dc81da34587b1adbce1` |
+| Stop voter 3 | 3, 4 | `89b308fa4b1c3d7c6bc611d624a7673b349a501d9393593e49a02abf86fc6462` |
+
 <a id="late-observation-on-offline-5466ee2c"></a>
 
 Two independent mounted trials used the [disconnected installed CLI
