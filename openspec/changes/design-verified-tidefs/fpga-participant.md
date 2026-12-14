@@ -985,6 +985,13 @@ read-only grant does not offer discard. Verify release with a subsequent
 offline shrink, not just a read of zeros. The operation does not guarantee
 physical erasure.
 
+The separate write-zeroes feature accepts one range in 512-byte sectors.
+Only its `UNMAP` flag may select the discard path, and only for a range of
+whole 4 KiB blocks. Otherwise the owner preserves existing mappings and
+leaves bytes outside the requested range unchanged. Verify that zeroing a
+mapped tail without `UNMAP` leaves it ineligible for offline shrink, then
+check that the aligned `UNMAP` operation makes the tail shrinkable.
+
 ### Drive two modern virtio functions
 
 At `057038626` the split-ring owner still takes a trusted setup pulse.

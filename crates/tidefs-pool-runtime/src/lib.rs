@@ -4847,7 +4847,13 @@ fn plan_volume_leaf_changes<'a>(
         let block = start + i as u16;
         let prev = source.edits.get(&block);
         let bytes = match operation {
-            VolumeEdit::Data(data) => data.block((consumed_blocks + i) * volume_ranges::BLOCK),
+            VolumeEdit::Data(data) => data
+                .block((consumed_blocks + i) * volume_ranges::BLOCK)
+                .or_else(|| {
+                    (data.preserve_mapped_zeroes
+                        && prev.map_or_else(|| source.contains_base(block), Option::is_some))
+                    .then_some(&ZERO_BLOCK[..])
+                }),
             VolumeEdit::Zero { preserve_mappings: true, .. }
                 if prev.map_or_else(|| source.contains_base(block), Option::is_some) =>
             {
@@ -5044,6 +5050,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
 pub struct ClassifiedVolumeWrite<'a> {
     payload: &'a [u8],
     nonzero: Option<[u64; 4]>,
+    preserve_mapped_zeroes: bool,
 }
 
 impl<'a> ClassifiedVolumeWrite<'a> {
@@ -5068,7 +5075,7 @@ impl<'a> ClassifiedVolumeWrite<'a> {
             }
             masks
         });
-        Self { payload, nonzero }
+        Self { payload, nonzero, preserve_mapped_zeroes: false }
     }
 
     fn block(&self, at: usize) -> Option<&'a [u8]> {
@@ -6865,7 +6872,28 @@ impl PoolVolume {
         start_block: u64,
         payload: &[u8],
     ) -> Result<()> {
-        let write = ClassifiedVolumeWrite { payload, nonzero: None };
+        self.write_blocks_with_zero_mapping_policy(runtime, start_block, payload, false)
+    }
+
+    /// Replace the blocks touched by a partial zero request without turning
+    /// any existing all-zero mapping into a hole. Unmapped zeroes stay holes.
+    pub fn write_blocks_preserving_zero_mappings(
+        &mut self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.write_blocks_with_zero_mapping_policy(runtime, start_block, payload, true)
+    }
+
+    fn write_blocks_with_zero_mapping_policy(
+        &mut self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        payload: &[u8],
+        preserve_mapped_zeroes: bool,
+    ) -> Result<()> {
+        let write = ClassifiedVolumeWrite { payload, nonzero: None, preserve_mapped_zeroes };
         let edit = self.admit_write(runtime, start_block, write, None, &mut None)?;
         self.apply_admitted_edit(edit);
         Ok(())
@@ -14636,7 +14664,7 @@ mod tests {
         for count in [65, 128, 129, 192, 256, 257] {
             let payload = &bytes[..count * BLOCK];
             let classified = ClassifiedVolumeWrite::classify_bounded_local(payload);
-            let guarded = ClassifiedVolumeWrite { payload, nonzero: None };
+            let guarded = ClassifiedVolumeWrite { payload, nonzero: None, preserve_mapped_zeroes: false };
             assert_eq!(classified.nonzero.is_some(), count <= 256);
             assert!(ClassifiedVolumeWrite::classify(payload).nonzero.is_none());
             for block in 0..count {
@@ -14658,7 +14686,7 @@ mod tests {
                                (64, Some(0x8000_0000_0001_8001)), (65, None)] {
             let payload = &bytes[..blocks * BLOCK];
             let staged = ClassifiedVolumeWrite::classify(payload);
-            let inline = ClassifiedVolumeWrite { payload, nonzero: None };
+            let inline = ClassifiedVolumeWrite { payload, nonzero: None, preserve_mapped_zeroes: false };
             assert_eq!(staged.nonzero, mask.map(|low| [low, 0, 0, 0]));
             for block in 0..blocks {
                 assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));

@@ -19,7 +19,7 @@ fn main() -> std::io::Result<()> {
     use tidefs_card_peer::{
         link::Link,
         named::{Geometry, Target},
-        Grant, DISCARD,
+        Grant, DISCARD, WRITE_ZEROES,
     };
     use tidefs_local_filesystem::RootAuthenticationKey;
 
@@ -120,7 +120,13 @@ fn main() -> std::io::Result<()> {
             link,
             read_only,
             |geometry, generation| ready(&manager, generation, Some(geometry)),
-            |op, _, _| counts[if op == DISCARD { 3 } else { op as usize }] += 1,
+            |op, _, _| {
+                counts[match op {
+                    DISCARD => 3,
+                    WRITE_ZEROES => 4,
+                    _ => op as usize,
+                }] += 1
+            },
         )?,
         Export::Filesystem {
             uid,

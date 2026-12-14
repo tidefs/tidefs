@@ -163,8 +163,12 @@ Both functions require `VERSION_1`, `ACCESS_PLATFORM` and `ORDER_PLATFORM`.
 The block function also requires `SIZE_MAX` and `SEG_MAX`. It offers `FLUSH`
 but doesn't authorize volatile writes when the driver declines it. On a
 writable grant it offers `DISCARD`: one 4 KiB-aligned range up to 128 KiB
-with flags zero. The block device configuration capability spans 48 bytes
-from BAR offset `0x300`. Update the gateware and named owner together. Each
+with flags zero. It also offers `WRITE_ZEROES`: one range in 512-byte
+sectors up to 128 KiB. Zeroing preserves existing mappings unless the
+driver sets `UNMAP` and the range covers only whole 4 KiB blocks. For an
+unaligned range, the owner zeroes the requested bytes without unmapping.
+The block device configuration capability spans 60 bytes from BAR offset
+`0x300`. Update the gateware and named owner together. Each
 queue accepts a power-of-two size up to 64. Enable all queues on a function
 before setting `DRIVER_OK`. There is no MSI-X, packed ring or indirect table.
 These are the [guest reference](../../openspec/changes/design-verified-tidefs/guest-interfaces.md)
@@ -1075,16 +1079,16 @@ data. Integers after the Ethernet header are little-endian.
 | 0–15 | Destination and source MAC, EtherType `0x88b5`, version 1, request 1 or reply 2 |
 | 16–39 | `TIDEBLK1`, session and attachment (8 bytes each) |
 | 40–55 | Operation number and first sector (8 bytes each) |
-| 56–63 | Total bytes (4), zero-based sector ordinal (2), read 0, write 1, flush 2 or discard 6 (1), flags (1) |
+| 56–63 | Total bytes (4), zero-based sector ordinal (2), read 0, write 1, flush 2, discard 6 or mapping-preserving zero 7 (1), flags (1) |
 | 64–95 | Previous request tag or zero for ordinal zero. Replies echo the current request tag. |
 | 96–127 | Generation (8), volume serial (20), zeros (4) |
 
 Flag bits 0, 1 and 2 mean reply, stable and negotiated flush. Other bits
-are zero. Discard carries the validated range in one header, with ordinal
-zero and no sector payload. The named owner removes the mapping and
-publishes it before replying. Require stable on the final write, flush,
-or discard reply, even when the driver declines flush. This releases
-logical mappings, not physical media contents. `net_generation` tracks the accepted
+are zero. Discard and zero carry the validated range in one header, with
+ordinal zero and no sector payload. The named owner publishes the edit before
+replying. Require stable on the final write, flush, discard or zero reply,
+even when the driver declines flush. Releasing a logical mapping does not
+erase physical media contents. `net_generation` tracks the accepted
 version. A read uses one snapshot. A write prefix cannot advance it.
 The link authenticates data but does not encrypt it or implement cluster
 membership. It is a private attachment, not a node transport protocol.

@@ -66,6 +66,27 @@ impl Volume for Disk {
             .map_err(io::Error::other)?;
         self.flush()
     }
+    fn write_zeroes(&mut self, at: u64, len: usize) -> io::Result<()> {
+        let first = at / BLOCK as u64;
+        let skip = (at % BLOCK as u64) as usize;
+        if skip == 0 && len % BLOCK == 0 {
+            self.volume
+                .plan_bounded_local_zero(first, (len / BLOCK) as u64, true)
+                .stage_under_owner(&self.runtime)
+                .map_err(io::Error::other)?;
+        } else {
+            // Hold the sole writer while replacing both edges in one edit.
+            let mut window = self
+                .volume
+                .read_blocks(&self.runtime, first, (skip + len).div_ceil(BLOCK) as u64)
+                .map_err(io::Error::other)?;
+            window[skip..skip + len].fill(0);
+            self.volume
+                .write_blocks_preserving_zero_mappings(&self.runtime, first, &window)
+                .map_err(io::Error::other)?;
+        }
+        self.flush()
+    }
 }
 impl StableIo for Disk {
     fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>> {

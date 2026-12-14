@@ -7,8 +7,8 @@ from migen import C, Cat, If, Mux, Signal
 from payload import PayloadStore
 
 
-READ, WRITE, FLUSH, ID, IO_ERROR, UNSUPPORTED, DISCARD = range(7)
-DISCARD_MAX_SECTORS = 256
+READ, WRITE, FLUSH, ID, IO_ERROR, UNSUPPORTED, DISCARD, WRITE_ZEROES = range(8)
+RANGE_MAX_SECTORS = 256
 DISCARD_ALIGN = 8
 
 
@@ -19,6 +19,7 @@ class BlockPlan(LiteXModule):
         self.kind, self.sector, self.sectors = Signal(32), Signal(64), Signal(64)
         self.input_len, self.output_len = Signal(18), Signal(18)
         self.read_only, self.flush_negotiated, self.discard_negotiated = (Signal() for _ in range(3))
+        self.zeroes_negotiated = Signal()
         self.action = Signal(3)
         write = self.kind == 1
         size = Mux(write, self.input_len, self.output_len)
@@ -35,9 +36,11 @@ class BlockPlan(LiteXModule):
             self.action.eq(Mux(empty & (self.output_len == 0), FLUSH, IO_ERROR))
         ).Elif(self.kind == 8,
             self.action.eq(Mux(empty & (self.output_len == 20), ID, IO_ERROR))
-        ).Elif((self.kind == 11) & self.discard_negotiated,
+        ).Elif(((self.kind == 11) & self.discard_negotiated) |
+               ((self.kind == 13) & self.zeroes_negotiated),
             self.action.eq(Mux(~self.read_only & (self.sector == 0) &
-                               (self.input_len == 16) & (self.output_len == 0), DISCARD, IO_ERROR))
+                               (self.input_len == 16) & (self.output_len == 0),
+                               Mux(self.kind == 11, DISCARD, WRITE_ZEROES), IO_ERROR))
         ).Else(self.action.eq(UNSUPPORTED))
 
 
@@ -49,7 +52,8 @@ class BlockControl(LiteXModule):
         self.action, self.op, self.phase = Signal(3), Signal(3), Signal(3)
         self.input_len, self.output_len, self.length = Signal(18), Signal(18), Signal(18)
         self.request_valid, self.request_ready, self.request_last = Signal(), Signal(), Signal()
-        self.range_taken, self.range_valid, self.range_flags = (Signal() for _ in range(3))
+        self.range_taken, self.range_valid, self.range_aligned = (Signal() for _ in range(3))
+        self.range_flags = Signal(32)
         self.range_length = Signal(18)
         self.command_valid, self.command_ready, self.command_id = Signal(), Signal(), Signal(64)
         self.sink_valid, self.sink_ready = Signal(), Signal()
@@ -78,6 +82,7 @@ class BlockControl(LiteXModule):
         accepted = self.request_valid & self.request_ready
         success = (self.result_ok & (self.result_bytes == self.length) &
                    ((self.op == READ) | self.result_stable))
+        flags_ok = Mux(self.op == DISCARD, self.range_flags == 0, self.range_flags[1:] == 0)
         self.sync += If(~live,
             phase.eq(header), self.op.eq(IO_ERROR), self.status.eq(1),
             self.remaining.eq(0), self.length.eq(0),
@@ -86,7 +91,7 @@ class BlockControl(LiteXModule):
         ).Elif((phase == header) & accepted,
             self.op.eq(self.action),
             self.length.eq(Mux(self.action == WRITE, self.input_len, self.output_len)),
-            If((self.action == DISCARD) & ~self.request_last & (self.command_id != 2**64 - 1),
+            If((self.action >= DISCARD) & ~self.request_last & (self.command_id != 2**64 - 1),
                 phase.eq(read_range), self.status.eq(1)
             ).Elif((self.action <= FLUSH) & (self.command_id != 2**64 - 1),
                 self.command_id.eq(self.command_id + 1), phase.eq(issue), self.status.eq(1)
@@ -94,9 +99,11 @@ class BlockControl(LiteXModule):
                 self.status.eq(Mux(self.action == ID, 0, Mux(self.action == UNSUPPORTED, 2, 1))),
                 phase.eq(Mux(self.request_last, reply, discard)))
         ).Elif(self.range_taken & self.request_last,
-            If(self.range_valid & ~self.range_flags,
+            If(self.range_valid & flags_ok & ((self.op != DISCARD) | self.range_aligned),
+                # Only a complete aligned range can reuse the discard opcode.
+                If(self.range_flags[0] & self.range_aligned, self.op.eq(DISCARD)),
                 self.length.eq(self.range_length), self.command_id.eq(self.command_id + 1), phase.eq(issue)
-            ).Else(self.status.eq(Mux(self.range_flags, 2, 1)), phase.eq(reply))
+            ).Else(self.status.eq(Mux(flags_ok, 1, 2)), phase.eq(reply))
         ).Elif(self.command_valid & self.command_ready,
             phase.eq(Mux(self.op == WRITE, payload, wait))
         ).Elif(accepted & self.request_last,
@@ -111,14 +118,14 @@ class BlockControl(LiteXModule):
             If(self.remaining == self.output_size, phase.eq(header)))
 
 
-class DiscardRange(LiteXModule):
+class BlockRange(LiteXModule):
     """Gather the one 16-byte range even across readable descriptors."""
 
     def __init__(self):
         self.clear, self.accept = Signal(), Signal()
         self.data, self.size, self.capacity = Signal(128), Signal(5), Signal(64)
         self.sector, self.length = Signal(64), Signal(18)
-        self.valid, self.flags = Signal(), Signal()
+        self.valid, self.aligned, self.flags = Signal(), Signal(), Signal(32)
         data, offset, merged, shifted = Signal(128), Signal(5), Signal(128), Signal(128)
         total = offset + self.size
         self.comb += shifted.eq(self.data << Cat(C(0, 3), offset[:4]))
@@ -130,9 +137,9 @@ class DiscardRange(LiteXModule):
         count = merged[64:96]
         end = Cat(merged[:64], C(0, 1)) + count
         self.comb += [self.sector.eq(merged[:64]), self.length.eq(Cat(C(0, 9), count[:9])),
-                      self.flags.eq(merged[96:] != 0),
-                      self.valid.eq((total == 16) & (self.sector[:3] == 0) & (count[:3] == 0) &
-                                    (count != 0) & (count <= DISCARD_MAX_SECTORS) & (end <= self.capacity))]
+                      self.flags.eq(merged[96:]), self.aligned.eq((self.sector[:3] | count[:3]) == 0),
+                      self.valid.eq((total == 16) & (count != 0) &
+                                    (count <= RANGE_MAX_SECTORS) & (end <= self.capacity))]
         self.sync += If(self.clear, data.eq(0), offset.eq(0)).Elif(self.accept,
             data.eq(merged), offset.eq(total))
 
@@ -140,10 +147,10 @@ class DiscardRange(LiteXModule):
 class BlockService(LiteXModule):
     """The queue strips the status byte and delivers a complete header first."""
 
-    def __init__(self, q, sectors, read_only, flush_negotiated, discard_negotiated, install):
+    def __init__(self, q, sectors, read_only, flush_negotiated, discard_negotiated, zeroes_negotiated, install):
         self.plan = plan = BlockPlan()
         self.control = ctrl = BlockControl()
-        self.range = span = DiscardRange()
+        self.range = span = BlockRange()
         self.serial = Signal(160)
         self.sector = Signal(64)
         self.source_data = Signal(128)
@@ -154,7 +161,7 @@ class BlockService(LiteXModule):
             plan.kind.eq(q.request_data[:32]), plan.sector.eq(q.request_data[64:]),
             plan.input_len.eq(q.input_bytes - 16), plan.output_len.eq(q.capacity),
             plan.sectors.eq(sectors), plan.read_only.eq(read_only), plan.flush_negotiated.eq(flush_negotiated),
-            plan.discard_negotiated.eq(discard_negotiated),
+            plan.discard_negotiated.eq(discard_negotiated), plan.zeroes_negotiated.eq(zeroes_negotiated),
             ctrl.action.eq(plan.action), ctrl.input_len.eq(plan.input_len),
             ctrl.output_len.eq(plan.output_len), ctrl.cold_reset.eq(q.cold_reset | install),
             ctrl.cancel.eq(q.service_flush), q.service_idle.eq(ctrl.idle),
@@ -162,6 +169,7 @@ class BlockService(LiteXModule):
             span.clear.eq(ctrl.cold_reset | ctrl.cancel | ctrl.idle), span.accept.eq(ctrl.range_taken),
             span.data.eq(q.request_data), span.size.eq(q.request_size), span.capacity.eq(sectors),
             ctrl.range_valid.eq(span.valid), ctrl.range_flags.eq(span.flags), ctrl.range_length.eq(span.length),
+            ctrl.range_aligned.eq(span.aligned),
             q.request_ready.eq(ctrl.request_ready),
             self.sink_data.eq(q.request_data), self.sink_size.eq(q.request_size),
             self.sink_last.eq(q.request_last),

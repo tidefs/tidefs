@@ -5,6 +5,8 @@ use tidefs_guest_volume::{mediated_request, StableIo};
 
 /// Authenticated header-only discard request.
 pub const DISCARD: u8 = 6;
+/// Authenticated header-only mapping-preserving zero request.
+pub const WRITE_ZEROES: u8 = 7;
 const DISCARD_ALIGNMENT: u64 = 8;
 
 /// Exclusive pin. `write_at` includes publication, even without FLUSH.
@@ -14,6 +16,10 @@ pub trait Volume: StableIo {
     fn generation(&self) -> u64;
     /// Remove canonical 4 KiB mappings and verify stable publication.
     fn discard(&mut self, _first: u64, _blocks: u64) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+    /// Zero the byte range without releasing existing mappings.
+    fn write_zeroes(&mut self, _at: u64, _len: usize) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
@@ -96,7 +102,8 @@ impl Block {
         let op = body[62];
         let flush = body[63] == 4;
         let read_only = disk.read_only();
-        if read_only && matches!(op, 1 | DISCARD) {
+        let range_edit = matches!(op, DISCARD | WRITE_ZEROES);
+        if read_only && (op == 1 || range_edit) {
             // Fail before buffering or acknowledging even the first sector.
             return Err(io::Error::other("write on a read-only attachment"));
         }
@@ -111,11 +118,12 @@ impl Block {
                         .is_some_and(|end| end <= disk.capacity() / 512)
             }
             2 => flush && sector == 0 && length == 0 && part == 0,
-            DISCARD => {
-                (8..=256).contains(&count)
+            DISCARD | WRITE_ZEROES => {
+                (1..=256).contains(&count)
                     && length == count * SECTOR
-                    && count % DISCARD_ALIGNMENT as usize == 0
-                    && sector % DISCARD_ALIGNMENT == 0
+                    && (op != DISCARD
+                        || (count % DISCARD_ALIGNMENT as usize == 0
+                            && sector % DISCARD_ALIGNMENT == 0))
                     && part == 0
                     && sector
                         .checked_add(count as u64)
@@ -151,11 +159,17 @@ impl Block {
         if op == 1 {
             self.data.extend_from_slice(&body[HEADER..]);
         }
-        let terminal = op == DISCARD || part + 1 >= count;
+        let terminal = range_edit || part + 1 >= count;
         let mut operation = None;
         if (op == 0 && part == 0) || (op != 0 && terminal) {
             let data = if op == DISCARD {
                 disk.discard(sector / DISCARD_ALIGNMENT, count as u64 / DISCARD_ALIGNMENT)?;
+                Vec::new()
+            } else if op == WRITE_ZEROES {
+                let offset = sector
+                    .checked_mul(SECTOR as u64)
+                    .ok_or_else(|| io::Error::other("zero range offset overflow"))?;
+                disk.write_zeroes(offset, length)?;
                 Vec::new()
             } else {
                 let request = Request {
