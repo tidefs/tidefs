@@ -360,9 +360,10 @@ offset across the unlock. A clean whole-chunk hole punch or in-bounds
 keep-size zero range can verify the same mirror manifest off-lock without
 fetching boundary data. Punch may clip to live EOF to cover a whole short
 tail. Recheck the live inode and whole-chunk geometry in the stored layout.
-For one materialized plain boundary chunk, verify both copies and receipts
-outside the owner, then recheck both births and live geometry before reuse.
-Two partial chunks and zero ranges extending past EOF stay guarded.
+For up to two materialized plain boundary chunks, verify both copies and
+receipts outside the owner. Reuse the edges only if all required rows
+verify and their births and geometry still match the live manifest. A
+hole at a partial boundary or a zero range extending past EOF stays guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.

@@ -14888,11 +14888,13 @@ bytes, and regrowth returned zeros beyond the cut. Only the admission
 manifest read moved outside the Pool owner; live repricing and publication
 remain guarded. A flush-only change did not reach this mounted path.
 
-**Taken — verify two materialized FUSE range boundaries off-lock (snajpagent).**
-On a complete raw mirror, verify both plain partial chunks of a clean
-hole punch or in-bounds keep-size zero range. An unrelated writer must
-sync while either peer chunk is held; both edges and exact reopen must
-match the guarded result. Leave holes and past-EOF zero ranges guarded.
+**Two materialized mirrored FUSE range boundaries verify off-lock.**
+On Linux, an unrelated writer synced while either peer boundary read
+was held for a hole punch and an in-bounds keep-size zero range. The
+baseline waited. A hole at one boundary and a zero range past EOF
+still waited. Reopen checked exact bytes, file size and zero-range
+block charges. Both required edges must verify and still match the
+selected manifest before the existing owner applies the edit.
 
 **One partial boundary of a mirrored FUSE range edit verifies off-lock.**
 On Linux, an unrelated writer synced during the held peer chunk read for
