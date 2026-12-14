@@ -18290,10 +18290,12 @@ Cursor offsets and digests matched freshly encoded prefixes; resume and
 live and offline file-send checks passed. These are planning timings, not
 end-to-end speedups. Record planning still retains payloads in memory.
 
-**Taken — snajpagent a013, remove the duplicate VFSSEND2 file capture.**
-Move the already-owned verified payloads into VFSSEND2 planning for live
-and offline file output. Keep the shared wire encoder and borrowed transport
-APIs unchanged. Verify exact bytes and peak memory on the real Linux send path.
+**VFSSEND2 file planning moves the captured payloads rather than cloning them.**
+On Linux, peak owner RSS growth for a 113 MiB live send fell from about
+228 MiB to 115 MiB. Full and incremental offline sends exported a 56 MiB
+payload under a 120 MiB address-space limit with one allocator arena; the
+old full sender failed under that limit. The file bytes matched the vector
+encoder. Planned records still hold payloads in memory; transport is unchanged.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
