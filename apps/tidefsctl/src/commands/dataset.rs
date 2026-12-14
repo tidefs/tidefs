@@ -680,7 +680,11 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
                     }
                     Err(error) => {
                         if json {
-                            println!("{}", serde_json::json!({"ok": false, "target": target, "owner": "kernel", "error": error.to_string()}));
+                            let reason = error.to_string();
+                            let report = serde_json::json!({
+                                "ok": false, "target": target, "owner": "kernel", "error": reason,
+                            });
+                            write_dataset_stdout("filesystem mount", &report.to_string(), Some(&reason));
                         } else {
                             eprintln!("tidefsctl filesystem mount: {error}");
                         }
