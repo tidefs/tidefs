@@ -500,6 +500,42 @@ more requests, so pooled percentiles can hide missed turns. Compare file
 completion and total work as well. This is a rejection test for the owner
 handoff, not the OpenZFS comparison or a fix for the quadratic file scan.
 
+### Recheck a parked plan between file operations
+
+A diagnostic build of `21df738cd` timed each owner acquisition in the
+mounted read arm and logged the slot state on a miss. In `mirror-busy`,
+46,976 direct reads passed. Of 71 backend calls taking at least 100 ms,
+63 saw a parked plan, five a busy slot, two a pin refusal and one an
+empty slot. Together they spent 25.591 s on the first owner acquisition
+and 7.874 s on later acquisitions out of 33.489 s. None of the slow
+calls completed through the offered plan. The file, FLUSH, export and
+cold checks passed. This diagnostic separates waits, not CPU costs.
+
+A parked plan is not permission to read. A reader that gets the owner
+between operations can perform the same live checks itself and pin both
+members **before** releasing the owner. Close this one-request admission
+immediately. A file operation that starts during verification cannot
+inherit it. Finish outside both locks, using the existing path, receipt,
+payload and fallback checks. Never wait for the owner with the slot locked.
+If the file operation offered the plan first, take that offer instead.
+A miss must not keep retrying and starve an inventory or another export.
+
+This trades a bounded index check under the owner for a second owner
+acquisition after reading the map. No extra pinned bytes, handles or
+queues. Cold and unrelated requests keep the normal map walk. Do not
+cache recovered bytes, poll until an offer arrives, or assume an
+unchanged export protects physical locations. The same import-local
+limit applies on small hosts and across many attached exports. There is
+no change to placement, recovery, remote authority or on-media state.
+
+Reject if the reader holds the owner across member I/O, if a second
+request can use an expired admission, or if damage or relocation no
+longer causes refusal. Repeat the Linux `mirror-busy` gate above. Require
+less aggregate time in late ≥100 ms reads than the 33.941 s diagnostic
+and 52.580 s integrated run. Retain the file, inventory, FLUSH and cold
+checks. Monitor total time separately: this cannot remove the file sync
+work [measured with fixed read counts](../../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant).
+
 ### Standalone FLUSH: do not join an unfinished pack
 
 The ready slot bounds one leader and one follower. At owner admission

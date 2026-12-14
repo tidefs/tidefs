@@ -1914,7 +1914,35 @@ Theorem only_same_turn_can_repeat graph :
   fst (finish (Reading graph true) true true true) = Offered graph /\
   fst (finish (close (Reading graph true)) true true true) = Parked graph.
 Proof. now split. Qed.
+(* A reader with the owner can perform offer, take and close before
+   releasing the owner. Only physical protection survives that release. *)
+Definition direct old current eligible clean left right :=
+  close (take (offer (Parked old) current eligible) clean left right).
+
+Theorem direct_pinned_only_after_recheck old current eligible clean left right :
+  held (direct old current eligible clean left right) = true ->
+  old = current /\ eligible = true /\ clean = true /\ left = true /\ right = true /\
+  direct old current eligible clean left right = Reading current false.
+Proof.
+  unfold direct, offer. destruct (eligible && (old =? current)) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [-> E]. apply Nat.eqb_eq in E. subst old.
+  unfold take. destruct (clean && left && right) eqn:E; [|discriminate].
+  rewrite !andb_true_iff in E. simpl. tauto.
+Qed.
+
+Theorem direct_never_reoffers old current eligible clean left right path receipts whole :
+  let s := direct old current eligible clean left right in
+  take s true true true = s /\
+  forall id, snd (finish s path receipts whole) = Some id ->
+    fst (finish s path receipts whole) = Parked id.
+Proof.
+  unfold direct, offer. destruct (eligible && (old =? current));
+    unfold take; destruct (clean && left && right), path, receipts, whole;
+    simpl; split; try reflexivity; intros id H; inversion H; reflexivity.
+Qed.
 End FileTurnRead.
+Print Assumptions FileTurnRead.direct_pinned_only_after_recheck.
+Print Assumptions FileTurnRead.direct_never_reoffers.
 Print Assumptions FileTurnRead.admitted_at_selected_graph.
 Print Assumptions FileTurnRead.close_preserves_only_existing_pins.
 Print Assumptions FileTurnRead.failed_pair_releases_both.
