@@ -967,16 +967,36 @@ fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
         .arg(&fault)
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
         .output().unwrap());
-    assert!(!claim.exists());
-    let failure = ctl()
-        .args(["snapshot", "prune", &pool, "--keep-latest", "1", "--devices"])
-        .args(&members)
-        .env("LD_PRELOAD", &fault)
-        .env("TIDEFS_TEST_IMPORT_CLAIM", &claim)
-        .output().unwrap();
-    assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{failure:?}");
-    // The failed test process has exited. Remove only its exact retained claim.
-    std::fs::remove_file(&claim).unwrap();
+    let prune = |keep| {
+        let mut command = ctl();
+        command.args(["snapshot", "prune", &pool, "--keep-latest", keep, "--devices"]).args(&members);
+        command
+    };
+    let fail_release = |keep| {
+        assert!(!claim.exists());
+        let failure = prune(keep).env("LD_PRELOAD", &fault).env("TIDEFS_TEST_IMPORT_CLAIM", &claim)
+            .output().unwrap();
+        assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{failure:?}");
+        // The failed test process has exited. Remove only its exact retained claim.
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        assert!(failure.stdout.is_empty(), "{failure:?}");
+        String::from_utf8(failure.stderr).unwrap()
+    };
+    let member_state = || {
+        let before = blake3::Hasher::new().update_reader(File::open(&members[0]).unwrap()).unwrap().finalize();
+        (before, std::fs::metadata(&members[0]).unwrap().modified().unwrap())
+    };
+    let before = member_state();
+    let no_change = String::from_utf8(success(prune("2").output().unwrap())).unwrap();
+    assert!(no_change.contains("pruned=0") && no_change.contains("retained=2"), "{no_change}");
+    let error = fail_release("2");
+    assert!(error.contains("release read-only import claim") && error.contains("Input/output error"), "{error}");
+    assert!(error.contains("no snapshots pruned") && error.contains(no_change.trim_end()), "{error}");
+    assert!(!error.contains("committed") && !error.contains("reopen to establish"), "{error}");
+    assert_eq!(member_state(), before);
+
+    let error = fail_release("1");
     let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     let devices = scan["devices"].as_array().unwrap();
     assert_eq!(devices.len(), 1, "{scan}");
@@ -985,9 +1005,6 @@ fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
     assert_eq!(reopened.list_snapshots_checked().unwrap(), vec![kept]);
     assert_eq!(reopened.extract_snapshot_file_from_open_pool("keep", "/payload").unwrap(), b"keep");
     assert_eq!(reopened.read_file("/payload").unwrap(), b"live");
-    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
-    assert!(failure.stdout.is_empty(), "{failure:?}");
-    let error = String::from_utf8_lossy(&failure.stderr);
     assert!(error.contains("snapshot change committed"), "{error}");
     assert!(error.contains("labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim"), "{error}");
