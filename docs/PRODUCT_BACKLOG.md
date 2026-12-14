@@ -52628,9 +52628,11 @@ missing root sector. In the lost-reply case, the original descriptor
 synced and the repaired pair returned the grant with the old leader
 still down. Earlier failures did not reach root repair.
 
-**Taken — session 6952, verify compact clustered FUSE catch-up with pre-vote.**
-Compare the 18-frame refusal and 19-frame sustained-write cases with
-voter processes on one host. Keep independent raw-member cuts separate.
+**Compact clustered FUSE catch-up with pre-vote.** The
+[19-frame case](../validation/clustered-filesystem/README.md#compact-follower-catch-up-with-pre-vote)
+completed 96 overwrites, caught up on the same member, and served through
+leader loss. Both 18-frame runs stopped before the expected `ENOSPC`
+check. Independent raw-member crash recovery remains a separate case.
 
 **Clustered FUSE reused-frame replay with pre-vote remains unverified.**
 Three [attempts](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)

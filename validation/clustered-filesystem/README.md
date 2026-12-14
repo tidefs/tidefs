@@ -1358,6 +1358,33 @@ records must match across voters. The original FUSE descriptor and the
 replacement holder verify the final synced bytes. These are VM cuts,
 not physical media power-loss tests.
 
+#### Compact follower catch-up with pre-vote
+
+With OpenRaft `0.10.2`, the 19-frame case completed 96 fsynced
+overwrites, including 70 while voter 2 was stopped. Voter 2 caught up
+on the same member, then served with the remaining voter after voter 1
+stopped. The retained descriptor and cold successor read the expected
+bytes, and both holders returned their grants. All three journals
+contained the same 96 overwrite records, through edit index 100.
+
+The first 19-frame run stopped on overwrite 21 with `EIO` and an
+unexpected EOF while awaiting the edit reply. The stopped journals
+contained the first 20 overwrites on the live pair and no record for
+overwrite 21. The holder reported the outcome as unresolved and did
+not return the grant. The 18-frame runs did not reach the expected
+`ENOSPC` check: one failed on `fstat` before any edit, and one stopped
+at the election before mounting.
+
+The successful run used a local fixture copy that waited for enrollment
+listeners and skipped the preliminary cold-pair check. The mounted
+checks and deadlines were unchanged. This test does not qualify
+independent raw-member crash recovery or explain the earlier `EIO`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Successful 19-frame run | `4e82634728f5efbc9df49508e6928554cb3121a6cf2b0da4607a7872c6df2a04` |
+| 19-frame write failure | `679b54f8958e763539ab6363da26e5fb1507cd9f607f0aef4b70079030f8bcb3` |
+
 #### Reused-frame replay with pre-vote
 
 Three `--reuse-cut --replay-voter 2` attempts with OpenRaft `0.10.2`
