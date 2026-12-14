@@ -5,6 +5,13 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — verify named pack custody before cold Pool open (snajpagent 926a).**
+After a guest kill, replacing the backing mount with a private empty
+directory let the standalone ublk owner acknowledge a second pack move
+with the first pack absent. Refuse missing selected live or snapshot pack
+ranges before activation, without reading ordinary raw payload or changing
+the on-disk format. Restore the original mount and verify exact cold bytes.
+
 **Live local pack configuration refuses Linux iSCSI backing.** The standalone
 ublk owner rejects the mount and its bind alias before selection. On the
 same descriptor, independent pack placement and a synced write still work;
