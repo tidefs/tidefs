@@ -2655,9 +2655,7 @@ impl PoolRuntime {
         if volume_read_only_from_catalog(&self.root.catalog, &source_path)? {
             return Err(PoolRuntimeError::InvalidSnapshot("source volume is read-only"));
         }
-        if let Some(map_root) = captured_root.map_root {
-            load_volume_map_node(&self.pool, map_root, captured_root.geometry.map_level())?;
-        }
+        verify_volume_map_root(&self.pool, &captured_root)?;
         self.ensure_volume_not_exported(current.dataset_id, "restoring a volume snapshot")?;
         if current.root.geometry == captured_root.geometry
             && current.root.map_root == captured_root.map_root
@@ -2897,6 +2895,7 @@ impl PoolRuntime {
             self.open_volume_snapshot(snapshot_path)?;
         let (source_path, captured_root) =
             self.validate_volume_snapshot(snapshot_path, snapshot_reference, &snapshot_root)?;
+        verify_volume_map_root(&self.pool, &captured_root)?;
         // A retained snapshot can seed several incarnations of the same
         // name. Allocate from this publication, not from snapshot lineage.
         let clone_id = self.next_named_dataset_id()?;
@@ -7927,6 +7926,15 @@ fn collect_volume_root_object_keys(
     keys: &mut Vec<ObjectKey>,
 ) -> Result<()> {
     visit_volume_root_object_keys(pool, root, &mut |key| keys.push(key))
+}
+
+// Reusing a captured map must at least authenticate its entry point. A full
+// walk belongs to scrub, not to ordinary clone or rollback admission.
+fn verify_volume_map_root(pool: &Pool, root: &VolumeRoot) -> Result<()> {
+    if let Some(reference) = root.map_root {
+        load_volume_map_node(pool, reference, root.geometry.map_level())?;
+    }
+    Ok(())
 }
 
 fn visit_volume_root_object_keys(

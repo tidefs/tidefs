@@ -23,6 +23,26 @@ Proof. destruct claim, source, destination, same_snapshot, same_parent; cbn; int
 Print Assumptions invalid_clone_operand_cannot_activate.
 Print Assumptions clone_publication_needs_the_admitted_snapshot_and_parent.
 
+(* A nonempty captured map must authenticate both before writable recovery
+   and again before publication. None denotes a valid sparse map. *)
+Definition verified_clone_map (node : option bool) :=
+  match node with None => true | Some verified => verified end.
+
+Definition activate_clone_with_map claim source destination node :=
+  activate_clone_writer claim source destination && verified_clone_map node.
+
+Definition publish_clone_with_map claim source destination snapshot parent inspected recovered :=
+  may_publish_clone claim source destination snapshot parent &&
+    verified_clone_map inspected && verified_clone_map recovered.
+
+Theorem unreadable_clone_map_does_not_activate claim source destination :
+  activate_clone_with_map claim source destination (Some false) = false.
+Proof. unfold activate_clone_with_map. cbn. apply andb_false_r. Qed.
+
+Theorem unreadable_recovered_clone_map_does_not_publish claim source destination snapshot parent inspected :
+  publish_clone_with_map claim source destination snapshot parent inspected (Some false) = false.
+Proof. unfold publish_clone_with_map. cbn. apply andb_false_r. Qed.
+
 (* Promotion and deletion must also rejoin the checked identity and lineage. *)
 Definition may_publish_clone_change claim valid_target same_clone same_lineage :=
   claim && valid_target && same_clone && same_lineage.
