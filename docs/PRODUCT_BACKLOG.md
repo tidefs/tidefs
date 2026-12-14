@@ -4099,6 +4099,10 @@ failure object under `--json`. The Linux check covered `dataset list`,
 without inventory rows or property values, unchanged member bytes, and
 the existing text diagnostics when JSON is not requested.
 
+**Taken — snajpagent bb61, report offline dataset inventory setup failures.**
+Preserve the requested output format when offline `dataset list`,
+`filesystem list`, or `volume list` cannot prepare its metadata directory.
+
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with
 one member and an extra blank device. Offline inspection now refuses that
