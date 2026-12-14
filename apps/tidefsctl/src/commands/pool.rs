@@ -888,72 +888,79 @@ fn handle_pool_create(
         Ok(outcome) => outcome,
         Err(err) => {
             drop(automatic_mount);
-            if let CreateError::EnvelopePublication { path, created_by_attempt, .. } = &err {
-                let recovery = "a new envelope file was created but publication could not be confirmed; inspect it before retrying";
-                if json {
-                    let mut report = serde_json::json!({
-                        "ok": false,
-                        "created": false,
-                        "pool_name": pool_name,
-                        "kind": if *created_by_attempt { "envelope_publication_unconfirmed" } else { "envelope_publication_refused" },
-                        "envelope_created_by_attempt": created_by_attempt,
-                        "error": err.to_string(),
-                    });
-                    if let Some(path) = path.to_str() {
-                        report["envelope_path"] = serde_json::json!(path);
-                    }
-                    if *created_by_attempt {
-                        report["recovery"] = serde_json::json!(recovery);
-                    }
-                    println!("{report}");
-                } else {
-                    eprintln!("tidefsctl: pool create failed: {err}");
-                    if *created_by_attempt {
-                        eprintln!("Pool member initialization did not start; {recovery}");
-                    }
-                }
-                process::exit(1);
-            }
-            if let CreateError::MemberInitializationUnconfirmed { pool_guid, source } = &err {
-                let pool_guid = hex_guid(pool_guid);
-                let recovery = if encrypt_pool {
-                    "inspect the supplied members before retrying; retain the encryption envelope"
-                } else {
-                    "inspect the supplied members before retrying"
-                };
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
+            // Match exhaustively so any new error must select a report.
+            match &err {
+                CreateError::EnvelopePublication { path, created_by_attempt, .. } => {
+                    let recovery = "a new envelope file was created but publication could not be confirmed; inspect it before retrying";
+                    if json {
+                        let mut report = serde_json::json!({
                             "ok": false,
-                            "kind": "member_initialization_unconfirmed",
+                            "created": false,
                             "pool_name": pool_name,
-                            "attempted_pool_guid": pool_guid,
-                            "members_may_have_changed": true,
-                            "error": source.to_string(),
-                            "recovery": recovery,
-                        })
-                    );
-                } else {
-                    eprintln!("tidefsctl: pool create failed: {source}");
-                    eprintln!(
-                        "Pool '{pool_name}' ({pool_guid}) creation is unconfirmed; members may have changed; {recovery}"
-                    );
+                            "kind": if *created_by_attempt { "envelope_publication_unconfirmed" } else { "envelope_publication_refused" },
+                            "envelope_created_by_attempt": created_by_attempt,
+                            "error": err.to_string(),
+                        });
+                        if let Some(path) = path.to_str() {
+                            report["envelope_path"] = serde_json::json!(path);
+                        }
+                        if *created_by_attempt {
+                            report["recovery"] = serde_json::json!(recovery);
+                        }
+                        println!("{report}");
+                    } else {
+                        eprintln!("tidefsctl: pool create failed: {err}");
+                        if *created_by_attempt {
+                            eprintln!("Pool member initialization did not start; {recovery}");
+                        }
+                    }
+                    process::exit(1);
                 }
-                process::exit(1);
+                CreateError::MemberInitializationUnconfirmed { pool_guid, source } => {
+                    let pool_guid = hex_guid(pool_guid);
+                    let recovery = if encrypt_pool {
+                        "inspect the supplied members before retrying; retain the encryption envelope"
+                    } else {
+                        "inspect the supplied members before retrying"
+                    };
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": false,
+                                "kind": "member_initialization_unconfirmed",
+                                "pool_name": pool_name,
+                                "attempted_pool_guid": pool_guid,
+                                "members_may_have_changed": true,
+                                "error": source.to_string(),
+                                "recovery": recovery,
+                            })
+                        );
+                    } else {
+                        eprintln!("tidefsctl: pool create failed: {source}");
+                        eprintln!(
+                            "Pool '{pool_name}' ({pool_guid}) creation is unconfirmed; members may have changed; {recovery}"
+                        );
+                    }
+                    process::exit(1);
+                }
+                CreateError::DeviceOpen { .. }
+                | CreateError::DeviceLockBusy { .. }
+                | CreateError::DeviceLockFailed { .. }
+                | CreateError::DeviceTooSmall { .. }
+                | CreateError::DeviceAlreadyLabeled { .. }
+                | CreateError::Io { .. }
+                | CreateError::Label(_)
+                | CreateError::NameTooLong { .. }
+                | CreateError::AmbiguousMedia { .. }
+                | CreateError::ReplayKeyConflict { .. }
+                | CreateError::Store(_)
+                | CreateError::NoDevices
+                | CreateError::InvalidRedundancyPolicy { .. }
+                | CreateError::NotLocal { .. } => {
+                    refuse(Some("tidefsctl: pool create failed"), &err.to_string());
+                }
             }
-            // These variants arise only while acquiring the member roster,
-            // before envelope publication or any member write.
-            if json
-                && matches!(
-                    err,
-                    CreateError::DeviceLockBusy { .. } | CreateError::DeviceLockFailed { .. }
-                )
-            {
-                refuse(None, &err.to_string());
-            }
-            eprintln!("tidefsctl: pool create failed: {err}");
-            process::exit(1);
         }
     };
 

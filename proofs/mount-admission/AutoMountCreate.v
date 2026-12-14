@@ -197,6 +197,14 @@ Proof. destruct preflight, created, synced; cbn; intuition discriminate. Qed.
 
 Print Assumptions unconfirmed_envelope_reports_creation_without_member_writes.
 
+(* An admission refusal precedes envelope publication as well as all
+   member initialization; it is not the outcome of either write phase. *)
+Theorem refused_creation_admission_does_not_start_writes vacant file_synced dir_synced :
+  encrypted_member_writes false vacant file_synced dir_synced = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions refused_creation_admission_does_not_start_writes.
+
 (* Fresh envelope publication generates a new key. Retained encrypted
    labels cannot authorize that key, so this path must stop before publication. *)
 Definition fresh_envelope_admitted member_preflight retained_encrypted_label :=
