@@ -938,7 +938,7 @@ def main():
             os.fsync(sync_fd)
             fail_with(errno.EIO, lambda: os.listdir(sync_fd), 'recovered handle gained a capture')
 
-    def interrupted_call(step, seconds, action):
+    def interrupted_call(step, seconds, sweeps, action):
         # The relay never interrupts the edit route. Each sweep can
         # open at most one new observation connection per voter.
         before = streams.count()
@@ -952,7 +952,7 @@ def main():
             print(f'{step} with {seconds}s cutoff: {elapsed:.3f}s, {connections} new connections',
                   flush=True)
         require(streams.interrupted_all(), f'{step} missed an interrupted route')
-        require(connections <= 4 * len(SLOTS), f'{step} exceeded four sweeps')
+        require(connections <= sweeps * len(SLOTS), f'{step} exceeded {sweeps} sweeps')
         return elapsed
 
     def delayed_read(fd):
@@ -2474,15 +2474,16 @@ def main():
                     print('sync recovered the pending overwrite without republication', flush=True)
             elif args.observe_window:
                 fd = opened.fileno()
-                elapsed = interrupted_call('refused write', 3.25, lambda: fail_with(
+                elapsed = interrupted_call('refused write', 4.75, 5, lambda: fail_with(
                     errno.EIO, lambda: os.pwrite(fd, b'NO', 0), 'write survived a prolonged outage'))
-                require(elapsed < 3.25, 'failed write did not return during the outage')
+                require(4 <= elapsed < 4.75, 'failed write missed its last bounded sweep')
                 require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'failed preflight left a pending edit or new bytes')
                 prefix = committed_edits(journal(SLOTS[0]), 1)
                 require(all(journal_edits(journal(s), 1, committed_only=False) == prefix for s in SLOTS),
                         'failed preflight published an edit')
-                interrupted_call('overwrite', 2.2, mutate)
-                interrupted_call('sync', 2.2, lambda: os.fsync(fd))
+                elapsed = interrupted_call('overwrite', 3.78, 5, mutate)
+                require(elapsed >= 4, 'write bypassed the late inode recheck')
+                interrupted_call('sync', 2.2, 4, lambda: os.fsync(fd))
             elif streams is not None and args.overwrite:
                 # Close one observation on each route while all three
                 # voters stay up. Do not disturb the edit connections.
