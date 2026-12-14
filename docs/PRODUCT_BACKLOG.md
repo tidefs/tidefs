@@ -3562,10 +3562,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, report partial filesystem drain on live Pool export.**
-If Linux export closes some mounts before another mount refuses, report the
-partial drain without claiming shutdown. Verify refusal and retry through
-real FUSE mounts. Do not change mount order or shutdown admission.
+**Live Linux Pool export reports partial filesystem drain.**
+If an export removes mounts from the owner's registry before a later
+unmount refuses, the error reports how many it removed and confirms that
+it did not request shutdown. Linux QA verified that the busy mount and
+owner remained available, a second refusal did not count the first
+attempt's progress, and a clean retry preserved both files on reopen.
 
 **Live Pool repair reports why admission was refused.**
 `pool repair --json` identifies the Pool and reports a refusal code and
