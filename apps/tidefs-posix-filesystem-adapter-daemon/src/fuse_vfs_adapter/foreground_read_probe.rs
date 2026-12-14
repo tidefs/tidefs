@@ -2,7 +2,7 @@
 use super::*;
 use std::io;
 use std::os::fd::BorrowedFd;
-use tidefs_local_filesystem::persistence::native_checkpoint_probe::RemoteFileRead;
+use tidefs_local_filesystem::native_checkpoint_probe::RemoteFileRead;
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{
     checkpoint_service_probe::Reservation, foreground_read_service_probe::ReadProbe,
