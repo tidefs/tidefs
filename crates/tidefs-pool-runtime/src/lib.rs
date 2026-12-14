@@ -35,7 +35,8 @@ use tidefs_local_object_store::pool::{
     RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
-pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
+pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementCommitCredit, ReplacementReadCredit};
+pub use ingest_startup::IngestGraphRead;
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
     ObjectKey, PlacementReceipt, StoreError, StoreOptions,
@@ -832,6 +833,19 @@ impl PoolRuntime {
     /// This is a startup observation, not an authorization to write.
     pub fn ingest_startup_root_identity(&self) -> Option<IngestStartupRootIdentity> {
         self.ingest_startup_root
+    }
+
+    /// Inspect the installed pair's assigned graph on the very same closed
+    /// member. Consumes the closed Pool so no later inspection can replenish
+    /// its read credit. An unused landing yields no graph input.
+    pub fn inspect_ingest_graph<T, E: From<PoolRuntimeError>>(
+        pool: Pool, inspect: impl FnOnce(IngestGraphRead<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<Option<T>, E> {
+        let (bytes, identity) = pool.read_ingest_startup_root().map_err(PoolRuntimeError::from)?;
+        let (root, read) = ingest_startup::decode(&pool, identity, &bytes, true)?;
+        validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+        pool.verify_raw_member_next_records(&root.member_next_records).map_err(PoolRuntimeError::from)?;
+        read.map(inspect).transpose()
     }
 
     /// Open a labelled Pool directly from operator-selected devices without

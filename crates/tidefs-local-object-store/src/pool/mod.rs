@@ -13793,10 +13793,11 @@ impl Pool {
         self.ingest_startup_workspace_store()?.verify_ingest_landing(inventory, hold, landing)
     }
 
-    /// Validate the assignment in either permitted view without selecting it.
+    /// Validate the assignment without selecting it. `true` means an exact
+    /// installed pair was verified; `false` means the landing is unused.
     pub fn verify_ingest_startup_assignment(
         &self, predecessor: IngestStartupRootIdentity, expected: &IngestInstalledPrepare<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let store = self.ingest_startup_predecessor_store(predecessor)?;
         if store.ingest_checkpoint_names(expected.parent_inventory) {
             if store.raw_member_next_record() != Some(expected.root_birth)
@@ -13805,9 +13806,12 @@ impl Pool {
                 return Err(StoreError::InvalidOptions { reason: "ingest assignment does not match the predecessor frontier" });
             }
             self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
-            store.verify_ingest_landing(expected.parent_inventory, expected.hold.clone(), expected.landing.clone())
+            store.verify_ingest_landing(expected.parent_inventory, expected.hold.clone(), expected.landing.clone())?;
+            Ok(false)
         } else {
-            self.verify_ingest_installed_prepare(predecessor, expected)
+            let wire = self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
+            store.verify_ingest_installed_frames(predecessor.records.receipt.sequence, expected, &wire)?;
+            Ok(true)
         }
     }
 
@@ -13894,7 +13898,7 @@ impl Pool {
     pub fn verify_ingest_startup_dependencies(
         &self, expected: &[IngestDependencyIdentity], budget: &mut ReplacementReadCredit,
     ) -> Result<()> {
-        self.visit_ingest_startup_dependencies(expected, budget, |_| {})
+        self.visit_ingest_startup_dependencies(expected, budget, |_, _, _| {})
     }
 
     /// Fetch one exact terminal record, charging the same framed-read budget
@@ -13905,14 +13909,25 @@ impl Pool {
         if expected.payload_len > 8192 {
             return Err(StoreError::InvalidOptions { reason: "ingest terminal record exceeds 8192 bytes" });
         }
-        let mut bytes = Vec::new();
-        self.visit_ingest_startup_dependencies(std::slice::from_ref(expected), budget, |payload| bytes = payload)?;
-        Ok(bytes)
+        self.read_ingest_startup_dependency(expected, budget).map(|(bytes, _)| bytes)
     }
 
-    fn visit_ingest_startup_dependencies(
+    /// Return the checked bytes and receipt generation at one assigned birth.
+    pub fn read_ingest_startup_dependency(
+        &self, expected: &IngestDependencyIdentity, budget: &mut ReplacementReadCredit,
+    ) -> Result<(Vec<u8>, u64)> {
+        let mut checked = (Vec::new(), 0);
+        self.visit_ingest_startup_dependencies(std::slice::from_ref(expected), budget, |_, payload, generation| {
+            checked = (payload, generation);
+        })?;
+        Ok(checked)
+    }
+
+    /// Precharge and read the sorted batch. A visitor can see a verified
+    /// prefix before a later I/O error; discard it if the batch fails.
+    pub fn visit_ingest_startup_dependencies(
         &self, expected: &[IngestDependencyIdentity], budget: &mut ReplacementReadCredit,
-        mut visit: impl FnMut(Vec<u8>),
+        mut visit: impl FnMut(ObjectKey, Vec<u8>, u64),
     ) -> Result<()> {
         const MAX_DEPENDENCIES: usize = 64;
         let invalid = || StoreError::InvalidOptions {
@@ -13967,7 +13982,7 @@ impl Pool {
             }
             let payload = store.read_raw_plain_frame_once(birth.payload)?.ok_or_else(invalid)?;
             verify_detached_payload(&payload, &receipt)?;
-            visit(payload);
+            visit(dep.key, payload, receipt.generation);
         }
         Ok(())
     }

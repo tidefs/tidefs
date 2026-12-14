@@ -299,6 +299,18 @@ Qed.
 
 Print Assumptions admitted_batch_accounts_for_both_coordinates.
 Print Assumptions short_batch_reads_no_dependency.
+
+Theorem graph_handoff_spends_only_remaining_credit startup graph initial remaining final :
+  precharge startup initial = Some remaining ->
+  precharge graph remaining = Some final ->
+  add (price startup) (add (price graph) final) = initial.
+Proof.
+  intros Started Walked.
+  rewrite (admitted_batch_accounts_for_both_coordinates _ _ _ Walked).
+  now apply admitted_batch_accounts_for_both_coordinates in Started.
+Qed.
+
+Print Assumptions graph_handoff_spends_only_remaining_credit.
 End DependencyReadBudget.
 
 Module InspectSelectedDescriptor.

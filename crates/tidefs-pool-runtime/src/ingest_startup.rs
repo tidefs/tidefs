@@ -4,6 +4,7 @@ use super::{decode_pool_root, encode_pool_root, next_generation, semantic_root_k
     CanonicalPoolRoot, DatasetId, DatasetRootKind, DatasetRootRef,
     IngestStartupRootIdentity, ObjectKey, Pool, PoolRuntimeError, ReplacementReadCredit, Result};
 use tidefs_local_object_store::pool::{IngestDependencyIdentity, IngestInstalledPrepare};
+use std::collections::BTreeMap;
 
 const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP3";
 const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ1";
@@ -16,9 +17,54 @@ const DEPENDENCY_READ_CREDIT: ReplacementReadCredit = ReplacementReadCredit {
     bytes: 8 << 20,
 };
 
+/// A read-only filesystem graph input, not a graph verdict. All keys are
+/// bound to exact births by the retained assignment. This value owns the
+/// remaining startup budget and cannot be cloned or replenished.
+pub struct IngestGraphRead<'a> {
+    pool: &'a Pool,
+    predecessor: DatasetRootRef,
+    successor: DatasetRootRef,
+    ordered: Vec<ObjectKey>,
+    dependencies: BTreeMap<ObjectKey, IngestDependencyIdentity>,
+    checked: BTreeMap<ObjectKey, (Vec<u8>, u64)>,
+    budget: ReplacementReadCredit,
+}
+
+impl IngestGraphRead<'_> {
+    pub fn roots(&self) -> (DatasetRootRef, DatasetRootRef) {
+        (self.predecessor, self.successor)
+    }
+
+    /// Frozen stream order, including repeated uses of the same birth. This
+    /// does not describe logical offsets or lengths in the signed layout.
+    pub fn ordered_stream_keys(&self) -> &[ObjectKey] {
+        &self.ordered
+    }
+
+    /// Identity of a declared dependency, not proof it has been read.
+    pub fn assigned_birth(&self, key: ObjectKey) -> Option<&IngestDependencyIdentity> {
+        self.dependencies.get(&key)
+    }
+
+    pub fn read(&mut self, key: ObjectKey) -> Result<(Vec<u8>, u64)> {
+        let expected = self.dependencies.get(&key)
+            .ok_or(PoolRuntimeError::CorruptRoot("undeclared ingest graph dependency"))?;
+        if let Some(checked) = self.checked.remove(&key) {
+            return Ok(checked);
+        }
+        Ok(self.pool.read_ingest_startup_dependency(expected, &mut self.budget)?)
+    }
+}
+
 pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, bytes: &[u8]) -> Result<CanonicalPoolRoot> {
+    decode(pool, identity, bytes, false).map(|(root, _)| root)
+}
+
+pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, bytes: &[u8], graph: bool)
+    -> Result<(CanonicalPoolRoot, Option<IngestGraphRead<'a>>)>
+{
     if !bytes.starts_with(INSPECTION_MAGIC) {
-        return decode_pool_root(bytes);
+        return Ok((decode_pool_root(bytes)?, None));
     }
     let invalid = || PoolRuntimeError::CorruptRoot("invalid closed ingest inspection envelope");
     let mut at = INSPECTION_MAGIC.len();
@@ -63,7 +109,27 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
         };
         let plan = bytes.get(at..at + plan_len).ok_or_else(invalid)?;
         at += plan_len;
-        Some((metadata, window, birth, reference, dependency, plan))
+        let count = usize::from(take_u16(bytes, &mut at)?);
+        if count >= MAX_DEPENDENCIES { return Err(invalid()); }
+        let mut extra = Vec::with_capacity(count);
+        for _ in 0..count {
+            let dep = IngestDependencyIdentity {
+                pool: pool_id, member, topology,
+                key: ObjectKey::from_bytes32(take_array(bytes, &mut at)?),
+                payload_len: take_u64(bytes, &mut at)?,
+                payload_birth: take_u64(bytes, &mut at)?,
+                receipt_birth: take_u64(bytes, &mut at)?,
+                receipt_digest: take_array(bytes, &mut at)?,
+            };
+            if dep.key == head.key || dep.payload_len == 0 || dep.payload_birth >= dep.receipt_birth
+                || dep.receipt_birth >= root_birth || dep.key == dependency.key
+                || extra.last().is_some_and(|prior: &IngestDependencyIdentity| prior.key >= dep.key)
+            {
+                return Err(invalid());
+            }
+            extra.push(dep);
+        }
+        Some((metadata, window, birth, reference, dependency, plan, extra))
     };
     if pool_id != pool.pool_guid() || !identity.matches_position(member, topology, root_birth, receipt_birth)
         || stream == 0 || head.payload_birth >= head.receipt_birth || head.receipt_birth >= root_birth
@@ -80,20 +146,22 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
         .ok_or_else(invalid)?;
     // The dependency reads all share the fixed budget. No map rows come from the envelope.
     let mut budget = DEPENDENCY_READ_CREDIT;
-    if let Some((metadata, window, birth, reference, dependency, plan)) = completion {
-        if reference.semantic_generation <= base.semantic_generation || dependency.payload_len == 0
+    let mut supplied = None;
+    if let Some((metadata, window, birth, reference, dependency, plan, extra)) = completion {
+        if reference.semantic_generation <= base.semantic_generation || !(1..=8192).contains(&dependency.payload_len)
             || dependency.payload_birth >= dependency.receipt_birth || dependency.receipt_birth >= root_birth
             || birth <= receipt_birth
         {
             return Err(invalid());
         }
         let expected = encode_completion(&root, member, birth, reference, identity.receipt_digest())?;
-        pool.verify_ingest_startup_assignment(identity, &IngestInstalledPrepare {
+        let installed = pool.verify_ingest_startup_assignment(identity, &IngestInstalledPrepare {
             parent_inventory: inventory, hold: start..end, landing: landing_start..landing_end, metadata, window,
             root_birth: birth, receipt_birth: birth.checked_add(1).ok_or_else(invalid)?, root: &expected, receipt_plan: plan,
         })?;
-        let body = pool.read_ingest_startup_head(&dependency, &mut budget)?;
-        if blake3::hash(&body).as_bytes() != &reference.digest { return Err(invalid()); }
+        let checked = pool.read_ingest_startup_dependency(&dependency, &mut budget)?;
+        if blake3::hash(&checked.0).as_bytes() != &reference.digest { return Err(invalid()); }
+        supplied = Some((installed, reference, dependency, checked, extra));
     } else {
         pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
     }
@@ -138,13 +206,29 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     if mapped_bytes != head_bytes {
         return Err(invalid());
     }
+    let ordered = (graph && supplied.as_ref().is_some_and(|s| s.0))
+        .then(|| dependencies.iter().map(|dep| dep.key).collect());
     dependencies.sort_unstable_by_key(|dep| dep.key);
     if dependencies.windows(2).any(|pair| pair[0].key == pair[1].key && pair[0] != pair[1]) {
         return Err(invalid());
     }
     dependencies.dedup();
-    pool.verify_ingest_startup_dependencies(&dependencies, &mut budget)?;
-    Ok(root)
+    let mut checked = BTreeMap::new();
+    pool.visit_ingest_startup_dependencies(&dependencies, &mut budget, |key, bytes, generation| {
+        if ordered.is_some() { checked.insert(key, (bytes, generation)); }
+    })?;
+    let reader = if let Some((_, successor, typed, body, extra)) = supplied {
+        let mut declared: BTreeMap<_, _> = dependencies.into_iter().map(|dep| (dep.key, dep)).collect();
+        for dep in extra.into_iter().chain([typed]) {
+            if declared.insert(dep.key, dep).is_some_and(|prior| prior != dep) { return Err(invalid()); }
+        }
+        if declared.len() > MAX_DEPENDENCIES { return Err(invalid()); }
+        ordered.map(|ordered| {
+            checked.insert(typed.key, body);
+            IngestGraphRead { pool, predecessor: *base, successor, ordered, dependencies: declared, checked, budget }
+        })
+    } else { None };
+    Ok((root, reader))
 }
 
 fn encode_completion(
@@ -526,6 +610,7 @@ mod tests {
         }
         frozen.extend_from_slice(&typed.4);
         frozen.extend_from_slice(&plan);
+        frozen.extend_from_slice(&0_u16.to_le_bytes());
         frozen.extend_from_slice(&inner);
         // The immediate canonical put already seals and selects the pair.
         // A later generic drain may append deferred accounting records.
