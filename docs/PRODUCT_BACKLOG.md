@@ -5754,9 +5754,10 @@ inspection or replacement import. If the queue fills after preflight, the
 request connection refuses it too. Normal headless import and export and
 admitted offline status still work. Connected exchanges are unchanged.
 
-**Taken — snajpagent deeb, restore the cluster-only TideFS CLI build.**
-Compile the volume-holder helpers only with their block-volume callers.
-Verify cluster-only status and preserve the combined feature build.
+**The CLI builds on Linux with `cluster` and without `block-volume`.**
+The two volume-holder helpers use the same feature guard as their callers.
+The old cluster-only build failed with unused helpers. Cluster status refusal
+tests now pass with `cluster` alone and with `cluster,block-volume`.
 
 **Linux name-only preflight reports a full owner queue without waiting.**
 Device status, device removal, Pool integrity and cluster status now report a
