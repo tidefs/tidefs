@@ -2502,6 +2502,23 @@ the separate unexplained TLS EOF, the signed package kernel, or physical RDMA.
 | ublk and FUSE run | `efdd44be4e38df909e2e72b53b421e39da778ccd3dcb27aeef00bf24b1fc54b6` |
 | Filesystem cold package switch | `94a0083080f5dc96ffdeabe324eea8a763d8d7334cec1a1ef6cbb3e1a407ec5a` |
 
+### Ordinary warm recovery with native pre-vote
+
+On December 14, 2026 UTC, three fresh runs of the pre-vote CLI above
+passed on Linux `7.0.0-44-generic`. Use the same command with a fresh
+output directory and switch trace each time, omitting `--source-raft-split`.
+Do not inject a witness-stream cut or retry the first warm read.
+
+All three original ublk descriptors refused reads in minority, then
+returned exact warm data and holes without a new frame-source connection
+or peer payload. The following cold read used RXE. Both grants returned,
+and a different writer synced and read back a third block. These runs did
+not reproduce the earlier intermittent warm `EIO`; they do not identify
+a cause or replace a signed-kernel repeat.
+
+Consoles and switch traces SHA-256:
+`6d6bed9d1ad6a716307d1fd2fa46177c0c63157a26eb1b0d4278259ce08e36ed`.
+
 ### Check the 128 KiB peer-cache cell
 
 With `--rxe-root`, use `--blocks 32 --warm-minority-read --reader-host-ram

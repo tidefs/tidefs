@@ -7006,17 +7006,15 @@ block and hole on the original descriptor without new peer payload. A
 complete transport-only miss can start one fresh witness pass under the
 original deadline. No witness is accepted without fresh quorum authority.
 
-**Taken — session nine, unexplained first warm read after minority recovery.**
-Scope: the first retained-descriptor warm block on the installed
-`--minority-read` carrier, without an injected witness or source link cut.
-Keep the first refusal and determine whether quorum, cache, or local I/O
-failed before changing the read path. In a separate
-`--minority-read` control on the same candidate, the first warmed block
-returned `EIO` after voters reported a fresh majority. The switch saw no
-new frame-source connection. Three traced controls passed and did not
-identify the cause of the original failure. The injected stream cut does
-not account for this failure. A separate TLS closure while seeding the
-warm guard was traced to the RXE route error described above.
+**Open — unexplained first warm read after minority recovery.** The first
+warmed block returned `EIO` in an earlier `--minority-read` control after
+voters reported a fresh majority. The switch saw no new frame-source
+connection. Three traced controls and [three stock Linux repeats with
+native pre-vote](../validation/clustered-ublk-cut/README.md#ordinary-warm-recovery-with-native-pre-vote)
+passed without reproducing the failure. Neither the injected witness cut
+nor the separate RXE route error during warmup explains this refusal. On a
+fresh failure, correlate the first retained-descriptor read with the exact
+witness reply or refusal before changing the read path.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the
