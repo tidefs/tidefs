@@ -287,15 +287,6 @@ mod background_orphan_reclamation;
 pub mod capacity_authority;
 mod commit_group;
 mod constants;
-mod content;
-pub mod crash_hooks;
-#[cfg(test)]
-mod crash_recovery;
-pub mod deadlist;
-mod dedup;
-mod dedup_refcount;
-pub mod dirty_page_tracker;
-mod directory_table;
 // The native probe feature alone includes these private measurements.
 macro_rules! mounted_write_phase {
     ($stage:ident, $operation:expr) => {{
@@ -309,6 +300,15 @@ macro_rules! mounted_write_phase {
     }};
 }
 
+mod content;
+pub mod crash_hooks;
+#[cfg(test)]
+mod crash_recovery;
+pub mod deadlist;
+mod dedup;
+mod dedup_refcount;
+pub mod dirty_page_tracker;
+mod directory_table;
 use directory_table::{load_directory, DirectoryTable};
 pub mod encoding;
 mod error;
@@ -12315,39 +12315,47 @@ impl PoolDatasetOwner {
             planned_record.metadata_version = planned_tick;
         }
         Self::ensure_file_like_content(inode_id, &old_record)?;
-        let reader = self.mounted_content_reader();
-        let retained = detached.as_mut().and_then(|prepared| prepared.retained_manifest.take());
-        let mut predecessor = match retained.and_then(|manifest| reader.reuse_patch_predecessor(inode_id, &old_record, manifest)) {
-            Some(predecessor) => predecessor,
-            None => reader.read_patch_predecessor(inode_id, &old_record)?,
-        };
-        if uses_pending_version {
-            if let Some(claim) = self.filesystem.buffered_space.get(&inode_id) {
-                predecessor.select_claim_grain(claim.grain)?;
+        let predecessor = mounted_write_phase!(BaseLayout, || {
+            let reader = self.mounted_content_reader();
+            let retained = detached.as_mut().and_then(|prepared| prepared.retained_manifest.take());
+            let mut predecessor = match retained.and_then(|manifest| reader.reuse_patch_predecessor(inode_id, &old_record, manifest)) {
+                Some(predecessor) => predecessor,
+                None => reader.read_patch_predecessor(inode_id, &old_record)?,
+            };
+            if uses_pending_version {
+                if let Some(claim) = self.filesystem.buffered_space.get(&inode_id) {
+                    predecessor.select_claim_grain(claim.grain)?;
+                }
             }
-        }
+            Ok::<_, FileSystemError>(predecessor)
+        })?;
         let old_layout = predecessor.layout();
-        let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
-            old_layout,
-            &planned_record,
-            patches,
-            true,
-        )?;
-        #[cfg(feature = "policy-observation")]
-        let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
-        #[cfg(feature = "policy-observation")]
-        let allocation_bytes = allocation_bytes(&planned_entries)?;
-        let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(old_layout.write_chunk_size(), new_size, patches)?;
-        #[cfg(feature = "policy-observation")]
-        let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
-        let patch_ranges = self.coalesced_patch_ranges(patches)?;
-        let replaced_data_bytes =
-            Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &patch_ranges)?;
-        #[cfg(feature = "policy-observation")]
-        if allocation_bytes > old_allocation_bytes {
-            self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
-        }
-        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
+        let (dirty_allocation_bytes, replaced_data_bytes, _new_blocks) = mounted_write_phase!(Allocation, || {
+            let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
+                old_layout,
+                &planned_record,
+                patches,
+                true,
+            )?;
+            #[cfg(feature = "policy-observation")]
+            let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
+            #[cfg(feature = "policy-observation")]
+            let allocation_bytes = allocation_bytes(&planned_entries)?;
+            let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(old_layout.write_chunk_size(), new_size, patches)?;
+            #[cfg(feature = "policy-observation")]
+            let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
+            let patch_ranges = self.coalesced_patch_ranges(patches)?;
+            let replaced_data_bytes =
+                Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &patch_ranges)?;
+            #[cfg(feature = "policy-observation")]
+            if allocation_bytes > old_allocation_bytes {
+                self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
+            }
+            self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
+            #[cfg(not(feature = "policy-observation"))]
+            let new_blocks = ();
+            Ok::<_, FileSystemError>((dirty_allocation_bytes, replaced_data_bytes, new_blocks))
+        })?;
 
         // An accepted buffered write already owns its inode version and
         // commit-group charge. Preparing immutable content must not roll
@@ -12366,7 +12374,7 @@ impl PoolDatasetOwner {
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
                 let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-                let attempt = write_mounted_content_with_patch_batch(
+                let attempt = mounted_write_phase!(PatchWrite, || write_mounted_content_with_patch_batch(
                     WriteChunkedContentPatchBatch {
                             dedup_enabled: self.filesystem.dedup_enabled,
                             store: &mut content_store,
@@ -12383,7 +12391,7 @@ impl PoolDatasetOwner {
                     },
                     &predecessor,
                     detached.take(),
-                );
+                ));
                 drop(dedup);
                 match attempt {
                     Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. }))
@@ -12400,14 +12408,16 @@ impl PoolDatasetOwner {
                     self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
                 }
             };
-            self.filesystem.publication_chunk_evidence.record_checked_batch(&mut content_write);
-            self.rewrite_side_state_after_content_write(
-                inode_id,
-                old_layout,
-                predecessor.is_implicit_empty(),
-                &record,
-                &content_write,
-            )
+            mounted_write_phase!(SideState, || {
+                self.filesystem.publication_chunk_evidence.record_checked_batch(&mut content_write);
+                self.rewrite_side_state_after_content_write(
+                    inode_id,
+                    old_layout,
+                    predecessor.is_implicit_empty(),
+                    &record,
+                    &content_write,
+                )
+            })
         })();
         let (mut rewrite_trim_plan, receipted_allocation_entries) = match prepared {
             Ok(plan) => plan,
@@ -12418,57 +12428,59 @@ impl PoolDatasetOwner {
                 return Err(err);
             }
         };
-        if uses_pending_version {
-            self.filesystem.mutation_recorded_commit_group_write = true;
-        }
-        // Install the new version only after its content has been sealed.
-        self.filesystem.state.generation = self.filesystem.state.generation.max(record.data_version);
-        rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
-        if dirty_allocation_bytes > 0 && !uses_pending_version {
-            self.filesystem
-                .dirty_set
-                .record_data_write(inode_id, dirty_allocation_bytes);
-            let _accepted_by_commit_group =
-                self.record_mutation_commit_group_write(dirty_allocation_bytes);
-        }
-        #[cfg(feature = "policy-observation")]
-        self.record_policy_allocation_claim(inode_id, new_blocks, record.data_version);
+        mounted_write_phase!(Install, || {
+            if uses_pending_version {
+                self.filesystem.mutation_recorded_commit_group_write = true;
+            }
+            // Install the new version only after its content has been sealed.
+            self.filesystem.state.generation = self.filesystem.state.generation.max(record.data_version);
+            rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
+            if dirty_allocation_bytes > 0 && !uses_pending_version {
+                self.filesystem
+                    .dirty_set
+                    .record_data_write(inode_id, dirty_allocation_bytes);
+                let _accepted_by_commit_group =
+                    self.record_mutation_commit_group_write(dirty_allocation_bytes);
+            }
+            #[cfg(feature = "policy-observation")]
+            self.record_policy_allocation_claim(inode_id, _new_blocks, record.data_version);
 
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        if uses_pending_version {
-            self.filesystem
-                .buffered_write_base_records
-                .remove(&inode_id);
-        }
-        if !uses_pending_version || record.data_version != planned_tick {
-            self.mark_inode_metadata_dirty(inode_id);
-            Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
             self.filesystem
                 .inode_cache
                 .borrow_mut()
                 .invalidate(inode_id);
-            self.mark_inode_content_dirty(inode_id);
-        }
-        self.account_rewrite_replaced_data(rewrite_trim_plan.replaced_data_bytes);
-        let committed = if uses_pending_version {
-            // Write acceptance already assigned this version to the current
-            // commit group. Materializing its bytes during writeback is part
-            // of closing that commit group, not a new mutation that may start
-            // another commit recursively. The closing group owns this debt.
-            self.apply_rewrite_trim_plan(rewrite_trim_plan);
-            record
-        } else {
-            self.commit_content_rewrite(record, rewrite_trim_plan)?
-        };
-        if let Some(entries) = receipted_allocation_entries {
-            self.filesystem
-                .authenticated_content_allocation_cache
-                .record_live_entries(&committed, entries);
-        }
-        Ok(committed)
+            if uses_pending_version {
+                self.filesystem
+                    .buffered_write_base_records
+                    .remove(&inode_id);
+            }
+            if !uses_pending_version || record.data_version != planned_tick {
+                self.mark_inode_metadata_dirty(inode_id);
+                Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
+                self.filesystem
+                    .inode_cache
+                    .borrow_mut()
+                    .invalidate(inode_id);
+                self.mark_inode_content_dirty(inode_id);
+            }
+            self.account_rewrite_replaced_data(rewrite_trim_plan.replaced_data_bytes);
+            let committed = if uses_pending_version {
+                // Write acceptance already assigned this version to the current
+                // commit group. Materializing its bytes during writeback is part
+                // of closing that commit group, not a new mutation that may start
+                // another commit recursively. The closing group owns this debt.
+                self.apply_rewrite_trim_plan(rewrite_trim_plan);
+                record
+            } else {
+                self.commit_content_rewrite(record, rewrite_trim_plan)?
+            };
+            if let Some(entries) = receipted_allocation_entries {
+                self.filesystem
+                    .authenticated_content_allocation_cache
+                    .record_live_entries(&committed, entries);
+            }
+            Ok(committed)
+        })
     }
 
     fn allows_detached_file_encoding(&self) -> bool {
@@ -12715,7 +12727,7 @@ impl PoolDatasetOwner {
         if let Some(buffer) = buffer {
             match result {
                 Ok(true) => {
-                    self.finalize_write_buffer(inode_id, &buffer);
+                    mounted_write_phase!(FinalizeBuffer, || self.finalize_write_buffer(inode_id, &buffer));
                 }
                 Ok(false) => {}
                 Err(_) => {

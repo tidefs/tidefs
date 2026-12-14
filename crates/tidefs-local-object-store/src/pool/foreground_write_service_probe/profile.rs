@@ -25,9 +25,20 @@ pub enum Stage {
     CommitPublish,
     RootSelect,
     CarrierSync,
+    BaseLayout,
+    Allocation,
+    PatchWrite,
+    ImmutableBatch,
+    MemberAppend,
+    MemberTail,
+    MemberBarrier,
+    MemberReadback,
+    SideState,
+    Install,
+    FinalizeBuffer,
 }
 
-const STAGES: usize = Stage::CarrierSync as usize + 1;
+const STAGES: usize = Stage::FinalizeBuffer as usize + 1;
 
 #[derive(Default)]
 pub struct Sample {
@@ -47,10 +58,36 @@ pub fn take() -> Option<Sample> {
     CURRENT.with_borrow_mut(Option::take)
 }
 
+// Keep member subspans inside the file-data batch. Root publication
+// can use the same Pool methods, but it has a separate timing span.
+thread_local! {
+    static IN_IMMUTABLE_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct BatchScope(bool);
+
+impl Drop for BatchScope {
+    fn drop(&mut self) {
+        IN_IMMUTABLE_BATCH.set(self.0);
+    }
+}
+
 pub fn measure<T>(stage: Stage, operation: impl FnOnce() -> T) -> T {
+    let member = matches!(
+        stage,
+        Stage::MemberAppend | Stage::MemberTail | Stage::MemberBarrier | Stage::MemberReadback
+    );
+    if member && !IN_IMMUTABLE_BATCH.get() {
+        return operation();
+    }
     let started = CURRENT
         .with_borrow(|current| current.is_some())
         .then(Instant::now);
+    let _batch = if matches!(stage, Stage::ImmutableBatch) && started.is_some() {
+        Some(BatchScope(IN_IMMUTABLE_BATCH.replace(true)))
+    } else {
+        None
+    };
     let result = operation();
     if let Some(started) = started {
         let elapsed = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;

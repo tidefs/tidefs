@@ -4079,7 +4079,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     let manifest_key = content_object_key_for_version(record.inode_id, record.data_version);
     let mut prepared = None;
     let receipt =
-        store.put_prepublication_data_with_parent(&payloads, manifest_key, |leaves| {
+        mounted_write_phase!(ImmutableBatch, || store.put_prepublication_data_with_parent(&payloads, manifest_key, |leaves| {
             let manifest = sparse_manifest_with_placement(
                 grain,
                 record,
@@ -4090,7 +4090,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             let bytes = encode_content_manifest_sparse(&manifest);
             prepared = Some(manifest);
             bytes
-        })?;
+        }))?;
     dedup_index.record_chunks_written(chunk_batch.len() as u64);
     let manifest = prepared.expect("publishing content encodes its manifest");
     #[cfg(feature = "quorum-write")]

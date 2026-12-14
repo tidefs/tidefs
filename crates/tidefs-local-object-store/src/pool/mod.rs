@@ -23,6 +23,19 @@ pub mod foreground_read_service_probe;
 #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
 #[doc(hidden)]
 pub mod foreground_write_service_probe;
+
+macro_rules! dependency_phase {
+    ($stage:ident, $operation:expr) => {{
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        {
+            use foreground_write_service_probe::profile::{measure, Stage};
+            measure(Stage::$stage, $operation)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "root-sync-fault")))]
+        { ($operation)() }
+    }};
+}
+
 pub mod commit_group;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
@@ -10787,36 +10800,40 @@ impl Pool {
                 } else {
                     None
                 };
-                for &idx in &authority_indices {
-                    self.devices[idx].begin_prepublication_append_batch();
-                }
+                let stage_error = dependency_phase!(MemberAppend, || {
+                    for &idx in &authority_indices {
+                        self.devices[idx].begin_prepublication_append_batch();
+                    }
 
-                let mut before_rollback = || {
-                    if let Some(shared) = &mut shared {
-                        (shared.before_unscoped)();
-                    }
-                };
-                let mut stage_error = None;
-                for (key, payload, payload_checksum, placement) in planned {
-                    let result = self.put_preflighted_absent_pool_wide(
-                        key,
-                        payload,
-                        payload_checksum,
-                        &authority_indices,
-                        placement,
-                        &mut before_rollback,
-                    );
-                    match result {
-                        Ok((_stored, receipt)) => {
-                            expected_receipts.insert(key, receipt);
-                            newly_staged.insert(key);
+                    let mut before_rollback = || {
+                        if let Some(shared) = &mut shared {
+                            (shared.before_unscoped)();
                         }
-                        Err(error) => {
-                            stage_error = Some(error);
-                            break;
+                    };
+                    let mut stage_error = None;
+                    for (key, payload, payload_checksum, placement) in planned {
+                        let result = self.put_preflighted_absent_pool_wide(
+                            key,
+                            payload,
+                            payload_checksum,
+                            &authority_indices,
+                            placement,
+                            &mut before_rollback,
+                        );
+                        match result {
+                            Ok((_stored, receipt)) => {
+                                expected_receipts.insert(key, receipt);
+                                newly_staged.insert(key);
+                            }
+                            Err(error) => {
+                                stage_error = Some(error);
+                                break;
+                            }
                         }
                     }
-                }
+
+                    stage_error
+                });
 
                 if let Some(shared) = shared {
                     if let Some(error) = stage_error {
@@ -10836,12 +10853,15 @@ impl Pool {
                         // Even an empty batch can write the terminator here.
                         *started = true;
                     }
-                    let mut tail_error = None;
-                    for &idx in &authority_indices {
-                        if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
-                            tail_error.get_or_insert(error);
+                    let tail_error = dependency_phase!(MemberTail, || {
+                        let mut tail_error = None;
+                        for &idx in &authority_indices {
+                            if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
+                                tail_error.get_or_insert(error);
+                            }
                         }
-                    }
+                        tail_error
+                    });
                     if let Some(error) = stage_error.or(tail_error) {
                         if serial_replacement {
                             // A failed terminator write or verification may have
@@ -10879,23 +10899,26 @@ impl Pool {
             return Ok(None);
         }
 
-        if !newly_staged.is_empty() && shared_root.is_none() {
-            self.sync_prepublication_batch(&authority_indices)?;
+        let needs_barrier = !newly_staged.is_empty() && shared_root.is_none();
+        if needs_barrier {
+            dependency_phase!(MemberBarrier, || self.sync_prepublication_batch(&authority_indices))?;
             if authority_indices == [0] {
                 direct_member_frontier = self.direct_raw_dependency_frontier();
             }
-            let mut readback_error = None;
-            for &idx in &authority_indices {
-                if let Err(error) = self.devices[idx].load_prepublication_batch_readback() {
-                    readback_error.get_or_insert(error);
+        }
+        let readback_result = dependency_phase!(MemberReadback, || {
+            if needs_barrier {
+                let mut readback_error = None;
+                for &idx in &authority_indices {
+                    if let Err(error) = self.devices[idx].load_prepublication_batch_readback() {
+                        readback_error.get_or_insert(error);
+                    }
+                }
+                if let Some(error) = readback_error {
+                    self.fail_staged_batch_readback(&authority_indices);
+                    return Err(error);
                 }
             }
-            if let Some(error) = readback_error {
-                self.fail_staged_batch_readback(&authority_indices);
-                return Err(error);
-            }
-        }
-        let readback_result = (|| {
             for (&key, &(payload, _payload_checksum)) in &expected_payloads {
                 if newly_staged.contains(&key) {
                     let receipt =
@@ -10959,7 +10982,7 @@ impl Pool {
                     Ok((receipt, expected_payloads[key].1))
                 })
                 .collect()
-        })();
+        });
         if !newly_staged.is_empty() || (staging.is_some() && direct_member_frontier.is_some()) {
             if readback_result.is_err() {
                 self.fail_staged_batch_readback(&authority_indices);
