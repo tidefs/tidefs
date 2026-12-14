@@ -3123,6 +3123,7 @@ impl PoolRuntime {
             }
             VolumeCloneChange::Delete => {
                 self.ensure_volume_not_exported(summary.clone_id, "destroying the volume clone")?;
+                self.require_local_volume_root_change(summary.clone_id)?;
                 Arc::make_mut(&mut next.catalog).destroy(path)?;
                 next.dataset_roots.remove(&summary.clone_id);
             }

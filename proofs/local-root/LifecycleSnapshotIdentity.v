@@ -104,6 +104,19 @@ Theorem clone_promotion_does_not_require_reclaim lineage graph count limit :
   admits_offline_volume_clone_change false lineage graph count limit = lineage.
 Proof. destruct lineage; reflexivity. Qed.
 
+(* Once the clone and lineage have been admitted, only deletion changes
+   the volume root. Promotion does not remove that root. *)
+Definition clone_change_requires_quorum (deleting : bool) (bound : option nat) (clone : nat) :=
+  deleting && match bound with Some dataset => dataset =? clone | None => false end.
+
+Theorem deleting_bound_clone_requires_quorum clone :
+  clone_change_requires_quorum true (Some clone) clone = true.
+Proof. unfold clone_change_requires_quorum. now rewrite Nat.eqb_refl. Qed.
+
+Theorem promoting_bound_clone_keeps_local_authority clone :
+  clone_change_requires_quorum false (Some clone) clone = false.
+Proof. reflexivity. Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This
