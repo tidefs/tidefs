@@ -5444,6 +5444,11 @@ whose selected root was unreadable. The mounted owner now uses the same
 preflight as offline deletion. It refused the damaged target, kept the live
 filesystem readable, and deleted the requested target after repair.
 
+**Filesystem destroy refuses an unreadable selected reclaim index.** Linux
+confirmed that offline `--force` now refuses without member writes. The exact
+root and index remained selected, and deletion worked after restoring the
+index bytes. This checks the selected index, not its pages or space reuse.
+
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
