@@ -19460,6 +19460,10 @@ dependency without another append; the old inventory refused that receipt.
 The [trial](design/recovered-ingest-drain.md#publish-reachability-before-choosing-the-completed-root)
 does not validate Runtime reclaim, holds or retirement.
 
+**Taken — snajpagent: separate whole-stream ingest retirement from physical reuse.**
+Check whether the selected completion can retire the entire frozen head
+without another root publication, while keeping old ranges charged.
+
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
 consumed a sector offered for checkpoint staging. A retry workspace must
