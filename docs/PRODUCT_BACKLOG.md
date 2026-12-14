@@ -39205,6 +39205,11 @@ marker on both members. Writable import removed the inode and cleared the
 marker receipt; the unrelated file stayed byte-for-byte intact. This is a
 process-loss check, not a power-loss test.
 
+**Taken — session e384, exclude captured open-unlink inodes from filesystem rollback.**
+Exercise rollback to a snapshot taken after an unlink with the descriptor
+still open. Verify the replacement does not restore the orphan or its
+capacity charge, and that retained snapshot and surviving data are intact.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
