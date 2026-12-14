@@ -4936,10 +4936,13 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, reopened member identity before explicit block attach.**
-Use the label at the selected offset on each reopened geometry handle before
-routing to a live owner or starting standalone recovery. Cover a same-size
-blank replacement; leave other explicit command families to their owners.
+**Explicit block attach checks the reopened member identity before routing.**
+On Linux, replacing a discovered member path with a same-size blank image
+previously sent the request to the live owner. Attach now verifies the label
+at the selected offset on each geometry handle before live routing or
+standalone recovery. The regression confirmed local refusal, unchanged
+replacement bytes and import claim, and no new disk record. The intact
+member still reached the owner. This test did not require a ublk disk.
 
 **Explicit operator routing checks the selected label's committed-root extent.**
 On Linux, `block attach` previously forwarded a validly checksummed label
