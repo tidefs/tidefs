@@ -5366,6 +5366,12 @@ roster. A Linux CLI check verified the configured value before and after the
 claim, refusal without partial output while it was held, and unchanged member
 bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
+**Taken — snajpagent 065d, preserve import records in the shared read-only Pool helper.**
+Use the vacant-only observation claim for offline Pool and filesystem
+properties, snapshot listing, and snapshot send through the shared helper.
+Verify refusal, unchanged custody and media, and successful idle reads.
+Do not change catalog edits, live routing, or the snapshot wire format.
+
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
 exact exported read-only roster and local import claim are held. The Linux
