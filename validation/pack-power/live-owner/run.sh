@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -81,6 +81,36 @@ if [[ $pack_case == nbd-backing ]]; then
     mod=$(modinfo -n nbd)
     case "$mod" in *.zst) zstd -dq -c "$mod" > root/nbd.ko;; *.ko) install -m 644 "$mod" root/nbd.ko;; *) exit 1;; esac
 fi
+if [[ $pack_case == iscsi-backing ]]; then
+    for tool in tgtd tgtadm iscsid iscsiadm; do
+        if [[ -n ${ISCSI_TOOLS:-} ]]; then
+            tool_path=$(realpath -e -- "$ISCSI_TOOLS/$tool")
+        else
+            tool_path=$(realpath -e -- "$(command -v "$tool")")
+        fi
+        install "$tool_path" "root/bin/$tool"
+        sha256sum "$tool_path"
+        ldd "$tool_path" > iscsi-ldlibs
+        if grep -q 'not found' iscsi-ldlibs; then cat iscsi-ldlibs >&2; exit 1; fi
+        # Put dependencies from extracted packages on the guest loader path.
+        while read -r soname lib; do
+            install -D "$lib" "root/lib/x86_64-linux-gnu/$soname"
+        done < <(awk '$3 ~ /^\// {print $1, $3}' iscsi-ldlibs)
+        awk '$1 ~ /^\// {print}' iscsi-ldlibs >> ldlibs
+    done
+    mkdir -p root/etc/iscsi root/var/lib/iscsi root/iscsi-modules
+    printf 'InitiatorName=iqn.2026-12.test.tidefs:guest\n' >root/etc/iscsi/initiatorname.iscsi
+    touch root/etc/iscsi/iscsid.conf
+    for name in scsi_transport_iscsi libiscsi libiscsi_tcp iscsi_tcp sd_mod; do
+        mod=$(modinfo -n "$name")
+        case "$mod" in
+            '(builtin)') ;;
+            *.zst) zstd -dq -c "$mod" > "root/iscsi-modules/$name.ko";;
+            *.ko) install -m 644 "$mod" "root/iscsi-modules/$name.ko";;
+            *) exit 1;;
+        esac
+    done
+fi
 if [[ $pack_case == stacked-backing ]]; then
     install /usr/sbin/dmsetup root/bin/dmsetup
     ldd /usr/sbin/dmsetup >> ldlibs
@@ -115,7 +145,7 @@ while read -r lib; do install -D "$lib" "root$lib"; done < <(awk '$3 ~ /^\// {pr
 mod=$(modinfo -n ublk_drv)
 case "$mod" in *.zst) zstd -dq -c "$mod" > root/ublk.ko;; *.ko) install -m 644 "$mod" root/ublk.ko;; *) exit 1;; esac
 od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' >root/test-key
-if [[ $pack_case == self-backing || $pack_case == stacked-backing || $pack_case == sibling-backing || $pack_case == nbd-backing ]]; then
+if [[ $pack_case == self-backing || $pack_case == stacked-backing || $pack_case == sibling-backing || $pack_case == nbd-backing || $pack_case == iscsi-backing ]]; then
     mkdir -p inner/packs
     chmod 700 inner/packs
     truncate -s16M root/self.raw

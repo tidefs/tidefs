@@ -119,7 +119,7 @@ write)
         ctl volume create "$pool/peer" --size 33554432 --devices /dev/vda1
     fi
     case "$pack_case" in
-    placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -139,7 +139,7 @@ write)
     attach
     exec 3<>/dev/ublkb0
     guard_offset=1048576
-    if [ "$pack_case" = nbd-backing ]; then guard_offset=33554432; fi
+    case "$pack_case" in nbd-backing|iscsi-backing) guard_offset=33554432;; esac
     head -c 65536 /dev/urandom >/tmp/first
     fd-check write "$guard_offset" /tmp/first
     volume_image_digest >/backing/snapshot.sha
@@ -401,6 +401,60 @@ write)
         umount /nbd
         qemu-nbd --disconnect /dev/nbd0
     fi
+    if [ "$pack_case" = iscsi-backing ]; then
+        move_chunk=20
+        dd if=/self.raw of=/dev/ublkb0 bs=1048576 conv=fsync
+        for name in scsi_transport_iscsi libiscsi libiscsi_tcp iscsi_tcp sd_mod; do
+            if [ -f "/iscsi-modules/$name.ko" ]; then insmod "/iscsi-modules/$name.ko"; fi
+        done
+        ip link set lo up
+        mkdir -p /var/run/tgtd /run/lock/iscsi
+        tgtd -f </dev/null >/tmp/tgtd.log 2>&1 &
+        for i in $(seq 1 200); do
+            if tgtadm --lld iscsi --mode target --op show >/tmp/tgt.log 2>&1; then break; fi
+            sleep 0.05
+        done
+        tgtadm --lld iscsi --mode target --op show || { cat /tmp/tgtd.log; exit 70; }
+        target_iqn=iqn.2026-12.test.tidefs:recursive
+        tgtadm --lld iscsi --mode target --op new --tid 1 --targetname "$target_iqn"
+        tgtadm --lld iscsi --mode logicalunit --op new --tid 1 --lun 1 --backing-store /dev/ublkb0
+        tgtadm --lld iscsi --mode target --op bind --tid 1 --initiator-address 127.0.0.1
+        iscsid
+        iscsiadm --mode node --op new --targetname "$target_iqn" --portal 127.0.0.1:3260
+        timeout 20 iscsiadm --mode node --targetname "$target_iqn" --portal 127.0.0.1:3260 --login
+        for i in $(seq 1 200); do
+            if [ -b /dev/sda ] && [ "$(cat /sys/block/sda/size)" = 131072 ]; then break; fi
+            sleep 0.05
+        done
+        [ -b /dev/sda ] && [ "$(cat /sys/block/sda/size)" = 131072 ]
+        devpath=$(readlink -f /sys/block/sda)
+        # Bind the observed session to this disk rather than accepting a
+        # different local disk named sda.
+        set -- /sys/class/iscsi_session/session*
+        [ "$#" = 1 ] && [ -L "$1" ]
+        session=$(readlink -f "$1")
+        case "$devpath" in "${session%/iscsi_session/*}"/*) ;; *) exit 70;; esac
+        echo "PACK-ISCSI-NODE $devpath"
+        [ -d /sys/block/sda/slaves ] && [ -z "$(ls -A /sys/block/sda/slaves)" ]
+        mkdir /iscsi /iscsi-alias
+        mount -t ext4 /dev/sda /iscsi || { dmesg | tail -40; exit 70; }
+        mount -o bind /iscsi/packs /iscsi-alias
+        echo "PACK-ISCSI-BACKING-TRY diskseq=$seq1"
+        for candidate in /iscsi/packs /iscsi-alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'pack directory depends on an unverified iSCSI attachment' /tmp/refused
+        done
+        [ -z "$(ls -A /iscsi/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo "PACK-ISCSI-BACKING-REFUSED diskseq=$seq1"
+        umount /iscsi-alias
+        umount /iscsi
+        timeout 20 iscsiadm --mode node --targetname "$target_iqn" --portal 127.0.0.1:3260 --logout
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -412,7 +466,7 @@ write)
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     fd-check read "$((move_chunk*1048576))" /tmp/second
-    if [ "$move_chunk" = 2 ] || [ "$pack_case" = nbd-backing ]; then
+    if [ "$move_chunk" = 2 ] || [ "$pack_case" = nbd-backing ] || [ "$pack_case" = iscsi-backing ]; then
         fd-check read "$guard_offset" /tmp/first
     fi
     head -c 4096 /dev/urandom >/tmp/third
@@ -469,7 +523,10 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = nbd-backing ]; then
+    if [ "$pack_case" = iscsi-backing ]; then
+        [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+        echo PACK-ISCSI-COLD-OK
+    elif [ "$pack_case" = nbd-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         echo PACK-NBD-COLD-OK
     elif [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||

@@ -80,6 +80,8 @@ try:
                 assert 'PACK-SELF-BACKING-REFUSED' in log
             if pack_case == 'sibling-backing':
                 assert re.search(r'PACK-SIBLING-BACKING-REFUSED diskseq=\d+', log)
+            if pack_case == 'iscsi-backing':
+                assert re.search(r'PACK-ISCSI-BACKING-REFUSED diskseq=\d+', log)
             if pack_case == 'nbd-backing':
                 assert re.search(r'PACK-NBD-BACKING-REFUSED diskseq=\d+', log)
             if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
@@ -156,7 +158,9 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'sibling-backing':
         assert log.count('PACK-SIBLING-COLD-OK') == 1
-    if pack_case == 'nbd-backing':
+    if pack_case == 'iscsi-backing':
+        assert log.count('PACK-ISCSI-COLD-OK') == 1
+    elif pack_case == 'nbd-backing':
         assert log.count('PACK-NBD-COLD-OK') == 1
     elif pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
