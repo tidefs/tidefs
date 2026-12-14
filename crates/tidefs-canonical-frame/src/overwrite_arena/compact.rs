@@ -343,11 +343,35 @@ impl Format {
         state: &State,
         view: Retained,
     ) -> Result<[Frame; CHECKPOINT_PAGES]> {
+        self.validate(state, view, choice.generation, choice.root)?;
+        self.serialize_checkpoint(choice, state)
+    }
+
+    /// Check the edit and encode its new checkpoint in one operation. Only
+    /// the state returned by `apply` for this exact choice reaches the
+    /// serializer. Callers with an arbitrary state use `encode_checkpoint`.
+    pub fn fold_edit(
+        self,
+        choice: Choice,
+        previous: ArenaRef,
+        before: &State,
+        view: Retained,
+        edit: Edit,
+    ) -> Result<(State, [Frame; CHECKPOINT_PAGES])> {
+        let state = self.apply(choice, previous, before, view, edit)?;
+        let frames = self.serialize_checkpoint(choice, &state)?;
+        Ok((state, frames))
+    }
+
+    fn serialize_checkpoint(
+        self,
+        choice: Choice,
+        state: &State,
+    ) -> Result<[Frame; CHECKPOINT_PAGES]> {
         let root = choice.root;
         if index(root.slot)? != 0 {
             return Err(Error::Reference);
         }
-        self.validate(state, view, choice.generation, root)?;
         let mut bytes = [0; STATE_CAP];
         for (row, inode) in bytes[..32].chunks_exact_mut(16).zip(state.inodes) {
             put(row, 0, inode.version);

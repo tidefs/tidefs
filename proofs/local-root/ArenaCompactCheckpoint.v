@@ -316,3 +316,35 @@ End ExactReadback.
 
 Print Assumptions exact_pages_sound.
 Print Assumptions equal_readback_reuses_exact_parser.
+
+(* The fused fold passes the actual result of the checked edit directly
+   to the serializer. The check is pure and scoped to the same state and
+   choice. This says nothing about readback or publication. *)
+Section CheckedFold.
+Context {State Pages : Type}.
+Variable apply_edit : State -> option State.
+Variable valid : State -> bool.
+Variable encode : State -> option Pages.
+Hypothesis checked_edit : forall base next,
+  apply_edit base = Some next -> valid next = true.
+
+Definition twice base :=
+  match apply_edit base with
+  | Some next => if valid next then encode next else None
+  | None => None
+  end.
+
+Definition once base :=
+  match apply_edit base with
+  | Some next => encode next
+  | None => None
+  end.
+
+Theorem same_fold_with_one_validation base : once base = twice base.
+Proof.
+  unfold once, twice. destruct (apply_edit base) as [next|] eqn:H; auto.
+  now rewrite (checked_edit base next H).
+Qed.
+End CheckedFold.
+
+Print Assumptions same_fold_with_one_validation.

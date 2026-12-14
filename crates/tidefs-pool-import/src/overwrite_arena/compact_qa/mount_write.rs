@@ -39,6 +39,7 @@ pub(super) struct Writer {
     publisher: Option<Publisher>,
     closure: Option<Closure>,
     replay_verification: bool,
+    revalidate_fold: bool,
 }
 
 pub struct MountedWrite {
@@ -208,6 +209,7 @@ impl Reader {
                 closure: Some(closure),
                 replay_verification: std::env::var_os("TIDEFS_COMPACT_QA_REPLAY_PUBLICATION")
                     .is_some(),
+                revalidate_fold: std::env::var_os("TIDEFS_COMPACT_QA_REVALIDATE_FOLD").is_some(),
             }),
         })
     }
@@ -411,22 +413,31 @@ impl Reader {
         };
         let format = self.member.format;
         let encode_error = |e| io::Error::other(format!("compact edit: {e:?}"));
-        let state = format
-            .apply(next, w.head.root, &self.live, w.view, edit)
-            .map_err(encode_error)?;
         let source = self.member.file.try_clone()?;
         let closure = w.closure.as_mut().expect("unique compact closure");
-        if checkpoint {
-            let frames = Box::new(
-                format
+        let state = if checkpoint {
+            let (state, frames) = if w.revalidate_fold {
+                let state = format
+                    .apply(next, w.head.root, &self.live, w.view, edit)
+                    .map_err(encode_error)?;
+                let frames = format
                     .encode_checkpoint(next, &state, w.view)
-                    .map_err(encode_error)?,
-            );
+                    .map_err(encode_error)?;
+                (state, frames)
+            } else {
+                format
+                    .fold_edit(next, w.head.root, &self.live, w.view, edit)
+                    .map_err(encode_error)?
+            };
             next.root = format.reference(next.root, &frames[0]);
             closure.bank = slot;
-            closure.base = frames;
+            closure.base = Box::new(frames);
             closure.deltas.clear();
+            state
         } else {
+            let state = format
+                .apply(next, w.head.root, &self.live, w.view, edit)
+                .map_err(encode_error)?;
             let mut frame = Box::new([0; FRAME_BYTES]);
             next.root = format
                 .encode_delta(next, w.head.root, edit, &mut frame)
@@ -435,7 +446,8 @@ impl Reader {
                 return Err(io::Error::other("compact closure is full"));
             }
             closure.deltas.push(frame);
-        }
+            state
+        };
         Ok(Publication {
             publisher: w.publisher.take().expect("unique compact publisher"),
             source,
