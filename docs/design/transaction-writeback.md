@@ -294,6 +294,13 @@ same mount. Losing the read reply stream did not disable checkpoint
 completion. The owner still held the raw read pin until the reader
 released its member descriptor.
 
+The [on-demand read trial](../../validation/mounted-successor-ingress/README.md#measure-on-demand-read-handoff)
+removed the pre-reservation for repeated reads. It measured higher
+latency in all six matched pairs, even without contention for service
+slots. Keep the existing path by default. A replacement needs to
+reduce admission and transfer overhead while keeping verification
+with the owner.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

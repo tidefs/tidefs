@@ -718,3 +718,42 @@ The final experiment commit changes only the standalone mounted FUSE
 fixture's EOF assertion. A closed stream can report `UnexpectedEof`
 from the collector or `BrokenPipe` from poll. The fixture accepts both
 and still verifies the exact `EIO` replies and close behavior.
+
+## Measure on-demand read handoff
+
+The native receiver can request a read slot as the kernel read arrives.
+It polls the grant instead of blocking for it. It rechecks the handle
+and pins the member generation after the grant. In three runs with
+both service slots held, the mounted read returned `EAGAIN` and left
+the caller's buffer unchanged. After the slots freed up, eight reads
+on the same handle returned the expected bytes in each run.
+
+The shared path was slower in all six matched pairs. Both modes used
+the same test binary, a fresh regular-file member, the same committed
+1 MiB file, and one no-atime `O_DIRECT` handle. Each run warmed up with
+32 sequential 128 KiB `pread` calls, then timed 512 calls cycling across
+eight offsets with one call outstanding. The runner alternated which
+mode ran first and checked every returned buffer. These measurements
+include the FUSE round trip and represent a warm backing-file workload,
+not cold-device throughput or an OpenZFS comparison.
+
+| Path | Median run p50 | Median run p95 | Median run p99 |
+| --- | ---: | ---: | ---: |
+| Existing direct path | 0.724 ms | 0.805 ms | 0.866 ms |
+| On-demand shared service | 1.112 ms | 1.236 ms | 1.413 ms |
+
+Across the six shared runs, the owner measured a mean of 108 µs for
+the admission round trip, 89 µs for owner preparation and submission,
+194 µs from submission to completion collection, and 644 µs for
+collection, verification, and reply. These intervals include warmup.
+They do not isolate the cost of each syscall or identify how much of
+the verification time is new. This per-read connection and sealed
+image remain experimental. The result leaves open whether a reusable
+transport or concurrent workload can make the shared path worthwhile.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `06442fed7ba3602891e5cce01a286084124e499a` |
+| Linux adapter executable | `e4ff086fbbdc2da6d8cffb0924196de75b8d65ea00aa2c1968d4deebf61b703c` |
+| Three capacity tests, six paired timings, and 15 focused read checks | `fd517c71415583dc07eb48fd362ae312fd16287dc4c5871f55cfba20a915f08b` |
+| Nine combined read/sync regression runs and 89 focused adapter checks | `30b11d33d04b21be5da2c3b184f3dac1ed0ccb4377a2d576fa7e5b5d273c52be` |
