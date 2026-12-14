@@ -31,7 +31,18 @@ an empty root file. Require `ENOSPC` and zero size and blocks through
 reopen. Check both the grant and the samples after the final export so a
 bad report does not skip quota and recovery checks.
 
-**Open failure on `0c2830283`.** The offline Nix install on Linux
+**With the two-copy credit cap.** On Linux `7.0.0-44-generic` the Rust
+1.88 dev build with `tidefsctl/block-volume` reported 128,917,504 bytes
+on all three paths before the write and 127,356,928 after reopen.
+The 160 MiB request returned `ENOSPC`. Size and block count were zero
+on both sides of export. The child recovered its exact 1 MiB and still
+returned `EDQUOT`. The same test on `1190ef365` had reported 328,413,184
+bytes and accepted the request. The [balanced control](#spending-the-reservation)
+on 256, 192 and 192 MiB members still accepted 160 MiB and retained the
+full reservation across export. Smaller grants on uneven members still
+need a conversion plan.
+
+**Original failure on `0c2830283`.** The offline Nix install on Linux
 `7.0.0-44-generic` reported 328,413,184 bytes on all three paths before
 the write. `posix_fallocate` accepted 160 MiB. After `fsync`, export and
 reimport the file still had size 167,772,160 and `st_blocks` 327,680.

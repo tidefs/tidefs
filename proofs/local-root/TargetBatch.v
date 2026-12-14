@@ -144,6 +144,21 @@ Proof.
       pose proof (largest_bound tail) as B. unfold largest, space in B. lia.
 Qed.
 
+(* Report only representable credit. Sum before clamping: losing high
+   bits before subtracting the largest row could hide the other members.
+   This is a byte relaxation, not a plan for indivisible records. *)
+Theorem mirror_credit rows ceiling pairs :
+  pairs <= Nat.min ceiling (Nat.min (space rows / 2) (space rows - largest rows)) <->
+  pairs <= ceiling /\ feasible rows 0 pairs.
+Proof.
+  rewrite joint_limit.
+  pose proof (largest_bound rows).
+  pose proof (Nat.div_mod (space rows) 2 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound (space rows) 2 ltac:(lia)).
+  lia.
+Qed.
+Print Assumptions mirror_credit.
+
 Example not_additive :
   feasible [8; 1; 1] 10 0 /\ feasible [8; 1; 1] 0 2 /\
   ~ feasible [8; 1; 1] 0 3 /\ ~ feasible [8; 1; 1] 7 2 /\

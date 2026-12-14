@@ -18423,8 +18423,11 @@ impl Pool {
             || self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
         let mut all_can_publish_receipt = true;
         let mut count = 0;
-        let mut sum = 0_u64;
+        // At most usize::MAX u64 tails. Do not clamp before subtracting
+        // the largest: its siblings' credit would be lost on overflow.
+        let mut sum = 0_u128;
         let mut min = u64::MAX;
+        let mut max = 0_u64;
         for &idx in self.class_map.get(IoClass::Data) {
             if self
                 .allocation_fenced_device_guid
@@ -18456,8 +18459,9 @@ impl Pool {
             }
             let payload_credit = above_reserve.saturating_sub(receipt);
             count += 1;
-            sum = sum.saturating_add(payload_credit);
+            sum += u128::from(payload_credit);
             min = min.min(payload_credit);
+            max = max.max(payload_credit);
         }
         if count < required || !all_can_publish_receipt {
             return Ok(Some(0));
@@ -18473,12 +18477,15 @@ impl Pool {
             return Ok(Some(0));
         }
         let logical_targets = self.properties.redundancy_policy.logical_data_width();
-        // If the layout needs every eligible target, the smallest tail is
-        // the limiter. Otherwise start with the aggregate upper bound.
+        // Each mirror pair consumes two bytes in total and at least one
+        // outside the largest tail. With exactly two members this reduces
+        // to the same minimum as any layout needing all eligible targets.
         let shard_bytes = if count == required {
             min
+        } else if self.properties.redundancy_policy == PoolRedundancyPolicy::replicated(2) {
+            u64::try_from((sum / 2).min(sum - u128::from(max))).unwrap_or(u64::MAX)
         } else {
-            sum / required as u64
+            u64::try_from(sum).unwrap_or(u64::MAX) / required as u64
         };
         Ok(Some(shard_bytes.saturating_mul(logical_targets)))
     }
@@ -36150,6 +36157,34 @@ mod tests {
             Some(&b"acknowledged"[..])
         );
         assert!(reopened.get(IoClass::Data, batch[0].0).unwrap().is_none());
+    }
+
+    #[test]
+    fn raw_data_credit_limits_mirror_pairs_by_eligible_tails() {
+        for sizes in [[16, 2, 2], [2, 16, 2], [2, 2, 16], [4, 3, 3]] {
+            let root = tempfile::tempdir().unwrap();
+            let mut config = two_regular_file_pool_config(root.path());
+            config.devices.push(regular_file_device_config(root.path().join("pool2.img")));
+            for (device, mib) in config.devices.iter().zip(sizes) {
+                create_regular_file_device_with_size(&device.path, mib << 20);
+            }
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..Default::default()
+            };
+            let mut pool = Pool::create(config, properties, &StoreOptions::default()).unwrap();
+            pool.put(IoClass::Data, ObjectKey::from_name(b"prime"), b"prime").unwrap();
+            let receipt = pool.placement_receipt_record_bytes().unwrap();
+            let mut tails = [0; 3];
+            for (tail, device) in tails.iter_mut().zip(&pool.devices) {
+                let (capacity, free) = device.store().pool_member_append_capacity().unwrap();
+                *tail = data_append_credit(capacity, free) - receipt;
+            }
+            tails.sort_unstable();
+            let [a, b, c] = tails;
+            let expected = if sizes == [4, 3, 3] { (a + b + c) / 2 } else { a + b };
+            assert_eq!(pool.raw_data_append_credit().unwrap(), Some(expected), "{sizes:?}");
+        }
     }
 
     #[test]

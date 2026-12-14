@@ -1278,21 +1278,15 @@ evidence that it used combined file preparation.
      legal pair, a quota failure, loss of a required member and unchanged
      disk geometry. Flush accepted data and verify it after cold import.
      Compare scan and index cost including updates and foreground p95.
-     **Taken — session six:** cap the Pool's two-copy raw append credit
-     on uneven members. Check mounted space reports and refusal of the
-     impossible 160 MiB grant. Session two retains the runtime ledger
-     and conversion work for grants that pass this upper bound.
-     **Open on `0c2830283`:** [the installed quota test](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members)
-     found 328,413,184 bytes available where at most 134,217,728 fit.
-     Cap two-copy credit at the sum outside the largest eligible member
-     as well as half the total. Repeat `--uneven-mirror` through reopen.
-     Preserve the quota distinction and check a balanced roster too.
-     **Broken preallocation on the same build:** [a 160 MiB reservation](../validation/local-fuse-quota/README.md#spending-the-reservation)
-     survived reopen but failed with `ENOSPC` after 67 MiB. Fix admission
-     before range mutation, not just reporting. Require the uneven Pool
-     to refuse the grant without changing size or blocks. On the balanced
-     control write, sync and recover all 160 MiB. Repeat while a volume
-     spends unrelated space. Preserve the remaining file grant on import.
+     **The Pool now caps two-copy credit outside the largest member.**
+     In the [mounted quota test](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
+     available space fell from 328,413,184 to 128,917,504 bytes on all
+     three paths. The uneven Pool refused 160 MiB with `ENOSPC` and
+     kept zero size and blocks through reopen. The child kept `EDQUOT`.
+     The [balanced control](../validation/local-fuse-quota/README.md#spending-the-reservation)
+     retained the 160 MiB grant. Keep full conversion and recovery in
+     the runtime ledger work. Repeat while a volume spends unrelated
+     space. Preserve the remaining file grant on import.
      **A size cap alone misses [the 80 MiB case](../validation/local-fuse-quota/README.md#where-the-second-copy-went).**
      The uneven Pool stopped at 73 MiB. Both copies of 1,326 chunks
      occupied small members. Track the cost outside the largest member

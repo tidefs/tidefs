@@ -1472,25 +1472,27 @@ batches. Giving both classes the union of their masks admitted 76,142.
 
 ### How much space can each dataset use?
 
-At `7513560c8`, [`raw_data_append_credit`](../crates/tidefs-local-object-store/src/pool/mod.rs)
-uses the Pool width. For replication with more eligible disks than copies,
-it starts with the sum of their remaining payload credits divided by the
-width. This is an upper bound. [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+[`raw_data_append_credit`](../crates/tidefs-local-object-store/src/pool/mod.rs)
+still uses the Pool layout. [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
 limits available space by that credit and subtracts outstanding claims.
 The [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs) uses
 the same physical limit for several datasets in `publish_dataset_space`.
 `project_statfs` also applies logical limits and reserves. Changing just
 the width in the division would still overstate what fits on uneven disks.
 
-**Fix the shared two-copy credit first.** On the [installed uneven mirror](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
-all three reports exceeded even the *entire* size of the two smaller
-members combined. In the existing raw credit walk, accumulate the maximum
-eligible payload credit alongside the sum after per-member costs. Cap the
-two-copy result at `min(sum / 2, sum - max)` with a wide checked sum. This
-also gives the smaller credit for two members. Keep the receipt and
-generation checks on every required authority. Apply outstanding claims
-once. Do not patch `df` alone or apply the pair formula to erasure coding.
-This tightens the upper bound. It does not show that an individual extent
+**Two copies need distinct members.** The Pool now caps two-copy credit
+at `min(sum / 2, sum - max)` over eligible payload balances. Every pair
+uses two bytes in total and at least one outside the largest balance.
+With two members this gives the smaller balance. The existing member walk
+keeps the maximum and a 128-bit sum after reserves and the first receipt.
+It needs no allocation or second pass. Clamping before subtraction could
+lose small members' credit. Receipt and generation checks still apply to
+every required authority. The pair formula does not apply to erasure coding.
+
+[`MixedSpace.mirror_credit`](../proofs/local-root/TargetBatch.v) proves
+the bound exact for interchangeable byte slots and a fixed reporting
+ceiling. Real records are indivisible. The [mounted check](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members)
+now refuses an impossible grant. The bound cannot establish that an extent
 fits or that a reservation can survive the next publication.
 
 **A reservation must remain spendable.** On `0c2830283`, a [160 MiB grant](../validation/local-fuse-quota/README.md#spending-the-reservation)
