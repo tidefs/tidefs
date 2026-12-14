@@ -3439,6 +3439,66 @@ off `master`. Use the unhinted two-barrier control for the next design
 trial. A different authority representation needs its own recovery
 proof and matched comparison; earlier block issue alone is not enough.
 
+#### Test one checkpoint for two ready writes
+
+Share two barriers across a ready pair rather than removing either
+barrier from a single write. Keep the unhinted singleton path as the
+control. This trial applies to two distinct inodes in one compact Pool,
+with at most two admitted writes and three staged grains. Both writes use
+the existing host WRITE service. They keep separate placement receipts
+and one lifetime-bound reservation per request. There is no new queue or
+waiting period to gather a pair. A ready head can publish alone; a ready
+tail cannot pass it.
+
+The publisher takes an exact contiguous prefix of the admitted queue.
+The group writes a complete checkpoint in the other bank and advances
+one generation. Both edits use that generation, but each must fit its
+own reserved birth interval. The root sequence is the last reservation's
+ceiling. Both edits see the same verified predecessor. Neither may write
+a destination reclaimed by the group. The checkpoint uses the existing
+wire format; it contains the resulting mappings and allocation rows, not
+an independently selectable intermediate edit. No new replay scan is
+needed. The old bank remains protected until selection and collection.
+
+Keep the witness wait, fresh verification of both bodies and the whole
+checkpoint closure, the normal-copy wait, and exact selector convergence.
+With both old normal copies, recovery uses the predecessor. An authentic
+successor normal names the whole group; recovery refuses damage in its
+closure instead of retrying the predecessor. Both replies and their
+attached syncs wait for the owner to collect the exact group. A lost or
+uncertain result fences the mount. It does not release the group's
+custody for reuse.
+
+For one 256 KiB and one 128 KiB write, the group writes 412 KiB at the
+member interface: 384 KiB of bodies, four 4 KiB checkpoint pages and
+three 4 KiB selector copies. Two separate turns write at least 416 KiB
+and use four waits. The group uses two waits and does not copy either
+body into a log or add a bank. At the live readback boundary, check all
+three new body grains with the same one-grain scratch buffer and check
+five metadata pages including the retained view. These are counts at
+the file interface, not device traffic or measured time.
+
+The private branch contains the candidate and the mounted cut fixture.
+Rocq checked ten closed results for the abstract admission, cut and
+collection rules. The cut model assumes existing selector ordering and
+readable old or exact-new normal copies. It does not prove the Rust
+path or the physical device. The native build and mounted fixtures have
+not run for this candidate.
+
+Before a performance claim, run the mounted cuts with one member body
+held, then with both bodies ready. Test exact singleton progress, both
+barrier errors, damaged selected data, and reuse across a subsequent
+fold. In a separate unforced workload, record the group count, requests
+per group, bytes, flushes, wall time and per-client tails through the
+same durable endpoint. Use matched member length, report usable
+occupancy, and reopen exact live and retained contents in every arm.
+Rotate the unhinted, grouped and OpenZFS standard arms on the same
+qualified backing. Add a burst that supplies independent ready writes,
+but report it apart from the previous mixed workload, which almost
+never supplied a pair. Reject the candidate if it delays a singleton
+or if cheaper group turns do not improve the complete workload. Keep
+runtime off `master` until the native and matched gates pass.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3510,6 +3570,8 @@ proof and matched comparison; earlier block issue alone is not enough.
 | Mounted Linux writeback and unchanged compact proof manifest | `fd58bd40f0a36c39773e92ba0d28d6fb8640124efb572290c1e6aa43f2daa7ba` |
 | Disk-backed block request and comparison harness | `6fa96e05e498c970b4a3477a5238668d56c85894` |
 | Disk-backed writeback and complete matched OpenZFS manifest | `c9080547ff886a6bc3ae69eecb032bde5aea717b700070e0448fa4782ff899c1` |
+| Checkpoint group prototype, model and mounted cut fixture | `01ec9b76da9c63719e57b293519e2fe30330df0f` |
+| Rocq 9.3 compile and kernel check; ten closed results | `904815b45bcba9a34cacbc0192b7af00735b6893e7d883e27c97c71a73530ada` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

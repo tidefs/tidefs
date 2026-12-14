@@ -22555,7 +22555,10 @@ The interrupted OpenZFS control produced no sample. A [complete rerun
 on separate backing](design/foreground-storage-redesign.md#leave-advisory-writeback-disabled-after-the-disk-backed-trial)
 showed that advisory writeback issued the body earlier but lowered
 median throughput at both capacities. Leave the hint disabled and use
-the unhinted two-barrier control. Keep the runtime off `master`.
+the unhinted two-barrier control. The next [checkpoint group trial](design/foreground-storage-redesign.md#test-one-checkpoint-for-two-ready-writes)
+uses that pair of barriers for two ready writes without gathering at idle.
+The model passed; the candidate needs a native build, mounted recovery
+checks, and a matched comparison. Keep the runtime off `master`.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
