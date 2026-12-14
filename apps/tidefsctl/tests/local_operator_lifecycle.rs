@@ -1151,8 +1151,10 @@ fn foreground_import_refuses_short_members_before_claiming_the_pool() {
     let pool = Pool::new(work.path(), "foreground-short");
     let created = json(pool.create().arg("--no-mount"));
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
     let lock_dir = Path::new("/run/tidefs/import");
     let claim = lock_dir.join(&uuid);
+    assert!(!runtime.exists() && !claim.exists());
     let short = work.path().join("short-member.img");
     let full_size = fs::copy(&pool.member, &short).unwrap();
     let short_size = full_size / 2;
@@ -1168,12 +1170,25 @@ fn foreground_import_refuses_short_members_before_claiming_the_pool() {
             .args(read_only).arg("--devices").arg(&short).env(KEY, "42".repeat(32)).output().unwrap();
         let trace = fs::read_to_string(trace_path).unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}; trace: {trace}");
+        assert!(!runtime.exists(), "short member created {}: {output:?}", runtime.display());
         assert!(!trace.contains("/run/tidefs/import"), "touched import custody: {output:?}; trace: {trace}");
         assert!(!claim.exists(), "{output:?}; trace: {trace}");
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(diagnostic.contains(short.to_str().unwrap()) && diagnostic.contains(&expected_error), "{output:?}");
         assert_eq!(digest(), before);
     }
+
+    let output = ctl().args(["pool", "import", &pool.name, "--no-mount", "--json", "--devices"])
+        .arg(&short).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["pool_uuid"], uuid, "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(short.to_str().unwrap()) && error.contains(&expected_error), "{report}");
+    assert!(!error.contains("; log: ") && !runtime.exists() && !claim.exists(), "{report}");
+    assert_eq!(digest(), before);
 
     let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
     assert_eq!(imported["pool_uuid"], uuid);
