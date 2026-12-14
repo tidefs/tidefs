@@ -8645,9 +8645,9 @@ impl LocalObjectStore {
     /// Test custody across a single-attempt member barrier. Linux rustix
     /// goes directly to the kernel, so libc interception cannot hold it.
     #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
-    fn before_prepared_receipt_witness_sync_for_test(&self) -> io::Result<()> {
+    pub(crate) fn before_prepared_receipt_witness_sync_for_test(root: &Path) -> io::Result<()> {
         let Some(dir) = std::env::var_os("TIDEFS_PARK_DIR").map(PathBuf::from) else { return Ok(()); };
-        if self.root != dir.join("device.img") { return Ok(()); }
+        if root != dir.join("device.img") { return Ok(()); }
         let Some(mode) = std::env::var_os("TIDEFS_PARK_RESULT") else { return Ok(()); };
         let armed = dir.join("arm");
         match std::fs::remove_file(armed) {
@@ -8676,7 +8676,7 @@ impl LocalObjectStore {
         let result = (|| {
             let witness = self.stage_raw_receipt_witness_prefix(birth, payload)?;
             #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
-            self.before_prepared_receipt_witness_sync_for_test().map_err(|source| {
+            Self::before_prepared_receipt_witness_sync_for_test(&self.root).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
             let barrier = Self::run_raw_receipt_witness_sync(&self.current_file);

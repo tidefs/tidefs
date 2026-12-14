@@ -340,15 +340,24 @@ fn parked_write_case(kernel: bool, cancel: bool) {
         let (write_done, write_returned) = mpsc::sync_channel(1);
         let (sync_done, sync_returned) = mpsc::sync_channel(1);
         let (sync_later, sync_later_client) = mpsc::sync_channel(1);
+        let (submitted, job) = fs.store.begin_parked_filesystem_checkpoint(parked, &mut fs.filesystem.staged_checkpoint)
+            .unwrap().expect("funded singleton can stage before member sync");
         let (result, accepted, later_client, waiting, observed_interrupt) = thread::scope(|scope| {
-            let store = &mut fs.store;
-            let staged = &mut fs.filesystem.staged_checkpoint;
-            let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked, staged));
+            let worker = scope.spawn(move || job.run());
             let deadline = Instant::now() + WAIT;
             while !area.join("entered").exists() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
             }
-            assert!(area.join("entered").exists() && !publisher.is_finished());
+            assert!(area.join("entered").exists() && !worker.is_finished());
+            assert_eq!(fs.store.generation(), selected);
+            assert!(!fs.store.publication_requires_reopen());
+            let during = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &area, devices, "tidefs", Default::default(), options.clone(), auth, RecoveryPolicy::ReadOnly,
+            ).unwrap();
+            assert_eq!(during.read_file("/earlier").unwrap(), OLD);
+            assert_eq!(during.read_file("/later").unwrap(), OLD);
+            drop(during);
+            eprintln!("member worker held; owner keeps predecessor and both file images");
             intake.lock().unwrap().as_mut().unwrap().gate_observed = true;
             let later_client = thread::spawn(move || {
                 let written = later.write_at(&later_payload, 0);
@@ -372,9 +381,10 @@ fn parked_write_case(kernel: bool, cancel: bool) {
                     false
                 }
             });
-            let waiting = (!publisher.is_finished(), earlier_returned.try_recv(), write_returned.try_recv());
+            let waiting = (!worker.is_finished(), earlier_returned.try_recv(), write_returned.try_recv());
             std::fs::write(area.join("release"), b"release").unwrap();
-            let result = publisher.join().unwrap();
+            let completion = worker.join().unwrap();
+            let result = fs.store.complete_parked_filesystem_checkpoint(submitted, completion).map(|()| true);
             (result, accepted, later_client, waiting, observed_interrupt)
         });
         let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply, .. } = match (accepted, waiting) {

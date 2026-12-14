@@ -30,7 +30,7 @@ use tidefs_local_object_store::pool::{
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
     RawCanonicalSelection, RawReceiptIdentity,
-    ReplacementCommitAdmission, ReplacementReread,
+    ReplacementCommitAdmission, ReplacementReread, SharedCheckpointSync, SharedCheckpointSyncResult,
 };
 pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
 use tidefs_local_object_store::{
@@ -559,6 +559,15 @@ pub struct ParkedFilesystemCheckpoint {
     len: usize,
     protection: u64,
     selection: RawCanonicalSelection,
+    hold: ParkedAppendHold,
+}
+
+/// The funded closure after staging, held by its Pool owner while only
+/// member sync is outstanding. Dropping it fences the original owner.
+#[must_use]
+pub struct SubmittedFilesystemCheckpoint {
+    next: CanonicalPoolRoot,
+    len: usize,
     hold: ParkedAppendHold,
 }
 
@@ -2106,6 +2115,75 @@ impl PoolRuntime {
         self.finish_root_publication(next, len, true)?;
         hold.install();
         Ok(true)
+    }
+
+    /// Submit only the admitted singleton. The caller must keep the original
+    /// Pool live, exclude unrelated mutations, and collect the exact result.
+    /// A clean refusal restores the staged debit. After member writes begin,
+    /// failure cannot authorize a fallback or recycle the successor slot.
+    pub fn begin_parked_filesystem_checkpoint(
+        &mut self, checkpoint: ParkedFilesystemCheckpoint, staged: &mut Option<StagedFileCheckpoint>,
+    ) -> Result<Option<(SubmittedFilesystemCheckpoint, SharedCheckpointSync)>> {
+        let ParkedFilesystemCheckpoint { mut next, entries, len, protection, selection, mut hold } = checkpoint;
+        if !hold.is_owned_by(self) {
+            return Ok(None);
+        }
+        assert!(staged.is_none(), "publication must settle into the original empty staging slot");
+        if self.generation().checked_add(1) != Some(next.generation)
+            || self.pool.raw_member_next_records() != next.member_next_records
+            || self.pool.raw_canonical_selection() != Some(selection) || self.pending_metadata.is_some()
+        {
+            hold.decline(staged);
+            return Ok(None);
+        }
+        self.ensure_writable_owner("prepare parked filesystem checkpoint")?;
+        let entries: Vec<_> = entries.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+        let mut started = false;
+        hold.submitted();
+        match self.pool.begin_shared_singleton_checkpoint(&entries, len, protection, &mut started, |frontiers| {
+            next.member_next_records = frontiers;
+            encode_pool_root(&next)
+        }) {
+            Ok(Some(job)) => Ok(Some((SubmittedFilesystemCheckpoint { next, len, hold }, job))),
+            Ok(None) => {
+                debug_assert!(!started);
+                hold.decline(staged);
+                Ok(None)
+            }
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            Err(error) => {
+                hold.decline(staged);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Consume the original Pool turn and only acknowledge its selected root
+    /// after verifying the exact member result and installing the composition.
+    pub fn complete_parked_filesystem_checkpoint(
+        &mut self, submitted: SubmittedFilesystemCheckpoint, completion: SharedCheckpointSyncResult,
+    ) -> Result<()> {
+        let SubmittedFilesystemCheckpoint { next, len, hold } = submitted;
+        if !hold.is_owned_by(self) {
+            return Err(PoolRuntimeError::InvalidPayloadClaim);
+        }
+        if self.publication_requires_reopen()
+            || self.generation().checked_add(1) != Some(next.generation)
+            || self.pending_metadata.is_some()
+        {
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        if let Err(error) = self.pool.complete_shared_singleton_checkpoint(completion) {
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+        }
+        self.finish_root_publication(next, len, true)?;
+        hold.install();
+        Ok(())
     }
 
     /// Cancel an unsubmitted turn in the original owner. This returns any

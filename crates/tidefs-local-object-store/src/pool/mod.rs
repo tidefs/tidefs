@@ -2152,6 +2152,8 @@ impl std::fmt::Debug for PendingSharedCheckpoint {
 pub struct SharedCheckpointSync {
     attempt: Arc<()>,
     member: fs::File,
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    test_root: PathBuf,
 }
 
 /// Terminal one-shot result. The Pool must still read back the checkpoint.
@@ -2163,8 +2165,13 @@ pub struct SharedCheckpointSyncResult {
 
 impl SharedCheckpointSync {
     pub fn run(self) -> SharedCheckpointSyncResult {
-        let Self { attempt, member } = self;
-        let result = LocalObjectStore::run_raw_receipt_witness_sync(&member);
+        let sync = || LocalObjectStore::run_raw_receipt_witness_sync(&self.member);
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let result = LocalObjectStore::before_prepared_receipt_witness_sync_for_test(&self.test_root)
+            .and_then(|()| sync());
+        #[cfg(not(all(target_os = "linux", feature = "root-sync-fault")))]
+        let result = sync();
+        let Self { attempt, member, .. } = self;
         drop(member);
         SharedCheckpointSyncResult { attempt, result }
     }
@@ -10855,7 +10862,11 @@ impl Pool {
             let attempt = Arc::new(());
             self.pending_shared_checkpoint = Some(PendingSharedCheckpoint { attempt: Arc::clone(&attempt), root, dependencies });
             self.raw_store_mutation_allowed.set_checkpoint_wait(true);
-            *output = Some(SharedCheckpointSync { attempt, member });
+            *output = Some(SharedCheckpointSync {
+                attempt, member,
+                #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+                test_root: self.devices[0].store().root().to_owned(),
+            });
             return Ok(None);
         }
 
