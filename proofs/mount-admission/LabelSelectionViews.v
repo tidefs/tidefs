@@ -352,6 +352,22 @@ Qed.
 
 Print Assumptions admitted_segment_table_entry_fits.
 
+(* The complete root table must fit the declared and opened extent. An
+   individually readable prefix does not validate the enclosing table. *)
+Definition system_root_table_fits device base area start count width :=
+  andb (Nat.leb (base + area) device) (Nat.leb (start + count * width) area).
+
+Theorem admitted_system_root_entry_fits device base area start count width index :
+  system_root_table_fits device base area start count width = true -> index < count ->
+  base + start + (S index) * width <= device.
+Proof.
+  unfold system_root_table_fits. rewrite Bool.andb_true_iff.
+  intros [Extent Table] Index; apply Nat.leb_le in Extent, Table.
+  pose proof (Nat.mul_le_mono_r (S index) count width Index). lia.
+Qed.
+
+Print Assumptions admitted_system_root_entry_fits.
+
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
      proportional to the declared roster, including missing-index output. *)

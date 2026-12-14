@@ -251,10 +251,20 @@ impl CommittedRootLocator {
         if scan_size < SYSTEM_AREA_HEADER_SIZE as u64 {
             return Ok(Vec::new());
         }
+        let Some(area_end) = label.system_area_pointer.checked_add(label.system_area_size) else {
+            return Ok(Vec::new());
+        };
         let mut file = std::fs::File::open(device_path).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
         })?;
+        let device_end = file.seek(SeekFrom::End(0)).map_err(|e| RootLocatorError::Io {
+            device_path: device_path.to_path_buf(),
+            msg: format!("measure device: {e}"),
+        })?;
+        if area_end > device_end {
+            return Ok(Vec::new());
+        }
 
         file.seek(SeekFrom::Start(label.system_area_pointer))
             .map_err(|e| RootLocatorError::Io {
@@ -273,25 +283,25 @@ impl CommittedRootLocator {
         };
         let root_offset = SYSTEM_AREA_HEADER_SIZE as u64
             + u64::from(header.segment_count) * SEGMENT_TABLE_ENTRY_SIZE as u64;
-        let entry_size = COMMITTED_ROOT_ENTRY_SIZE as u64;
-        if header.committed_root_count == 0 || root_offset + entry_size > scan_size {
+        let root_bytes = u64::from(header.committed_root_count) * COMMITTED_ROOT_ENTRY_SIZE as u64;
+        if root_bytes == 0 || root_offset + root_bytes > scan_size {
             return Ok(Vec::new());
         }
-        // The relative offset is bounded by scan_size; the device offset
-        // still needs checked addition before the seek.
-        let Some(start) = label.system_area_pointer.checked_add(root_offset) else {
-            return Ok(Vec::new());
-        };
+        // The checked system-area end also bounds this start.
+        let start = label.system_area_pointer + root_offset;
         file.seek(SeekFrom::Start(start)).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("seek to system area root entries: {e}"),
         })?;
-        let max_bytes = (scan_size - root_offset).min(u64::from(header.committed_root_count) * entry_size);
         let mut buf = Vec::new();
-        file.take(max_bytes).read_to_end(&mut buf).map_err(|e| RootLocatorError::Io {
+        file.take(root_bytes).read_to_end(&mut buf).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("read system area root entries: {e}"),
         })?;
+        // A short read after measuring the member cannot supply a valid table.
+        if buf.len() as u64 != root_bytes {
+            return Ok(Vec::new());
+        }
 
         let mut roots = Vec::new();
         for entry in buf.chunks_exact(COMMITTED_ROOT_ENTRY_SIZE) {
