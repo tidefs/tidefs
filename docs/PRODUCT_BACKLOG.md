@@ -7084,6 +7084,11 @@ A successful report or refusal must finish writing and flushing its JSON.
 If stdout fails, the CLI exits 1 and reports the failure and any owner
 refusal on stderr. Text, offline status, and aggregate output are unchanged.
 
+**Taken — snajpagent deeb, preserve live Pool integrity and repair reports when text stdout fails.**
+Check the write and flush of text reports while retaining findings and repair
+progress verbatim on stderr. Leave JSON, standalone owner errors, and offline
+or canonical routes unchanged.
+
 **Live Pool integrity and repair report outcomes when JSON stdout fails.**
 If writing or flushing JSON fails, the CLI exits 1 and reports the integrity
 verdict, the repair outcome, or the owner refusal on stderr. A delivery
