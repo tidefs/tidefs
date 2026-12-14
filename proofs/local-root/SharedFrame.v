@@ -169,7 +169,7 @@ End ByteMemo.
 
 (* An optional, already authenticated image never replaces the fresh read.
    Bypassing admission uses the ordinary verifier for those same bytes. *)
-Definition image_room admitted current cap := admitted && (current <? cap).
+Definition image_room admitted current cap := admitted && Nat.ltb current cap.
 Theorem image_room_needs_credit admitted current cap :
   image_room admitted current cap = true -> admitted = true /\ current < cap.
 Proof. unfold image_room. rewrite andb_true_iff, Nat.ltb_lt. auto. Qed.
