@@ -5618,7 +5618,7 @@ fn check_exported_holds(pool: &Pool<'_>, expected: &[u8]) {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_list_includes_visible_secondary_filesystems() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "secondary-snapshot-list");
@@ -5691,6 +5691,19 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
     for explicit in [false, true] {
         check(explicit, &["saved", "anchor", "first@saved", "second@saved"]);
     }
+    for (route, args) in [
+        ("dataset", &["filesystem", "list", "--pool", &pool.name][..]),
+        ("dataset", &["volume", "list", "--pool", &pool.name][..]),
+        ("snapshot", &["snapshot", "list", &pool.name][..]),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = ctl().args(args).stdout(Stdio::from(full)).output().unwrap();
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.starts_with(&format!("tidefsctl {route} list: failed to write live inventory text to stdout:")), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+    }
+    assert_eq!(list_json(false), live_json);
     success(ctl().args(["filesystem", "unmount", &target("first")]).output().unwrap());
     json(ctl().args(["filesystem", "mount", &target("first")]).arg(&named_mount));
     let cover = TestTmpfs::mount(&parent, "1m");

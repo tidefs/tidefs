@@ -242,6 +242,45 @@ fn aggregate_live_inventory_json_reports_stdout_failure_without_panicking() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn scoped_live_inventory_text_reports_delivery_failure_without_copying_rows() {
+    for (route, args, request) in [
+        ("dataset", &["filesystem", "list", "--pool", "exact"][..], LivePoolAdminCommand::DatasetList),
+        ("dataset", &["volume", "list", "--pool", "exact"][..], LivePoolAdminCommand::DatasetList),
+        ("snapshot", &["snapshot", "list", "exact"][..], LivePoolAdminCommand::SnapshotList),
+    ] {
+        let run = |response, fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), args, false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        for text in ["no items", "NAME\nexact/fixture-row"] {
+            let report = || LivePoolAdminResponse::ok_text(text);
+            let normal = run(report(), false);
+            assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+            assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+            let failed = run(report(), true);
+            let error = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{args:?}: {error}");
+            assert!(error.starts_with(&format!("tidefsctl {route} list: failed to write live inventory text to stdout:")), "{error}");
+            assert_eq!(error.lines().count(), 1, "{error}");
+            assert!(!error.contains("fixture-row") && !error.contains("no items"), "{error}");
+        }
+        let refused = run(LivePoolAdminResponse::error(2, "owner declined scoped inventory"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: owner declined scoped inventory"), "{error}");
+        assert!(!error.contains("failed to write"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn scoped_live_inventory_json_reports_stdout_failure_without_panicking() {
     let dataset = json!({"ok": true, "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT, "items": []});
