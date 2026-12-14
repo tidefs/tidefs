@@ -3098,7 +3098,7 @@ fn handle_holds(args: SnapshotHoldsArgs) {
             LocalFileSystem::inspect_named_filesystem_hold(&mut runtime, &target.source, snapshot_name_in_target(&target), key)
                 .map_err(|error| format!("failed to inspect '{}': {error}", target.target))
         }).unwrap_or_else(|error| volume_snapshot_exit("holds", exported_snapshot_inspection_error(error), false));
-        println!("{info}");
+        print_snapshot_holds(std::slice::from_ref(&info));
         return;
     }
     let (pool, name) =
@@ -3133,11 +3133,24 @@ fn handle_holds(args: SnapshotHoldsArgs) {
         read_snapshot_holds(&fs, name.as_deref())
     }
     .unwrap_or_else(|error| volume_snapshot_exit("holds", error, false));
-    if holds.is_empty() {
-        println!("no snapshot holds");
-    }
-    for info in holds {
-        println!("{info}");
+    print_snapshot_holds(&holds);
+}
+
+fn print_snapshot_holds(holds: &[HoldInfo]) {
+    use std::io::{self, Write};
+
+    let write = || -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        if holds.is_empty() {
+            writeln!(stdout, "no snapshot holds")?;
+        }
+        for info in holds {
+            writeln!(stdout, "{info}")?;
+        }
+        stdout.flush()
+    };
+    if let Err(error) = write() {
+        volume_snapshot_exit("holds", format!("failed to write hold report to stdout: {error}"), false);
     }
 }
 
