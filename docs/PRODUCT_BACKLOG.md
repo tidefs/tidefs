@@ -4909,10 +4909,11 @@ and modification times stayed unchanged. Setting a local value equal to
 the default still published the override, and clearing it still published.
 Authentication, the import claim, and the fresh-Pool bootstrap still apply.
 
-**Taken — snajpagent 065d, Pool set no-ops on volume-only Pools.**
-Avoid bootstrapping a filesystem for an unchanged offline Pool property
-assignment on a volume-only catalog. Preserve the existing import claim,
-root-slot checks, key requirements, and bootstrap for real updates.
+**Clearing an absent offline Pool override preserves a volume-only Pool.**
+On Linux, this no-op previously wrote the member while creating a filesystem.
+It now preserves the member bytes, modification time, and catalog. Missing
+keys still refuse, and a real property update still initializes the
+filesystem, persists the override, and leaves the existing volume in place.
 
 **Offline Pool property updates release the claim if final export fails.**
 A Linux test failed the second mirror member's final label write after
