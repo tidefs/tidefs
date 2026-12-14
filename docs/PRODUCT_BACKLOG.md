@@ -6593,14 +6593,19 @@ exact bytes on its original read. Only an endpoint confirmed still in INIT
 can repeat route setup, once, within the original control deadline. The
 reason for the spontaneous kernel routing error remains unknown.
 
-**Taken — session nine, source read-pair lookup after minority recovery.**
+**Taken — session nine, read-pair lookup during leadership recovery.**
 On the stock Linux carrier without a deliberate source Raft split, the
 original descriptor recovered the warm read. Its next cold read reached
 the frame source, then returned `EIO` before the source sent a route
-reply. Trace the second source pair lookup from the live holder through
-the voter barrier in `tidefs-pool-log`; keep exact first-read bytes and
-real minority refusal as separate checks. This does not claim standby
-selection or signed Raft rejoin qualification.
+reply. Two separate stock Linux runs released an explicit source Raft cut
+after the warm read. Both missed every voter during a leadership change:
+one at the source's pre-TLS pair lookup, the other at the sink's next
+per-frame pair lookup. Voters rejected both passes at the read barrier,
+not with a checked absent pair. Recover that bounded leadership gap in the
+shared `tidefs-pool-log` pair lookup; require exact first-read bytes and
+real minority refusal separately. The original source failure after TLS
+still lacks a voter-stage diagnosis. Standby and signed qualification are
+outside this slice.
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
