@@ -8238,6 +8238,161 @@ enum VolumeDeletionTarget {
     Clone,
 }
 
+#[test]
+fn offline_volume_clone_promotion_refuses_an_unreadable_clone_map_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "promote-damaged-clone-map");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let source = format!("{}/vol", pool.name);
+    json(
+        ctl()
+            .args(["volume", "create", &source, "--size", "4MiB", "--devices"])
+            .arg(&pool.member),
+    );
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let source_bytes = [0x6a; 4096];
+    let clone_bytes = [0x7b; 4096];
+    let (source_ref, snapshot_ref, clone_ref) = {
+        let mut runtime =
+            PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
+                .unwrap();
+        {
+            let mut volume = runtime.open_volume("vol").unwrap();
+            volume.write_blocks(&runtime, 0, &source_bytes).unwrap();
+            volume.flush(&mut runtime).unwrap();
+        }
+        runtime.create_volume_snapshot("vol@saved").unwrap();
+        runtime.create_volume_clone("clone", "vol@saved").unwrap();
+        {
+            let mut clone = runtime.open_volume("clone").unwrap();
+            clone.write_blocks(&runtime, 0, &clone_bytes).unwrap();
+            clone.flush(&mut runtime).unwrap();
+        }
+        let catalog = runtime.dataset_catalog();
+        (
+            *runtime
+                .dataset_root(catalog.lookup("vol").unwrap())
+                .unwrap(),
+            *runtime
+                .dataset_root(catalog.snapshot_lookup("vol@saved").unwrap())
+                .unwrap(),
+            *runtime
+                .dataset_root(catalog.lookup("clone").unwrap())
+                .unwrap(),
+        )
+    };
+
+    // Both maps are one node. The second was appended by the clone write.
+    let at = {
+        let image = fs::read(&pool.member).unwrap();
+        let offsets: Vec<_> = image
+            .windows(8)
+            .enumerate()
+            .filter_map(|(at, bytes)| {
+                (bytes == b"TFSVMAP1"
+                    && at >= RECORD_HEADER_LEN
+                    && image[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8]
+                        == RECORD_MAGIC_BYTES)
+                    .then_some(at as u64)
+            })
+            .collect();
+        assert_eq!(offsets.len(), 2, "ambiguous volume map fixture");
+        offsets[1]
+    };
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(b"!", at).unwrap();
+    raw.sync_all().unwrap();
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    {
+        let runtime = inspect();
+        assert_eq!(
+            runtime
+                .open_volume("vol")
+                .unwrap()
+                .read_blocks(&runtime, 0, 1)
+                .unwrap(),
+            source_bytes
+        );
+        assert!(runtime
+            .open_volume("clone")
+            .unwrap()
+            .read_blocks(&runtime, 0, 1)
+            .is_err());
+    }
+    let target = format!("{}/clone", pool.name);
+    let promote = || {
+        ctl()
+            .args(["snapshot", "clone", "promote", &target, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let output = promote();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "promotion accepted an unreadable clone map: {output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("referenced immutable object is missing"),
+        "{output:?}"
+    );
+    assert!(matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    ));
+    {
+        let runtime = inspect();
+        assert_eq!(
+            runtime.dataset_catalog().lineage_parent("clone").unwrap(),
+            Some(snapshot_ref.dataset_id)
+        );
+        assert_eq!(runtime.dataset_root(clone_ref.dataset_id), Some(&clone_ref));
+    }
+
+    raw.write_all_at(b"T", at).unwrap();
+    raw.sync_all().unwrap();
+    success(promote());
+    let runtime = inspect();
+    assert_eq!(
+        runtime.dataset_catalog().lineage_parent("clone").unwrap(),
+        None
+    );
+    for reference in [source_ref, snapshot_ref, clone_ref] {
+        assert_eq!(runtime.dataset_root(reference.dataset_id), Some(&reference));
+    }
+    assert_eq!(
+        runtime
+            .open_volume("clone")
+            .unwrap()
+            .read_blocks(&runtime, 0, 1)
+            .unwrap(),
+        clone_bytes
+    );
+}
+
 fn check_offline_volume_destroy_payload(target: VolumeDeletionTarget) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
