@@ -515,6 +515,7 @@ impl PackDirectory {
             return Err(Error::InvalidPackTarget);
         }
         let count = frames.len() as u32;
+        let bytes = (u64::from(count) + 1) * BLOCK;
         let mut nonce = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let h = crate::pack_header::encode(pool, nonce, frames)?;
@@ -545,6 +546,7 @@ impl PackDirectory {
         let meta = f.metadata()?;
         let identity = (meta.dev(), meta.ino());
         enum Part {
+            Reserve,
             Body,
             Header,
             Sync,
@@ -554,6 +556,13 @@ impl PackDirectory {
         let mut custody = None;
         for part in include!("pack_prepare_order.in") {
             match part {
+                Part::Reserve => {
+                    #[cfg(target_os = "linux")]
+                    if self.quota_ceilings.is_some() {
+                        tidefs_linux_fsverity::quota::reserve_extent(&f, bytes)
+                            .map_err(stage_io_error)?;
+                    }
+                }
                 Part::Body => {
                     for (i, (_, b)) in frames.iter().enumerate() {
                         f.write_all_at(b, (i as u64 + 1) * BLOCK)
@@ -605,7 +614,7 @@ impl PackDirectory {
             drop(f);
             custody.expect("linked auxiliary pack has read-only custody")
         };
-        let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK, identity);
+        let pin = self.pin(id, f, bytes, identity);
         self.dir.sync_all().map_err(Error::LinkedPackSync)?;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
