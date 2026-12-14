@@ -5624,10 +5624,12 @@ snapshot and live file bytes on reopen. Writable recovery also rechecks
 every admitted manifest before the first deletion. This does not scrub
 retained file data or change mounted or scheduled pruning.
 
-**Taken — snajpagent 841f, manifest admission for mounted mirror prune.**
-Authenticate the selected targets before the first deletion on the mounted
-path where reclaim cannot be coupled to selection. A damaged later manifest
-must leave all targets selected. Keep coupled singleton pruning unchanged.
+**Mounted mirror prune checks every target before the first deletion.**
+On Linux FUSE, corrupting both copies of the second target's manifest left
+every snapshot selected. Repair and retry deleted the intended two and
+preserved the newest snapshot and live bytes across export and reopen.
+The mirror still commits deletions individually; a later commit failure can
+leave a completed prefix. Grouped singleton pruning is unchanged.
 
 **Named manual snapshot pruning awaits faster root pruning.** In five
 alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
