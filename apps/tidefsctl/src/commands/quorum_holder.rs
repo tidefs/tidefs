@@ -30,7 +30,7 @@ pub(super) fn bad(why: &'static str) -> io::Error {
 }
 
 impl Owner {
-    pub fn prepare(
+    pub fn new(
         seal: [u8; 32],
         scope: Scope,
         client: Client,
@@ -38,18 +38,8 @@ impl Owner {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         dir: PathBuf,
-    ) -> io::Result<Self> {
-        let md = fs::symlink_metadata(&dir)?;
-        if !dir.is_absolute()
-            || !md.is_dir()
-            || md.mode() & 0o077 != 0
-            || md.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(bad(
-                "holder state_dir must be an absolute owner-only directory",
-            ));
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             scope,
             roots,
             chain,
@@ -57,7 +47,19 @@ impl Owner {
             dir,
             client,
             seal,
-        })
+        }
+    }
+
+    pub fn check_state_dir(&self) -> io::Result<()> {
+        const WHY: &str = "holder state_dir must be an absolute owner-only directory";
+        if !self.dir.is_absolute() {
+            return Err(bad(WHY));
+        }
+        let md = fs::symlink_metadata(&self.dir)?;
+        if !md.is_dir() || md.mode() & 0o077 != 0 || md.uid() != rustix::process::geteuid().as_raw() {
+            return Err(bad(WHY));
+        }
+        Ok(())
     }
 
     pub async fn discover(&self) {

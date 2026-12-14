@@ -863,13 +863,24 @@ impl Validated {
                 }
             }
         }
-        // Bad route configuration still fails startup. The branch below
-        // only suppresses binding and spawning an otherwise valid source.
         let id = self.holder_key(source, &route.private_key)?;
-        let owner = self.owner(id, route.state_dir)?;
+        let owner = self.holder_owner(id, route.state_dir)?;
+        let state = owner.check_state_dir();
         let binding = frame_source::Binding::new(
             owner, sink.holder.scope, route.listen, route.local_gid, route.sink_gid,
         )?;
+        // Validate the route even if its local state cannot be opened. Skip
+        // only an absent directory on reopen, not invalid path or permissions.
+        if let Err(e) = state {
+            if e.kind() != io::ErrorKind::NotFound || args.check || args.create {
+                return Err(configuration_error("local holder identity or state", e));
+            }
+            cluster_message(format_args!(
+                "cluster voter {}: optional frame source disabled: missing holder state directory; no grant returned",
+                args.slot
+            ));
+            return Ok(None);
+        }
         if let Some(label) = expired {
             cluster_message(format_args!(
                 "cluster voter {}: optional frame source disabled: {label} expired; no grant returned",
@@ -998,7 +1009,17 @@ impl Validated {
         id: HolderIdentity,
         state_dir: PathBuf,
     ) -> io::Result<crate::commands::quorum_holder::Owner> {
-        crate::commands::quorum_holder::Owner::prepare(
+        let owner = self.holder_owner(id, state_dir)?;
+        owner.check_state_dir().map_err(|e| configuration_error("local holder identity or state", e))?;
+        Ok(owner)
+    }
+
+    fn holder_owner(
+        &self,
+        id: HolderIdentity,
+        state_dir: PathBuf,
+    ) -> io::Result<crate::commands::quorum_holder::Owner> {
+        Ok(crate::commands::quorum_holder::Owner::new(
             self.block_roster()?.seal(),
             id.scope,
             self.client(id.chain.clone(), id.key.clone_key())?,
@@ -1006,8 +1027,7 @@ impl Validated {
             id.chain,
             id.key,
             state_dir,
-        )
-        .map_err(|e| configuration_error("local holder identity or state", e))
+        ))
     }
 }
 
