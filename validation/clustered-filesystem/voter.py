@@ -201,9 +201,9 @@ def main():
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
     election.add_argument('--sync-minority', action='store_true',
-                          help='require sync EIO with one voter, then confirm on the original descriptor')
+                          help='require sync EIO with one voter, then confirm on the original file or directory')
     p.add_argument('--check-sync-report', action='store_true',
-                   help='check the first FSYNC failure report after the minority test')
+                   help='check the first sync failure report after the minority test')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--read-election', action='store_true',
@@ -362,8 +362,11 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
-    if args.check_sync_report and not (args.mounted and args.overwrite and args.sync_minority):
-        p.error('--check-sync-report needs --mounted --overwrite --sync-minority')
+    pending_rename_sync = (args.mounted and args.sync_minority and pending_sync
+                           and not (args.overwrite or args.resize or args.rename_preflight))
+    if args.check_sync_report and not (args.mounted and args.sync_minority
+                                       and (args.overwrite or pending_rename_sync)):
+        p.error('--check-sync-report needs --mounted --sync-minority and either --overwrite or --reply-cut retry')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
     if interruptions:
@@ -385,7 +388,7 @@ def main():
     if args.directory_election and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                     or args.truncate_open):
         p.error('--directory-election requires a mounted rename workload')
-    if cut_leader and (not (args.overwrite or size_election or args.directory_election)
+    if cut_leader and (not (args.overwrite or size_election or args.directory_election or pending_rename_sync)
                        or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires a mounted overwrite or --mounted --resize --write-election')
@@ -839,23 +842,27 @@ def main():
                 'release did not name the current recall and writer')
         print(f'lost {args.return_cut} reply: recall {index} term {t}, one release at {slot}', flush=True)
 
-    def after_sync_eio(fd, leader, pair):
+    def after_sync_eio(fd, leader, pair, directory=None):
         # Only the pending case has to recover the original receipt.
         # Neither case can append an edit or publish the same root again.
-        prefix = committed_edits(journal(leader), 2)
+        count = 2 if directory is None else 1
+        prefix = committed_edits(journal(leader), count)
         if pending_sync:
             fail_with(errno.EIO, lambda: os.pread(fd, 1, 0), 'failed sync lost the pending edit')
-        wait_for(lambda: all(applied(s, 2, prefix[-1][0]) for s in pair),
-                 'pair did not apply the acknowledged overwrite')
+        if directory is not None:
+            fail_with(errno.EIO, lambda: os.listdir(directory), 'failed sync exposed a retained listing')
+        wait_for(lambda: all(applied(s, count, prefix[-1][0]) for s in pair),
+                 'pair did not apply the committed edit history')
         roots = {s: root_slots(seeded[s][1][0]) for s in pair}
-        require(all(committed_edits(journal(s), 2) == prefix for s in pair),
-                'pair lost the acknowledged edit before the second sync')
-        os.fsync(fd)
+        require(all(committed_edits(journal(s), count) == prefix for s in pair),
+                'pair lost the committed edit before the second sync')
+        os.fsync(fd if directory is None else directory)
         for s in pair:
-            require(journal_edits(journal(s), 2, committed_only=False) == prefix
+            require(journal_edits(journal(s), count, committed_only=False) == prefix
                     and root_slots(seeded[s][1][0]) == roots[s],
                     f'voter {s} changed the edits or root sectors during sync')
-        print('second sync confirmed both edits on the same descriptor without republication', flush=True)
+        print(f'second sync confirmed {count} committed edit(s) on the same descriptor without republication',
+              flush=True)
 
     def after_write_eio(fd, leader):
         # Do not sync away evidence of a pending edit. Both a clear queue
@@ -2653,6 +2660,9 @@ def main():
                     step = f'lookup {args.lookup_election}'
                 if args.directory_election:
                     step = 'retained listing'
+                if pending_rename_sync:
+                    require(captured is not None, 'expected a retained directory before losing the rename reply')
+                    step = 'directory fsync'
 
                 def check_lookup():
                     # O_PATH resolves the name without opening a FUSE file
@@ -2690,7 +2700,7 @@ def main():
                         elif args.stat_election:
                             check_stat()
                         else:
-                            os.fsync(opened.fileno())
+                            os.fsync(captured if pending_rename_sync else opened.fileno())
                     except OSError as exc:
                         if exc.errno != errno.EIO:
                             raise
@@ -2700,6 +2710,9 @@ def main():
                         print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
                               flush=True)
                     if first_error is not None:
+                        if pending_rename_sync:
+                            fail_with(errno.EIO, lambda: os.pread(opened.fileno(), 1, 0),
+                                      'minority sync cleared the pending rename')
                         wait_after_eio(pair, term, started)
                         if args.write_election:
                             expected = after_write_eio(opened.fileno(), leader)
@@ -2713,9 +2726,9 @@ def main():
                         elif args.stat_election:
                             check_stat()
                         else:
-                            after_sync_eio(opened.fileno(), leader, pair)
+                            after_sync_eio(opened.fileno(), leader, pair, captured if pending_rename_sync else None)
                     else:
-                        require(not args.sync_minority, 'one voter confirmed an acknowledged overwrite')
+                        require(not args.sync_minority, 'one voter confirmed sync')
                         require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
                                 f'{step} succeeded before a new term committed')
                     if args.write_election:
@@ -2727,7 +2740,7 @@ def main():
                 stopped = boundary(leader)['vote']
                 require(stopped['committed'] and stopped['leader_id']['term'] == term
                         and stopped['leader_id']['voted_for'] == leader, 'leader changed during cut')
-                count = 1 if args.directory_election else 2
+                count = 1 if args.directory_election or pending_rename_sync else 2
                 edits = committed_edits(journal(pair[0]), count)
                 previous = 1 if args.write_election else count
                 require(committed_edits(journal(leader), previous) == edits[:previous]
@@ -2742,7 +2755,10 @@ def main():
                     live = pair[:1] if args.sync_minority else pair
                     require(all(fingerprint(seeded[s][1][0]) == fingerprints[s] for s in live),
                             'recovering the lost reply rewrote a surviving member')
-                    print('sync recovered the pending overwrite without republication', flush=True)
+                    if pending_rename_sync:
+                        for s in SLOTS:
+                            check_retry_commands(journal(s), commands)
+                    print('sync recovered the pending edit without republication', flush=True)
             elif args.observe_window:
                 fd = opened.fileno()
                 elapsed = interrupted_call('refused write', 4.75, 5, lambda: fail_with(
@@ -2926,7 +2942,8 @@ def main():
         if args.check_sync_report:
             lines = [line for line in log.read_text().splitlines() if 'first sync EIO' in line]
             phase = 'pending edit confirmation' if pending_sync else 'quorum barrier'
-            require(len(lines) == 1 and f'first sync EIO during FSYNC ({phase}: ' in lines[0]
+            opcode = 'FSYNCDIR' if pending_rename_sync else 'FSYNC'
+            require(len(lines) == 1 and f'first sync EIO during {opcode} ({phase}: ' in lines[0]
                     and f'; first failed route: voter {leader} (' in lines[0],
                     f'missing or replaced first sync report: {lines!r}')
             print(lines[0], flush=True)

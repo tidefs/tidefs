@@ -2170,6 +2170,11 @@ unchanged. These process cuts do not establish an election time bound.
 
 #### Recover a pending rename through directory sync
 
+Run `voter.py CLI NEW_WORK_DIR --mounted --reply-cut retry --sync-minority
+--check-sync-report` in the same private namespaces as the other mounted
+checks. Omit `--overwrite` so the fixture uses a directory descriptor
+and expects `FSYNCDIR` in the report.
+
 After the fixture dropped the committed rename reply, directory `fsync`
 returned `EIO` with one voter. The mount still refused file reads and
 retained directory listings. The fixture restarted one follower and left

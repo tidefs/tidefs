@@ -54041,10 +54041,6 @@ This covers two moves to vacant names, not replacement of an open inode.
 a missing 255-byte name returned `ENOENT` with a majority and `EIO`
 without one. Refused renames left commit indexes and member bytes unchanged.
 
-**Taken — session 6952, add pending rename recovery to the shared sync fixture.**
-Exercise the original directory descriptor under minority and new quorum
-without a QA-only runner or a change to the mount.
-
 **Clustered FUSE sync after a lost reply and leader loss.** Explicit
 sync now shares one election window between recovering the exact edit
 and checking the final barrier. In the [mounted test](../validation/clustered-filesystem/README.md#sync-a-pending-overwrite-during-election),
@@ -54056,6 +54052,8 @@ without publishing it again. The minority run also recovered after
 quorum returned. A [retained directory](../validation/clustered-filesystem/README.md#recover-a-pending-rename-through-directory-sync)
 also refused sync with one voter and confirmed the pending rename on a
 new majority without publishing it again.
+The shared `--reply-cut retry --sync-minority --check-sync-report` check
+now covers both a pending rename and a pending overwrite.
 
 **Clustered FUSE write timeout after truncation.** The first write
 after `O_TRUNC` returned `EIO`, but all three members applied it.
