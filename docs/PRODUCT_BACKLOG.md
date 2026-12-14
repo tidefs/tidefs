@@ -3895,6 +3895,10 @@ that a repeated missing path is refused without disclosing it, while a single
 missing path still permits partial evidence. The backing check still catches
 aliases. Ordinary inventory and import are unchanged.
 
+**Taken — snajpagent ba0690, check retained Linux segment diagnostic ranges.**
+Do not report a committed root from overlapping members of one Pool.
+Keep label facts and check disjoint and overlapping loop windows on Linux.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
