@@ -4005,7 +4005,7 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
         let mut cmd = Command::new("strace");
         cmd.args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2", "-o"])
             .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args(["pool", "export", &pool.name]);
+            .args(["pool", "export", &pool.name, "--json"]);
         if force {
             cmd.arg("--force");
         }
@@ -4024,13 +4024,23 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
     for force in [true, false] {
         let (output, writes_member) = run(force, true);
         assert_eq!(output.status.code(), Some(1), "unused path; force={force}; label write={writes_member}: {output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("every supplied device must be a selected Pool member"), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["operation"], "export", "{report}");
+        assert!(report.get("state").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains("every supplied device must be a selected Pool member"), "{report}");
         assert!(!writes_member);
         assert_eq!(digest(), before);
     }
     let (output, rewrote_labels) = run(true, false);
-    success(output);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&success(output)).unwrap();
+    assert_eq!(report["pool_uuid"], created["pool_guid"].as_str().unwrap().replace('-', ""));
+    assert_eq!(report["state"], "Exported", "{report}");
+    assert_eq!(report["state_source"], "offline-explicit-devices", "{report}");
+    assert_eq!(report["force_requested"], true, "{report}");
+    assert!(report.get("shutdown_completed").is_none(), "{report}");
     assert!(rewrote_labels);
     assert_eq!(digest(), before);
 }
@@ -7137,14 +7147,19 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
     fs::create_dir(&blocked).unwrap();
     let mounted = TestTmpfs::mount(&blocked, "1m");
     fs::write(blocked.join("anchor"), b"host-owned").unwrap();
-    let refusal = ctl().args(["pool", "export", &pool.name]).output().unwrap();
-    assert!(!refusal.status.success(), "{refusal:?}");
+    let refusal = ctl().args(["pool", "export", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert!(refusal.stderr.is_empty(), "{refusal:?}");
+    let report: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["operation"], "export", "{report}");
+    assert!(report.get("shutdown_completed").is_none(), "{report}");
     for path in &paths {
         let contents = fs::read(path)
             .unwrap_or_else(|e| panic!("{}: {e}; {refusal:?}", path.display()));
         assert_eq!(contents, marker);
     }
-    let error = String::from_utf8_lossy(&refusal.stderr);
+    let error = report["error"].as_str().unwrap();
     assert!(
         error.contains("unmanaged mount") && error.contains(blocked.to_str().unwrap()),
         "{error}"
@@ -7157,7 +7172,22 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
 
     drop(mounted);
     assert!(!blocked.join("anchor").exists());
-    pool.export();
+    let pid = pool.child.as_ref().unwrap().id();
+    let kernel = ctl().args(["pool", "export", &pool.name, "--owner", "kernel", "--force", "--json"])
+        .output().unwrap();
+    assert_eq!(kernel.status.code(), Some(1), "{kernel:?}");
+    assert!(kernel.stderr.is_empty(), "{kernel:?}");
+    let report: Value = serde_json::from_slice(&kernel.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["operation"], "export", "{report}");
+    assert!(report["error"].as_str().unwrap().contains("kernel Pool export does not accept"), "{report}");
+    assert_eq!(ready_pool_status(&pool.name)["pid"], pid);
+
+    let report = json(ctl().args(["pool", "export", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(report["pid"], pid, "{report}");
+    assert_eq!(report["state"], "Exported", "{report}");
+    assert_eq!(report["shutdown_completed"], true, "{report}");
+    assert!(paths.iter().all(|path| !path.exists()), "{paths:?}");
     pool.mount_again(&["--read-only"]);
     for path in paths {
         assert_eq!(fs::read(path).unwrap(), marker);
