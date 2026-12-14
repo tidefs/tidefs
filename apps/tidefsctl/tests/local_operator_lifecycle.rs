@@ -15712,6 +15712,53 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 
 #[cfg(feature = "block-volume")]
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_root_prune_reopens_with_held_and_retained_bytes() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "grouped-prune");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let file = pool.mount.join("payload");
+    let write = |bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        File::open(&file).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+    };
+    let capture = |name| {
+        success(ctl().args(["snapshot", "create", &format!("{}@{name}", pool.name)]).output().unwrap());
+    };
+    write(b"held data");
+    capture("held");
+    success(ctl().args(["snapshot", "hold", &pool.name, "held"]).output().unwrap());
+    success(ctl().args(["snapshot", "bookmark", "create", &pool.name, "anchor", "held"]).output().unwrap());
+    let eligible: Vec<_> = (0..9).map(|i| format!("old-{i:02}")).collect();
+    for name in &eligible {
+        write(name.as_bytes());
+        capture(name.as_str());
+    }
+    write(b"retained data");
+    capture("latest");
+    write(b"current data");
+
+    let prune = || ctl().args(["snapshot", "prune", &pool.name, "--keep-latest", "1"]).output().unwrap();
+    let report = String::from_utf8(success(prune())).unwrap();
+    assert!(report.lines().any(|line| line == format!("pruned snapshots: {}", eligible.join(","))), "{report}");
+    assert!(report.lines().any(|line| line == "skipped held snapshots: held"), "{report}");
+    pool.export();
+    let inventory = json(ctl().args(["snapshot", "list", &pool.name, "--devices"]).arg(&pool.member));
+    let names = inventory["snapshots"].as_array().unwrap().iter()
+        .map(|row| row["name"].as_str().unwrap()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, ["anchor", "held", "latest"].into());
+    for (snapshot, expected) in [("held", b"held data".as_slice()), ("latest", b"retained data".as_slice())] {
+        assert_eq!(success(ctl().args(["snapshot", "extract", &format!("{}@{snapshot}", pool.name), "/payload", "--devices"])
+            .arg(&pool.member).output().unwrap()), expected);
+    }
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&file).unwrap(), b"current data");
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn block_attach_refuses_two_owners_with_the_same_name() {
     let work = tempfile::tempdir().unwrap();

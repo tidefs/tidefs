@@ -10635,34 +10635,51 @@ mod tests {
     }
 
     #[test]
-    fn live_prune_reports_only_deletions_completed_before_a_sync_failure() {
+    fn live_prune_reports_only_groups_selected_before_a_sync_failure() {
         use crate::FilesystemCommitBoundary::TransactionObjectsWritten;
 
-        let (engine, _td) = temp_fs();
-        for name in ["first", "second", "third", "keep"] {
+        let (engine, dir) = temp_fs();
+        let eligible: Vec<_> = (0..10).map(|i| format!("remove-{i:02}")).collect();
+        for name in eligible.iter().map(String::as_str).chain(["keep"]) {
             let created = live_snapshot_admin(
                 &engine, "create", json!({"target": format!("root@{name}")}), false,
             );
             assert_eq!(created["ok"], true, "{created}");
         }
-        crate::persistence::inject_nth_sync_failure_after_boundary(TransactionObjectsWritten, 2);
-        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotPrune, "tank");
-        request.args.0.insert("keep_latest".into(), LivePoolAdminArg::U64(1));
-        let response = live_admin_response_to_assertion_json(
-            engine.handle_live_pool_admin_request(&request).unwrap(),
-        );
-        assert_eq!(response["exit_code"], 1, "{response}");
-        let names = engine.fs.borrow().list_snapshots().into_iter()
-            .map(|summary| summary.name).collect::<Vec<_>>();
-        assert!(!names.iter().any(|name| name == "first"), "{names:?}");
-        for name in ["second", "third", "keep"] {
-            assert!(names.iter().any(|current| current == name), "{names:?}");
-        }
-        let message = response["error"].as_str().unwrap();
-        assert!(message.contains("stopped at snapshot 'second'"), "{message}");
-        assert!(message.contains("completed deletions: first;"), "{message}");
-        assert!(message.contains("injected filesystem sync failure"), "{message}");
-        assert!(message.contains("inspect the snapshot inventory before retrying"), "{message}");
+        assert!(crate::checkpoint_retirement_enabled(engine.fs.borrow().store.pool()));
+        let prune = |occurrence| {
+            crate::persistence::inject_nth_sync_failure_after_boundary(TransactionObjectsWritten, occurrence);
+            let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotPrune, "tank");
+            request.args.0.insert("keep_latest".into(), LivePoolAdminArg::U64(1));
+            let reply = live_admin_response_to_assertion_json(
+                engine.handle_live_pool_admin_request(&request).unwrap(),
+            );
+            assert_eq!(reply["exit_code"], 1, "{reply}");
+            let message = reply["error"].as_str().unwrap();
+            assert!(message.contains("injected filesystem sync failure"), "{message}");
+            assert!(message.contains("inspect the snapshot inventory before retrying"), "{message}");
+            message.to_owned()
+        };
+        let selected = engine.fs.borrow().selected_committed_root_summary().unwrap();
+        let first = prune(1);
+        assert!(first.contains("snapshot group 'remove-00' through 'remove-07'"), "{first}");
+        assert!(first.contains("completed deletions: none;"), "{first}");
+        assert_eq!(engine.fs.borrow().selected_committed_root_summary().unwrap(), selected);
+        assert_eq!(engine.fs.borrow().list_snapshots().len(), 11);
+        engine.fs.borrow().ensure_snapshot_authority_consistent().unwrap();
+
+        let second = prune(2);
+        assert!(second.contains("snapshot group 'remove-08' through 'remove-09'"), "{second}");
+        assert!(second.contains(&format!("completed deletions: {};", eligible[..8].join(", "))), "{second}");
+        let survivors = |fs: &PoolDatasetOwner| {
+            fs.ensure_snapshot_authority_consistent().unwrap();
+            let names = fs.list_snapshots().into_iter().map(|summary| summary.name)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(names, ["keep", "remove-08", "remove-09"].map(str::to_owned).into());
+        };
+        survivors(&engine.fs.borrow());
+        drop(engine);
+        survivors(&PoolDatasetOwner::open(dir.path()).unwrap());
     }
 
     #[test]
