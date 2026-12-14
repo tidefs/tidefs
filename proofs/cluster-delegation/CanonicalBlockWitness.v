@@ -287,3 +287,30 @@ Proof. now destruct live. Qed.
 
 Print Assumptions sink_witness_uses_one_exact_reply.
 Print Assumptions sink_witness_never_rechecks_rejection.
+
+(* The disposable copy is a supplier for a witnessed RAM miss, not a
+   witness. Its full-frame check is represented by [disk_exact]. *)
+Definition tier_choice (witness_exact ram_exact disk_exact peer_exact : bool) : option nat :=
+ if witness_exact then
+   if ram_exact then Some 0
+   else if disk_exact then Some 1
+   else if peer_exact then Some 2 else None
+ else None.
+
+Theorem device_tier_requires_witness_and_frame witness ram disk peer :
+ tier_choice witness ram disk peer = Some 1 ->
+ witness = true /\ ram = false /\ disk = true.
+Proof. now destruct witness, ram, disk, peer. Qed.
+
+Theorem no_witness_means_no_cached_data ram disk peer :
+ tier_choice false ram disk peer = None.
+Proof. reflexivity. Qed.
+
+Theorem rejected_device_copy_leaves_peer_route witness ram peer :
+ tier_choice witness ram false peer =
+ if witness then if ram then Some 0 else if peer then Some 2 else None else None.
+Proof. now destruct witness, ram. Qed.
+
+Print Assumptions device_tier_requires_witness_and_frame.
+Print Assumptions no_witness_means_no_cached_data.
+Print Assumptions rejected_device_copy_leaves_peer_route.
