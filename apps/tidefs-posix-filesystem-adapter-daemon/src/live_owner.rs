@@ -4689,6 +4689,11 @@ fn create_dataset_request(
         ) {
             return live_admin_malformed("only filesystems can be mounted on create");
         }
+        if let Err(error) = mounts.close_result() {
+            return LivePoolAdminResponse::error(1, format!(
+                "automatic filesystem mounting requires all filesystems to close cleanly: {error}"
+            ));
+        }
         // Check the exact catalog spelling before creating mount directories.
         // The writer still checks for duplicates when it publishes the entry.
         if dataset != "root" && mounts.primary.borrow().dataset_catalog().contains(dataset) {

@@ -272,6 +272,22 @@ Proof. reflexivity. Qed.
 Print Assumptions remount_finishes_only_the_requested_detached_carrier.
 Print Assumptions child_remount_preserves_the_root_exit_policy.
 
+(* The create-and-mount path checks carrier admission before namespace or
+   catalog writes. Creation without mounting does not use this gate. *)
+Definition create_scope_admitted (mount prior_close_failed : bool) :=
+  negb mount || negb prior_close_failed.
+
+Theorem failed_close_refuses_create_and_mount_before_publication :
+  create_scope_admitted true true = false.
+Proof. reflexivity. Qed.
+
+Theorem close_failure_does_not_change_creation_without_mount prior :
+  create_scope_admitted false prior = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_close_refuses_create_and_mount_before_publication.
+Print Assumptions close_failure_does_not_change_creation_without_mount.
+
 (* An inventory observation reports a registered path only if that exact
    Linux mount still serves it. This observation does not close the carrier
    or change the separately committed dataset row. *)
