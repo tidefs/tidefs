@@ -5226,9 +5226,13 @@ impl FuseVfsAdapter {
         if mutation_requested {
             self.check_not_read_only()?;
         }
-        let engine_fh = fh
-            .map(|fh| self.resolve_file_handle(ino, fh, 0))
-            .and_then(|x| x.ok());
+        // A resize naming a descriptor must never fall back to a path open.
+        // Metadata-only requests can carry a directory handle instead.
+        let engine_fh = match fh.map(|fh| self.resolve_file_handle(ino, fh, 0)).transpose() {
+            Ok(handle) => handle,
+            Err(error) if attr.valid & FATTR_SIZE != 0 => return Err(error),
+            Err(_) => None,
+        };
         let inode_id = InodeId::new(ino);
         let e = self.engine.lock().unwrap();
         let current_attr = match e.getattr(inode_id, engine_fh.as_ref(), ctx) {
