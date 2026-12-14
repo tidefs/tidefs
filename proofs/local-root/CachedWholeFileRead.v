@@ -1881,3 +1881,65 @@ Print Assumptions release_fences_exactly_last_orphan.
 Print Assumptions other_handle_keeps_pending.
 Print Assumptions stale_release_keeps_refs.
 Print Assumptions restored_link_keeps_generation.
+
+(* Fully referenced cache under whole-file pressure. Flatten exact group
+   bits into their (inode, generation, length) keys. Bounded retention can
+   discard observed keys, but neither a new tag nor a rollover adds a key
+   other than the observed request. Price the fill only after exact reuse. *)
+Definition scan_key := (nat * nat * nat)%type.
+Definition scan_key_eq (a b : scan_key) : bool :=
+  let '(ino, gen, len) := a in
+  let '(ino', gen', len') := b in
+  (ino =? ino') && (gen =? gen') && (len =? len').
+
+Lemma scan_key_eq_exact a b : scan_key_eq a b = true <-> a = b.
+Proof.
+  destruct a as [[i g] n], b as [[j h] m].
+  simpl. repeat rewrite andb_true_iff. repeat rewrite Nat.eqb_eq.
+  split; [intros [[-> ->] ->] | intros E; inversion E]; auto.
+Qed.
+
+Definition scan_seen (history : list scan_key) key :=
+  existsb (scan_key_eq key) history.
+
+Definition scan_publish (history : list scan_key) key funded
+    (resident replacement : list nat * nat) :=
+  if scan_seen history key && funded then replacement else resident.
+
+Theorem first_seen_scan_keeps_residents_and_charge history key funded before after :
+  ~ In key history -> scan_publish history key funded before after = before.
+Proof.
+  intros Absent. unfold scan_publish, scan_seen.
+  destruct (existsb _ _) eqn:E; [|reflexivity].
+  apply existsb_exists in E as [other [Present Equal]].
+  apply scan_key_eq_exact in Equal. now subst other.
+Qed.
+
+Theorem exact_scan_return_still_requires_funding history key before after :
+  In key history ->
+  scan_publish history key false before after = before /\
+  scan_publish history key true before after = after.
+Proof.
+  intros Present. unfold scan_publish, scan_seen.
+  assert (Seen : existsb (scan_key_eq key) history = true).
+  { apply existsb_exists. exists key. split; [exact Present|].
+    now apply scan_key_eq_exact. }
+  now rewrite Seen.
+Qed.
+
+Definition forget_scan_inode inode (history : list scan_key) :=
+  filter (fun key => negb (fst (fst key) =? inode)) history.
+
+Theorem scan_invalidation_cannot_supply_reuse history inode gen len :
+  scan_seen (forget_scan_inode inode history) (inode, gen, len) = false.
+Proof.
+  unfold scan_seen. apply not_true_is_false. intros E.
+  apply existsb_exists in E as [key [Present Equal]].
+  apply scan_key_eq_exact in Equal. subst key.
+  apply filter_In in Present as [_ Kept]. simpl in Kept.
+  now rewrite Nat.eqb_refl in Kept.
+Qed.
+
+Print Assumptions first_seen_scan_keeps_residents_and_charge.
+Print Assumptions exact_scan_return_still_requires_funding.
+Print Assumptions scan_invalidation_cannot_supply_reuse.

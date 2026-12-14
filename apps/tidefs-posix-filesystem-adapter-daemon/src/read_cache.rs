@@ -281,11 +281,105 @@ impl FileReturns {
 
 // A bypass is not a governor refusal. Keep its evidence separate so it
 // cannot qualify an incoming file to take a sibling mount's credit.
+const SCAN_GROUPS: usize = 8;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ScanMode {
+    #[default]
+    Idle,
+    Mixed(usize),
+    Full,
+}
+
+#[derive(Debug, Default)]
+struct ScanGroup {
+    group: u64,
+    generation: u64,
+    len: usize,
+    seen: u64,
+}
+
 #[derive(Debug, Default)]
 struct HotScan {
-    // None before a scan, Some(0) after the last allowed bypass.
-    remaining: Option<usize>,
-    last: Option<(u64, u64, usize)>, // inode, generation, length
+    mode: ScanMode,
+    last: Option<(u64, u64, usize)>, // immediate repeat in mixed mode
+    groups: [ScanGroup; SCAN_GROUPS],
+    used: usize,
+    next: usize,
+    skipped: usize,
+}
+
+impl HotScan {
+    fn reset(&mut self) {
+        self.mode = ScanMode::Idle;
+        self.last = None;
+        self.end_epoch();
+    }
+
+    fn end_epoch(&mut self) {
+        self.used = 0;
+        self.next = 0;
+        self.skipped = 0;
+    }
+
+    fn bypass(&mut self, ino: u64, generation: u64, len: usize) -> bool {
+        match &mut self.mode {
+            ScanMode::Idle => false,
+            ScanMode::Mixed(remaining) => {
+                let key = (ino, generation, len);
+                if *remaining == 0 || self.last == Some(key) {
+                    return false;
+                }
+                *remaining -= 1;
+                self.last = Some(key);
+                true
+            }
+            ScanMode::Full => self.bypass_full(ino, generation, len),
+        }
+    }
+
+    fn bypass_full(&mut self, ino: u64, generation: u64, len: usize) -> bool {
+        let group = ino / 64;
+        let bit = 1 << (ino % 64);
+        let matching = self.groups[..self.used].iter().position(|g| {
+            (g.group, g.generation, g.len) == (group, generation, len)
+        });
+        if matching.is_some_and(|index| self.groups[index].seen & bit != 0) {
+            return false;
+        }
+        // Keep the first group through up to MAX_MOUNT_SLOTS bypasses.
+        // Even a sparse repeating set can reuse that anchor after the
+        // other groups have turned over. Start a fresh epoch on churn.
+        if self.skipped == MAX_MOUNT_SLOTS {
+            self.end_epoch();
+        } else if let Some(index) = matching {
+            self.groups[index].seen |= bit;
+            self.skipped += 1;
+            return true;
+        }
+        let index = if self.used < SCAN_GROUPS {
+            self.used += 1;
+            self.used - 1
+        } else {
+            let index = self.next;
+            self.next = (index + 1) % (SCAN_GROUPS - 1);
+            1 + index
+        };
+        self.groups[index] = ScanGroup { group, generation, len, seen: bit };
+        self.skipped += 1;
+        true
+    }
+
+    fn forget(&mut self, ino: u64) {
+        if self.last.is_some_and(|last| last.0 == ino) {
+            self.last = None;
+        }
+        for g in &mut self.groups[..self.used] {
+            if g.group == ino / 64 {
+                g.seen &= !(1 << (ino % 64));
+            }
+        }
+    }
 }
 
 const FILL_TICKET_CAPACITY: usize = 16;
@@ -2194,36 +2288,34 @@ impl ReadCache {
 
     // Two turns through the cold slots can spend both chances on a
     // longer hot run. Skip the excess, leaving room for both turns.
-    fn scan_allowance(&self) -> usize {
+    fn scan_mode(&self) -> ScanMode {
         let hot = self.order.iter().take_while(|id| self.data[*id].chances == MAX_CHANCES).count();
-        if hot == self.order.len() {
-            return hot;
+        if hot != 0 && hot == self.order.len() {
+            return ScanMode::Full;
         }
         // A byte-limited fill may need several victims, not just a slot.
         if hot == 0 || self.order.len() < self.bound {
-            return 0;
+            return ScanMode::Mixed(0);
         }
         let cold = self.order.iter().skip(hot).take(hot)
             .take_while(|id| self.data[*id].chances == 0).count();
-        if cold == 0 { 0 } else { hot - cold }
+        ScanMode::Mixed(if cold == 0 { 0 } else { hot - cold })
     }
 
     fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize) -> bool {
         if self.budget.is_none() || self.data.contains_key(&ino) {
             return false;
         }
-        let candidate = (ino, generation, len);
-        if self.hot_scan.last == Some(candidate) {
-            return false;
+        // Fix the mode when protection begins. Hits cannot renew a
+        // mixed allowance. If nothing was skipped, reconsider next time.
+        if self.hot_scan.mode == ScanMode::Idle {
+            let mode = self.scan_mode();
+            if mode == ScanMode::Mixed(0) {
+                return false;
+            }
+            self.hot_scan.mode = mode;
         }
-        // Fix the allowance at the first bypass. Hits cannot extend it.
-        let remaining = self.hot_scan.remaining.unwrap_or_else(|| self.scan_allowance());
-        if remaining == 0 {
-            return false;
-        }
-        self.hot_scan.remaining = Some(remaining - 1);
-        self.hot_scan.last = Some(candidate);
-        true
+        self.hot_scan.bypass(ino, generation, len)
     }
 
     // Consume a returning inode even if the queue cannot grow yet. A
@@ -2425,7 +2517,7 @@ impl ReadCache {
         );
         self.current_bytes += data.len();
         self.order.push_back(ino);
-        self.hot_scan = HotScan::default();
+        self.hot_scan.reset();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
     }
 
@@ -2446,6 +2538,7 @@ impl ReadCache {
         let Some(saved) = entry.trim_to_pair(payload, tables) else { return };
         self.current_bytes -= saved;
         self.order.rotate_left(1);
+        self.hot_scan.reset();
         // The discarded slots no longer provide evidence for paid growth.
         self.forget_window_hint(head);
         self.stats.window_trims = self.stats.window_trims.saturating_add(1);
@@ -2572,9 +2665,7 @@ impl ReadCache {
         if let Some(history) = &mut self.file_returns {
             history.take(ino);
         }
-        if self.hot_scan.last.is_some_and(|last| last.0 == ino) {
-            self.hot_scan.last = None;
-        }
+        self.hot_scan.forget(ino);
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             let tables = if self.data.is_empty() {
@@ -2590,7 +2681,7 @@ impl ReadCache {
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
         self.recent_fills = 0;
-        self.hot_scan = HotScan::default();
+        self.hot_scan.reset();
         if removed.layout.clustered() || removed.layout.triple_order().is_some() {
             if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
                 hint.displaced_len = 0;
@@ -2614,7 +2705,7 @@ impl ReadCache {
             *history = FileReturns::default();
         }
         self.recent_fills = 0;
-        self.hot_scan = HotScan::default();
+        self.hot_scan.reset();
         self.window_misses.fill(None);
         self.summaries.fill(None);
         self.next_candidate = 0;
@@ -5171,16 +5262,16 @@ mod tests {
         let tables = cache.prepare_tables(5).unwrap().bytes;
         cache.max_bytes = tables + cache.current_bytes + 1;
         let charge = governor.total_used();
-        for ino in 5..=8 {
+        for ino in 5..=24 {
             cache.insert(ino, b"new", 7);
             assert_eq!(governor.total_used(), charge);
             assert_eq!(cache.order, [1, 2, 3, 4]);
         }
-        assert_eq!(cache.stats.scan_bypasses, 4);
+        assert_eq!(cache.stats.scan_bypasses, 20);
         cache.insert(9, b"new", 7);
         assert_eq!(cache.order, [2, 3, 4, 9]);
         assert_eq!(cache.stats.evictions, 1);
-        assert_eq!(cache.hot_scan.remaining, None);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
         assert_eq!(governor.total_used(), (tables + 12) as u64);
     }
 
@@ -5195,7 +5286,7 @@ mod tests {
         assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (2, 1));
         cache.insert(7, b"x", 7);
         assert_eq!(cache.order, [1, 2, 3, 4, 7]);
-        assert_eq!(cache.hot_scan.remaining, None);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
         cache.insert(8, b"y", 7);
         assert_eq!(cache.stats.scan_bypasses, 1);
         assert!(cache.get(8).is_some());
@@ -5292,7 +5383,7 @@ mod tests {
             for (ino, count) in (1..=4).zip(chances) {
                 cache.data.get_mut(&ino).unwrap().chances = count;
             }
-            assert_eq!(cache.scan_allowance(), expected);
+            assert_eq!(cache.scan_mode(), ScanMode::Mixed(expected));
         }
         cache.insert(5, b"new", 7);
         cache.get(4).unwrap();
@@ -5324,6 +5415,79 @@ mod tests {
     }
 
     #[test]
+    fn sparse_one_pass_churn_preserves_hot_files_but_cannot_pin_them() {
+        let (mut cache, governor) = hot_mounted_set();
+        let charge = governor.total_used();
+        let sparse = |i| 64 * (i as u64 + 1);
+        // Overwrite recent groups and roll the epoch. No first appearance
+        // may spend a chance or fund a sibling, including across rollover.
+        for i in 0..MAX_MOUNT_SLOTS + 31 {
+            cache.insert(sparse(i), b"new", 7);
+        }
+        assert_eq!(cache.order, [1, 2, 3, 4]);
+        assert_eq!(cache.stats.scan_bypasses, (MAX_MOUNT_SLOTS + 31) as u64);
+        assert_eq!(cache.sample().residency.two_chance_bytes, 12);
+        assert_eq!(governor.total_used(), charge);
+
+        // A new sparse set shares none of its identities with the old
+        // epoch. Its turn still reaches the anchor on the next epoch.
+        let start = 2 * MAX_MOUNT_SLOTS;
+        let mut admitted = false;
+        for i in (start..start + 32).cycle().take(2 * MAX_MOUNT_SLOTS) {
+            cache.insert(sparse(i), b"new", 7);
+            if cache.stats.evictions != 0 {
+                admitted = true;
+                break;
+            }
+        }
+        assert!(admitted);
+        for i in start..start + 32 {
+            cache.insert(sparse(i), b"new", 7);
+        }
+        assert!(cache.order.iter().copied().eq((start + 28..start + 32).map(sparse)));
+        assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn exact_scan_history_keeps_neighbors_but_forgets_changed_inodes() {
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(63, b"new", 7);
+        cache.insert(64, b"new", 7);
+        cache.insert(65, b"new", 7);
+        cache.invalidate(64);
+        // Same bit in another group, and changed generation or length
+        // in the same group, cannot inherit a prior observation.
+        cache.insert(129, b"new", 7);
+        cache.insert(64, b"new", 7);
+        cache.insert(65, b"new", 8);
+        cache.insert(65, b"size", 7);
+        assert_eq!(cache.stats.scan_bypasses, 7);
+        cache.insert(65, b"new", 7);
+        assert_eq!(cache.order, [2, 3, 4, 65]);
+        assert_eq!(cache.stats.scan_bypasses, 7);
+    }
+
+    #[test]
+    fn scan_reuse_does_not_inherit_sibling_credit() {
+        let (mut cache, governor) = hot_mounted_set();
+        let home = governor.partition_limit([1; 16].into(), BudgetCategory::DataCache);
+        let local = governor.total_used();
+        governor.admit_for_partition([2; 16].into(), BudgetCategory::DataCache, home).unwrap();
+        governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - local).unwrap();
+
+        cache.insert(5, b"larger", 7);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+        assert!(cache.denied.find(5).is_none());
+        cache.insert(5, b"larger", 7);
+        assert_eq!(cache.stats.pressure_deferrals, 1);
+        cache.insert(5, b"larger", 7);
+        assert_eq!(cache.stats.pressure_retry_failures, 1);
+        assert_eq!(cache.order, [1, 2, 3, 4]);
+        assert_eq!(cache.sample().residency.two_chance_bytes, 12);
+        assert_eq!(governor.total_used(), 2 * home);
+    }
+
+    #[test]
     fn scan_bypasses_count_only_skipped_fills_and_survive_retirement() {
         let (mut cache, _) = hot_mounted_set();
         cache.insert(5, b"new", 7);
@@ -5350,7 +5514,7 @@ mod tests {
         assert_eq!(cache.stats.refused_fills, 3);
         cache.insert(5, b"ab", 8);
         assert_eq!(cache.order, [2, 3, 4, 5]);
-        assert_eq!(cache.hot_scan.remaining, None);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
         let (mut cache, _) = hot_mounted_set();
         cache.insert(5, b"new", 7);
         cache.invalidate(5);
@@ -5362,7 +5526,7 @@ mod tests {
         let (mut cache, _) = hot_mounted_set();
         cache.insert(5, b"new", 7);
         cache.clear();
-        assert_eq!(cache.hot_scan.remaining, None);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
         assert_eq!(cache.hot_scan.last, None);
     }
 

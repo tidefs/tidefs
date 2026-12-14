@@ -1,9 +1,8 @@
 # Buffered scan pressure on a warm file set
 
-A TideFS mount with a full hot set bypasses a bounded number of cold
-fills. This reproducer shows what happens after that allowance runs
-out on a live Pool. The same application requests on OpenZFS and
-CephFS/FUSE give reference points, not an equal-cache comparison.
+This workload measures how a live TideFS Pool serves a warm set
+before and after cold scans. The same application requests on OpenZFS
+and CephFS/FUSE give reference points, not an equal-cache comparison.
 
 ## Run the workload
 
@@ -37,7 +36,13 @@ read. Per-read latency excludes the advice call and byte comparison.
 Elapsed phase time includes both. Page-drop advice does not purge the
 filesystem's own cache or establish equivalent lower-layer residency.
 
-## Observed on Linux 6.8.0-147
+For TideFS, add `--verify-protection` to require zero fills and
+evictions during the scan and 127 hits on return. This mode then
+revisits the last 127 scan files in shuffled order on the same live
+mount. It checks that they replace the warm set, that their next pass
+hits, and that the charged bytes stay the same.
+
+## Original comparison on Linux 6.8.0-147
 
 Two trials per scan length on each carrier, in fixed carrier order.
 Values are medians of the two per-trial percentiles for the return to
@@ -68,3 +73,27 @@ The long scan exposes a TideFS admission problem under its mounted
 budget. These samples do not establish which cache would retain more
 at equal memory, describe a high-availability deployment, or rank the
 filesystems across workloads.
+
+## Check long-scan protection and reuse
+
+On the same Linux guest and with the same Pool and dataset limits, run
+TideFS at `tidefs/tidefs@f6b943115` without `--verify-protection`, then
+run the build that requires exact reuse with that option. Each build
+runs two short and two long trials in short, long, long, short order.
+
+| Scan length | Warm hits on return, before → after | Return p50, before → after | Return p95, before → after |
+| --- | ---: | ---: | ---: |
+| 127 | 127 → 127 | 0.84 → 0.65 ms | 1.35 → 4.34 ms |
+| 381 | 0 → 127 | 1.84 → 0.78 ms | 3.83 → 1.08 ms |
+
+Hits are counts per trial. Latencies are medians of the two per-trial
+percentiles. The two candidate short-scan return p95s were 0.86 and
+7.83 ms, so the short-scan timing does not establish a steady change.
+
+In each long trial, the candidate bypassed all 381 cold fills instead
+of admitting 254 after the first 127. Its return pass needed no fills
+or evictions. On the same mount, all 127 reused scan-tail files then
+entered with 127 evictions and hit on the following pass. Pool and
+mount counters agreed. Both builds retained 16,657,680 charged bytes.
+This comparison isolates the TideFS policy change. It does not rerun
+OpenZFS or CephFS or establish a cross-filesystem performance ranking.

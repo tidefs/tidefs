@@ -1137,9 +1137,8 @@ the tables together exceeded the local byte limit before the mount
 reached 256 entries.
 
 Use the projected table size and the incoming file length to decide
-whether the fill needs a victim. Protect a two-chance set at either
-limit. Count at most one bypass per resident entry in total, even if
-there are free entry slots. Keep the existing repeat exception. An
+whether the fill needs a victim. Protect a fully referenced set at either
+limit. Require exact reuse for a whole file that would evict it. An
 incoming file that still fits needs no victim. Admit it as usual and
 end the scan when membership changes. A file that cannot fit even by
 itself does not qualify as a scan bypass.
@@ -1186,23 +1185,30 @@ Verify that the first scan adds 256 to each, the next pass adds neither
 and reimport resets the counters. Check that the Pool can refuse a
 fill for lack of credit without reporting a scan bypass.
 
-### Keep a full hot set through one cold scan
+### Keep a full hot set through a long cold scan
 
-At `tidefs/tidefs@735270a5d` a single whole-file fill could spend both
-chances on every resident entry. If the mounted cache has reached its
-entry limit and every entry has two chances, serve up to one cacheful
-of new whole files without retaining them. Test the queue once, on the
-first candidate. Each bypass counts as a refused fill. Leave the queue,
-chances, payload and Pool charges unchanged. This costs a fixed count
-and one candidate identity per mount. Hits need no extra work.
+When every resident entry has two chances and a whole-file fill needs
+victims, bypass a first observation. Leave the queue, chances, payload,
+and charged tables unchanged. A later request for the same inode,
+generation, and length can apply for normal replacement. A bypass
+counts in `scan_bypasses` and `refused_fills`, but does not record a
+governor refusal or qualify for sibling credit.
 
-An immediate repeat of the same inode, generation and length can apply
-for normal replacement. So can a repeated window. Do not treat a bypass
-as a governor refusal or use it to evict a sibling. A resident removal
-or a reset ends protection. Forget an invalidated candidate. Once the
-allowance runs out, normal admission resumes even if every resident is
-still hot. Check the original files after a 256-file scan and prove a
-new working set can replace them without waiting for an invalidation.
+Each mount keeps eight fixed bitmaps of 64 inode positions, tagged by
+inode group, generation, and exact file length. The history does not allocate
+per observation and adds no work to read hits. Keep the first group for up
+to 1,024 bypasses and rotate the other seven when full. After that, a
+new unmatched request starts another observation epoch. A collision or
+expiry can delay admission, but cannot supply reuse evidence. The first
+group lets a repeating sparse set make progress when its revisit falls
+within an epoch, even if it fills the other groups many times.
+
+An inode invalidation or ordinary cache-evicting close removes only
+that inode's evidence. Membership changes, a window trim, and a cache
+reset end the observation epoch. Repeated windows and the finite mixed
+hot/cold protection keep their own admission rules. Check both resource
+limits and a second pass of a different working set without resetting
+the mount between passes.
 
 ### Remember different offsets in neighboring files
 

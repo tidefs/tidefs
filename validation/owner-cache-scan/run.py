@@ -21,7 +21,8 @@ from run import Pool, configure, require_private_runtime
 WIDTH = 128 << 10
 HOT = 127
 MAX_SCAN = 3 * HOT
-TIDE_KEYS = ('hits', 'misses', 'fills', 'scan_bypasses', 'evictions', 'refused_fills')
+TIDE_KEYS = ('hits', 'misses', 'fills', 'scan_bypasses', 'evictions', 'refused_fills',
+             'sibling_grants', 'pressure_deferrals', 'pressure_retry_failures')
 ARC_KEYS = ('demand_data_hits', 'demand_data_iohits', 'demand_data_misses',
             'prefetch_data_hits', 'prefetch_data_misses', 'size', 'c', 'c_min', 'c_max')
 
@@ -66,7 +67,7 @@ def ceph_stats(socket):
     return {key: row[key] for key in ('osdop_read', 'osdop_sparse_read', 'op_send')}
 
 
-def measure(root, carrier, trial, scan, stats):
+def measure(root, carrier, trial, scan, stats, verify_protection=False):
     want = [data(i) for i in range(HOT + scan)]
     with ExitStack() as stack:
         fds = []
@@ -98,16 +99,37 @@ def measure(root, carrier, trial, scan, stats):
                                   p50_ns=statistics.median(times),
                                   p95_ns=times[(95 * len(times) - 1) // 100],
                                   counters=counters, after=final)), flush=True)
+            return counters, final
 
         phase('fill', hot)
         phase('warm-1', hot)
-        phase('warm-2', hot)
-        phase('scan', range(HOT, HOT + scan))
-        phase('return', hot)
+        _, warm = phase('warm-2', hot)
+        scanning, scanned = phase('scan', range(HOT, HOT + scan))
+        returning, _ = phase('return', hot)
         phase('rewarm', hot)
+        if verify_protection:
+            def check(counters, hits=0, misses=0, fills=0, evictions=0, bypasses=0):
+                assert counters == dict.fromkeys(TIDE_KEYS, 0) | dict(
+                    hits=hits, misses=misses, fills=fills, evictions=evictions,
+                    scan_bypasses=bypasses, refused_fills=bypasses), counters
+
+            check(scanning, misses=scan, bypasses=scan)
+            check(returning, hits=HOT)
+            assert scanned['retained_bytes'] == warm['retained_bytes'], (warm, scanned)
+            assert warm['limit_bytes'] == 32 << 20 and warm['dataset_limit_bytes'] == 16 << 20, warm
+            assert warm['retained_bytes'] <= warm['dataset_limit_bytes'] < warm['retained_bytes'] + WIDTH
+            # Reuse the tail of the scan, not its first observed group.
+            # Keep the original open files and owner; change request order.
+            replacement = list(range(scan, HOT + scan))
+            random.Random(420).shuffle(replacement)
+            switched, after = phase('replace', replacement)
+            check(switched, misses=HOT, fills=HOT, evictions=HOT)
+            assert after['retained_bytes'] == warm['retained_bytes'], (warm, after)
+            reuse, _ = phase('replacement-reuse', replacement)
+            check(reuse, hits=HOT)
 
 
-def tidefs(cli, scratch, scans):
+def tidefs(cli, scratch, scans, verify_protection):
     require_private_runtime()
     configure('one')
     with tempfile.TemporaryDirectory(prefix='owner-scan-', dir=scratch) as work, ExitStack() as stack:
@@ -124,7 +146,7 @@ def tidefs(cli, scratch, scans):
             status = pool.status()
             assert status['mounted_cache_host_admission'] == 'reserved', status
             assert tide_stats(pool)['retained_bytes'] == 0
-            measure(pool.mnt / 'scan', 'tidefs', trial, count, lambda: tide_stats(pool))
+            measure(pool.mnt / 'scan', 'tidefs', trial, count, lambda: tide_stats(pool), verify_protection)
             pool.export()
 
 
@@ -166,6 +188,8 @@ if __name__ == '__main__':
         cmd.add_argument('scan', type=int, nargs='+', choices=(HOT, MAX_SCAN))
         if mode == 'tidefs':
             cmd.add_argument('--cli', type=Path, required=True)
+            cmd.add_argument('--verify-protection', action='store_true',
+                             help='require warm-set retention and a complete switch on scan-tail reuse')
     cmd = modes.add_parser('seed-ceph')
     cmd.add_argument('root', type=Path)
     cmd = modes.add_parser('ceph')
@@ -176,7 +200,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     assert __debug__ and sys.platform == 'linux' and os.sysconf('SC_PAGE_SIZE') == 4096
     if args.mode == 'tidefs':
-        tidefs(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.scan)
+        tidefs(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.scan, args.verify_protection)
     elif args.mode == 'zfs':
         zfs(args.scratch.resolve(strict=True), args.scan)
     elif args.mode == 'seed-ceph':
