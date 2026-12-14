@@ -403,3 +403,36 @@ Qed.
 Print Assumptions unrelated_edits_preserve_exact_descriptor.
 Print Assumptions unrelated_edit_cannot_replace_the_assigned_predecessor.
 Print Assumptions releasing_a_selected_hold_requires_exact_retirement.
+
+(* On a direct singleton the class is not part of the physical slot name.
+   A committed handoff may outlive both tombstones. *)
+Inductive slot_class := DataSlot | MetadataSlot.
+
+Definition no_raw_retirement key payload_live receipt_live
+    (pending : list (slot_class * nat)) :=
+  negb (payload_live || receipt_live ||
+        existsb (fun entry => Nat.eqb key (snd entry)) pending).
+
+Theorem empty_slots_cannot_discharge_a_handoff key class pending :
+  In (class, key) pending -> no_raw_retirement key false false pending = false.
+Proof.
+  intro H. simpl. unfold no_raw_retirement. simpl.
+  assert (existsb (fun entry : slot_class * nat => key =? snd entry) pending = true)
+    as Found.
+  { apply existsb_exists. exists (class, key). now rewrite Nat.eqb_refl. }
+  now rewrite Found.
+Qed.
+
+Theorem an_unrelated_handoff_does_not_block_empty_slots key pending :
+  (forall class, ~ In (class, key) pending) ->
+  no_raw_retirement key false false pending = true.
+Proof.
+  intro H. unfold no_raw_retirement. simpl.
+  destruct (existsb _ pending) eqn:Found; [|reflexivity].
+  apply existsb_exists in Found as [[class subject] [Present Equal]].
+  simpl in Equal. apply Nat.eqb_eq in Equal. subst.
+  now exfalso; apply (H class).
+Qed.
+
+Print Assumptions empty_slots_cannot_discharge_a_handoff.
+Print Assumptions an_unrelated_handoff_does_not_block_empty_slots.

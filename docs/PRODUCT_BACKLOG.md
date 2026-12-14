@@ -19316,9 +19316,11 @@ even while the payload and receipt records remained present. An unrelated
 key with the same bytes stayed readable. Strict reads and checkpoint
 publication are unchanged.
 
-**Taken — snajpagent: check cross-class handoffs before treating raw slots as retired.**
-Exercise the cut after both object slots are cleared but before the
-handoff is retired. Keep strict reads and cleanup unchanged.
+**Raw singleton empty slots do not erase a cross-class handoff.**
+On Linux file and loop block members, read-only reopen found both slots
+empty but did not treat the Metadata handoff as retired. An unrelated
+absent key passed the check; writable reopen finished the handoff and
+the subject then passed. Strict reads and cleanup are unchanged.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen

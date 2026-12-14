@@ -9197,6 +9197,11 @@ impl Pool {
             .cloned()
     }
 
+    // On a direct raw singleton, Data and Metadata address the same slots.
+    fn raw_singleton_has_subject_handoff(&self, key: ObjectKey) -> bool {
+        self.pending_deletions.values().any(|entry| entry.receipt.object_key == key)
+    }
+
     fn receipt_carriers(
         &self,
         indices: &[usize],
@@ -18491,8 +18496,8 @@ impl Pool {
             && !self.missing_member_rebuild_only
             && key != Self::canonical_root_key()
             && !crate::is_pool_placement_scan_internal_key(key)
-            && self.pending_deletion_for_subject(IoClass::Data, key).is_none()
             && self.raw_retirement_slots_empty(key)
+            && !self.raw_singleton_has_subject_handoff(key)
     }
 
     /// Identify an unchanged payload and receipt from the live slot index.
@@ -18505,8 +18510,7 @@ impl Pool {
             || self.devices[0].status().state != DeviceState::Online
             || key == Self::canonical_root_key()
             || crate::is_pool_placement_scan_internal_key(key)
-            // Data and Metadata address the same raw pair on this member.
-            || self.pending_deletions.values().any(|entry| entry.receipt.object_key == key)
+            || self.raw_singleton_has_subject_handoff(key)
         {
             return None;
         }
@@ -25167,6 +25171,62 @@ mod tests {
             let plan = prepare(&cold, other).expect("an unrelated handoff is not a read fence");
             assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn singleton_empty_slots_still_owe_a_cross_class_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "empty-raw-slots", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_EMPTY_RAW_SLOTS_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"subject of a metadata deletion");
+        let missing = ObjectKey::from_name(b"unrelated absent subject");
+        let guard = ObjectKey::from_name(b"unrelated live subject");
+        pool.put(IoClass::Metadata, key, b"retire").unwrap();
+        pool.put(IoClass::Data, guard, b"keep").unwrap();
+        pool.sync_all().unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Metadata, key).unwrap());
+
+        // Run the payload and receipt cleanup, but stop before the handoff's
+        // own tombstone.
+        let pending = pool.pending_deletion_for_subject(IoClass::Metadata, key).unwrap();
+        pool.enqueue_replaced_physical_object(0, key, &pending.receipt).unwrap();
+        let device = &mut pool.devices[0];
+        assert!(device.delete_exact_logical_object(key).unwrap());
+        assert!(device.delete_exact_pool_internal_object(placement_receipt_object_key(key)).unwrap());
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let verify_absent = |pool: &Pool| {
+            assert!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+            assert!(pool.get_with_current_receipt(IoClass::Data, missing).unwrap().is_none());
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
+        };
+        let cold = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        verify_absent(&cold);
+        assert_eq!(cold.raw_member_next_records(), frontier);
+        assert!(cold.raw_retirement_slots_empty(key));
+        assert_eq!(cold.pending_deletion_for_subject(IoClass::Metadata, key).unwrap().phase,
+                   PendingDeletionPhase::Committed);
+        assert!(cold.absent_data_has_no_raw_retirement(missing));
+        assert!(!cold.absent_data_has_no_raw_retirement(key), "the metadata handoff is still owed");
+        drop(cold);
+
+        drop(Pool::open(config.clone(), props.clone(), &options).unwrap());
+        let settled = Pool::open_read_only_existing(config, props, &options).unwrap();
+        verify_absent(&settled);
+        assert!(settled.pending_deletion_for_subject(IoClass::Metadata, key).is_none());
+        assert!(settled.absent_data_has_no_raw_retirement(key));
     }
 
     #[test]

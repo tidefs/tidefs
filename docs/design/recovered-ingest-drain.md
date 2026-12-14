@@ -266,6 +266,14 @@ on reopen, refused the affected key, and read an unrelated key with the
 same bytes. This checks name overlap for the read witness, not physical
 range disjointness or permission to publish a checkpoint.
 
+An empty payload slot and receipt slot do not mean the handoff is retired.
+Ordinary cleanup can clear both before removing its own record. The
+singleton absence check used by mounted patch planning and bounded rebake
+also checks for a same-key handoff in either class. It checks the recovered
+index under the existing Pool owner; it neither reads the member again
+nor runs cleanup. An unrelated handoff does not block the absent key.
+This check is not sufficient to authorize a protected completion.
+
 Test exact fit with one unrelated committed deletion and one pending
 volume cursor. Require the completion and retirement to select while
 both queues remain pending, then verify both can finish. Repeat with an
