@@ -812,6 +812,9 @@ the command refuses rather than reading a snapshot from the primary filesystem.
 On Linux, live extraction to stdout stages the file in a private directory
 under `TMPDIR`. Use a host directory, not a FUSE mount. The owner releases its
 Pool borrow before the CLI copies the staged file to stdout.
+With `--output`, live extraction on Linux also preserves holes. A destination
+on a FUSE mount needs temporary space on a non-FUSE filesystem used by the
+owner. The owner releases the Pool borrow before copying to that destination.
 
 Use the same qualified target with `snapshot hold`, `snapshot holds`, or
 `snapshot release` to manage a live filesystem's snapshot holds. A read-only

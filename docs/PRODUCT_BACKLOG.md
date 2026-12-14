@@ -17000,13 +17000,16 @@ On Linux, the old CLI failed to allocate 256 MiB under a 192 MiB address-space
 limit. With the same limit, the new CLI recovered the exact sparse file from a
 private spool. The mount still served reads while stdout was blocked. A missing
 file or FUSE-backed `TMPDIR` emits no bytes. The spool needs temporary storage
-for its allocated chunks and may remain if the CLI is killed. Explicit live
-output and exported extraction are unchanged.
+for its allocated chunks and may remain if the CLI is killed. Exported
+extraction is unchanged.
 
-**Taken — snajpagent a013, bounded live snapshot extraction to an explicit file.**
-Stage retained chunks without buffering the logical file. A FUSE destination
-must receive no writes until the owner releases its Pool borrow. Preserve
-holes, no-clobber publication, and existing explicit-output diagnostics.
+**Live snapshot extraction to an explicit file preserves holes on Linux.**
+The old owner ran out of space extracting a 128 MiB sparse file into an 8 MiB
+tmpfs. The new owner completed the same extraction with the exact bytes. It
+also preserved the hole when writing into the source mount, refused a second
+use of the output name, and recovered the same bytes after read-only reopen.
+FUSE destinations need a non-FUSE temporary spool for the stored chunks.
+The owner releases the Pool borrow before copying those chunks to FUSE.
 
 **Snapshot extraction can write back into the same mounted Pool.** The
 Linux regression timed out on the old build: the owner held the FUSE engine
