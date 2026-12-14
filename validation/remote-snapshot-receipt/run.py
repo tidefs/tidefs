@@ -105,13 +105,22 @@ def reject_config(case, diagnostic, **trust_fields):
 
 
 def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
-         stream_file=None, json_config=False, check_custody=False, dangling=False):
+         stream_file=None, json_config=False, check_custody=False, dangling=False,
+         staging_entry=None):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
     store.mkdir()
     received = directory / "received"
     local = directory / "copy.vfs2"
+    staging = directory / ".received.receive-staging"
+    unrelated = directory / "unrelated"
+    if staging_entry == "symlink":
+        unrelated.mkdir()
+        (unrelated / "witness").write_bytes(b"not a receive directory")
+        staging.symlink_to(unrelated.name, target_is_directory=True)
+    elif staging_entry == "file":
+        staging.write_bytes(b"not a receive directory")
     if dangling:
         received.symlink_to("missing-target", target_is_directory=True)
     if overwrite:
@@ -149,7 +158,6 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
                        "receive", "--file", stream_file]
             if check_custody:
                 assert stream_file is not None
-                staging = directory / ".received.receive-staging"
                 staging.mkdir()
                 witness = staging / "witness"
                 witness.write_bytes(b"incumbent staging")
@@ -185,6 +193,19 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
     (directory / "send.stderr").write_bytes(result.stderr)
     if result.stdout is not None:
         (directory / "send.stdout").write_bytes(result.stdout)
+
+    if staging_entry is not None:
+        assert result.returncode == 1 and not result.stdout, result
+        assert b"receive staging entry is not a directory" in result.stderr, result.stderr
+        assert not received.exists() and not local.exists()
+        if staging_entry == "symlink":
+            assert os.readlink(staging) == unrelated.name
+            assert [entry.name for entry in unrelated.iterdir()] == ["witness"]
+            assert (unrelated / "witness").read_bytes() == b"not a receive directory"
+        else:
+            assert staging.is_file() and staging.read_bytes() == b"not a receive directory"
+        print(f"{case}: refused without touching the staging entry", flush=True)
+        return None
 
     if dangling:
         assert result.returncode == 1 and not result.stdout, result
@@ -283,6 +304,8 @@ stream_file = work / "normal" / "copy.vfs2"
 push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
 receive_report = push("file-receive", stream_file=stream_file)
 assert push("receive-custody", stream_file=stream_file, check_custody=True) == receive_report
+push("receive-staging-link", stream_file=stream_file, staging_entry="symlink")
+push("receive-staging-file", staging_entry="file")
 push("file-receive-dangling", stream_file=stream_file, dangling=True)
 push("snapshot-send-dangling", dangling=True)
 assert push("file-receive-full-stdout", full=True, stream_file=stream_file) == receive_report

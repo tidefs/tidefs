@@ -38,6 +38,11 @@ is released, the receiver accepts the transfer and reopens the exact data.
 Use separate parent directories for independent destinations that need to
 receive in parallel.
 
+A retry opens a checkpoint only if the staging entry is a directory. The
+loopback test checks that a staging symlink and a regular file are refused
+without changing either entry or the directory named by the symlink. Keep
+the destination parent under the receiver's control while receiving.
+
 A full receive needs a new destination name. Both remote protocols refuse a
 dangling symlink before creating staging. Publication also refuses an entry
 created after the initial check. The local publication test covers an empty
