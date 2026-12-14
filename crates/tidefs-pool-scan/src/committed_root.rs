@@ -217,14 +217,14 @@ impl CommittedRootLocator {
                 continue;
             }
 
-            if let Some(root) = Self::parse_entry(&buf) {
-                let mut root = root;
-                root.device_path = device_path.to_path_buf();
-                if Self::verify_root(&root) {
-                    root.verified = true;
-                    roots.push(root);
-                }
+            let Some(mut root) = Self::parse_entry(&buf) else {
+                continue;
+            };
+            if root.segment_id != desc.segment_id || !Self::verify_root(&root) {
+                continue;
             }
+            root.device_path = device_path.to_path_buf();
+            roots.push(root);
         }
 
         Ok(roots)
