@@ -4039,6 +4039,10 @@ the UTF-8 argument check. Two distinct test directories stayed unchanged;
 a valid UTF-8 path with the literal replacement character mounted and its
 data reopened, and background exact-path owner reuse still passed.
 
+**Taken — snajpagent bb61, validate ordinary foreground mount directories before Pool custody.**
+On Linux, report an unusable root mount directory before taking an import
+claim. Keep the daemon's check and leave rebuild and cluster routes unchanged.
+
 **Userspace Pool import reports the owner's configured mode.** Fresh and
 reused owners report `read_only` in JSON and the import mode in text. On
 Linux, a repeat import without `--read-only` reused the same read-only owner,
