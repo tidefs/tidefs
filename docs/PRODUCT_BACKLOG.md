@@ -38729,6 +38729,39 @@ writers. No new layout landed on `master`.
 | Mounted refill after writable reopen | `1899a88f97aa13d9be1e327a799f91b16b0a84bb4cc71f26279ed3561c8859ce` |
 | FUSE VM cuts | `e22f613eddd6a5bbe8ee7018f12cc117d6e1e81037cb6ad4d9dbc007f72f7ac5` |
 
+**Verified privately — bounded named-volume turnover under registered owner.**
+After a 225 MiB FUSE fill, each 256 MiB Strict and Writeback member
+completed 192 direct 4 KiB writes and kernel flushes across three LBAs,
+with three 3 MiB FUSE file overwrites interleaved. Read-only import
+verified the files, guard, full 8 MiB expected volume and unchanged
+member digest. Once warm, named writes added zero live placement rows
+in either profile and reused physical slots with new births. The
+preceding CLI added 732 rows and reused no observed 4 KiB slot in the
+same Strict workload. Separate nested VM cuts on a replacement of an
+already-mapped LBA recovered the predecessor before durable selection
+and the exact successor after acknowledged flush, in both profiles;
+witness-only imports refused without writing. The checked model proves
+retained-name preservation under exact nomination, not the Rust or I/O.
+Still private: bounded graph walk, native writer, new-member bootstrap,
+and equal-durability performance remain unqualified.
+
+| Private VM evidence | SHA-256 |
+| --- | --- |
+| CLI `aafcbd547` | `bbab659bbd0ea2b2ae037d3fe3bb8fe29539f23695320ec2f84152e8d7e6cbc3` |
+| Near-full named reuse and kernel flushes | `afe3a5ffe90acd8abbc60e14c62ccf2a6fcf863b979c8dd1904c08c79b33c702` |
+| Matched Strict without named turnover | `42a23aeabdbad000487142e5063e85072a33a72fe5e4f0f997b7e360fa7689af` |
+| Named replacement VM cuts | `8217dec854d577f754b06569220c79d6f0862c4d717ae6f0f0e9ca77a106dd34` |
+
+**Taken — session three, mapped mounted reclaim index and page turnover.**
+The named warm workload stopped growing the placement graph, but three
+3 MiB FUSE replacements added roughly 90 live rows. Separate mounted
+queue metadata from live file bodies and keep only the current typed
+queue index and pages where their old exact births can safely retire.
+Preserve shared pages, content-addressed recurrence, pins and the old
+queue until successor selection. Run repeated mixed overwrites and
+cold checks on the same real singleton owner. This claim does not cover
+native serial space or mounted scheduling and pricing.
+
 **Taken — session three, mapped volume turnover under shared-owner refill.**
 The same 256 MiB Strict fixture with FUSE and named ublk live under one
 owner completed 24 block flushes, but its second FUSE copy had 60 rather
