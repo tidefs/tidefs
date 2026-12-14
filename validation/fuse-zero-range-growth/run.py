@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import errno
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -407,6 +408,54 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('unread O_NOATIME handles preserved exact timestamps on relatime open and close', flush=True)
 
+    def relatime_noatime_read():
+        failures = []
+        observations = {}
+        stamp = 1_000_000_000
+        data = hashlib.shake_256(b'observed relatime read').digest(PAGE)
+        for writeback in (False, True):
+            suffix = 'writeback' if writeback else 'buffered'
+            options = ('--options', 'relatime') + (('--writeback-cache',) if writeback else ())
+            start('relatime-read-' + suffix, options=options)
+            path = mount / suffix
+            with path.open('xb', buffering=0) as writer:
+                fd = os.open(path, os.O_RDONLY | os.O_NOATIME)
+                try:
+                    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                    assert flags & os.O_NOATIME
+                    for suppress in (True, False, True):
+                        current_flags = flags if suppress else flags & ~os.O_NOATIME
+                        fcntl.fcntl(fd, fcntl.F_SETFL, current_flags)
+                        assert bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NOATIME) == suppress
+                        assert os.pwrite(writer.fileno(), data, 0) == len(data)
+                        os.fsync(writer.fileno())
+                        os.utime(writer.fileno(), ns=(stamp, stamp))
+                        os.fsync(writer.fileno())
+                        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                        before = os.fstat(fd)
+                        assert before.st_atime_ns == stamp
+                        assert os.pread(fd, PAGE, 0) == data
+                        after = os.fstat(fd)
+                        assert (after.st_mtime_ns, after.st_ctime_ns) == (before.st_mtime_ns, before.st_ctime_ns)
+                        correct = after.st_atime_ns == stamp if suppress else after.st_atime_ns > stamp
+                        if not correct:
+                            failures.append((suffix, suppress, after.st_atime_ns))
+                    os.fsync(fd)
+                    observations[path] = (stamp, after.st_mtime_ns, after.st_ctime_ns)
+                finally:
+                    os.close(fd)
+            stop()
+        start('reopen-after-relatime-reads', options=('--options', 'noatime'))
+        for path, want in observations.items():
+            st = path.stat()
+            got = (st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns)
+            if got != want:
+                failures.append((path.name, 'reopen', got, want))
+            assert path.read_bytes() == data
+        stop()
+        assert not failures, failures
+        print('observed relatime reads used current O_NOATIME flags with writeback on and off', flush=True)
+
     def partial_copy_atime():
         failures = []
         observations = {}
@@ -665,6 +714,7 @@ def run(cli, scratch, mode):
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
+             'relatime-noatime-read': relatime_noatime_read,
              'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
@@ -770,5 +820,7 @@ if __name__ == '__main__':
                       help='check source timestamps on partial copies and EOF')
     mode.add_argument('--relatime-noatime-lifecycle', dest='mode', action='store_const',
                       const='relatime-noatime-lifecycle', help='check unread O_NOATIME open and close')
+    mode.add_argument('--relatime-noatime-read', dest='mode', action='store_const',
+                      const='relatime-noatime-read', help='check current O_NOATIME flags on observed reads')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
