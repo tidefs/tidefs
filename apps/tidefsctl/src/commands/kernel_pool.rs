@@ -2,6 +2,8 @@
 //! Explicit owner routing: never fall back to the userspace Pool owner.
 use std::{io, path::Path};
 
+pub(super) const CONFLICTING_ACCESS_FLAGS: &str = "--read-only and --range-writes cannot be used together";
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{io, Path};

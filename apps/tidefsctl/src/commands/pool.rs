@@ -241,7 +241,7 @@ pub enum PoolCommand {
         read_only: bool,
 
         /// Allow bounded synchronous range writes in a kernel-owned filesystem.
-        #[arg(long, conflicts_with = "read_only")]
+        #[arg(long)]
         range_writes: bool,
 
         /// Import lock directory (only /run/tidefs/import is supported)
@@ -1164,7 +1164,9 @@ fn handle_pool_import(
     let _guard = super::authz::require_local_only("pool import");
 
     if matches!(owner, ImportOwner::Kernel) {
-        let result = if no_mount && (read_only || range_writes) && !foreground && !exit_on_unmount && !rebuild_only
+        let result = if read_only && range_writes {
+            Err(std::io::Error::other(super::kernel_pool::CONFLICTING_ACCESS_FLAGS))
+        } else if no_mount && (read_only || range_writes) && !foreground && !exit_on_unmount && !rebuild_only
             && mountpoint.is_none() && lock_dir.is_none() && encryption_envelope.is_none() {
             match devices.as_deref() {
                 Some([member]) => super::kernel_pool::import(&pool_name, member, range_writes),

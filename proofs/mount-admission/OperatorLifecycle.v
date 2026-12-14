@@ -703,6 +703,22 @@ Proof. reflexivity. Qed.
 
 Print Assumptions userspace_import_refuses_range_writes.
 
+(* Refusal and rendering precede opening a native member or mountpoint. *)
+Inductive KernelAccessRoute := KernelReadOnly | KernelRangeWrites | KernelTextRefusal | KernelJsonRefusal.
+
+Definition kernel_access_route (read_only range_writes json : bool) :=
+  match read_only, range_writes with
+  | true, false => KernelReadOnly
+  | false, true => KernelRangeWrites
+  | _, _ => if json then KernelJsonRefusal else KernelTextRefusal
+  end.
+
+Theorem conflicting_kernel_access_refuses_in_requested_format json :
+  kernel_access_route true true json = if json then KernelJsonRefusal else KernelTextRefusal.
+Proof. reflexivity. Qed.
+
+Print Assumptions conflicting_kernel_access_refuses_in_requested_format.
+
 (* A local import refusal can carry the discovered identity before an
    owner exists, but only after selection and the caller's name agree. *)
 Definition import_refusal_identity {UUID : Type} (discovered : option UUID)

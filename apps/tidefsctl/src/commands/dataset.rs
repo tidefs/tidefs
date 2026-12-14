@@ -88,7 +88,7 @@ pub enum FilesystemCommand {
         #[arg(long)]
         read_only: bool,
         /// Use the native range-writes mode on a kernel-owned Pool.
-        #[arg(long, conflicts_with = "read_only")]
+        #[arg(long)]
         range_writes: bool,
         #[arg(long)]
         json: bool,
@@ -662,7 +662,9 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
         FilesystemCommand::Mount { target, mountpoint, read_only, range_writes, json, owner } => {
             if matches!(owner, super::pool::ImportOwner::Kernel) {
                 let _guard = super::authz::require_local_only("filesystem mount");
-                let result = if read_only || range_writes {
+                let result = if read_only && range_writes {
+                    Err(std::io::Error::other(super::kernel_pool::CONFLICTING_ACCESS_FLAGS))
+                } else if read_only || range_writes {
                     super::kernel_pool::mount(&target, &mountpoint, range_writes)
                 } else {
                     Err(std::io::Error::other("kernel filesystem mount requires --read-only or --range-writes"))
