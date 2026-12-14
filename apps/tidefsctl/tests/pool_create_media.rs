@@ -48,6 +48,27 @@ fn digest(path: &Path) -> blake3::Hash {
 }
 
 #[cfg(target_os = "linux")]
+fn limit_child_file_size(command: &mut Command, bytes: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: this changes only the child's limit and signal disposition before exec.
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: bytes,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn ordinary_create_preserves_exact_pool_names() {
     use tidefs_types_pool_label_core::POOL_NAME_MAX;
@@ -446,7 +467,12 @@ fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
         command
             .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
             .args([
-                "pool", "create", "envelope-custody", "--no-mount", "--file-devices", "--zero",
+                "pool",
+                "create",
+                "envelope-custody",
+                "--no-mount",
+                "--file-devices",
+                "--zero",
             ])
             .args(["--feature-flags", "encryption", "--encryption-envelope"])
             .arg(envelope)
@@ -478,6 +504,80 @@ fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
         "{refused:?}"
     );
     assert!(!new_envelope.exists());
+    assert_eq!(digest(&path), before);
+
+    let assert_report =
+        |output: Output, envelope: &Path, created: bool, kind: &str, reason: &str| {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                    panic!("expected a JSON envelope publication report ({error}): {output:?}")
+                });
+            assert!(output.stderr.is_empty(), "{output:?}");
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["created"], false, "{report}");
+            assert_eq!(report["kind"], kind, "{report}");
+            assert_eq!(report["envelope_created_by_attempt"], created, "{report}");
+            assert_eq!(
+                report["envelope_path"],
+                envelope.to_str().unwrap(),
+                "{report}"
+            );
+            assert!(
+                report["error"].as_str().unwrap().contains(reason),
+                "{report}"
+            );
+            assert_eq!(report.get("recovery").is_some(), created, "{report}");
+        };
+    // Write only a prefix of the exclusive envelope, before --zero may touch media.
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let mut command = create(&new_envelope);
+    command.arg(&path).arg("--json");
+    limit_child_file_size(&mut command, 16);
+    let interrupted = command.output().unwrap();
+    assert_eq!(new_envelope.metadata().unwrap().len(), 16);
+    assert_eq!(digest(&path), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    assert_report(
+        interrupted,
+        &new_envelope,
+        true,
+        "envelope_publication_unconfirmed",
+        "File too large",
+    );
+
+    for envelope in [&new_envelope, &existing] {
+        let collision = create(envelope).arg(&path).arg("--json").output().unwrap();
+        assert_report(
+            collision,
+            envelope,
+            false,
+            "envelope_publication_refused",
+            "File exists",
+        );
+    }
+    assert_eq!(new_envelope.metadata().unwrap().len(), 16);
+    assert_eq!(std::fs::read(existing).unwrap(), b"existing envelope");
+    assert_eq!(digest(&path), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+
+    let text_path = dir.path().join("text.envelope");
+    let mut command = create(&text_path);
+    command.arg(&path);
+    limit_child_file_size(&mut command, 16);
+    let text = command.output().unwrap();
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    let error = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        error.contains("File too large") && error.contains("member initialization did not start"),
+        "{text:?}"
+    );
+    assert!(
+        error.contains("publication could not be confirmed"),
+        "{text:?}"
+    );
+    assert_eq!(text_path.metadata().unwrap().len(), 16);
     assert_eq!(digest(&path), before);
 }
 
@@ -518,7 +618,6 @@ fn encrypted_create_refuses_automatic_mount_before_writing() {
 #[cfg(target_os = "linux")]
 #[test]
 fn ordinary_create_reports_unconfirmed_member_initialization() {
-    use std::os::unix::process::CommandExt;
     use tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR;
     use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 
@@ -543,23 +642,8 @@ fn ordinary_create_reports_unconfirmed_member_initialization() {
                 .arg(&envelope)
                 .env(ROOT_AUTHENTICATION_ENV_VAR, "42".repeat(32));
         }
-        // The real leading label write fits. The trailing write returns EFBIG
-        // instead of killing the child. No behavior changes in the CLI for testing.
-        // SAFETY: this changes only the child's limit and signal disposition before exec.
-        unsafe {
-            command.pre_exec(|| {
-                let limit = libc::rlimit {
-                    rlim_cur: 1 << 20,
-                    rlim_max: 1 << 20,
-                };
-                if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
-                    || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        // The leading label write fits; the trailing write returns EFBIG.
+        limit_child_file_size(&mut command, 1 << 20);
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_ne!(digest(&path), before);
