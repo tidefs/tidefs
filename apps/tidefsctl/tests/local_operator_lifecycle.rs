@@ -14714,6 +14714,41 @@ fn recursive_path_defrag_counts_nested_files_once() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_defrag_preserves_report_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-defrag-report");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let path = pool.mount.join("file");
+    let expected = vec![0x51; 4096];
+    fs::write(&path, &expected).unwrap();
+    File::open(&path).unwrap().sync_all().unwrap();
+    let defrag = || {
+        let mut command = ctl();
+        command.args(["dataset", "defrag", &pool.name]);
+        command
+    };
+    let ordinary = defrag().output().unwrap();
+    assert!(ordinary.stderr.is_empty(), "{ordinary:?}");
+    let report = String::from_utf8(success(ordinary)).unwrap();
+    assert!(report.starts_with(&format!("dataset defrag: {}\n", pool.name)), "{report}");
+    assert!(report.contains("extent_maps_scanned:"), "{report}");
+    assert!(report.contains("extents_before:") && report.contains("extents_after:"), "{report}");
+    assert!(report.ends_with("inodes_defragmented: 0\n"), "{report}");
+
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = defrag().stdout(Stdio::from(full)).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write live defrag receipt to stdout:"), "{stderr}");
+    assert!(stderr.ends_with(&report), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(fs::read(path).unwrap(), expected);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     use std::os::unix::fs::FileExt;
 
