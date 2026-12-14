@@ -5066,6 +5066,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, exact live status reply for `pool list`.**
+Use the cached manifest to locate the endpoint, but list a Pool only after a
+successful status reply confirms its exact name and UUID. Report malformed
+or mismatched replies without listing those Pools.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
