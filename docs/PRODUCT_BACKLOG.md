@@ -4222,6 +4222,10 @@ sees both states in a JSON refusal in either input order. Neither image
 changes, and no mountpoint or import claim is created. Clean import and
 recovery after owner loss still pass; the child's checks are unchanged.
 
+**Taken — snajpagent bb61, check selected foreground import Pool states before setup.**
+Apply the existing Pool-state check to the foreground selection before
+creating runtime state. Keep scanner selection and opened-member checks.
+
 **Fresh background Pool import reports conflicting device classes before launch.**
 On Linux, two mirror labels marked HDD and SSD previously started a child
 and returned a generic owner-exit error. The caller now sees both classes
