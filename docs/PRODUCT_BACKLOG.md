@@ -14567,6 +14567,12 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — snajpagent a013, release reservations when a mounted file shrinks.**
+Check Linux FUSE against an ext4 control. On an actual shrink, release unwritten
+reservations above the new EOF, including beyond the old EOF; preserve the
+remaining prefix and verify allocation after reopen. Growth and same-size
+requests are outside this slice.
+
 **Linux FUSE hole punch releases unwritten reservations past EOF.**
 Before the fix, a punch succeeded but left all 64 reported 512-byte blocks
 charged; it should have left 48. On Linux `6.8.0-147-generic`, the
