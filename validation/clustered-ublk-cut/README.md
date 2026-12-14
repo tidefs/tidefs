@@ -1409,6 +1409,46 @@ observed queue-to-verified time, including the fixture and writer work,
 was 1.06–2.90 seconds; this is not a recall latency bound. No runtime was
 promoted.
 
+### Pace the competing range reader
+
+Matching the offered rate did not qualify connection reuse for sibling
+latency isolation. Use the same CLI from `tidefs/tidefs@1ed31d31a` (binary
+SHA-256 above) and runner `tidefs/tidefs@aeba7965c`
+(`experiment/clustered-stream-paced`). Add `--stream-sibling-period-ms 25`
+to both arms of the preceding test. Pair 2 starts with overlap.
+
+The fixture schedules one 32 KiB direct read every 25 ms on the guest's
+monotonic clock. The load reader has one request in flight at most. It
+skips a slot if dispatch would be five or more milliseconds late and
+never queues missed work. The probe still times 64 exact 128 KiB direct
+reads per batch. Within that exact interval, `SIBLING-PACE` counts offered
+slots, calls issued, and calls completed. It separately records a request
+carried in from before the interval. Require at least 95% completion
+coverage per window before comparing latency at equivalent delivered
+load. Preserve misses in the record rather than replacing them with
+better runs. The post-timing recall workload remains unpaced.
+
+| Arm (execution order) | Solo p95 (ms) | Overlap p95 (ms) | Overlap MiB/s | Offered / issued / completed | Log SHA-256 |
+| --- | ---: | ---: | ---: | --- | --- |
+| 1 — control | 46.998 | 60.620 | 2.655 | 375 / 372 / 370 | `60cb3a5daa25b22e755d0d934541f729f2046a159063e55cebc533963ecd1549` |
+| 1 — stream | 282.348 | 71.491 | 2.484 | 1217 / 423 / 422 | `5a3e05a0d719e675bc03c27aa88502175fbba27f32ec7e599bc1cc2e7fff3fbf` |
+| 2 — stream | 52.726 | 54.186 | 2.726 | 348 / 348 / 348 | `f2e7e370c42a5b889c712675a5d9045ceee94ed698d1a5b0de7ffdfca246aac9` |
+| 2 — control | 38.644 | 43.264 | 3.553 | 268 / 267 / 266 | `a66b09e93433a296adba6bae637b579186cbb4a2daaeabd1a1bcc757264915d6` |
+| 3 — control | 39.809 | 38.931 | 3.815 | 250 / 250 / 249 | `093eeb6ea0fec67b9168d3c23d634605dc08d246c5e6b68a533a35c72c1eef7a` |
+| 3 — stream | 40.095 | 48.527 | 3.220 | 316 / 315 / 315 | `3036d2bcfaa21878891b73f8b9e91a64c8442726d76513cbeb1709dbe0ffb7f5` |
+
+Timings are medians of the three batches per run. Counts sum the three
+overlap windows. Seventeen of 18 overlap windows met the coverage check
+and delivered 38.94–39.87 competing reads per second. The first stream
+run's second batch completed only 184 of 977 slots (185 issued), with
+1,079.38 ms sibling p95. That stream run also had slow solo reads when the
+load generator was stopped. The overall median overlap p95 was 43.26 ms
+for control and 54.19 ms with reuse; throughput was 3.55 and 2.73 MiB/s.
+Both arms exceeded the 5% noise allowance. The data do not establish
+whether the stalls came from the guest, voter, or RPC transport. The
+writer handoff and all four read grant returns passed in every run; warm
+reads and recall sent no peer payload. No runtime was promoted.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
