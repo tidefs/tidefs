@@ -118,6 +118,23 @@ write)
     if [ "$pack_case" = sibling-backing ]; then
         ctl volume create "$pool/peer" --size 33554432 --devices /dev/vda1
     fi
+    if [ "$pack_case" = cold-custody ]; then
+        attach_pack_fixture
+        cp /tmp/first-live /backing/guard.bytes
+        printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+        head -c 65536 /dev/urandom >/backing/live.pack.bytes
+        fd-check write 2097152 /backing/live.pack.bytes
+        packs move 2 --instance "$inst" | tee /tmp/moved
+        grep -q '"moved":[[:space:]]*true' /tmp/moved
+        fd-check read 1048576 /backing/guard.bytes
+        fd-check read 2097152 /backing/live.pack.bytes
+        [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+        volume_image_digest >/backing/live.sha
+        printf '%s\n' "$inst" >/backing/old.instance
+        sync
+        echo "PACK-LIVE-CUT diskseq=$seq1"
+        while :; do sleep 60; done
+    fi
     case "$pack_case" in
     placement|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
@@ -505,6 +522,36 @@ write)
     echo "PACK-LIVE-CUT diskseq=$seq1"
     while :; do sleep 60; done;;
 cold)
+    if [ "$pack_case" = cold-custody ]; then
+        member_digest() ( set -o pipefail; dd if=/dev/vda1 iflag=direct bs=1048576 | sha256sum )
+        refuse_pack_open() {
+            before=$(member_digest)
+            if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
+                cat /tmp/custody-refused; exit 69
+            else
+                rc=$?; [ "$rc" -ne 124 ] || { cat /tmp/custody-refused; exit 70; }
+            fi
+            cat /tmp/custody-refused
+            grep -q 'named pack I/O.*No such file or directory' /tmp/custody-refused
+            [ ! -e /dev/ublkb0 ]
+            [ "$(member_digest)" = "$before" ]
+        }
+        mkdir -m 700 /backing/wrong
+        mount -o bind /backing/wrong /backing/packs
+        refuse_pack_open
+        [ -z "$(ls -A /backing/wrong)" ]
+        umount /backing/packs
+        # Leave the sealed staging name in place. The live volume no longer
+        # needs this pack, but the selected snapshot still needs its custody link.
+        snap=$(cat /backing/snapshot.pack)
+        mv "/backing/packs/.selected/$snap" /backing/saved-custody
+        test -f "/backing/packs/$snap"
+        [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+        refuse_pack_open
+        mv /backing/saved-custody "/backing/packs/.selected/$snap"
+        sync
+        echo PACK-COLD-CUSTODY-REFUSED
+    fi
     attach
     [ "$(volume_image_digest)" = "$(cat /backing/live.sha)" ]
     if [ "$pack_case" = sibling-backing ]; then
@@ -534,6 +581,11 @@ cold)
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    elif [ "$pack_case" = cold-custody ]; then
+        exec 3</dev/ublkb0
+        fd-check read 1048576 /backing/guard.bytes
+        fd-check read 2097152 /backing/live.pack.bytes
+        exec 3>&-
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
