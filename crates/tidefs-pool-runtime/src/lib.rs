@@ -5034,21 +5034,17 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     let right_spans = right.as_ref().map_or(&[][..], |(_, spans)| {
                         overlapping_volume_spans(spans, 0, self.len - first_len)
                     });
-                    let span = match (left_spans, right_spans) {
-                        ([span], []) => Some((span, 0)),
-                        ([], [span]) => Some((span, VOLUME_CHUNK_SIZE)),
+                    let range = self.within..self.within + self.len;
+                    let read = match (left_spans, right_spans) {
+                        ([span], []) => prepare_mirror_span(pool, span, 0, range, defer_pair_receipt),
+                        ([], [span]) => prepare_mirror_span(pool, span, VOLUME_CHUNK_SIZE, range, defer_pair_receipt),
+                        ([a, b], []) if defer_pair_receipt && first_len == self.len => {
+                            prepare_mirror_span_pair(pool, [a, b], 0, range)
+                        }
+                        ([a], [b]) if defer_pair_receipt => {
+                            prepare_mirror_span_pair(pool, [a, b], VOLUME_CHUNK_SIZE, range)
+                        }
                         _ => None,
-                    };
-                    let read = if let Some((span, leaf_origin)) = span {
-                        let range = self.within..self.within + self.len;
-                        prepare_mirror_span(pool, span, leaf_origin, range, defer_pair_receipt)
-                    } else if defer_pair_receipt && first_len == self.len && left_spans.len() == 2 {
-                        PoolVolume::prepare_read_spans(left_spans, self.within, self.len, true, |keys| {
-                            let [first, second] = keys else { return Ok(None); };
-                            pool.prepare_mirror_payload_pair([*first, *second])
-                        }).ok().flatten()
-                    } else {
-                        None
                     };
                     if let Some(read) = read {
                         return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
@@ -5274,6 +5270,37 @@ fn prepare_mirror_span(
     Some(VolumeReadPlan {
         plan: plan.into(),
         output: VolumeReadOutput::Range { first: offset..offset + stop - start, second: None, padding },
+    })
+}
+
+// Both checked spans intersect the request. Translate the second leaf's
+// start before applying the same one-block hole limit as the in-leaf case.
+fn prepare_mirror_span_pair(
+    pool: &Pool,
+    [left, right]: [&volume_ranges::Span; 2],
+    right_leaf: usize,
+    range: std::ops::Range<usize>,
+) -> Option<VolumeReadPlan> {
+    use volume_ranges::BLOCK;
+    let left_start = usize::from(left.start) * BLOCK;
+    let left_end = usize::from(left.end()) * BLOCK;
+    let right_start = right_leaf + usize::from(right.start) * BLOCK;
+    let right_end = right_leaf + usize::from(right.end()) * BLOCK;
+    let gap = right_start.checked_sub(left_end)?;
+    if range.start < left_start || range.end > right_end || gap > BLOCK {
+        return None;
+    }
+    let bindings = [volume_span_read_binding(left)?, volume_span_read_binding(right)?];
+    let plan = pool.prepare_mirror_payload_pair(bindings).ok().flatten()?;
+    let first = usize::from(left.offset) * BLOCK + range.start - left_start;
+    let second = usize::from(right.offset) * BLOCK;
+    Some(VolumeReadPlan {
+        plan: plan.into(),
+        output: VolumeReadOutput::Range {
+            first: first..first + left_end - range.start,
+            second: Some((gap, second..second + range.end - right_start)),
+            padding: None,
+        },
     })
 }
 
@@ -13117,15 +13144,32 @@ mod tests {
             }
         }
 
+        for (start, count, expected) in [
+            (start, 3, [[3; BLOCK], [0; BLOCK], [5; BLOCK]].concat()),
+            (start - 1, 4, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [5; BLOCK]].concat()),
+        ] {
+            let map = volume.prepare_volume_map_read(&pool, start, count, true)
+                .unwrap().unwrap().read().unwrap();
+            match (count, map.finish(&pool, true).unwrap().unwrap()) {
+                (3, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
+                (4, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                _ => panic!("wrong route for the cross-leaf pair"),
+            }
+        }
+
         volume.write_blocks(&pool, start + 1, &[4; BLOCK]).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, start, 2, true).unwrap().is_none());
         volume.flush(&mut pool).unwrap();
-        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
-            .unwrap().unwrap().read().unwrap();
-        let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
-            panic!("expected both verified leaves");
-        };
-        assert_eq!(bytes, [[3; BLOCK], [4; BLOCK]].concat());
+        let expected = [[3; BLOCK], [4; BLOCK]].concat();
+        for standalone in [true, false] {
+            let map = volume.prepare_volume_map_read(&pool, start, 2, standalone)
+                .unwrap().unwrap().read().unwrap();
+            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
+                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                _ => panic!("wrong carrier path for a cross-leaf allocation pair"),
+            }
+        }
 
         let level = volume.root.geometry.map_level();
         let root = load_immutable_ref(pool.pool(), volume.root.map_root.unwrap()).unwrap();

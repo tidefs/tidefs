@@ -1152,6 +1152,24 @@ Theorem mirror_two_payloads_share_exactly_two_member_pins {A : Type}
   left_pin = true /\ right_pin = true /\ first = Some a /\ second = Some b.
 Proof. destruct left_pin, right_pin, first, second; cbn; intros H; try discriminate; now inversion H. Qed.
 
+(* One span on each side uses the same payload plan and at most one
+   intervening hole block. The request starts inside the first span and
+   ends inside the second. Both coordinates are in the same range. *)
+Definition mirror_two_span_fits start stop left_start left_end right_start right_end :=
+  (left_start <=? start) && (start <? left_end) &&
+  (left_end <=? right_start) && (right_start - left_end <=? 1) &&
+  (right_start <? stop) && (stop <=? right_end).
+
+Theorem mirror_two_span_partition start stop left_start left_end right_start right_end :
+  mirror_two_span_fits start stop left_start left_end right_start right_end = true ->
+  right_start - left_end <= 1 /\
+  stop - start = (left_end - start) + (right_start - left_end) + (stop - right_start).
+Proof.
+  unfold mirror_two_span_fits. repeat rewrite andb_true_iff.
+  intros [[[[[L S] G] B] E] R].
+  apply Nat.leb_le in L, G, B, R. apply Nat.ltb_lt in S, E. lia.
+Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}
