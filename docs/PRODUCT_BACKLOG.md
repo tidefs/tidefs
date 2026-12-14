@@ -3632,10 +3632,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve offline filesystem upgrade reports on stdout failure.**
-Keep the checked offline result on stderr if stdout fails, including an
-already-enabled result or per-feature failures. Leave feature changes and
-live upgrade handling unchanged.
+**Offline filesystem upgrade preserves its report when stdout fails.**
+If stdout fails, the CLI exits with an error and reports the result on stderr,
+including any per-feature failures. Linux QA verified that the selected
+filesystem kept the new flags, its sibling was unchanged, and an
+already-enabled repeat made no writes. Live upgrade is unchanged.
 
 **Offline volume clone commands report committed changes when stdout fails.**
 If stdout fails after export, create, promote, and delete exit with an error
