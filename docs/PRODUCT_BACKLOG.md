@@ -5408,9 +5408,11 @@ The CLI now rejects a different property or a report with the wrong shape.
 Linux tests verified single-property and `all` reports from live owners.
 Text and exported inspection are unchanged.
 
-**Taken — snajpagent 326b, error-only replies for failed live snapshot get JSON.**
-Do not print property values or success details on a failed live query. Keep
-ordinary typed refusals, text, and exported inspection unchanged.
+**Failed live snapshot property queries do not print property values.** The
+CLI rejects nonzero JSON replies that carry values or claim success. A matched
+socket test reproduced the old CLI printing a value on failure. Linux tests
+verified ordinary refusals and successful live queries. Text and exported
+inspection are unchanged.
 
 **Live snapshot properties require a readable captured filesystem root.**
 On Linux FUSE, damaging only the captured root left the current file readable
