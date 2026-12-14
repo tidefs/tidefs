@@ -23626,6 +23626,10 @@ actual frames still need verification. No reader or repair changes.
 Use the checked inventory traversal on sealed bytes, before append replay.
 Keep the result observational: no selector repair, Pool admission, or space credit.
 
+**Taken — snajpagent: read only the settled marked ingest reclaim checkpoint.**
+Verify both span selectors and the exact marked image without append replay
+or a repair handle. Ordinary opens remain fenced; receipt validation is separate.
+
 **Model checked — fence startup at the selected ingest reclaim descriptor.**
 The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-the-reclaim-descriptor)
 keeps ordinary userspace and native open out of reclaim and orders guarded
