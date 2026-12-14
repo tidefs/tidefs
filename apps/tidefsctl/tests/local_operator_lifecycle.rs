@@ -3052,6 +3052,55 @@ fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(digest(), before);
     check_exported_holds(&pool, b"snapshot hold 'first@saved' kind=snapshot holds=1\nsnapshot hold 'second@saved' kind=snapshot holds=1\n");
+
+    let edit = |operation: &str, name: &str, source: Option<&str>| {
+        let target = format!("{}/first@{name}", pool.name);
+        let mut command = ctl();
+        command.args(["snapshot", "bookmark", operation, &target]);
+        if let Some(source) = source {
+            command.arg(source);
+        }
+        command.arg("--devices").arg(&pool.member);
+        command
+    };
+    let refused = |output: Output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    refused(edit("create", "anchor", Some("missing")).output().unwrap());
+    refused(edit("delete", "saved", None).output().unwrap());
+    refused(edit("create", "anchor", Some("saved")).env(KEY, "43".repeat(32)).output().unwrap());
+    assert_eq!(digest(), before);
+
+    let initial = json(&mut list());
+    let made = success(edit("create", "anchor", Some("saved")).output().unwrap());
+    assert!(String::from_utf8_lossy(&made).contains("bookmark 'first@anchor' created from 'saved'"), "{made:?}");
+    let with_bookmark = json(&mut list());
+    let mut without = with_bookmark.clone();
+    let entries = without["snapshots"].as_array_mut().unwrap();
+    let anchor = entries.iter().position(|row| row["name"] == "first@anchor").unwrap();
+    assert_eq!(entries[anchor]["kind"], "bookmark");
+    assert_eq!(entries[anchor]["origin"], "first@saved");
+    entries.remove(anchor);
+    assert_eq!(without, initial);
+
+    let first = format!("{}/first", pool.name);
+    let set = |property| success(ctl().args(["filesystem", "set", &first, property, "--devices"])
+        .arg(&pool.member).output().unwrap());
+    set("access.readonly=true");
+    let read_only = digest();
+    let denied = edit("delete", "anchor", None).output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("read-only"), "{denied:?}");
+    refused(denied);
+    assert_eq!(digest(), read_only);
+    assert_eq!(json(&mut list()), with_bookmark);
+    set("access.readonly=false");
+    let deleted = success(edit("delete", "anchor", None).output().unwrap());
+    assert!(String::from_utf8_lossy(&deleted).contains("bookmark 'first@anchor' deleted"), "{deleted:?}");
+    assert_eq!(json(&mut list()), initial);
+    let labels = tidefs_pool_scan::scan_labels(std::slice::from_ref(&pool.member)).unwrap();
+    let exported = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+    assert_eq!(exported.state, tidefs_types_pool_label_core::PoolState::Exported);
 }
 
 #[test]
@@ -10782,8 +10831,6 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
     assert!(String::from_utf8_lossy(&deleted).contains("bookmark 'child@anchor' deleted"), "{deleted:?}");
     assert_eq!(list(), initial);
     pool.export();
-    assert_eq!(list(), initial);
-    refused(edit("create", &child, "anchor", true), "require a live mounted filesystem");
     assert_eq!(list(), initial);
 }
 
