@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Disjoint body flights with one ordered Pool publisher.
 use super::{mount_read::Reader, *};
-use host::{Lane, Pending, Status, Ticket};
+use host::{prepaid::Grant, Lane, Pending, Status, Ticket};
 use std::{collections::VecDeque, os::fd::BorrowedFd, sync::Arc};
 use tidefs_canonical_frame::overwrite_arena::compact::{
     Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES, DELTAS,
@@ -36,6 +36,7 @@ pub(super) struct Writer {
     head: Choice,
     view: Retained,
     pending: VecDeque<Reservation>,
+    prepaid: Option<Grant>,
     frontier: u64,
     publisher: Option<Publisher>,
     closure: Option<Closure>,
@@ -221,12 +222,23 @@ impl Reader {
         id: Identity,
         dataset: DatasetId,
         key: &[u8; 32],
+        prepaid: Option<&Path>,
     ) -> Result<Self> {
         let mut member = open_claim(path, locks, id, true)?;
         if member.dataset != dataset {
             member.finish()?;
             return Err(refusal("compact dataset differs from requested ID"));
         }
+        let prepaid = match prepaid
+            .map(|directory| Grant::register(directory, id.pool, &member.record))
+            .transpose()
+        {
+            Ok(prepaid) => prepaid,
+            Err(error) => {
+                member.finish()?;
+                return Err(refusal(format!("compact WRITE startup grant: {error}")));
+            }
+        };
         // If handoff fails after starting, leave the claim for fenced reopen.
         let (head, publisher, live, view, base) = member.acquire_epoch(key)?;
         let mut retained = Box::new([0; FRAME_BYTES]);
@@ -254,6 +266,7 @@ impl Reader {
                 head,
                 view,
                 pending: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
+                prepaid,
                 frontier: head.root.sequence,
                 publisher: Some(publisher),
                 closure: Some(closure),
@@ -289,6 +302,18 @@ impl Reader {
         {
             return Ok(None);
         }
+        // A pending placement remains charged through publication. This
+        // conservatively covers body and result storage even before the broker
+        // sees a packet. Width and pending-count limits are separate.
+        let connection = if let Some(grant) = &w.prepaid {
+            let grains = w.pending.iter().flat_map(|job| job.births.iter()).count();
+            if !grant.fits(w.pending.len(), grains, width) {
+                return Ok(None);
+            }
+            Some(grant.connect(sockets)?)
+        } else {
+            None
+        };
         let mut free = self.live.allocations[..self.member.geometry.grains() as usize]
             .iter()
             .enumerate()
@@ -344,7 +369,11 @@ impl Reader {
             host::buffer(Some(left))?
         };
         let send = host::write_trace_now(traced);
-        let pending = if let Some(second) = second {
+        let pending = if let Some(socket) = connection {
+            host::submit_prepaid(
+                socket, ticket(first), second.map(ticket), &self.member.file, &custody, &body,
+            )?
+        } else if let Some(second) = second {
             host::submit_pair(
                 sockets,
                 [ticket(first), ticket(second)],

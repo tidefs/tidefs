@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{credit::Credit, flags, invalid, io_grain, private_directory, receive, Lane, Ticket, Work, RESPONSE};
+use super::{credit::Credit, flags, invalid, io_grain, private_directory, receive, Lane, Packet, Work, RESPONSE};
 #[cfg(feature = "compact-arena-qa")]
-use super::credit::ProtectedWrite;
+use super::{credit::ProtectedWrite, prepaid::Registered};
 use crate::{hex_uuid, ImportProcess};
 use rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::{flock, FlockOperation},
     net::{accept_with, bind, listen, send, socket_with, sockopt::socket_peercred, AddressFamily,
@@ -38,10 +38,10 @@ struct Completion {
 }
 
 fn custody(
-    locks: &Path, pid: Pid, ticket: Ticket, supplied: &File,
+    locks: &Path, pid: Pid, pool: [u8; 16], supplied: &File,
     mut observe: impl FnMut(usize),
 ) -> io::Result<File> {
-    let path = locks.join(hex_uuid(&ticket.identity.pool));
+    let path = locks.join(hex_uuid(&pool));
     let current = File::open(&path)?;
     let original = supplied.metadata()?;
     let exact = current.metadata()?;
@@ -190,6 +190,10 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
     };
     #[cfg(feature = "compact-arena-qa")]
     let host_cap = if protected.is_some() { ProtectedWrite::HOST } else { host_cap };
+    #[cfg(feature = "compact-arena-qa")]
+    let prepaid = protected.filter(|profile| profile.prepaid);
+    #[cfg(feature = "compact-arena-qa")]
+    let mut grants = BTreeMap::<[u8; 16], Registered>::new();
     loop {
         let (ready, packets) = {
             let mut polled = Vec::with_capacity(HANDSHAKES + 2);
@@ -235,16 +239,48 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             }
             #[cfg(feature = "compact-arena-qa")]
             let receive_at = super::timing::now_if(trace.is_some());
-            let Ok((work, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
+            let Ok(packet) = receive(&arrival.socket, lane) else { continue; };
+            let (work, [member, record, body]) = match packet {
+                Packet::Work(work, files) => (work, files),
+                #[cfg(feature = "compact-arena-qa")]
+                Packet::Register(pool, record) => {
+                    let Some(cap) = prepaid.and_then(|profile| profile.cap(pool)) else { continue; };
+                    let Ok(guard) = custody(locks, arrival.pid, pool, &record, |_| {}) else { continue; };
+                    // Replacement already passed the exact import-record fence.
+                    // Also wait for the broker to collect old terminal results.
+                    if per_pool_use.contains_key(&pool)
+                        || grants.get(&pool).is_some_and(|old| {
+                            !matches!(old.retired_before(&record), Ok(true))
+                        })
+                    {
+                        continue;
+                    }
+                    // The grant keeps the caller's unlocked record description
+                    // for identity, not a shared lock that bars clean teardown.
+                    drop(guard);
+                    if let Ok(registered) = Registered::answer(arrival.socket, arrival.pid, record, cap) {
+                        grants.insert(pool, registered);
+                    }
+                    continue;
+                }
+            };
             let pool = work.first.identity.pool;
             #[cfg(feature = "compact-arena-qa")]
             let mut custody_marks = trace.as_ref().and_then(|trace| trace.admission_marks());
             #[cfg(feature = "compact-arena-qa")]
             if let Some(marks) = &mut custody_marks { marks[0] = super::timing::now_if(true); }
-            let Ok(custody) = custody(locks, arrival.pid, work.first, &record, |_stage| {
+            let Ok(custody) = custody(locks, arrival.pid, pool, &record, |_stage| {
                 #[cfg(feature = "compact-arena-qa")]
                 if let Some(marks) = &mut custody_marks { marks[_stage] = super::timing::now_if(true); }
             }) else { continue; };
+            #[cfg(feature = "compact-arena-qa")]
+            if prepaid.is_some() && !grants.get(&pool).is_some_and(|grant|
+                matches!(grant.accepts(arrival.pid, &custody, work), Ok(true)))
+            {
+                // No exact terminal result: this mount must not retry a
+                // posted body after losing its registration.
+                continue;
+            }
             let grains = work.grains();
             #[cfg(feature = "compact-arena-qa")]
             let pool_cap = protected.map_or(Some(shared_pool_cap), |profile| profile.cap(pool));

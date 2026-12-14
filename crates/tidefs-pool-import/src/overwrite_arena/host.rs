@@ -6,6 +6,8 @@ mod credit;
 mod io_grain;
 mod service;
 #[cfg(feature = "compact-arena-qa")]
+pub(super) mod prepaid;
+#[cfg(feature = "compact-arena-qa")]
 mod timing;
 #[cfg(feature = "compact-arena-qa")]
 pub(super) use timing::now_if as write_trace_now;
@@ -234,10 +236,28 @@ pub(super) fn submit_pair(directory: &Path, [first, second]: [Ticket; 2], member
 }
 
 fn send_work(directory: &Path, lane: Lane, work: Work, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+    send_connected(open_connection(directory, lane)?.0, lane, work, member, custody, body)
+}
+
+fn open_connection(directory: &Path, lane: Lane) -> io::Result<(OwnedFd, rustix::process::Pid)> {
     private_directory(directory)?;
     let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
     connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
-    if socket_peercred(&socket)?.uid.as_raw() != 0 { return Err(invalid("arena host endpoint is not root")); }
+    let peer = socket_peercred(&socket)?;
+    if peer.uid.as_raw() != 0 { return Err(invalid("arena host endpoint is not root")); }
+    Ok((socket, peer.pid))
+}
+
+#[cfg(feature = "compact-arena-qa")]
+pub(super) fn submit_prepaid(socket: OwnedFd, first: Ticket, second: Option<Ticket>, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+    let work = match second {
+        Some(second) => Work::pair(first, second)?,
+        None => Work { first, second: None },
+    };
+    send_connected(socket, Lane::Write, work, member, custody, body)
+}
+
+fn send_connected(socket: OwnedFd, lane: Lane, work: Work, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
     let fds = [member.as_fd(), custody.as_fd(), body.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -250,7 +270,13 @@ fn send_work(directory: &Path, lane: Lane, work: Work, member: &File, custody: &
     Ok(Pending(socket))
 }
 
-fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Work, [File; 3])> {
+enum Packet {
+    Work(Work, [File; 3]),
+    #[cfg(feature = "compact-arena-qa")]
+    Register([u8; 16], File),
+}
+
+fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<Packet> {
     let mut bytes = [0; 2 * REQUEST];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -258,16 +284,23 @@ fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Work, [File; 3])> {
     let fds: Vec<_> = control.drain().flat_map(|message| match message {
         RecvAncillaryMessage::ScmRights(fds) => Some(fds), _ => None,
     }).flatten().map(File::from).collect();
-    if !(msg.bytes == REQUEST || (lane == Lane::Write && msg.bytes == 2 * REQUEST))
-        || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-    {
+    if msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+        return Err(invalid("incomplete arena worker packet"));
+    }
+    #[cfg(feature = "compact-arena-qa")]
+    if lane == Lane::Write && msg.bytes == prepaid::REGISTER_BYTES && &bytes[..8] == prepaid::MAGIC {
+        let pool = bytes[8..prepaid::REGISTER_BYTES].try_into().unwrap();
+        let [record]: [File; 1] = fds.try_into().map_err(|_| invalid("expected one compact grant descriptor"))?;
+        return Ok(Packet::Register(pool, record));
+    }
+    if !(msg.bytes == REQUEST || (lane == Lane::Write && msg.bytes == 2 * REQUEST)) {
         return Err(invalid("incomplete arena worker packet"));
     }
     let first = Ticket::decode(lane, bytes[..REQUEST].try_into().unwrap())?;
     let work = if msg.bytes == REQUEST { Work { first, second: None } } else {
         Work::pair(first, Ticket::decode(lane, bytes[REQUEST..].try_into().unwrap())?)?
     };
-    Ok((work, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
+    Ok(Packet::Work(work, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
 }
 
 fn flags() -> SocketFlags { SocketFlags::CLOEXEC | SocketFlags::NONBLOCK }

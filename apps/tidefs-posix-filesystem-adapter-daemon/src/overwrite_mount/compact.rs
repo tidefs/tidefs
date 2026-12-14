@@ -634,6 +634,7 @@ pub fn run(
     key: &[u8; 32],
     writable: bool,
     overlap: bool,
+    prepaid: bool,
 ) -> Result<(), String> {
     if !name.starts_with("compact-qa-")
         || !target.is_absolute()
@@ -660,7 +661,7 @@ pub fn run(
         .transpose()
         .map_err(|e| e.to_string())?;
     let reader = if writable {
-        Reader::open_writable(member, locks, id, dataset, key)
+        Reader::open_writable(member, locks, id, dataset, key, prepaid.then_some(sockets))
     } else {
         Reader::open(member, locks, id, dataset, key)
     }

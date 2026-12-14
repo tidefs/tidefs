@@ -94,6 +94,9 @@ impl Reader {
     }
 
     pub fn finish(self) -> Result<()> {
+        // Close startup registration before a clean teardown releases
+        // import authority. Member::finish still checks delegated custody.
+        drop(self.writer);
         self.member.finish()
     }
 }

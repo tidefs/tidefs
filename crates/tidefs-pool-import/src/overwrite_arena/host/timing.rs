@@ -75,6 +75,10 @@ impl Trace {
         let Some(marker) = &self.hold_unread else {
             return Ok(());
         };
+        // Registration and other startup traffic must run before the cut.
+        if !marker.with_extension("arm").try_exists()? {
+            return Ok(());
+        }
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)

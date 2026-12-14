@@ -28,6 +28,7 @@ impl Credit {
 pub struct ProtectedWrite {
     leader: [u8; 16],
     peer: [u8; 16],
+    pub(super) prepaid: bool,
 }
 
 #[cfg(feature = "compact-arena-qa")]
@@ -38,7 +39,12 @@ impl ProtectedWrite {
                 "protected compact WRITE requires distinct nonzero Pools and five host payload grains",
             ));
         }
-        Ok(Self { leader, peer })
+        Ok(Self { leader, peer, prepaid: false })
+    }
+
+    pub fn require_startup_grant(mut self) -> Self {
+        self.prepaid = true;
+        self
     }
 
     pub(super) const HOST: Credit = Credit {

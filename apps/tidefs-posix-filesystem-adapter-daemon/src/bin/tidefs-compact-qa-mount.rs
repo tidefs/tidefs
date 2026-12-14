@@ -8,13 +8,14 @@ fn main() -> Result<(), String> {
     use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
     use tidefs_pool_import::overwrite_arena::compact_qa::parse_id;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (writable, overlap, args) = match args.last().map(String::as_str) {
-        Some("--write") => (true, false, &args[..args.len() - 1]),
-        Some("--write-overlap") => (true, true, &args[..args.len() - 1]),
-        _ => (false, false, args.as_slice()),
+    let (writable, overlap, prepaid, args) = match args.last().map(String::as_str) {
+        Some("--write") => (true, false, false, &args[..args.len() - 1]),
+        Some("--write-overlap") => (true, true, false, &args[..args.len() - 1]),
+        Some("--write-prepaid") => (true, true, true, &args[..args.len() - 1]),
+        _ => (false, false, false, args.as_slice()),
     };
     let [member, target, locks, sockets, name, pool, dev, dataset] = args else {
-        return Err("tidefs-compact-qa-mount <member> <target> <locks> <sockets> <compact-qa-name> <pool> <dev> <dataset> [--write|--write-overlap] < <key>".into());
+        return Err("tidefs-compact-qa-mount <member> <target> <locks> <sockets> <compact-qa-name> <pool> <dev> <dataset> [--write|--write-overlap|--write-prepaid] < <key>".into());
     };
     let mut key = Vec::with_capacity(33);
     io::stdin()
@@ -39,6 +40,7 @@ fn main() -> Result<(), String> {
         &key,
         writable,
         overlap,
+        prepaid,
     )
 }
 

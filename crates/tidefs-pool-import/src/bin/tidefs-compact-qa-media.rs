@@ -85,14 +85,15 @@ fn main() -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             println!("inline stored: {position}");
         }
-        [cmd, sockets, locks, cap, options @ ..] if matches!(cmd.as_str(), "read" | "write" | "write-protected") => {
-            let (cap, protected, gate) = if cmd == "write-protected" {
+        [cmd, sockets, locks, cap, options @ ..] if matches!(cmd.as_str(), "read" | "write" | "write-protected" | "write-prepaid") => {
+            let (cap, protected, gate) = if matches!(cmd.as_str(), "write-protected" | "write-prepaid") {
                 let [leader, peer, gate @ ..] = options else {
                     return Err("protected compact WRITE requires host grains, leader Pool and peer Pool".into());
                 };
                 let host_grains = cap.parse::<usize>().map_err(|e| e.to_string())?;
                 let profile = ProtectedWrite::new(parse_id(leader)?, parse_id(peer)?, host_grains)
                     .map_err(|e| e.to_string())?;
+                let profile = if cmd == "write-prepaid" { profile.require_startup_grant() } else { profile };
                 (2, Some(profile), gate)
             } else {
                 (cap.parse::<usize>().map_err(|e| e.to_string())?, None, options)
@@ -118,7 +119,7 @@ fn main() -> Result<(), String> {
             serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates, writeback, protected)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or census <path> <ids> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...] or write-protected <sockets> <locks> <host-grains> <leader-pool> <peer-pool> [<gate> ...]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or census <path> <ids> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...] or <write-protected|write-prepaid> <sockets> <locks> <host-grains> <leader-pool> <peer-pool> [<gate> ...]".into()),
     }
     Ok(())
 }
