@@ -16158,6 +16158,11 @@ Linux checks preserved valid descriptor and pathname truncation, directory
 timestamp updates, and exact file bytes after an owner kill and reopen.
 Metadata-only handle resolution was not changed.
 
+**Taken — snajpagent a013, current `O_DIRECT` on local Linux FUSE writes.**
+Compare unaligned and aligned writes after setting and clearing `O_DIRECT`
+on the same descriptor. Preserve absolute kernel page writeback and scope
+any change to local writes; reads and other carriers are separate.
+
 **Local Linux FUSE writes honor the current `O_APPEND` flag.**
 The [mounted regression](../validation/fuse-zero-range-growth/) matched
 ext4 on Linux `6.8.0-147-generic`: after `F_SETFL` cleared append, `pwrite`
