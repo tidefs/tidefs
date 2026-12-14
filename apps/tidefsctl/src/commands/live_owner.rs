@@ -2474,6 +2474,51 @@ mod tests {
         assert_eq!(late_write.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_readiness_returns_when_the_listener_queue_is_full() {
+        use rustix::io::Errno;
+        use rustix::net::{
+            bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags,
+            SocketType,
+        };
+        use std::sync::mpsc;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("owner.sock");
+        let address = SocketAddrUnix::new(&path).unwrap();
+        let socket = || {
+            socket_with(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                None,
+            )
+            .unwrap()
+        };
+        let listener = socket();
+        bind(&listener, &address).unwrap();
+        listen(&listener, 0).unwrap();
+        let queued = socket();
+        connect(&queued, &address).unwrap();
+        assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+        write_owner_manifest(root.path(), &path);
+
+        let (send, receive) = mpsc::channel();
+        let probe = thread::spawn(move || {
+            let ready = launched_owner_ready_at(
+                root.path(), "tank", [0x42; 16], 4800, None,
+                Instant::now() + Duration::from_secs(2),
+            );
+            send.send(ready).unwrap();
+        });
+        let before_listener_closed = receive.recv_timeout(Duration::from_secs(1));
+        // Release the old blocking probe even when the assertion below fails.
+        drop(listener);
+        probe.join().unwrap();
+        assert_eq!(before_listener_closed, Ok(false), "readiness waited for the full listener");
+    }
+
     #[test]
     fn owner_interface_requires_decodable_manifest_and_reachable_socket() {
         let dir = tempfile::tempdir().unwrap();
