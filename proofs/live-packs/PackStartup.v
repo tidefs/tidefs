@@ -142,3 +142,16 @@ Qed.
 Print Assumptions no_inode_options_preserve_block_only.
 Print Assumptions configured_inode_ceiling_requires_both_observed_limits.
 Print Assumptions missing_inode_limit_prevents_link.
+
+(* Charge the retained map and the plan's captured and accepted rows, with
+   room for the incoming installed map during replacement. *)
+Definition pack_map_room (reserved : bool) rows cap := reserved && Nat.leb rows cap.
+Theorem refused_pack_map_keeps_no_rows rows cap : pack_map_room false rows cap = false.
+Proof. reflexivity. Qed.
+Theorem overlapping_pack_maps_fit cap old captured accepted incoming :
+  old <= cap -> accepted <= captured -> incoming <= captured ->
+  pack_map_room true captured cap = true -> old + captured + accepted + incoming <= 4 * cap.
+Proof. simpl; intros A B C D. apply Nat.leb_le in D.
+  transitivity (cap + cap + cap + cap); [repeat apply Nat.add_le_mono; eauto using Nat.le_trans|].
+  now rewrite Nat.add_0_r.
+Qed.

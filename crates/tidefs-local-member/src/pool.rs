@@ -27,7 +27,7 @@ pub use slot_pressure::{
 
 #[path = "volume_pack.rs"]
 mod volume_pack;
-pub(crate) use volume_pack::{InstalledPrefix, PackMirrorCut};
+pub(crate) use volume_pack::{InstalledPrefix, MapBudget, PackMirrorCut};
 pub use volume_pack::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
 
 #[path = "mount_selection.rs"]

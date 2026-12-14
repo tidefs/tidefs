@@ -10,12 +10,46 @@ use std::{
 #[path = "volume_remote.rs"]
 mod remote;
 
+// Charge conservatively for a source placement, accepted receipt row,
+// installed row, and another installed row while replacing the map.
+// This is logical row accounting, not an allocator or process RSS limit.
+pub(crate) struct MapBudget {
+    rows: usize,
+    #[cfg(target_os = "linux")]
+    _lease: tidefs_cache_core::PeerReadReservation,
+}
+
+impl MapBudget {
+    pub(crate) fn for_volume(volume: &AttachedVolume) -> Option<Arc<Self>> {
+        #[cfg(target_os = "linux")]
+        {
+            use tidefs_cache_core::PeerReadReservation;
+            let pool = volume.owner.member.reader().identity.pool;
+            let lease = PeerReadReservation::on_host(pool, volume.id.0);
+            let status = lease.status();
+            eprintln!("auxiliary pack map RAM: {status}");
+            let rows = match status {
+                "reserved" => PeerReadReservation::RESIDENT_BYTES / 1024,
+                "not_configured" => usize::MAX,
+                _ => return None,
+            };
+            Some(Arc::new(Self { rows, _lease: lease }))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = volume;
+            Some(Arc::new(Self { rows: usize::MAX }))
+        }
+    }
+}
+
 struct Cut {
     owner: NonZeroU64,
     root: RootStamp,
     id: DatasetId,
     pool: [u8; 16],
     capacity: u64,
+    _map_budget: Option<Arc<MapBudget>>,
 }
 impl Cut {
     fn check(&self, v: &AttachedVolume) -> Result<(), Error> {
@@ -28,9 +62,9 @@ impl Cut {
     }
 }
 pub struct VolumePackPlan {
-    cut: Arc<Cut>,
     rows: Vec<(u64, FramePlacement)>,
     done: Vec<PackedFrame>,
+    cut: Arc<Cut>,
     mirror_cursor: usize,
     destination: Arc<PackDirectory>,
     reuse_attempted: Option<usize>,
@@ -127,8 +161,8 @@ impl PackBatch {
 #[derive(Clone)]
 pub struct PackedVolume {
     remote: Option<Arc<crate::S3Mirror>>,
-    cut: Arc<Cut>,
     rows: BTreeMap<u64, PackedFrame>,
+    cut: Arc<Cut>,
     store: Arc<PackDirectory>,
     complete: bool,
     removed_on_refusal: Option<RootStamp>,
@@ -288,10 +322,22 @@ impl AttachedVolume {
     /// Capture the reachable effective data rows, never the entire sparse
     /// address space. The volume and private-map leaf profiles bound row count.
     pub fn plan_pack_copy(&self, destination: Arc<PackDirectory>) -> Result<VolumePackPlan, Error> {
+        self.plan_pack_copy_with_budget(destination, None)?.ok_or(Error::ProfileLimit)
+    }
+
+    pub(crate) fn plan_pack_copy_with_budget(
+        &self, destination: Arc<PackDirectory>, budget: Option<Arc<MapBudget>>,
+    ) -> Result<Option<VolumePackPlan>, Error> {
         // Only the confirmed head of this still-unfenced writer can supply
         // a cut. A copy does not sync, walk or publish the member on a tick.
         let root = self.pack_current_root()?;
         let v = mount_selection::volume(&self.owner.catalog, self.id)?;
+        if let Some(budget) = &budget {
+            if v.chunks.len() > budget.rows {
+                eprintln!("auxiliary pack map RAM: {} rows exceed {}", v.chunks.len(), budget.rows);
+                return Ok(None);
+            }
+        }
         let rows = v.chunks.iter().map(|(q, p)| (*q, *p)).collect();
         let cut = Arc::new(Cut {
             owner: self.owner.member.incarnation(),
@@ -299,15 +345,16 @@ impl AttachedVolume {
             id: self.id,
             pool: self.owner.member.reader().identity.pool,
             capacity: self.capacity,
+            _map_budget: budget,
         });
-        Ok(VolumePackPlan {
+        Ok(Some(VolumePackPlan {
             cut,
             rows,
             done: vec![],
             mirror_cursor: 0,
             destination,
             reuse_attempted: None,
-        })
+        }))
     }
 }
 impl VolumePackPlan {

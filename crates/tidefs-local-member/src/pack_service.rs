@@ -13,7 +13,7 @@ use tidefs_background_scheduler::{
 };
 const INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-use crate::{pool::InstalledPrefix, PackDirectory, PackTarget, RootStamp, VolumePackPlan};
+use crate::{pool::{InstalledPrefix, MapBudget}, PackDirectory, PackTarget, RootStamp, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
@@ -218,6 +218,8 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
+    skipped_map_root: Option<RootStamp>,
+    map_budget: Arc<MapBudget>,
     stage_retry: Option<StageRetry>,
     retirement_retry: Option<RetirementRetry>,
     target: PackTarget,
@@ -314,10 +316,17 @@ impl CopyService {
                 }
                 self.repairs.clear();
                 self.progress.lock().map_err(|_| Error::WriterFenced)?.remote_retry_pending = 0;
-                self.plan = Some(o.plan_pack_copy(self.store.clone())?);
+                if self.skipped_map_root == Some(current) {
+                    return Ok(r);
+                }
+                self.plan = o.plan_pack_copy_with_budget(self.store.clone(), Some(self.map_budget.clone()))?;
+                self.skipped_map_root = self.plan.is_none().then_some(current);
             }
         }
-        let plan = self.plan.as_mut().ok_or(Error::StalePackCopy)?;
+        let Some(plan) = self.plan.as_mut() else {
+            if !self.follow { self.stop.store(true, Ordering::Release); }
+            return Ok(r);
+        };
         let (reuse, batch) = {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
@@ -642,16 +651,26 @@ impl PackWorker {
         mirror: Option<Arc<crate::S3Mirror>>,
     ) -> Result<Self, Error> {
         let (per, overhead) = transfer_budget(mirror.is_some());
-        let plan = owner
-            .lock()
-            .map_err(|_| Error::WriterFenced)?
-            .plan_pack_copy(store.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(PackProgress::default()));
+        let started = Arc::new(AtomicBool::new(false));
+        let held = owner.lock().map_err(|_| Error::WriterFenced)?;
+        let current = held.pack_current_root()?;
+        let Some(map_budget) = MapBudget::for_volume(&held) else {
+            return Ok(PackWorker {
+                started, stop, progress, thread: None, follow_custody: None,
+                pid: std::process::id(),
+            });
+        };
+        let plan = held.plan_pack_copy_with_budget(store.clone(), Some(map_budget.clone()))?;
+        drop(held);
+        let skipped_map_root = plan.is_none().then_some(current);
         let follow_custody = follow.then(|| (Arc::downgrade(owner), store.clone()));
         let svc = CopyService {
             owner: Arc::downgrade(owner),
-            plan: Some(plan),
+            plan,
+            skipped_map_root,
+            map_budget,
             stage_retry: None,
             retirement_retry: None,
             store,
@@ -663,7 +682,6 @@ impl PackWorker {
             progress: progress.clone(),
         };
         let end = stop.clone();
-        let started = Arc::new(AtomicBool::new(false));
         let ready = started.clone();
         let frames = target.frames() as u64;
         let h = thread::Builder::new()
