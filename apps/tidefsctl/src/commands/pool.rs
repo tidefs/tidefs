@@ -1488,9 +1488,9 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
             })
             .collect::<Result<Vec<_>, _>>()?;
         let report = serde_json::json!({"format":common.map(|f|f.name()),"verification":"identity-labels-only","devices":devices});
-        write_pool_scan_stdout(None, |out| writeln!(out, "{report}"));
+        write_pool_stdout("scan", None, |out| writeln!(out, "{report}"));
     } else {
-        write_pool_scan_stdout(None, |out| {
+        write_pool_stdout("scan", None, |out| {
             writeln!(out, "Canonical identity labels (roots not checked):")?;
             for (path, pool, member, format) in rows {
                 if format.supports_reuse() {
@@ -1523,12 +1523,12 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_else(|err| exit_pool_scan_error("tidefsctl: label scan failed", json, &err));
         let report = serde_json::json!({ "devices": json_entries });
-        write_pool_scan_stdout(None, |out| {
+        write_pool_stdout("scan", None, |out| {
             serde_json::to_writer_pretty(&mut *out, &report)?;
             writeln!(out)
         });
     } else {
-        write_pool_scan_stdout(None, |out| {
+        write_pool_stdout("scan", None, |out| {
             for entry in &entries {
                 writeln!(
                     out,
@@ -1601,23 +1601,24 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
 fn exit_pool_scan_error(text_prefix: &str, json: bool, error: &str) -> ! {
     if json {
         let report = serde_json::json!({"ok": false, "command": "pool", "operation": "scan", "error": error});
-        write_pool_scan_stdout(Some((text_prefix, error)), |out| writeln!(out, "{report}"));
+        write_pool_stdout("scan", Some(format_args!("{text_prefix}: {error}")), |out| writeln!(out, "{report}"));
     } else {
         eprintln!("{text_prefix}: {error}");
     }
     process::exit(1);
 }
 
-fn write_pool_scan_stdout(
-    refusal: Option<(&str, &str)>,
+fn write_pool_stdout(
+    operation: &str,
+    refusal: Option<std::fmt::Arguments<'_>>,
     write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
 ) {
     let mut out = io::stdout().lock();
     if let Err(error) = write(&mut out).and_then(|()| out.flush()) {
-        if let Some((prefix, reason)) = refusal {
-            eprintln!("{prefix}: {reason}");
+        if let Some(reason) = refusal {
+            eprintln!("{reason}");
         }
-        eprintln!("tidefsctl pool scan: failed to write stdout: {error}");
+        eprintln!("tidefsctl pool {operation}: failed to write stdout: {error}");
         process::exit(1);
     }
 }
@@ -1690,19 +1691,21 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
             "redundancy_policy": config.redundancy_policy.to_string(),
             "health": config.health.to_string(),
         });
-        println!("{}", serde_json::to_string_pretty(&json_out).unwrap());
+        write_pool_stdout("status", None, |out| {
+            serde_json::to_writer_pretty(&mut *out, &json_out)?;
+            writeln!(out)
+        });
     } else {
-        println!(
-            "pool: {}",
-            tidefs_pool_scan::scan_text_field(config.pool_name.as_ref())
-        );
-        println!("  source_classification: {source}");
-        println!("  Store integrity was not checked.");
-        println!("  pool uuid:   {}", hex_guid(&config.pool_uuid));
-        println!("  state:       {}", config.state);
-        println!("  devices:     {}", config.device_count);
-        println!("  redundancy:  {}", config.redundancy_policy);
-        println!("  health:      {}", config.health);
+        write_pool_stdout("status", None, |out| {
+            writeln!(out, "pool: {}", tidefs_pool_scan::scan_text_field(config.pool_name.as_ref()))?;
+            writeln!(out, "  source_classification: {source}")?;
+            writeln!(out, "  Store integrity was not checked.")?;
+            writeln!(out, "  pool uuid:   {}", hex_guid(&config.pool_uuid))?;
+            writeln!(out, "  state:       {}", config.state)?;
+            writeln!(out, "  devices:     {}", config.device_count)?;
+            writeln!(out, "  redundancy:  {}", config.redundancy_policy)?;
+            writeln!(out, "  health:      {}", config.health)
+        });
     }
 }
 
@@ -1722,7 +1725,14 @@ fn exit_offline_status_error(
             "source:status": super::classification::StatusSource::UnsupportedOrOffline.label(),
             "error": format!("offline Pool status refused: {error}"),
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_pool_stdout(
+            "status",
+            Some(format_args!("tidefsctl pool status: offline Pool status refused: {error}")),
+            |stdout| {
+                serde_json::to_writer_pretty(&mut *stdout, &out)?;
+                writeln!(stdout)
+            },
+        );
     } else {
         eprintln!("tidefsctl pool status: offline status for '{pool}' refused: {error}");
     }
