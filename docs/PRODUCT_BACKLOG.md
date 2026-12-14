@@ -38629,6 +38629,36 @@ or the I/O. Candidate `f5b42aa46449c333bdb59d7308837cf7a0679eb30803254986cf4111e
 source, proof and Linux evidence bundle
 `331598f45949fd56b5ca029a6a6f872d469a3e862054b2d835eb51cc8ec7117e`.
 
+**Verified privately — mapped refill through an ordinary mounted owner.**
+On 256 MiB Linux loop members cloned from the compact mapped fixture,
+Strict and Writeback each wrote 225 MiB of new data and `fsync`ed 48
+three-MiB overwrites, half after a fresh writable import. A named ublk
+volume stayed attached on the second pass and completed four direct
+writes and `FLUSH`es. After read-only import, all files and modes tested,
+the entire 8 MiB expected volume and the unchanged member digest matched.
+The preceding CLI failed the first overwrite with `EIO` after selecting
+its successor: cleanup tried a serial append on a frozen span. The
+current trial retires exact pairs through mapped placement and only
+then acknowledges queue entries. Rocq checked modeled queue ordering,
+not the Rust or device guarantees.
+
+Six nested-VM cuts ran on the same CLI. Both profiles recovered the
+original filesystem after a cut before normal selection of same-root
+materialization, and after a cut before the second semantic selector
+write when neither new normal survived. Both recovered the new file
+after file and directory `fsync` returned. Cold checks also verified the
+unchanged guard, named volume and member digest. This is not a physical
+power-loss or equal-durability performance result. The trial does not
+enable mapped publication on a newly created member or qualify native
+writers. No new layout landed on `master`.
+
+| Private VM evidence | SHA-256 |
+| --- | --- |
+| CLI `d171ef436` | `23985f553334babb6a657d8cd470debaa9f2a6f074bdcefd5395b7bf34bd2f6f` |
+| Mounted refill and named flush | `29e95847bc1a4ca9c8d8b59fff7b7ad620c75cf514d0c16d2b9afd9753652410` |
+| Mounted refill after writable reopen | `1899a88f97aa13d9be1e327a799f91b16b0a84bb4cc71f26279ed3561c8859ce` |
+| FUSE VM cuts | `e22f613eddd6a5bbe8ee7018f12cc117d6e1e81037cb6ad4d9dbc007f72f7ac5` |
+
 **Taken — session three, mapped volume turnover under shared-owner refill.**
 The same 256 MiB Strict fixture with FUSE and named ublk live under one
 owner completed 24 block flushes, but its second FUSE copy had 60 rather
