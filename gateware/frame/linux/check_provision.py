@@ -145,7 +145,7 @@ def refuse_taps(peer, board_map, live, members):
             file = (open_tap(stack, 'fspool') if swapped else
                     stack.enter_context(open('/dev/net/tun', 'r+b', buffering=0)))
             links = (file, block) if swapped else (block, file)
-            args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, links, tap=True)
+            args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, links, 'frame_tap')
             result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=30)
             require(result.returncode != 0 and not result.stdout and
                     b'expected a distinct bound TAP' in result.stderr, 'wrong TAP admission outcome')
@@ -154,6 +154,29 @@ def refuse_taps(peer, board_map, live, members):
                            for entry, member in zip(live, members, strict=True)],
                 'TAP refusal changed a history or Pool member')
     print('PASSED unbound and swapped TAP ports refused before admission', flush=True)
+
+
+def refuse_packets(peer, board_map, live, members, packet_fds):
+    before = [(entry[2].read_bytes(), member_state(member))
+              for entry, member in zip(live, members, strict=True)]
+    _, block, _, file, unbound, wrong_protocol, outgoing = packet_fds
+    for pair in ((file, block), (block, unbound), (block, wrong_protocol), (block, outgoing)):
+        with ExitStack() as stack:
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            links = [stack.enter_context(os.fdopen(os.dup(fd), 'r+b', buffering=0)) for fd in pair]
+            args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, links,
+                                      'frame_interface')
+            result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=30)
+            require(result.returncode != 0 and not result.stdout and
+                    b'expected a dedicated bound TideFS packet socket' in result.stderr,
+                    'wrong raw Ethernet admission outcome')
+            require(not select.select([master], [], [], 0)[0], 'raw socket refusal sent a board command')
+        require(before == [(entry[2].read_bytes(), member_state(member))
+                           for entry, member in zip(live, members, strict=True)],
+                'raw socket refusal changed a history or Pool member')
+    print('PASSED raw Ethernet binding, protocol and outgoing-copy refusals', flush=True)
 
 
 def refuse_degraded(peer, selection, root, history, primary, absent):
@@ -323,6 +346,11 @@ def recover_bridge(kernel, initrd, card, peer, live, members, raw):
 
 
 def run(kernel, initrd, card, peer, cli, mode=None):
+    packet_fds = None
+    if mode == '--provision-packet':
+        packet_fds = tuple(map(int, os.environ['TIDEFS_TEST_PACKET_FDS'].split(',')))
+        require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
+                'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
         mirrors = mode in ('--mirrors', '--rebuild-mirrors')
@@ -336,6 +364,19 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if packet_fds:
+            refuse_packets(peer, raw, live, members, packet_fds)
+            # The card makes its descriptors nonblocking; the owner sockets
+            # stay blocking. Only the four working descriptors reach Linux.
+            for fd in packet_fds[4:]:
+                os.close(fd)
+            for session, method, marker in (
+                    (1, 'snapshot-seed', b'PASSED Linux wrote both snapshot sources'),
+                    (2, 'packet-read', b'PASSED Linux read both retained payloads through raw Ethernet')):
+                run_guest(kernel, initrd, card, peer, live, method, session, marker,
+                          board_map=raw, configured=True, packet_fds=packet_fds[:4])
+            print('PASSED dedicated raw Ethernet ports carried both devices across cold handback')
+            return
         if mode == '--bridge-loss':
             recover_bridge(kernel, initrd, card, peer, live, members, raw)
             return

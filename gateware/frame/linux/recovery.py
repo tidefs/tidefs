@@ -38,15 +38,15 @@ def kill_owner(child):
         os.close(pidfd)
 
 
-def launch_config(stack, peer, serial, board_map, attachments, links, tap=False):
+def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None):
     config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
     spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
     fds = tuple(sock.fileno() for sock in links)
     for name, (selection, root, history, token), frame_fd in zip(
             ('block', 'file'), attachments, fds, strict=True):
         port = dict(selection=selection, history=str(history), frame_fd=frame_fd)
-        if tap:
-            port['frame_tap'] = OWNER_TAPS[name == 'file']
+        if frame_kind is not None:
+            port[frame_kind] = OWNER_TAPS[name == 'file']
         if token is not None:
             generation, digest = ROOT.unpack(token)
             port['approved_root'] = dict(generation=generation, digest=digest.hex())
@@ -65,8 +65,10 @@ def launch_config(stack, peer, serial, board_map, attachments, links, tap=False)
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
-              configured=False, block_ranges=None, tap=False):
-    require(not tap or (configured and board_map is not None), 'TAP requires the configured launcher')
+              configured=False, block_ranges=None, tap=False, packet_fds=None):
+    frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds else None
+    require(not frame_kind or (configured and board_map is not None),
+            'Ethernet interfaces require the configured launcher')
     bridge_loss = mode == 'bridge-loss'
     require(not bridge_loss or tap, 'bridge loss requires TAP')
     sessions = (session, session) if isinstance(session, int) else session
@@ -85,6 +87,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             if tap:
                 mac = open_tap(stack, CARD_TAPS[index])
                 ethernet = open_tap(stack, OWNER_TAPS[index])
+            elif packet_fds:
+                mac, ethernet = [stack.enter_context(os.fdopen(os.dup(fd), 'r+b', buffering=0))
+                                 for fd in packet_fds[2*index:2*index+2]]
             else:
                 mac, ethernet = pair(socket.SOCK_SEQPACKET)
             links.append(ethernet)
@@ -139,7 +144,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
-                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, tap=tap)
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind)
                 reports = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.

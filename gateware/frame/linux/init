@@ -203,7 +203,7 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux wrote both snapshot sources'
     exit 0 ;;
-*\ tidefs-bridge-read\ *|*\ tidefs-recovery-read\ *|*\ tidefs-snapshot-read\ *|*\ tidefs-mirror-read\ *)
+*\ tidefs-packet-read\ *|*\ tidefs-bridge-read\ *|*\ tidefs-recovery-read\ *|*\ tidefs-snapshot-read\ *|*\ tidefs-mirror-read\ *)
     # Deliberately request a writable mount. The snapshot owner enforces
     # read-only access even if a guest did not ask for it.
     $bb mount -t virtiofs "$tag" /mnt
@@ -221,6 +221,9 @@ case " $cmdline " in
     elif $bb grep -qw tidefs-mirror-read /proc/cmdline; then
         finish_pair
         echo 'PASSED Linux read both restored mirror Pools'
+    elif $bb grep -qw tidefs-packet-read /proc/cmdline; then
+        finish_pair
+        echo 'PASSED Linux read both retained payloads through raw Ethernet'
     elif $bb grep -qw tidefs-bridge-read /proc/cmdline; then
         finish_pair
         echo 'PASSED Linux read both retained payloads through Ethernet bridges'
