@@ -1096,12 +1096,17 @@ pub(crate) fn report_inventory(
                 })
                 .map_err(request_error_message)
         } else {
-            if found {
-                println!();
-            }
-            print_live_owner_response(response, &route)
-                .map(|_| ())
-                .map_err(request_error_message)
+            aggregate_dataset_inventory_text(response.body, &route).map(|report| {
+                if text_output.is_ok() {
+                    text_output = (|| {
+                        let mut stdout = io::stdout().lock();
+                        if found {
+                            writeln!(stdout)?;
+                        }
+                        report.write_to(&mut stdout)
+                    })();
+                }
+            })
         };
         match result {
             Ok(()) => found = true,
@@ -1126,7 +1131,7 @@ pub(crate) fn report_inventory(
             }
             process::exit(1);
         }
-    } else if list_pools || status_pools {
+    } else {
         let output = text_output.and_then(|()| {
             let mut stdout = io::stdout().lock();
             if !found && errors.is_empty() {
@@ -1144,17 +1149,53 @@ pub(crate) fn report_inventory(
         if output.is_err() {
             process::exit(1);
         }
-    } else {
-        if !found && errors.is_empty() {
-            println!("No live pools.");
-        }
-        for error in &errors {
-            eprintln!("tidefsctl {command} {operation}: {error}");
-        }
     }
     if !errors.is_empty() {
         process::exit(1);
     }
+}
+
+enum AggregateDatasetInventoryText {
+    Lines(Vec<String>),
+    Bytes(Vec<u8>),
+}
+
+impl AggregateDatasetInventoryText {
+    fn write_to(self, out: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Lines(lines) => {
+                for line in lines {
+                    writeln!(out, "{line}")?;
+                }
+                Ok(())
+            }
+            Self::Bytes(bytes) => out.write_all(&bytes),
+        }
+    }
+}
+
+fn aggregate_dataset_inventory_text(
+    body: LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<AggregateDatasetInventoryText, String> {
+    use AggregateDatasetInventoryText::{Bytes, Lines};
+    Ok(match body {
+        LivePoolAdminResponseBody::Text(text) => Lines(vec![text]),
+        LivePoolAdminResponseBody::Empty => Lines(Vec::new()),
+        LivePoolAdminResponseBody::MachineJson(encoded) => {
+            let value = parse_live_owner_machine_json(&encoded).map_err(request_error_message)?;
+            Lines(live_owner_machine_json_human_lines(route, &value))
+        }
+        LivePoolAdminResponseBody::BytesHex { bytes_hex, bytes: declared_bytes } => {
+            Bytes(decode_live_owner_bytes(&bytes_hex, declared_bytes).map_err(request_error_message)?)
+        }
+        LivePoolAdminResponseBody::Error { message, machine_json } => {
+            if let Some(encoded) = machine_json {
+                parse_live_owner_machine_json(&encoded).map_err(request_error_message)?;
+            }
+            return Err(message);
+        }
+    })
 }
 
 fn parse_identified_status_reply(
@@ -1842,15 +1883,7 @@ fn print_live_owner_response(
             bytes_hex,
             bytes: declared_bytes,
         } => {
-            let bytes = decode_live_owner_hex(&bytes_hex)?;
-            if bytes.len() != declared_bytes {
-                return Err(live_admin_error_to_request_error(
-                    LivePoolAdminError::malformed(format!(
-                        "live-owner byte response length mismatch: declared {declared_bytes}, decoded {}",
-                        bytes.len()
-                    )),
-                ));
-            }
+            let bytes = decode_live_owner_bytes(&bytes_hex, declared_bytes)?;
             let response_json = live_owner_bytes_json(&bytes_hex, declared_bytes);
             if route.json {
                 println!(
@@ -2561,6 +2594,19 @@ fn live_owner_status_human_lines(route: &LivePoolRoute<'_>) -> Vec<String> {
         super::classification::StatusSource::LiveOwner.label()
     ));
     lines
+}
+
+fn decode_live_owner_bytes(value: &str, declared_bytes: usize) -> Result<Vec<u8>, LiveOwnerRequestError> {
+    let bytes = decode_live_owner_hex(value)?;
+    if bytes.len() != declared_bytes {
+        return Err(live_admin_error_to_request_error(
+            LivePoolAdminError::malformed(format!(
+                "live-owner byte response length mismatch: declared {declared_bytes}, decoded {}",
+                bytes.len()
+            )),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn decode_live_owner_hex(value: &str) -> Result<Vec<u8>, LiveOwnerRequestError> {

@@ -1342,6 +1342,17 @@ Qed.
 
 Print Assumptions aggregate_pool_status_text_failure_preserves_diagnostics.
 
+(* Dataset inventory uses the same output state for owner reports, separators,
+   and the empty report. A successful command needs all attempted writes and
+   the final flush, as well as an empty owner diagnostic list. *)
+Theorem aggregate_dataset_inventory_text_success_requires_delivery {Error : Type}
+    (errors : list Error) reports separators flushed :
+  aggregate_pool_status_text_delivery errors reports separators flushed = (true, errors) ->
+  errors = nil /\ reports = true /\ separators = true /\ flushed = true.
+Proof. destruct errors, reports, separators, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions aggregate_dataset_inventory_text_success_requires_delivery.
+
 Definition live_direct_status_available now deadline identified :=
   Nat.ltb now deadline && identified.
 
