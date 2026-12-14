@@ -450,7 +450,10 @@ force groups to form. Do not combine these modes in one throughput score.
 A workload and member size get matched medians only when all three arms
 pass in all three rounds. If an arm fails, keep the individual round
 records for diagnosis. The runner reports the missing rounds and exits
-nonzero.
+nonzero. For each compact arm, the runner checks that all three selector
+copies agree after timing and that the read-only reopen preserves the
+entire frame, not just its generation. This check is outside the timing
+and is separate from the owner-crash tests.
 
 The `group-matched` baseline requests `O_DIRECT` on TideFS. It uses
 ordinary application opens on OpenZFS. Run

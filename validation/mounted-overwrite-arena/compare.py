@@ -362,6 +362,16 @@ def compact_use(media, member, ids, grains, overwritten):
                 effective_headroom=(free + retired - pinned) * GRAIN, inode_versions=[alpha, beta])
 
 
+def compact_selector(member, generation, *, expected=None):
+    first, second, witness = (pread(member, offset, FRAME) for offset in COPIES)
+    if (len(first) != FRAME or first[:8] != b"TIDERNG1" or first != second
+            or first != witness or word(first, 40) != generation):
+        raise ValueError(f"compact selectors do not agree with census generation {generation}")
+    if expected is not None and first != expected:
+        raise ValueError("cold compact reopen changed the timed selector frame")
+    return first
+
+
 def compact_activity(before, after, clients, steps, grouped):
     old_alpha, old_beta = before["inode_versions"]
     alpha, beta = after["inode_versions"]
@@ -646,8 +656,10 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         after = disk_stat()
         if zfs_ios is not None:
             row.update(require_zfs_direct_bytes(zfs_before, zfs_write_bytes(zfs_ios), STEPS * sum(sizes)))
+        timed_selector = None
         if compact:
             final_use = compact_use(media, member, ids, grains, sum(sizes))
+            timed_selector = compact_selector(member, final_use["generation"])
             row.update(compact_activity(timing_use, final_use, clients, STEPS, grouped))
             assert final_use["effective_headroom"] == timing_use["effective_headroom"]
         elif arena:
@@ -733,12 +745,13 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         if zfs_created:
             command("zfs", "destroy", f"{name}/verify")
             assert not mounted(retained)
-        if tidefs:
+        if compact:
+            compact_selector(member, final_use["generation"], expected=timed_selector)
+            row["selected_generation"] = final_use["generation"]
+        elif tidefs:
             copies = [pread(member, offset, FRAME) for offset in COPIES]
             assert copies[0] == copies[1] == copies[2]
             row["selected_generation"] = word(copies[0], 40)
-            if compact and row["selected_generation"] != final_use["generation"]:
-                raise ValueError("cold compact reopen changed the timed selection")
         elif zfs_created:
             row["zfs_alloc"] = int(command("zpool", "list", "-Hp", "-o", "alloc", name))
         detach()
