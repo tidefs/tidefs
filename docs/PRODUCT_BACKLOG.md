@@ -7147,6 +7147,12 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
+**Taken — session nine, distinguish frame-source pair refusals before TLS.**
+Make the installed block source identify a checked absence separately from
+an unconfirmed quorum request. Check that the first cold ublk read still
+refuses without peer payload when the source cannot confirm the pair.
+Keep the checked pair, TLS and SEND gates unchanged.
+
 **Fixed — a full stderr pipe no longer stops the clustered block frame source.**
 The block voter and its source use the existing nonblocking pipe writer.
 Missing log lines do not grant authority or substitute for committed return.
