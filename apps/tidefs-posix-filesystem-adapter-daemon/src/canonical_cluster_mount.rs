@@ -116,8 +116,15 @@ impl Adapter<'_, '_> {
         match self
             .runtime
             .block_on(self.queue.lookup(name.as_bytes()))
-            .map_err(|_| libc::EIO)?
-        {
+            .map_err(|error| {
+                self.report.first_lookup_failure.get_or_insert_with(|| {
+                    routed_failure(
+                        format!("first lookup EIO during LOOKUP ({:?})", error.kind()),
+                        self.queue.first_failed_route(),
+                    )
+                });
+                libc::EIO
+            })? {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
@@ -621,6 +628,7 @@ pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
     pub first_directory_failure: Option<String>,
     pub first_inode_failure: Option<String>,
+    pub first_lookup_failure: Option<String>,
     pub first_sync_failure: Option<String>,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
