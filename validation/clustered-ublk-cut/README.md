@@ -3337,3 +3337,51 @@ remains experimental.
 | Direct-mapped stride log | `eaf9085041d05b1d9a721c345ae2fa67e941dbd9bd9fd6a7a30509b3c679293a` |
 | Two-way stride log | `d4c42175c627e11e21f7ce2a6407a77726e6ce4ba1c4c76965e7fe03ccbdeb91` |
 | Candidate healthy control | `9abb0877be3108eba785845256a312f2f6eb6363fb72b34e7356b1ad64c512cd` |
+
+### Surrender disk credit without detaching the reader
+
+The prototype at `tidefs/tidefs@0790a0d81` orders a one-way disk surrender
+for the enrolled reader and exact grant serial. The local sink closes
+its failed extent before proposing surrender and cannot reopen it on that
+grant. A lost reply leaves the same surrender pending; while the row
+exists, replay returns the original committed index. A repeated acquire
+cannot reissue the old disk-bearing offer. Surrender does not return the
+read grant, release RAM, or authorize a read.
+
+Use the experiment runner with Linux `7.0.0-44-generic`, matched ublk,
+RXE, ext4 quota and NVMe modules, and `--blocks 3 --member-mib 192
+--off-node-disk-credit 1 --nvme-local-drain reuse --nvme-loss-modules DIR
+--tier-quota-modules DIR --rxe-root DIR`. Run `--live-disk-surrender held`
+with the CLI from `tidefs/tidefs@10d5d6a25` and `--live-disk-surrender reuse`
+with the prototype. Use separate work directories. The two reader kernels
+use independent backing files; both arms disable peer RAM retention.
+
+Both runs first denied a contender while the original reader held the
+only 64 KiB cluster credit. Both removed the original reader's disposable
+PCIe NVMe controller, recovered its node pages, and cut an independently
+running voter. The original reader kept the same ublk disk identity and
+returned exact bytes over RXE. After election, the prototype reported
+committed surrender at index 15. A newly enrolled reader identity on the
+second node then took the same allowance while the original stayed live:
+a cold exact read used RXE, and repeated exact reads used 16 cache-device
+sectors with no RXE payload. The control denied disk credit to the new
+reader, which continued to return exact bytes over RXE. Each read still
+required fresh voter traffic; both runs completed committed grant returns.
+
+The delegation tests replayed the surrender across a higher term, checked
+that RAM and the read grant remained active, and refused an old disk offer
+and incorrect holder identities. The Rocq audit passed. The carrier run
+covers a voter election, not a lost surrender reply, member replacement,
+or a physical NVMe failure. No performance qualification; keep the runtime
+on the experiment branch.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `b9d3f8e9a85806c607272a1b989978cb478124b829596fa977c8bced58d02949` |
+| Candidate CLI | `22c77e5e15c7061fd0dbf80e7bbc8987b49798df57073dcc72e2e7437f147b4e` |
+| Guest script | `cd089dcbe823104bd6ba96862340622f76b0b2d30e6177b69f15634f47335350` |
+| Runner | `69a1024b8e653f9c0225e413532b228e798011b9bd45f5808898128d8159aac3` |
+| Control transcript | `8f10db11560ded2152e21d783920af245cc7102725595942a95285ca51ca378a` |
+| Candidate transcript | `5cdc937613829ea2489664cd266cbf5c86d59691e8279d9b8e40a1655f0592f6` |
+| Delegation tests | `8b68d7abe621e9cbb4b218909f11c6ba8f463221ff72d53d4bf2a06b33169b12` |
+| Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
