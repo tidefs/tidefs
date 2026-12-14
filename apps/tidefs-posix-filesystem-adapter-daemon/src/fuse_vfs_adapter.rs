@@ -117,10 +117,14 @@ fn write_request_uses_posix_direct_io(
     page_cache_write: bool,
     resolved_open_flags: u32,
     request_open_flags: u32,
+    use_current_open_flags: bool,
 ) -> bool {
-    !page_cache_write
-        && ((resolved_open_flags & libc::O_DIRECT as u32) != 0
-            || (request_open_flags & libc::O_DIRECT as u32) != 0)
+    let flags = if use_current_open_flags {
+        request_open_flags
+    } else {
+        resolved_open_flags | request_open_flags
+    };
+    !page_cache_write && flags & libc::O_DIRECT as u32 != 0
 }
 
 // Matches the committed LocalFileSystem root dataset id.
@@ -6310,12 +6314,13 @@ impl FuseVfsAdapter {
         // the maximum end offset from the dirty-state ranges and using
         // the larger of the engine size and the dirty-tracked bound.
         let saved_append = resolved_open_flags & libc::O_APPEND as u32 != 0;
-        let current_append = (self.local_write_flags
+        let use_current_open_flags = self.local_write_flags
             && !self.guest_transport
             && handle_allows_write
             && request_open_flags_present
-            && write_flags & FUSE_WRITE_CACHE == 0)
-            .then_some(request_open_flags & libc::O_APPEND as u32 != 0);
+            && write_flags & FUSE_WRITE_CACHE == 0;
+        let current_append =
+            use_current_open_flags.then_some(request_open_flags & libc::O_APPEND as u32 != 0);
         let append_requested = current_append.unwrap_or(saved_append
             || (request_open_flags & libc::O_APPEND as u32) != 0
             || (!handle_allows_write
@@ -6372,6 +6377,7 @@ impl FuseVfsAdapter {
             (write_flags & FUSE_WRITE_CACHE) != 0,
             resolved_open_flags,
             request_open_flags,
+            use_current_open_flags,
         );
 
         if posix_direct_io {
