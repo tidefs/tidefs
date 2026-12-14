@@ -4218,10 +4218,12 @@ daemon still rechecks the directory before mounting. Linux tests verify
 that rejected requests leave host files and member bytes unchanged, and
 that supervised mounts, headless imports, and scoped mirror rebuild still work.
 
-**Taken — snajpagent bb61, require selected members before foreground Pool import setup.**
-Refuse unused explicit paths before creating the runtime directory. On the
-importer's rescan, require selected label offsets for every supplied path
-instead of falling back to the primary label for an unselected path.
+**Foreground Pool import refuses unused paths before runtime setup.** On
+Linux, a blank extra device previously left a Pool runtime directory behind.
+Writable and read-only import now name the unused path and refuse before
+creating the directory or taking a claim. The importer no longer falls back
+to the primary label for an unselected path. Degraded mirror rebuild still
+works with the selected surviving member.
 
 **Userspace Pool import reports the owner's configured mode.** Fresh and
 reused owners report `read_only` in JSON and the import mode in text. On
