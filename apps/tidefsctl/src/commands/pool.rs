@@ -1894,12 +1894,15 @@ fn handle_pool_integrity_check(
         .unwrap_or_else(|error| exit_offline_integrity_error(&pool, device_paths.len(), json, &error));
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
-    let report = tidefs_pool_import::with_exported_pool(
+    use tidefs_pool_import::ImportError;
+    let report = tidefs_pool_import::try_with_exported_pool(
         &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
             let admitted_name = &admitted.config().name;
             if admitted_name != &pool {
-                return Err(format!("opened members belong to Pool '{admitted_name}', not '{pool}'"));
+                return Err(ImportError::Inspection {
+                    msg: format!("opened members belong to Pool '{admitted_name}', not '{pool}'"),
+                });
             }
             let mut filesystem = LocalFileSystem::open_mounted_on_pool(
                 admitted,
@@ -1908,13 +1911,17 @@ fn handle_pool_integrity_check(
                 Default::default(),
                 root_authentication_key,
                 RecoveryPolicy::ReadOnly,
-            ).map_err(|error| format!("read-only Pool open failed: {error}"))?;
-            OfflinePoolIntegrityReport::collect(&mut filesystem)
+            ).map_err(|error| ImportError::Inspection {
+                msg: format!("read-only Pool open failed: {error}"),
+            })?;
+            OfflinePoolIntegrityReport::collect(&mut filesystem).map_err(|msg| ImportError::Inspection { msg })
         },
     );
     let report = match report {
-        Ok(Ok(report)) => report,
-        Ok(Err(error)) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),
+        Ok(report) => report,
+        Err(ImportError::Inspection { msg }) => {
+            exit_offline_integrity_error(&pool, device_paths.len(), json, &msg)
+        }
         Err(error) => exit_offline_integrity_error(
             &pool,
             device_paths.len(),

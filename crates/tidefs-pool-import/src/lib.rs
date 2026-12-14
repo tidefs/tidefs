@@ -161,6 +161,11 @@ pub enum ImportError {
         /// The failure releasing the exact local claim.
         release: Box<ImportError>,
     },
+    /// An admitted read-only inspection could not finish.
+    Inspection {
+        /// Why the inspection failed.
+        msg: String,
+    },
     /// Offline inspection was refused and its diagnostic claim could not be released.
     InspectionClaimRelease {
         /// The original inspection refusal.
@@ -296,6 +301,7 @@ impl std::fmt::Display for ImportError {
             Self::ExportedLabelsClaimRelease { release } => {
                 write!(f, "Pool labels verified as Exported; release import claim: {release}")
             }
+            Self::Inspection { msg } => f.write_str(msg),
             Self::InspectionClaimRelease { inspection, release } => {
                 write!(f, "{inspection}; additionally failed to release the diagnostic import claim: {release}")
             }
@@ -1426,6 +1432,21 @@ pub fn with_exported_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
+    try_with_exported_pool(paths, lock_dir, expected_pool, metadata_dir, options, |pool| {
+        Ok(inspect(pool))
+    })
+}
+
+/// Like [`with_exported_pool`], but also retains an inspection error if
+/// releasing the diagnostic claim fails after the callback returns.
+pub fn try_with_exported_pool<T>(
+    paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
         if members.len() == 1 {
@@ -1434,7 +1455,7 @@ pub fn with_exported_pool<T>(
         let pool = open_retained_pool(
             &config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineInspection,
         )?;
-        Ok(inspect(pool))
+        inspect(pool)
     })
 }
 
