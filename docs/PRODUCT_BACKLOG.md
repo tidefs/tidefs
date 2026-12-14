@@ -5834,9 +5834,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, bind failed live Pool integrity JSON findings.**
-Validate Pool identity, filesystem scope and verdict before printing live
-integrity findings. Preserve genuine failed checks and typed owner refusals.
+**Live Pool integrity JSON validates failed findings before printing.**
+The report must identify the selected Pool, describe a live filesystem
+check, and agree with the command exit code. Genuine failed findings and
+typed refusals are preserved. Human and offline reports are unchanged.
 
 **A failed live Pool or device status reply cannot publish status facts.**
 The CLI treats nonzero replies with report bodies as protocol errors in text
