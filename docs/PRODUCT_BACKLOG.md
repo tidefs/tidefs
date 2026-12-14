@@ -40113,6 +40113,46 @@ both profiles, and a separate matched performance pass.
 | Uncapped Strict failure | `f8323bf78171c8a59ad39b774af4aeaddd460bc013445fc1e076959fa558a1f4` |
 | Uncapped Strict allocation trace | `95288ed2a8478c98954dda5bf829cb5961061bc5ab65fa99ab97edd1d85cc262` |
 
+The rejected saturation candidates narrow the failure. The 98,860-byte
+allocation is the signed filesystem manifest (2,246 rows); at failure the
+selected queue held five entries and nominated no eligible metadata for
+recovery. Retrying after reclaim, an advisory early commit, and compact
+manifest pages all still refused the first `fsync`. A fixed 256 KiB lane
+moved the refusal into the readback open. Forcing selection on each close
+moved it into the copy itself, with a missing output name. None is a fix.
+
+| Additional uncapped Strict evidence | SHA-256 |
+| --- | --- |
+| Manifest and selected reclaim trace | `ecd2d92727162a25206ac1633e82e85761160429fc95d1e4ad065b0d44628d6f` |
+| Compact pages | `42357070bf178a16e28ceab815580866a2a0f9eefd0f4f05a20ed58ffc7ce8e8` |
+| Closed-file prefix | `9de73510914a2bad7090348d23ad3ce540d346feaa2e4cdddf814aee002d07ca` |
+
+**Taken — session three, mapped singleton open-unlink recovery.**
+On a fresh 256 MiB loop member, Strict directory `fsync` after an open
+unlink failed with `EIO` after the filesystem selected the new root and
+tried to append an auxiliary orphan index on the frozen serial route.
+The private candidate omits that auxiliary write only when a strict
+Pool read proves absence and the same owner checks that no raw pair or
+handoff remains. It leaves the in-memory index intact and retains the
+existing path for any existing or unverified marker. Writable recovery
+uses the selected authenticated inode's zero link count and the ordinary
+strict reclaim path. Stock serial and mirror do not take the omission.
+
+Both actual loop/FUSE profiles passed directory `fsync`, exact reads via
+both open handles, eight synced peer replacements, unchanged raw bytes
+across read-only reopen after owner loss, and writable reclaim of the two
+orphans (logical usage 262,144 to 131,072 bytes). Both names were reusable.
+The Rocq omission/reap lemmas model the decision, not the Rust or device
+barriers. This fix is verified in the private mapped candidate only, not
+shipped with the mapped format or a resolution to the saturation failure.
+
+| Open-unlink evidence | SHA-256 |
+| --- | --- |
+| Matched Strict baseline refusal | `d0b359be34f4545bc57841e4477230ef262e473b74b31b88b991c463a9df230e` |
+| Candidate CLI | `37c37f179a6b2638f06f46c193fcbc6d477983074e8ff25e7031acd27e08b51d` |
+| Strict recovery | `04545e5c9afc3561f91cc95f168fd98f23baef487032f8782056f3f813d2b860` |
+| Writeback recovery | `3c06c393d8446f434348f8461e265f2627209ec1f8699c51e5e23bdb0c5a3c5a` |
+
 **Taken — session three, mapped mounted reclaim index and page turnover.**
 The named warm workload stopped growing the placement graph, but three
 3 MiB FUSE replacements added roughly 90 live rows. Separate mounted
