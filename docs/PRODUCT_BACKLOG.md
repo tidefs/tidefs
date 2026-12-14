@@ -7914,6 +7914,11 @@ RAM-backed ext4 fixture recovered the exact snapshot bytes after clean detach
 for both text and JSON output failures. A duplicate request still refused
 without advancing the generation. This does not test power-loss durability.
 
+**Taken — snajpagent 326b, refuse a full canonical block job socket queue.**
+Keep reclaim, capture, and snapshot-status connect admission nonblocking.
+A full queue must refuse before sending a request. Keep reply budgets and
+socket identity checks unchanged.
+
 **Inspect a timed-out live block snapshot on its original attachment.**
 `block snapshot-status` checks the verified lifecycle frame at the live
 owner's held root. It does not reopen the member, checkpoint writes, or
