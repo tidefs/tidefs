@@ -4150,10 +4150,11 @@ In Linux QA, an injected export-label failure left both mirror members
 and the already committed hold and file bytes survived reopen. Mounted and
 persistent carrier export custody are unchanged.
 
-**Taken — snajpagent 841f, snapshot entry kind in live inventory.**
-Show which entries are bookmarks and which retain a snapshot, with source
-and hold metadata. Preserve live row names and existing prefixes, exported
-format, and visible-mount selection.
+**Live snapshot inventory reports catalog entry kinds.** Linux FUSE listing
+showed the bookmark's origin and the held snapshot's count without changing
+row prefixes or which mounted filesystems were listed. Both name-only and
+explicit-member listing passed. The live-owner JSON response reported the
+same fields; the exported inventory retained its existing format.
 
 **Create and delete bookmarks through the live FUSE root owner.** The owner
 publishes each edit before acknowledging it. With two same-name Pools
