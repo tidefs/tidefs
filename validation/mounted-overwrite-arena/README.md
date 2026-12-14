@@ -212,3 +212,15 @@ The `overwrite_arena::compact_qa::inline::tests` cases use the
 `compact-arena-qa` feature and require root on a disposable guest.
 They construct file-image recovery states. They do not qualify power
 loss, mounted inline acknowledgement, fold, or reuse.
+
+`inline-submit.py` runs the offline submitter on disposable media.
+`inline-submit <member> <locks> <ids> <position> <mapping> <byte>` writes
+one fixture grain filled with the given byte. Positions are 1 and 2;
+mappings 0, 1, and 2 address `alpha:0`, `alpha:1`, and `beta:0`.
+The submitter requires both copies of each prior record to match and
+refuses gaps, conflicting retries, and occupied slots. It reports
+success only after writing both copies, syncing the member, and reading
+both copies back exactly. A process kill or failed call may still leave
+one readable copy. Cold recovery can serve that view, but the submitter
+will not append behind a partial pair. These checks do not model power
+loss or enable mounted inline writes.
