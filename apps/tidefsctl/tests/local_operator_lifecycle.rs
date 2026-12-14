@@ -11479,6 +11479,69 @@ fn mounted_snapshot_extract_refuses_existing_destinations() {
 }
 
 #[test]
+fn offline_snapshot_edits_respect_readonly_root() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "readonly-snapshot-edits");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("runtime"), std::slice::from_ref(&pool.member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.create_snapshot("saved").unwrap();
+    fs.hold_snapshot("saved").unwrap();
+    fs.create_snapshot("disposable").unwrap();
+    fs.create_bookmark("anchor", "saved").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let name = pool.name.as_str();
+    let offline = |args: &[&str]| ctl().args(args).arg("--devices").arg(&pool.member).output().unwrap();
+    success(offline(&["filesystem", "set", name, "access.readonly=on"]));
+    let mut property = ctl();
+    property.args(["filesystem", "get", name, "access.readonly", "--devices"]).arg(&pool.member);
+    assert_eq!(json(&mut property)["value"], true);
+
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let stamp = fs::metadata(&pool.member).unwrap().modified().unwrap();
+    let inventory = success(offline(&["snapshot", "list", name]));
+    let holds = success(offline(&["snapshot", "holds", name, "saved"]));
+    let noop = success(offline(&["snapshot", "prune", name, "--keep-latest", "2"]));
+    assert!(String::from_utf8_lossy(&noop).contains("pruned snapshots: -"));
+    // Test every mutation independently against the protected root.
+    for (args, operation) in [
+        (&["snapshot", "hold", name, "saved"][..], "hold"),
+        (&["snapshot", "release", name, "saved"][..], "release"),
+        (&["snapshot", "bookmark", "create", name, "extra", "saved"][..], "bookmark create"),
+        (&["snapshot", "bookmark", "delete", name, "anchor"][..], "bookmark delete"),
+        (&["snapshot", "prune", name, "--keep-latest", "0"][..], "prune"),
+    ] {
+        let output = offline(args);
+        assert_eq!(output.status.code(), Some(1), "{operation} on read-only root: {output:?}");
+        assert!(output.stdout.is_empty(), "{operation}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("filesystem 'root' is read-only"), "{operation}: {output:?}");
+    }
+    assert_eq!(success(offline(&["snapshot", "list", name])), inventory);
+    assert_eq!(success(offline(&["snapshot", "holds", name, "saved"])), holds);
+    assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), stamp);
+    assert_eq!(digest(), before);
+
+    success(offline(&["filesystem", "set", name, "access.readonly=off"]));
+    success(offline(&["snapshot", "release", name, "saved"]));
+    let changed = success(offline(&["snapshot", "prune", name, "--keep-latest", "0"]));
+    let report = String::from_utf8(changed).unwrap();
+    let mut pruned: Vec<_> = report.lines().find_map(|line| line.strip_prefix("pruned snapshots: "))
+        .unwrap_or_else(|| panic!("missing prune result: {report}"))
+        .split(',').map(str::trim).collect();
+    pruned.sort_unstable();
+    assert_eq!(pruned, ["disposable", "saved"], "{report}");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_snapshot_prune_requires_exclusive_admission() {
     let work = tempfile::tempdir().unwrap();
