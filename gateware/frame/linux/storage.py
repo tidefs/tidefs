@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import socket
-import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -14,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
-from manager import REPORT, enroll, receive
+from manager import REPORT, enroll, receive, start_manager
 
 
 def require(ok, message):
@@ -60,20 +59,9 @@ def provision(cli, directory, files):
 
 @contextmanager
 def manager(peer, path, selection, root, board, ethernet=None):
-    message = json.dumps(selection).encode()
-    parent, local = socket.socketpair()
-    with parent, local, tempfile.TemporaryFile() as errors:
-        args = [sys.executable, '-B', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
-        child = sp.Popen(args, stdin=ethernet, stdout=board, stderr=errors, pass_fds=(local.fileno(),))
-        local.close()
-        try:
-            parent.sendall(struct.pack('<I', len(message)) + message + root)
-            yield child, parent, errors
-        finally:
-            parent.close()
-            if child.poll() is None:
-                child.kill()
-            child.wait()
+    with tempfile.TemporaryFile() as errors, \
+            start_manager(peer, path, selection, root, board, ethernet, errors) as (child, setup):
+        yield child, setup, errors
 
 
 def refused(peer, path, selection, root, expected, ethernet=None):

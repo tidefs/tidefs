@@ -3,16 +3,21 @@
 
 import array
 import json
+import os
+import pty
+import select
 import socket
 import struct
+import subprocess as sp
 import sys
 import tempfile
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
-from manager import REPORT, binding, enroll, receive, resume
-from recovery import approve, run_guest
-from storage import manager, provision, require
+from manager import REPORT, ROOT, binding, enroll, receive, resume
+from recovery import approve, launch_config, run_guest
+from storage import manager, member_state, provision, require
 
 
 def mapping(attachments):
@@ -96,6 +101,35 @@ def check_unresolved(attachments, sessions):
                 raise AssertionError('short serial reply cleared busy history')
 
 
+def refuse_launch(peer, board_map, approvals, members):
+    def state():
+        return [(entry[2].read_bytes(), member_state(member))
+                for entry, member in zip(approvals, members, strict=True)]
+
+    before = state()
+    second = approvals[1]
+    generation, digest = ROOT.unpack(second[3])
+    wrong = ROOT.pack(generation, bytes([digest[0] ^ 1]) + digest[1:])
+    for fence, attachments, reason in (
+            (b'', approvals, b'recovery requires an explicit platform fence'),
+            (b'R', [approvals[0], (*second[:3], wrong)], b'Pool root differs from explicit approval')):
+        with ExitStack() as stack:
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            wires = []
+            for _ in attachments:
+                wire, ethernet = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                stack.enter_context(wire)
+                wires.append(stack.enter_context(ethernet))
+            args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, wires)
+            result = sp.run(args, input=fence, capture_output=True, pass_fds=fds, timeout=120)
+            require(result.returncode != 0 and not result.stdout and reason in result.stderr,
+                    'unsafe launcher did not refuse at the intended boundary')
+            require(not select.select([master], [], [], 0)[0], 'refused launcher sent a board command')
+        require(state() == before, 'refused launcher changed a history or Pool member')
+
+
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
@@ -128,13 +162,16 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             successors = [approve(peer, selection, root, history, member, session)
                           for (selection, root, history, _), member, session
                           in zip(live, members, retired, strict=True)]
-            print('PASSED stale sessions and wrong roots refused without mutating either Pool', flush=True)
+            refuse_launch(peer, raw, successors, members)
+            print('PASSED stale sessions, missing fence and wrong roots refused without changing either Pool',
+                  flush=True)
             run_guest(kernel, initrd, card, peer, successors, 'serial-recovered', (5, 4),
-                      b'PASSED Linux recovered both devices after lost serial admission', board_map=raw)
+                      b'PASSED Linux recovered both devices after lost serial admission',
+                      board_map=raw, configured=True)
             print('PASSED exact serial recovery and durable handback on both devices')
             return
         run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
-                  b'PASSED Linux wrote both snapshot sources', board_map=raw)
+                  b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True)
         run_guest(kernel, initrd, card, peer, live, 'recovery-read', 2,
                   b'PASSED Linux card reads after real owner loss', board_map=raw)
         run_guest(kernel, initrd, card, peer, live, 'recovery-read', 3,

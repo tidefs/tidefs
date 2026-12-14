@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Cut real local owners after Linux sync, then boot on verified successors."""
 
+import json
 import os
 import pty
 import signal
@@ -32,8 +33,31 @@ def kill_owner(child):
         os.close(pidfd)
 
 
+def launch_config(stack, peer, serial, board_map, attachments, links):
+    config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
+    spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
+    fds = tuple(sock.fileno() for sock in links)
+    for name, (selection, root, history, token), frame_fd in zip(
+            ('block', 'file'), attachments, fds, strict=True):
+        port = dict(selection=selection, history=str(history), frame_fd=frame_fd)
+        if token is not None:
+            generation, digest = ROOT.unpack(token)
+            port['approved_root'] = dict(generation=generation, digest=digest.hex())
+        if root:
+            read_key, write_key = os.pipe()
+            stack.callback(os.close, read_key)
+            with os.fdopen(write_key, 'wb') as credential:
+                credential.write(root)
+            port['root_fd'] = read_key
+        spec[name] = port
+    if 'root_fd' in spec['file']:
+        fds += (spec['file']['root_fd'],)
+    config.write_text(json.dumps(spec))
+    return [sys.executable, '-B', Path(__file__).with_name('sume_launch.py'), config], fds
+
+
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
-              board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False):
+              board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False, configured=False):
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
@@ -48,13 +72,16 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
         for selection, root, history, token in attachments:
             proxy, pci = pair()
             mac, ethernet = pair(socket.SOCK_SEQPACKET)
+            links.append(ethernet)
+            if configured:
+                ports.append((proxy, pci, mac))
+                continue
             board, local = pair()
             child, setup, errors = stack.enter_context(
                 manager(peer, history, selection, root, local, ethernet))
             local.close()
             if replace is None:
                 ethernet.close()
-            links.append(ethernet)
             setup.settimeout(120)
             if token is not None:
                 require(receive(setup, ROOT.size) == token, 'recovery root changed')
@@ -62,7 +89,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             ports.append((proxy, pci, mac, board))
             owners.append((child, setup, errors, token))
         blk, fs = ports
-        controls = (blk[3], fs[3])
+        controls = () if configured else (blk[3], fs[3])
         broker = None
         if board_map is not None:
             app, slave = pty.openpty()
@@ -93,21 +120,34 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(120)
             require(fences.recv(1) == b'R', 'board model not ready for management')
             fences.settimeout(None)
-            config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'map.json'
-            config.write_bytes(board_map)
-            fds = tuple(sock.fileno() for sock in controls)
-            broker_args = []
-            if replace is not None:
-                ctl, supervisor = pair(socket.SOCK_SEQPACKET)
-                ctl.settimeout(120)
-                fds += (supervisor.fileno(),)
-                broker_args = ['--replacement-fd', str(supervisor.fileno())]
-            broker = launch([sys.executable, '-B', Path(__file__).with_name('sume_control.py'),
-                             os.ttyname(slave), config, *map(str, fds[:2]), *broker_args],
-                            stdin=fences, pass_fds=fds)
-            if replace is not None:
-                supervisor.close()
-            fences.close()
+            reports = None
+            if configured:
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links)
+                reports = stack.enter_context(tempfile.TemporaryFile())
+                # The test supervisor, not the card, confirms cold recovery.
+                # Relay later FLR receipts from the model's separate stream.
+                supervisor_input, fence_input = pair()
+                broker = launch(args, stdin=supervisor_input, stdout=reports, pass_fds=fds)
+                supervisor_input.close()
+                for channel in links:
+                    channel.close()
+                if any(token is not None for *_, token in attachments):
+                    fence_input.sendall(b'R')
+            else:
+                config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'map.json'
+                config.write_bytes(board_map)
+                fds = tuple(sock.fileno() for sock in controls)
+                args = [sys.executable, '-B', Path(__file__).with_name('sume_control.py'),
+                        os.ttyname(slave), config, *map(str, fds)]
+                if replace is not None:
+                    ctl, supervisor = pair(socket.SOCK_SEQPACKET)
+                    ctl.settimeout(120)
+                    fds += (supervisor.fileno(),)
+                    args += ['--replacement-fd', str(supervisor.fileno())]
+                broker = launch(args, stdin=fences, pass_fds=fds)
+                if replace is not None:
+                    supervisor.close()
+                fences.close()
         guest_input = sp.DEVNULL
         if replace is not None:
             guest_input, guest_output = pair()
@@ -150,6 +190,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                     break
                 if not cut and vm.poll() is not None:
                     require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
+                    if configured:
+                        fences.settimeout(120)
+                        for device in (b'B', b'F'):
+                            require(fences.recv(1) == device, 'wrong model fence receipt')
+                            fence_input.sendall(device)
+                        require(broker.wait(timeout=120) == 0, 'configured management failed')
+                        fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     if cut_retirement_reply:
                         require(broker.wait(timeout=120) != 0, 'broker accepted a short retirement reply')
@@ -161,6 +208,17 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         break
                     if broker:
                         require(broker.wait(timeout=120) == 0, 'serial management failed')
+                    if configured:
+                        actual = [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines()]
+                        require(len(actual) == 3 and actual[0] == dict(event='admitted',
+                                block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
+                        for name, report, successor, (*_, token) in zip(
+                                ('block', 'file'), actual[1:], sessions, attachments, strict=True):
+                            floor = ROOT.unpack(token)[0] if token is not None else 1
+                            require(report['event'] == 'handback' and report['device'] == name and
+                                    report['session'] == successor and report['closed'] >= report['opened'] >= floor,
+                                    'wrong launcher handback report')
+                        break
                     for (child, setup, _, token), successor in zip(owners, sessions, strict=True):
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')
                         expected = ROOT.unpack(token)[0] if token is not None else 1
