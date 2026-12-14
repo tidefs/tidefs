@@ -217,7 +217,7 @@ fn capture(
         Some(&fs.filesystem.reclaim_queue),
         Some(&mut fs.filesystem.publication_chunk_evidence),
         true,
-        false,
+        CheckpointPurpose::Ordinary,
         true,
     );
     std::mem::swap(

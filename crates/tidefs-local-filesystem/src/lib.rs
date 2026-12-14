@@ -18206,7 +18206,12 @@ impl PoolDatasetOwner {
     }
 
     fn commit_with_cleanup_inner(&mut self, protect_snapshot_append: bool) -> Result<()> {
-        self.do_commit_with_snapshot_admission(protect_snapshot_append)?;
+        let purpose = if protect_snapshot_append {
+            persistence::CheckpointPurpose::SnapshotCreate
+        } else {
+            persistence::CheckpointPurpose::Ordinary
+        };
+        self.do_commit_with_purpose(purpose)?;
         self.discard_mutation_delta();
         // Run deferred cleanup only after a successful commit.
         #[cfg(feature = "data-policy")]
@@ -18257,7 +18262,12 @@ impl PoolDatasetOwner {
         value: T,
     ) -> Result<T> {
         self.filesystem.uncommitted_mutation_count = 0;
-        match self.do_commit() {
+        let purpose = if self.filesystem.dedup_enabled {
+            persistence::CheckpointPurpose::Ordinary
+        } else {
+            persistence::CheckpointPurpose::SnapshotRollback
+        };
+        match self.do_commit_with_purpose(purpose) {
             Ok(()) => {
                 self.discard_mutation_delta();
                 Ok(value)
@@ -19396,14 +19406,15 @@ impl PoolDatasetOwner {
     }
 
     pub(crate) fn do_commit(&mut self) -> Result<()> {
-        self.do_commit_with_snapshot_admission(false)
+        self.do_commit_with_purpose(persistence::CheckpointPurpose::Ordinary)
     }
 
-    fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+    fn do_commit_with_purpose(&mut self, purpose: persistence::CheckpointPurpose) -> Result<()> {
         let mut attempt = self.begin_mounted_commit();
+        let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
         let result = self
             .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));
+            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
         self.settle_mounted_commit(attempt, result)
     }
 
@@ -19654,6 +19665,7 @@ impl PoolDatasetOwner {
         &mut self,
         attempt: &mut MountedCommitAttempt,
         prepared: PreparedMountedCommit,
+        purpose: persistence::CheckpointPurpose,
     ) -> Result<()> {
         let PreparedMountedCommit {
             checkpoint,
@@ -19687,7 +19699,7 @@ impl PoolDatasetOwner {
                 (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
-                protect_snapshot_append,
+                purpose,
             );
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;

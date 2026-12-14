@@ -560,6 +560,13 @@ pub(crate) enum TransactionIdentity {
     VacantRingSuccessor(u64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckpointPurpose {
+    Ordinary,
+    SnapshotCreate,
+    SnapshotRollback,
+}
+
 /// Persist filesystem transaction objects, then publish the authenticated
 /// filesystem semantic root together with any staged Pool metadata.
 pub(crate) fn persist_state_with_runtime_at_vacant_successor(
@@ -577,7 +584,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             None,
             false,
-            false,
+            CheckpointPurpose::Ordinary,
     )
 }
 
@@ -598,11 +605,11 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
-    protect_snapshot_append: bool,
+    purpose: CheckpointPurpose,
 ) -> Result<FilesystemStatePublication> {
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
@@ -636,9 +643,10 @@ fn stage_filesystem_checkpoint<'q>(
     mounted_reclaim_queue: Option<&'q Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
-    protect_snapshot_append: bool,
+    purpose: CheckpointPurpose,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
+    let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
     let source_dataset_id = state.dataset_id();
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
@@ -775,9 +783,21 @@ fn stage_filesystem_checkpoint<'q>(
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
-            if queue.encoded_len() <= 64 * 1024 && obsolete.len() <= 256 {
+            const QUEUE_BYTES: usize = 64 * 1024;
+            const NEW_ENTRIES: usize = 256;
+            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
+                if purpose == CheckpointPurpose::SnapshotRollback {
+                    // Rollback replaces payload without going through unlink or
+                    // overwrite. Use only old payload keys absent from the successor.
+                    let room = NEW_ENTRIES - obsolete.len();
+                    if let Some(with_payload) = rollback_payload_queue(
+                        &candidate, prior.manifest.manifest(), &successor_manifest, room, QUEUE_BYTES,
+                    ) {
+                        candidate = with_payload;
+                    }
+                }
                 let checkpoint = CombinedFilesystemCheckpoint {
                     publication: FilesystemStatePublication {
                         root: signed,
@@ -855,6 +875,39 @@ fn superseded_transaction_metadata(
                 .then_some(entry.object_key),
         })
         .collect()
+}
+
+/// Only add a complete payload difference that fits this checkpoint. The
+/// consumer still checks all retained roots before retiring any payload.
+fn rollback_payload_queue(
+    metadata_only: &BPlusTreeReclaimQueue,
+    old: &TransactionManifestRecord,
+    next: &IndexedTransactionManifest,
+    room: usize,
+    byte_limit: usize,
+) -> Option<BPlusTreeReclaimQueue> {
+    use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
+    let additions: Vec<_> = old
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.role, VersionedContent | VersionedContentChunk))
+        .filter(|entry| next.entry(entry.object_key).is_none())
+        .map(|entry| crate::ReclaimObjectKey(*entry.object_key.as_bytes()))
+        .filter(|key| !metadata_only.contains(key))
+        .take(room + 1)
+        .collect();
+    if additions.is_empty() || additions.len() > room {
+        return None;
+    }
+    let mut candidate = metadata_only.clone();
+    for key in additions {
+        candidate.insert(crate::ReclaimQueueEntry::new(
+            key,
+            -1,
+            crate::ReclaimQueueFamily::Extent,
+        ));
+    }
+    (candidate.encoded_len() <= byte_limit).then_some(candidate)
 }
 
 /// Encode the initial transaction and find vacant keys without writing.
