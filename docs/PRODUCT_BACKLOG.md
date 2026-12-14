@@ -3862,9 +3862,11 @@ test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
 The original name and UUID still authorize verified label zeroing.
 
-**Taken — snajpagent bb61, live Pool import verifies reopened member identity.**
-Refuse explicit-device reuse when a path reopens to a same-size backing
-without the selected Pool member label. Keep fresh startup and other commands separate.
+**Live Pool import checks member identity on reopened devices.**
+On Linux, replacing a discovered member with a same-size blank file used to
+return an `already_owned` receipt. Explicit-device reuse now checks the label
+on the handle it measures. The replacement is refused without disturbing
+the running owner or changing the file. An intact copy still works.
 
 **Background Pool import keeps the launcher-selected UUID.** In the Linux
 FUSE test, the previous owner mounted a replacement Pool with the same name
