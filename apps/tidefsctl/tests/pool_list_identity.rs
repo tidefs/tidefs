@@ -143,6 +143,54 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_preserves_live_rows_after_an_incomplete_reply_times_out() {
+    const STALLED: &str = "00000000000000000000000000000002";
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join(STALLED);
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("owner.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::write(
+        directory.join("owner.json"),
+        json!({"pool_name": "stalled", "pool_uuid": STALLED, "owner_kind": "fuse", "socket_path": path})
+            .to_string(),
+    )
+    .unwrap();
+    let stalled = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
+        assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
+        assert_eq!(request.pool_uuid.as_deref(), Some(STALLED));
+        drop(reader);
+        stream.write_all(b"{").unwrap();
+        // Keep the frame incomplete until the CLI closes the connection.
+        assert_eq!(BufReader::new(&stream).read_line(&mut String::new()).unwrap(), 0);
+    });
+    let healthy = serve_reply(
+        root.path(), "exact", EXACT, LivePoolAdminCommand::PoolStatus,
+        LivePoolAdminOutput::MachineJson, status("exact", EXACT),
+    );
+    let output = run_command(root.path(), &["pool", "list"], true);
+    stalled.join().unwrap();
+    healthy.join().unwrap_or_else(|_| panic!("healthy fixture failed: {output:?}"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["pools"], json!([{"pool_name": "exact", "pool_uuid": EXACT}]));
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{report}");
+    let error = errors[0].as_str().unwrap();
+    assert!(error.contains(&format!("stalled ({STALLED})")), "{error}");
+    assert!(error.contains("did not finish its inventory reply within five seconds"), "{error}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_preserves_live_rows_when_an_owner_queue_is_full() {
     use rustix::io::Errno;
     use rustix::net::{
