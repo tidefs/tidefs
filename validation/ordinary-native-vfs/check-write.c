@@ -44,6 +44,18 @@ int main(int argc, char **argv)
     REQUIRE(argc == 3);
     buffered = open(argv[2], O_RDONLY | O_CLOEXEC);
     REQUIRE(buffered >= 0);
+    if (!strcmp(argv[1], "viewdirect")) {
+        unsigned char aligned[4096] __attribute__((aligned(4096)));
+        char expected[sizeof(old)];
+        ssize_t size = pread(buffered, expected, sizeof(expected), 0);
+        REQUIRE(size == sizeof(old) - 1);
+        fd = open(argv[2], O_DIRECT | O_RDONLY | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(pread(fd, aligned, sizeof(aligned), 0) == size);
+        REQUIRE(!memcmp(aligned, expected, size));
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "metasync") || !strcmp(argv[1], "metasyncfault")) {
         const int failing = !strcmp(argv[1], "metasyncfault");
         struct stat before, first_write, latest, observer;

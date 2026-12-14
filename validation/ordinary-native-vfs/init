@@ -473,7 +473,8 @@ pendingbad)
     $bb dmesg | $bb grep -F 'ordinary member: payload checksum mismatch at '
     $bb sha256sum -c /before
     echo M3:ordinary-named-pendingbad-verified;;
-fuseview)
+fuseview|fuseviewbad)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
     pid=$!
@@ -484,15 +485,21 @@ fuseview)
     done
     if ! tidefsctl filesystem mount "$target" /child --read-only >/attach.log 2>&1; then
         $bb cat /attach.log
-        $bb grep -F 'selected filesystem intents require recovery before a read-only mount' /attach.log
+        if [ "$phase" = fuseviewbad ]; then
+            $bb grep -iE 'checksum mismatch|production integrity payload digest mismatch' /attach.log
+            echo M3:readonly-fuse-selected-damage-denied
+        else
+            $bb grep -F 'selected filesystem intents require recovery before a read-only mount' /attach.log
+            printf '%s\n' 'M3:readonly-fuse-bytes=refused'
+        fi
         ! $bb grep -Eq ' /child .* - fuse' /proc/self/mountinfo
         tidefsctl pool export "$p"
         wait "$pid"
         $bb sha256sum -c /before
-        printf '%s\n' 'M3:readonly-fuse-bytes=refused'
-        echo M3:ordinary-named-fuseview-verified
+        echo "M3:ordinary-named-$phase-verified"
         exit 0
     fi
+    [ "$phase" = fuseview ]
     for path in mnt child; do
         $bb grep -E " /$path ro.* - fuse[^ ]* " /proc/self/mountinfo
     done
@@ -501,6 +508,7 @@ fuseview)
     if $bb touch /child/must-not-create >/touch.log 2>&1; then exit 73; fi
     $bb grep -F 'Read-only file system' /touch.log
     $bb cp "$file" /observed-bytes
+    /bin/check-write viewdirect "$file"
     printf '%s\n' 'ordinary named filesystem' >/expected-old
     printf '%s\n' 'Ordinary frZYh FSlesystem' >/expected-new
     if $bb cmp -s /observed-bytes /expected-new; then printf '%s\n' 'M3:readonly-fuse-bytes=acknowledged'

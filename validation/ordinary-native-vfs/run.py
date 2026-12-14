@@ -1260,6 +1260,7 @@ def read_only_fuse_prefix():
     writes = [(9, b'fresh'), (11, b'ZY'), (15, b'FS')]
     writes += [(0, b'O' if i & 1 else b'o') for i in range(3, 32)]
     for entry, (offset, payload) in enumerate(writes):
+        payload_at = cursor + 96
         cursor = staged(after, cursor, entry, offset, payload)
         assert after[cursor:cursor + 8] == b'VLOSREC1' and u64(after, cursor + 24) == 8
         assert u64(after, cursor + 96) == entry + 1
@@ -1270,6 +1271,20 @@ def read_only_fuse_prefix():
     seen = [outcome(read_only(disk, 'fuseview', f'cut-fuse-read-only-{i}')) for i in (1, 2)]
     assert seen[0] == seen[1]
     read_only(disk, 'pending', 'cut-native-read-only-again')
+    if not read_only_refusal_only:
+        damaged = work / 'same-member-selected-damage.raw'
+        sp.run(['cp', '--sparse=always', disk, damaged], check=True)
+        with damaged.open('r+b') as member:
+            member.seek(payload_at)
+            original = member.read(1)
+            assert original == writes[-1][1]
+            member.seek(payload_at)
+            member.write(bytes([original[0] ^ 0x80]))
+            member.flush()
+            os.fsync(member.fileno())
+        assert 'M3:readonly-fuse-selected-damage-denied' in read_only(
+            damaged, 'fuseviewbad', 'selected-last-payload-damaged')
+        damaged.unlink()
     assert digest(disk) == hashlib.sha256(after).hexdigest()
     boot(disk, 'inline', 'replay', 'cut-fuse-writable-fold')
     assert digest(disk) != hashlib.sha256(after).hexdigest()

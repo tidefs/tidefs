@@ -178,8 +178,11 @@ complete. It checks all three unchanged Pool selectors and each entry
 and head through the selected head of 32. Two cold native VFS and two
 cold FUSE read-only mounts must return the acknowledged bytes before any
 fold. Each mount must leave the entire member unchanged. FUSE also
-checks the actual read-only mount flags and refusal to create a file.
-Clean FUSE and writable FUSE followed by both read-only carriers serve
+checks the mount flags, refuses creation, and requires buffered and
+aligned `O_DIRECT` reads to agree. On a separate copy, the test damages
+only the last selected payload and requires FUSE to refuse activation
+on the checksum error without changing the member. Clean FUSE and
+writable FUSE followed by both read-only carriers serve
 as controls. The row fails after collecting the controls if FUSE exposes
 the older committed bytes. This is a VM kill, not a physical power cut.
 
