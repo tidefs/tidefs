@@ -1189,11 +1189,11 @@ fn handle_pool_import(
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
     tidefs_pool_import::verify_selected_device_classes(&selected)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+    // Per-member fallback need not agree on the Pool state.
+    tidefs_pool_import::verify_selected_pool_states(&selected)
+        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
         tidefs_pool_import::verify_selected_label_feature_agreement(&selected)
-            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
-        // Per-member fallback need not agree on the Pool state.
-        tidefs_pool_import::verify_selected_pool_states(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));

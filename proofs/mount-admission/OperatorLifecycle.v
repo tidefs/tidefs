@@ -381,13 +381,22 @@ Qed.
 Print Assumptions disagreeing_selected_device_class_denies_launch.
 
 (* Fallback selection may find both Active and Exported copies. Both states
-   are importable by themselves, but reuse requires one agreed state. *)
+   are importable by themselves, but launch and reuse require agreement. *)
+Definition selected_pool_state_usable importable states_agree :=
+  importable && states_agree.
+
 Definition may_reuse_pool_state owner importable states_agree :=
-  owner && importable && states_agree.
+  owner && selected_pool_state_usable importable states_agree.
+
+Theorem disagreeing_selected_pool_state_denies_launch importable :
+  selected_pool_state_usable importable false = false.
+Proof. apply andb_false_r. Qed.
 
 Theorem disagreeing_selected_pool_state_denies_reuse owner importable :
   may_reuse_pool_state owner importable false = false.
 Proof. destruct owner, importable; reflexivity. Qed.
+
+Print Assumptions disagreeing_selected_pool_state_denies_launch.
 
 (* Equality here covers absence or the exact sequence, kind and payload. *)
 Section LifecycleAgreement.
