@@ -33,6 +33,59 @@ fn diagnostic_json_stdout_failure_is_a_cli_error() {
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_status_stdout_failure_does_not_copy_the_passive_report() {
+    let work = tempfile::tempdir().unwrap();
+    let missing = work.path().join("missing-control");
+    let regular = work.path().join("regular-control");
+    let payload = b"not a control device";
+    fs::write(&regular, payload).unwrap();
+    for (path, state, kind) in [
+        (missing.as_path(), "missing", "missing"),
+        (regular.as_path(), "wrong-type", "regular-file"),
+        (Path::new("/dev/null"), "character-device-present", "character-device"),
+    ] {
+        for json in [false, true] {
+            let status = || {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+                command.args(["kernel", "status", "--control-dev"]).arg(path);
+                if json {
+                    command.arg("--json");
+                }
+                command
+            };
+            let normal = status().output().unwrap();
+            assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+            if json {
+                let report: Value = serde_json::from_slice(&normal.stdout).unwrap();
+                assert_eq!(report["control_device"], path.to_str().unwrap());
+                assert_eq!(report["device_state"], state, "{report}");
+                assert_eq!(report["device_kind"], kind, "{report}");
+                assert_eq!(report["control_endpoint_opened"], false);
+                assert_eq!(report["readonly_status_calls_issued"], false);
+            } else {
+                let text = std::str::from_utf8(&normal.stdout).unwrap();
+                assert!(text.starts_with(&format!("kernel_control_device: {}\n", path.display())), "{text}");
+                for line in [format!("device_state: {state}"), format!("device_kind: {kind}"),
+                    "control_endpoint_opened: false".to_owned(), "readonly_status_calls_issued: false".to_owned()] {
+                    assert!(text.lines().any(|actual| actual == line), "{text}");
+                }
+            }
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let failed = status().stdout(Stdio::from(full)).output().unwrap();
+            let error = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{error}");
+            assert!(error.starts_with("tidefsctl kernel status: failed to write report to stdout:"), "{error}");
+            assert_eq!(error.lines().count(), 1, "{error}");
+            assert!(!error.contains(path.to_str().unwrap()), "{error}");
+            assert_eq!(status().output().unwrap().stdout, normal.stdout);
+        }
+    }
+    assert!(!missing.exists());
+    assert_eq!(fs::read(regular).unwrap(), payload);
+}
+
 const SYSTEM_AREA: u64 = 512 * 1024;
 const MEMBER_BYTES: u64 = 2 * SYSTEM_AREA;
 
