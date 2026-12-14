@@ -532,8 +532,8 @@ and the later FLUSH failed. One off-owner preparation permit covers at
 most 64 KiB of payload. Treating that as a publication limit strands a
 dirty export even when both payload objects fit one guarded commit.
 
-Keep every previously eligible image. For a larger one, use the normal
-guarded flush only if it fits the existing eight-leaf and eight-descendant
+Keep every previously eligible image. The first extension covers a
+larger image if it fits the existing eight-leaf and eight-descendant
 budgets and its whole append claim fits the Pool's 256 KiB shared prepare
 budget. Read the claim as a scheduling estimate, never as proof of fit.
 On a complete raw mirror it includes map and root costs. Even if the
@@ -544,8 +544,8 @@ leaves, nine map nodes and one volume root this gives at most 29 objects.
 checks that count assuming the quote covers the payload blocks. The
 publisher still checks the encoded batch, live prices and owner.
 Do not split the dirty map across roots, increase the two off-owner
-permits or change the client flush path. If neither route fits, leave
-the claim pending for an explicit flush.
+permits or change the client flush path. Larger quotes can also qualify
+by the work bound below.
 
 Clean or oversized images skip the owner. A dirty export may read the
 claim ledger once per empty poll, check the owner and start at most one
@@ -623,8 +623,8 @@ one guarded turn. [The file stopped with 1,064,960 bytes reserved](../../validat
 Waiting for history pressure is too late: the block client can go silent
 after the fifth write.
 
-On a complete local mirror with a selected file grant, check the next
-bounded request before acquiring fresh leaf pins. Under the existing
+On a mounted, complete local mirror, check the next bounded
+request before acquiring fresh leaf pins. Under the existing
 owner, Runtime projects edits on at most eight dirty leaves from the
 private plan. Charge all touched blocks on up to two new leaves until
 authenticated. Count payload objects as above. Reserve the full path
@@ -649,9 +649,33 @@ walk without copying payload on the common path. A crossing write can
 wait for one extra root and barrier, even if a fresh leaf turns out empty.
 Check same-range overwrites for needless drains. Reject on partial request
 visibility, stale mappings, loss of a prior error or a short grant spend.
-This does not cover an oversized first request, an already oversized
-image when the file grant arrives, or a request whose own map paths
-exceed the descendant budget.
+This does not cover an oversized single request or a request whose own
+map paths exceed the descendant budget.
+
+**Keep the drain available before the first reservation.** A file can
+reserve space after the last block write. On `7824f4b3c` reversing these
+operations stranded the same 1,064,960 bytes. The file owner can see a
+charge but cannot reach into a live export's private map. Asking a worker
+to flush while the file owner waits under the same lock can deadlock.
+Refusing every reservation behind an open export would deny available
+space. Letting a poll publish an arbitrary map would put an entire disk's
+worth of work in one owner turn.
+
+Keep the same work bound across grant creation, spend and release. A
+crossing request pays for its own predecessor. Only the background
+pressure check requires a selected grant. A small or repeating write
+alone must not trigger an early sync. `drain_independent_of_grant` checks
+closure under these interleavings. It assumes each request fits alone,
+that a failed drain admits nothing and that the path checks succeed.
+It proves neither scheduling fairness nor available space.
+
+Test both orders with the same five writes. Without any file reservation,
+time five and then 24 adjacent 256 KiB direct writes, each burst followed
+by one sync, export and cold verification. Report buffered and sync time
+separately. Extra roots cost space and slow devices stall the owner. If
+end-to-sync time grows materially, revisit batching before widening the
+path. Never trade away an acknowledged sync or a reservation for speed.
+Compare the full mixed workload separately against OpenZFS.
 
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of

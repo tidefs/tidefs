@@ -523,6 +523,14 @@ was `78c01661eee410aecbed9d8c284eb690d3bbcd1b6b61f1a06f6dc9a8e108c1ae`.
 The grant already existed when the writes started. This test does not
 cover a grant issued while the block client holds a larger dirty image.
 
+**Reserve after the burst.** On the same `7824f4b3c` build, move file
+creation and allocation to immediately after the direct read. The full
+20 MiB grant synced and read as zeros. FUSE then stopped at 19,906,560
+synced bytes with `ENOSPC`. The delayed FLUSH, detach and export passed.
+Cold import found `EXPORTED`, all five new ranges, the original clone,
+the synced file prefix and 1,064,960 reserved zero bytes. Neither member
+selected an inventory. This run took 457 s.
+
 **One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
 returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
 The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,

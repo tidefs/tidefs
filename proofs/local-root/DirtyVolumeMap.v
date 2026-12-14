@@ -176,7 +176,39 @@ Proof. destruct base, pending as [[]|], next; reflexivity. Qed.
 Example stale_cancel_would_resurrect :
   visible true (change false false) <> visible true (change true false).
 Proof. discriminate. Qed.
+
+(* A reservation can arrive or disappear between any two requests. No
+   file transition may assume it can force a client to issue a FLUSH. *)
+Inductive mounted : list nat -> bool -> Prop :=
+| Clean grant : mounted [] grant
+| FileTurn dirty old new : mounted dirty old -> mounted dirty new
+| Buffered dirty grant quoted actual :
+    mounted dirty grant -> bounded quoted -> Forall2 le actual quoted ->
+    mounted actual grant
+| AfterDrain dirty grant fresh :
+    mounted dirty grant -> length fresh <= 2 -> total fresh <= 256 ->
+    mounted fresh grant.
+
+Theorem drain_independent_of_grant dirty grant :
+  mounted dirty grant -> bounded dirty.
+Proof.
+  intro H. induction H.
+  - unfold bounded, objects, total. simpl. lia.
+  - assumption.
+  - eapply projected_guard_covers_fresh_holes; eassumption.
+  - apply fresh_request_fits; assumption.
+Qed.
+
+(* Admitting a fifth adjacent request just because the grant is absent
+   leaves no bounded turn for a grant issued immediately afterwards. *)
+Example cannot_defer_to_first_grant : ~ mounted [256; 64] false.
+Proof.
+  intro H. apply drain_independent_of_grant in H.
+  destruct H as [_ [H _]]. cbn in H. lia.
+Qed.
 End GuardedWriteback.
+Print Assumptions GuardedWriteback.drain_independent_of_grant.
+Print Assumptions GuardedWriteback.cannot_defer_to_first_grant.
 Print Assumptions GuardedWriteback.projected_guard_covers_fresh_holes.
 Print Assumptions GuardedWriteback.fresh_request_fits.
 Print Assumptions GuardedWriteback.replan_after_prefix.
