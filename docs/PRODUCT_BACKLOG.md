@@ -4122,6 +4122,11 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
+**Taken — snajpagent deeb, exact live Pool export completion receipt.**
+Check the selected name and UUID and confirm that the owner completed
+shutdown before reporting success in text or JSON. Keep offline and kernel
+export unchanged.
+
 **Pool export exposes JSON results in the selected route.** On Linux, an
 unmanaged child mount returned a JSON refusal and left both sibling mounts
 serving. Retry reported completed userspace shutdown and preserved the data
