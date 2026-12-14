@@ -846,6 +846,15 @@ on the immediate baseline: the first pair waits for packing and publishes
 once. Both runs must reopen all five volumes exactly. The older `paired`
 control allows the two later FLUSHes to publish together instead.
 
+With both `packed-pair-owner` and `flush-pack-follower` instrumentation,
+run `--flush-pair success --pair-mirror --hold-pair-map --lone-ready paired`.
+The probe holds the lone FLUSH's predecessor read, then holds a second
+clean member sync so two later FLUSHes can arrive together. After the
+second sync is released, those two must publish once while the lone
+FLUSH is still held. Use `--lone-ready serial` on the baseline, which
+requires two publications. Both builds must reopen all four volumes
+byte-for-byte.
+
 With `packed-pair-owner` instrumentation, run `--flush-pair success
 --pair-mirror --hold-pair-map --packed-pair-owner relock --require-overlap`
 for flat mirror maps. A third export must sync before the held map read
