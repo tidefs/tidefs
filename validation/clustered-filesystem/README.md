@@ -1009,6 +1009,14 @@ local journal. With `--cold-takeover rename`, the five-frame rename must
 fit after takeover despite the damaged seal. Each run checks readback on
 the original descriptor and grant return.
 
+After the completed window reopens, the overwrite test stops the leader
+named by the current journals and leaves voter 2 in the surviving pair.
+An earlier readiness line does not identify the leader at this cut.
+Both overwrite runs and the rename control passed with the combined
+build through `tidefs/tidefs@78f7abaa3`. A separate 18-frame control
+returned `EIO` on the replacement mount while the voters were campaigning.
+Two subsequent trials with each fixture version passed on the same VM.
+
 Use `--cold-takeover suffix-short` and `--cold-takeover suffix-fit` to
 check an overwrite, a rename and a refused overwrite. With the follower
 offline, the test syncs both edits and requires `ENOSPC` on the next

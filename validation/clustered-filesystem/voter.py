@@ -541,6 +541,18 @@ def main():
         require(leader is not None, 'no common leader before cut')
         return leader
 
+    def cut_leader_keep_voter_two(seconds=12):
+        # The first readiness line can predate the suffix replay.
+        leader, term = current_leader()
+        require(leader != 2, 'caught-up voter 2 leads; cannot leave it in the surviving pair')
+        print(f'cutting current leader {leader} in term {term} after voter 2 caught up', flush=True)
+        kill(leader)
+        stopped = boundary(leader)['vote']
+        require(stopped['committed'] and stopped['leader_id']['term'] == term
+                and stopped['leader_id']['voted_for'] == leader, 'leader changed during replay cut')
+        wait_for(lambda: ready(term, (2, 4 - leader)),
+                 'caught-up pair did not elect a new leader', seconds=seconds)
+
     @contextmanager
     def trace_election(leader, term):
         # Read only the atomically replaced images. No voter RPCs or
@@ -1555,10 +1567,7 @@ def main():
                     if args.cold_takeover == 'rename':
                         require((mount / 'renamed').read_bytes() == expected, 'wrong rename result')
                     else:
-                        leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
-                        term = boundary(leader)['committed']['leader_id']
-                        kill(leader)
-                        wait_for(lambda: ready(term, (2, 4 - leader)), 'caught-up pair did not elect a leader')
+                        cut_leader_keep_voter_two()
                         os.fsync(fd)
                         print('completed window survived catch-up, a second restart and leader loss', flush=True)
                 require(os.pread(fd, len(expected) + 1, 0) == expected, 'incorrect held file after replay')
@@ -1573,18 +1582,6 @@ def main():
             def mirrored_small(minimum):
                 reported(2, 'holder service on')
                 return mirrored_generation(2) >= minimum
-
-            def cut_reclaim_leader(seconds):
-                # The first readiness line can predate the suffix replay.
-                leader, term = current_leader()
-                require(leader != 2, 'caught-up voter 2 leads; cannot leave it in the surviving pair')
-                print(f'cutting current leader {leader} in term {term} after voter 2 caught up', flush=True)
-                kill(leader)
-                stopped = boundary(leader)['vote']
-                require(stopped['committed'] and stopped['leader_id']['term'] == term
-                        and stopped['leader_id']['voted_for'] == leader, 'leader changed during reclaim cut')
-                wait_for(lambda: ready(term, (2, 4 - leader)),
-                         'caught-up pair did not elect a new leader', seconds=seconds)
 
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 held = os.fstat(opened.fileno()).st_ino
@@ -1605,7 +1602,7 @@ def main():
                     os.fsync(fd)
                     start('peak-catchup', 2)
                     wait_for(lambda: ready(0) and mirrored_small(base + 3), 'exact rename failed to replay')
-                    cut_reclaim_leader(12)
+                    cut_leader_keep_voter_two()
                     require(os.pread(fd, 6, 0) == b'first' and (mount / 'renamed').read_bytes() == b'first',
                             'short peak lost the first write or the rename')
                 else:
@@ -1620,7 +1617,7 @@ def main():
                             start('reclaim-catchup', 2)
                             wait_for(lambda: ready(0) and mirrored_small(base + i + 1),
                                      'small voter did not replay the committed suffix', seconds=22)
-                            cut_reclaim_leader(22)
+                            cut_leader_keep_voter_two(seconds=22)
                             require(os.pread(opened.fileno(), len(expected)+1, 0) == expected,
                                     'majority lost fsynced bytes after leader cut')
                             print('remaining pair recovered the fsynced bytes after the leader cut', flush=True)
