@@ -3698,6 +3698,8 @@ fn with_exported_send_source<T>(
     devices: &[PathBuf],
     send: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
 ) -> Result<T, String> {
+    use tidefs_pool_import::ImportError;
+
     let config = scan_device_pool_config(pool, devices, "send");
     super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "snapshot",
@@ -3712,7 +3714,7 @@ fn with_exported_send_source<T>(
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", "send", &config.pool_uuid);
     let options = StoreOptions::default();
     let key = super::required_root_authentication_key("snapshot send")?;
-    let inspected = tidefs_pool_import::with_exported_read_only_pool(
+    let inspected = tidefs_pool_import::try_with_exported_read_only_pool(
         devices,
         std::path::Path::new("/run/tidefs/import"),
         config.pool_uuid,
@@ -3720,20 +3722,25 @@ fn with_exported_send_source<T>(
         &options,
         |read_only| {
             if read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
             let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            send(&mut fs)
+                .map_err(|error| ImportError::Inspection {
+                    msg: format!("read-only filesystem open failed: {error}"),
+                })?;
+            send(&mut fs).map_err(|msg| ImportError::Inspection { msg })
         },
     );
     match inspected {
-        Ok(result) => result,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(result) => Ok(result),
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
                 "snapshot", "send", pool, pool_uuid, false, snapshot_send_live_args(args)?,
             )
         }
+        Err(ImportError::Inspection { msg }) => Err(msg),
         Err(error) => Err(format!("offline Pool inspection refused: {error}")),
     }
 }

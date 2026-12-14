@@ -1380,6 +1380,21 @@ pub fn with_exported_read_only_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
+    try_with_exported_read_only_pool(device_paths, lock_dir, expected_pool, metadata_dir, options, |pool| {
+        Ok(inspect(pool))
+    })
+}
+
+/// Like [`with_exported_read_only_pool`], but also retains an inspection error
+/// if releasing the diagnostic claim fails after the callback returns.
+pub fn try_with_exported_read_only_pool<T>(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let selected = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
             .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
@@ -1404,7 +1419,7 @@ pub fn with_exported_read_only_pool<T>(
             return Err(ImportError::BadPoolState { state: report.members[0].pool_state.to_string() });
         }
         let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedPoolOpen::ReadOnly)?;
-        Ok(inspect(pool))
+        inspect(pool)
     })
 }
 
