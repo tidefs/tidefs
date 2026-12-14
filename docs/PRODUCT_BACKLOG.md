@@ -4893,10 +4893,11 @@ reports the error without listing either kind of snapshot. Linux tests
 confirmed that the members stayed unchanged, no import claim remained, and
 the expected snapshots were listed after a retry.
 
-**Taken — snajpagent bb61, report stdout failures on ordinary offline snapshot list.**
-Treat failed text or JSON delivery as a CLI error and retain the original
-reason when a JSON refusal cannot be written. Live and canonical listing
-are unchanged.
+**Ordinary offline snapshot listing reports stdout failures.**
+On Linux, `snapshot list --devices` exited with status 1 when text or JSON
+could not be written. If authentication and claim release both failed, the
+CLI retained both reasons on stderr alongside the write error. Member bytes
+were unchanged. Live and canonical listing are unchanged.
 
 **Offline snapshot inspection setup failures preserve JSON output.**
 When `snapshot get` or `snapshot scrub` cannot prepare its offline metadata
