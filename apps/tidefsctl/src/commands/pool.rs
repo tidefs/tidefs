@@ -2588,7 +2588,8 @@ fn read_offline_pool_properties(
     live_args: LivePoolAdminArgs,
 ) -> (tidefs_local_filesystem::operator_properties::PropertyRows, [u8; 16]) {
     let (devs, config, selected) = route_pool_property_devices(pool, devices, operation, json, &live_args);
-    let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error));
     let options = StoreOptions::default();
     let report = tidefs_pool_import::with_exported_read_only_pool(
         devs,

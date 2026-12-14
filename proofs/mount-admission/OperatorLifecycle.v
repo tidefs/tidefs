@@ -771,18 +771,20 @@ Proof. destruct released; simpl; intuition discriminate. Qed.
 
 Print Assumptions offline_integrity_identity_comes_from_collected_report.
 
-Inductive offline_integrity_setup_result := InspectExportedPool | RefuseIntegrityJson | RefuseIntegrityText.
+(* Offline readers, including integrity verification and property reads,
+   cannot inspect the exported Pool until their metadata directory is ready. *)
+Inductive offline_read_setup_result := InspectExportedPool | RefuseOfflineReadJson | RefuseOfflineReadText.
 
-Definition offline_integrity_setup prepared json :=
+Definition offline_read_setup prepared json :=
   if prepared : bool then InspectExportedPool
-  else if json : bool then RefuseIntegrityJson else RefuseIntegrityText.
+  else if json : bool then RefuseOfflineReadJson else RefuseOfflineReadText.
 
-Theorem failed_metadata_setup_refuses_offline_integrity_in_requested_format json :
-  offline_integrity_setup false json =
-  (if json then RefuseIntegrityJson else RefuseIntegrityText).
+Theorem failed_metadata_setup_refuses_offline_read_in_requested_format json :
+  offline_read_setup false json =
+  (if json then RefuseOfflineReadJson else RefuseOfflineReadText).
 Proof. reflexivity. Qed.
 
-Print Assumptions failed_metadata_setup_refuses_offline_integrity_in_requested_format.
+Print Assumptions failed_metadata_setup_refuses_offline_read_in_requested_format.
 
 (* Mount requires an expressible mountpoint and no kernel-only option.
    Both mount and unmount require a valid dataset target; unmount has no
