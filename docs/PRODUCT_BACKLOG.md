@@ -42156,10 +42156,12 @@ none. Both recovered exact bytes and saved views. This diagnostic keeps
 one sync per write and is separate from unpaced performance acceptance
 and reclaim changes.
 
-**Taken — snajpagent: repeat the paced mixed mirror on current code.**
-Use the existing file offer schedule and exact reopen checks; determine
-whether the post-file volume tail still falls mostly inside `pwrite`.
-No changes to scheduling, reclaim, or acknowledgments.
+**Measured — the paced volume tail shifted from write to sync.** On the
+[newer block-enabled build](../validation/sustained-mirror-zvol/README.md#repeat-on-a-newer-block-enabled-build),
+`fsync` accounted for 35.291 of 47.355 seconds after the last file reply.
+TideFS still missed 1,535 of 1,536 file deadlines. Exact reopen passed.
+Trace the current flush path before changing write admission; this single
+repeat does not attribute the shift to a change or qualify performance.
 
 **Taken — session four: reuse the same commit's selected reclaim queue.**
 Test removing the foreground drain's separate queue preparation and

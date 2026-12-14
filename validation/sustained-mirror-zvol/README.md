@@ -133,6 +133,32 @@ changing admission policy. Logs (SHA-256): TideFS
 `e37de1218566dcb1badb83cfda4f0c7ed14893e9760d2e90fbfd9631a9d1e806`;
 OpenZFS `e0597ec70c547cdd840ba0500444d6042674f15c3fa18cb6a70373ddf3182e17`.
 
+#### Repeat on a newer block-enabled build
+
+On the same loop-backed geometry and 10 ms offer schedule, a single
+TideFS run at `tidefs/tidefs@e041b4e02` spent most of the post-file tail in
+`fsync`, not `pwrite`. All 1,536 file and 12,289 volume syncs completed.
+Clean export and reimport verified the live data, saved views, clone,
+untouched ranges, and volume rollback.
+
+| Metric | Earlier TideFS run | Newer TideFS run |
+| --- | ---: | ---: |
+| File p95, offer to reply | 125.110 s | 91.419 s |
+| File replies past the 10 ms deadline | 1,536 | 1,535 |
+| Volume replies after the last file sync | 10,791 | 11,291 |
+| Post-file volume tail | 278.259 s | 47.355 s |
+| Tail in `pwrite` | 249.405 s | 11.937 s |
+| Tail in `fsync` | 28.720 s | 35.291 s |
+| Joint writes/s through export | 32.293 | 86.903 |
+
+Do not optimize write admission based on the earlier tail alone. On this
+build, trace volume FLUSH through owner wait, durable selection, and reply
+before choosing where to change the path. This single repeat did not rerun
+OpenZFS or isolate any change between revisions. It does not establish a
+speedup, comparable durability under power loss, or performance parity.
+CLI SHA-256: `280c0334431f24d89ecb06b9d1ab23f305e578f5f6e112e0bea56103d445f39c`.
+Log SHA-256: `e811b34f5017001422abb17687f86950173a9313e34a353f1ab791ed1b48ee49`.
+
 ### Three matched mixed trials on 0c2830283
 
 **Clean recovery passed. Performance failed.** All six fresh mirrors
