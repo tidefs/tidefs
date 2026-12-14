@@ -2189,3 +2189,45 @@ median. No trial established a gain; the p95 spread also exceeded the
 | Control trace summary | `7408c0a39dd699f0841925384c37a66008c5537295e5eb3f7b744311fb102ce6` |
 | Candidate trace summary | `0da1c1227c9446400b9591c6f27529bd7ea6ad61f4d5c5514422319667030623` |
 | Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |
+
+### Reuse shared catalog metadata within one observation
+
+Compare full CLIs from `tidefs/tidefs@354b2dae5` and
+`experiment/cluster-fs-shared-metadata` at `tidefs/tidefs@24f75660c`. Run
+the experiment's `voter.py` against both builds in fresh mount and network
+namespaces on Linux `6.8.0-147-generic`. Use `--mounted --overwrite
+--read-siblings 13 --measure-root-metadata --measure-read trace` for
+read counts. Repeat with `--measure-read time` in control/candidate,
+candidate/control, control/candidate order.
+
+Enrollment reused the complete catalog placement of the predecessor. The
+candidate reuses the already verified catalog and decoded namespace only
+within that observation. The walk still registers every edge against the
+current root's allocation frontier. It still checks payloads, allocator,
+lifecycle, and quorum. A different catalog, non-filesystem catalog, or
+catalog with retirement records does not take this path. The next request
+starts a fresh walk.
+
+Across 64 exact 17-byte reads, member reads fell from 1,792 to 1,536 and
+bytes from 7,864,320 to 6,815,744. Both builds refused damage to the shared
+catalog, shared namespace manifest, a sibling, and the predecessor's
+payload. They returned exact bytes on the same descriptor after restoration.
+EOF, minority refusal, cold readback, and committed handback passed. The
+37 member tests and the two Rocq catalog reuse lemmas passed.
+
+| Build | Runs (reads/s; p95 in ms) | Median reads/s | Median run p95 | Rate spread | p95 spread |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Control | 716.8; 1.664 / 802.0; 1.384 / 806.5; 1.393 | 802.0 | 1.393 ms | 11.18% | 20.10% |
+| Candidate | 834.1; 1.330 / 819.9; 1.349 / 787.2; 1.525 | 819.9 | 1.349 ms | 5.72% | 14.46% |
+
+Each timing run verified 512 reads. Spread is the range divided by the
+median. Timing noise exceeded 5%; this is not a qualified speedup or a
+comparison with OpenZFS or CephFS.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `4379493f7465e262c63cb09dd22f792747bc0480b129d3c697df792658818d70` |
+| Candidate CLI | `8d369376302a4acab7b7e04940ffcd669da68aaf9f8cd240443434c51981bacb` |
+| Shared fixture | `1758754063d1750a857825fa5310a30e5cc270ae93b797cf4c9df550080650b5` |
+| Control trace log | `a09372ad7aeb1f314c2b91111083b04b02120f39f48c4a2ebdb4bab60de8c584` |
+| Candidate trace log | `433ce08f68ac0a3cb706a588ffdea6ed3ed26bd0a3a1c23e8b68d5f1b53bd4fb` |

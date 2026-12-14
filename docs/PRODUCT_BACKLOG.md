@@ -29691,10 +29691,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
-**Taken — Pool cache delivery: reuse exact shared metadata in one voter walk.**
-Try reusing the catalog bytes and namespace verified earlier in the
-same observation when the predecessor and tip name identical placements.
-Check the measured read reduction and fresh damage refusal through FUSE.
+**Verified experimentally — reuse exact shared metadata in one voter walk.**
+The [clustered FUSE trial](../validation/clustered-filesystem/README.md#reuse-shared-catalog-metadata-within-one-observation)
+saved four member reads and 16 KiB per request when enrollment shared
+its predecessor's catalog. Damage still caused refusal. Timing was too
+variable to establish a gain; the runtime stays experimental.
 
 **Rejected experimentally — pair adjacent catalog and allocator reads.**
 The [matched clustered FUSE trial](../validation/clustered-filesystem/README.md#pair-adjacent-root-metadata)
