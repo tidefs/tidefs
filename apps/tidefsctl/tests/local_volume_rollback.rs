@@ -195,6 +195,47 @@ fn standalone_block_attach_missing_volume_retires_pending_record() {
     assert_eq!(status["state"], "EXPORTED");
 }
 
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires real Linux ublk with no other ublk tests or exports and writable TideFS runtime directories"]
+fn standalone_block_attach_control_lock_refusal_releases_custody() {
+    use rustix::fs::{flock, FlockOperation};
+
+    tidefs_block_volume_adapter_daemon::ublk_control_open::check_standalone_export_host()
+        .expect("standalone ublk preflight");
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-control-lock", work.path().file_name().unwrap().to_string_lossy());
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl().args([
+        "pool", "create", &pool, "--file-devices", "--no-mount", "--devices",
+    ]).arg(&member));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let startup = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let volume = format!("{pool}/vol");
+    success(ctl().args(["volume", "create", &volume, "--size", "8MiB", "--devices"])
+        .arg(&member).output().unwrap());
+    assert!(!claim.exists() && !startup.exists());
+
+    let control = File::options().read(true).write(true).open("/dev/ublk-control").unwrap();
+    flock(&control, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let output = Command::new("timeout").args(["--kill-after=5", "30"])
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .args(["block", "attach", &volume, "--devices"]).arg(&member)
+        .output().unwrap();
+    drop(control);
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(diagnostic.contains("ublk attach refused:") && diagnostic.contains("ublk slot allocation or numeric detach is in progress"), "{diagnostic}");
+    assert!(!claim.exists(), "control-lock refusal retained its import claim");
+    assert!(!startup.exists(), "control-lock refusal retained its startup record");
+    let status = json(ctl().args(["pool", "status", &pool, "--devices"]).arg(&member));
+    assert_eq!(status["state"], "EXPORTED");
+}
+
 #[cfg(all(feature = "block-volume", target_env = "gnu"))]
 #[test]
 #[ignore = "requires real Linux ublk, a C compiler and writable TideFS runtime directories"]
