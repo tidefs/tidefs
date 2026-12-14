@@ -4881,13 +4881,12 @@ read back exact file bytes from a root filesystem and from a named filesystem
 in a Pool without a root dataset. Wrong keys, missing roots, duplicate names,
 and read-only sources refused without changing member bytes. Successful
 captures left the members exported. Live creation and the filesystem destroy
-and ordinary volume snapshot regressions also passed. The separate canonical
-overwrite-and-rollback fixture fails its damaged `pool status --json` stderr
-assertion on both the unmodified baseline and the candidate.
+and ordinary volume snapshot regressions also passed.
 
-**Taken — snajpagent 841f, canonical snapshot recovery test.** Check the
-structured damaged-member status refusal so the Linux test can reach its
-rollback and retained-data checks. Keep the product output unchanged.
+**Canonical snapshot recovery checks the damaged member's JSON refusal.**
+On Linux, status reported the digest error without inventory rows or writes.
+The test then verified that rollback refused the damaged member and restored
+the retained bytes on the intact member. Product behavior is unchanged.
 
 **Exported Pools can delete a filesystem snapshot without mounting it.**
 Linux deleted a child snapshot while preserving the same-named root
