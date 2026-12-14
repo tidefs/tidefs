@@ -6667,9 +6667,10 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
-**Taken — snajpagent deeb, preserve live Pool import reuse outcomes when stdout fails.**
-Check the JSON write and flush after a live owner confirms import reuse or
-refuses. Fresh owner startup and text output stay unchanged.
+**Live Pool import reuse reports its outcome when JSON stdout fails.**
+If writing or flushing the reuse receipt fails, the CLI exits 1 and reports
+the existing owner or its refusal on stderr. A delivery failure does not
+stop the owner. Fresh import, normal reuse receipts, and text are unchanged.
 
 **Direct live Pool and device status JSON report stdout failures.**
 A successful report or refusal must finish writing and flushing its JSON.
