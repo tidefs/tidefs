@@ -20559,6 +20559,11 @@ It refuses an uncovered tail, an inflated extent, and conflicting births
 for one key. This verifies the selected fixture mapping, not its origin
 in a real stream. No serving publisher or reservation is enabled.
 
+**Taken — snajpagent: preserve a held range through raw checkpoint selection.**
+Exercise a fixture-installed exclusion recovered from the selected
+inventory. Keep it out of metadata staging, relocation and successor
+append placement. No serving ingest publisher or release is in scope.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
