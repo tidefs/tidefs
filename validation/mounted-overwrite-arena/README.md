@@ -239,3 +239,12 @@ and checks exact live and retained bytes on reopen. Run it with the same
 arguments as `inline-fold.py`. The counts exclude custody files and
 process overhead. They describe the member API, not device traffic or
 latency.
+
+`compact-write.py --closure` damages selected and prepared metadata
+while the publisher waits before the witness write. The writer must
+refuse without moving either normal copy. `compare.py --compare-compact
+closure` compares exact page readback with metadata replay using the
+same binary and the mixed direct-write workload. Use `closure-phase`
+with `--compact-trace` to trace both arms. Readback still reads the
+same pages from the member and verifies newly placed bodies before
+selection. Both barriers and cold replay remain unchanged.

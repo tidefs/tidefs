@@ -498,6 +498,43 @@ def stale_witness(case):
     assert case.choices(0) == [newest, newest, recent]
     print("PASS stale authenticated witness refuses a gap; adjacent predecessor leaves winner intact", flush=True)
 
+
+def damage_metadata(case, target):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0, cut="before-witness")
+    if target == "fold-leaf":
+        for i in range(1, 8):
+            exact(case.alpha(0, 64 + i), b"")
+    elif target == "prior-delta":
+        exact(case.alpha(0, ord("W")), b"")
+    old = case.head(0)
+    bank = old[1] // 11 * 11
+    slot = {"new-delta": bank + 4, "prior-delta": bank + 4,
+            "checkpoint": bank + 1, "retained": 22,
+            "fold-leaf": 11 - bank + 3}[target]
+    offset = (1 << 20) + slot * 4096
+    before = case.choices(0)
+    (case.path / "arm").touch()
+    writer = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "cut-ready").exists(), f"missing prepared {target} cut")
+    assert writer.poll() is None
+    helpers["mutate"](case.members[0], offset)
+    (case.path / "cut-release").touch()
+    fails(writer, errno.EIO)
+    assert case.choices(0)[:2] == before[:2]
+    assert case.choices(0)[2] != before[2]
+    case.stop(0, owner, clean=False)
+    bad_predecessor = target in ("prior-delta", "checkpoint", "retained")
+    if bad_predecessor:
+        case.mount(0, writable=False, valid=False)
+    helpers["mutate"](case.members[0], offset)
+    owner = case.mount(0, writable=False)
+    old_byte = 71 if target == "fold-leaf" else ord("W" if target == "prior-delta" else "A")
+    case.check_alpha(0, old_byte, selected=target in ("fold-leaf", "prior-delta"))
+    case.stop(0, owner)
+    print(f"PASS {target} metadata damage refuses before either normal moves", flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
@@ -505,10 +542,11 @@ def main():
     parser.add_argument("--pair", action="store_true", help="exercise one two-grain host job per WRITE")
     parser.add_argument("--overlap", action="store_true", help="exercise ordered same-Pool body overlap")
     parser.add_argument("--authority", action="store_true", help="exercise failed barriers and exact cold authority")
+    parser.add_argument("--closure", action="store_true", help="damage old and new metadata before selection")
     args = parser.parse_args()
-    if args.overlap and args.authority:
-        parser.error("--authority and --overlap select different runs")
-    if args.overlap or args.authority:
+    if sum((args.overlap, args.authority, args.closure)) > 1:
+        parser.error("--authority, --closure and --overlap select different runs")
+    if args.overlap or args.authority or args.closure:
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -526,12 +564,16 @@ def main():
             entries = ("held-body", "held-publisher", "first-witness", "first-normal", "second-witness", "second-normal", "first-eof")
         if args.authority:
             entries = ("witness-sync", "normal-sync", "corrupt-selected", "stale-witness")
+        if args.closure:
+            entries = ("new-delta", "prior-delta", "checkpoint", "retained", "fold-leaf")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
             case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap)
             try:
-                if args.authority:
+                if args.closure:
+                    damage_metadata(case, entry)
+                elif args.authority:
                     if entry.endswith("-sync"):
                         reopen_barrier_error(case, entry)
                     elif entry == "corrupt-selected":
