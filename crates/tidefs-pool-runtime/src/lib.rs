@@ -5034,13 +5034,21 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                         ([], [span]) => Some((span, VOLUME_CHUNK_SIZE)),
                         _ => None,
                     };
-                    if let Some((span, leaf_origin)) = span {
+                    let read = if let Some((span, leaf_origin)) = span {
                         let range = self.within..self.within + self.len;
-                        if let Some(read) = prepare_mirror_span(pool, span, leaf_origin, range, defer_pair_receipt) {
-                            return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
-                                _volume: self.volume, deferred_range_receipt: false, edit: None, read,
-                            })));
-                        }
+                        prepare_mirror_span(pool, span, leaf_origin, range, defer_pair_receipt)
+                    } else if defer_pair_receipt && first_len == self.len && left_spans.len() == 2 {
+                        PoolVolume::prepare_read_spans(left_spans, self.within, self.len, true, |keys| {
+                            let [first, second] = keys else { return Ok(None); };
+                            pool.prepare_mirror_payload_pair([*first, *second])
+                        }).ok().flatten()
+                    } else {
+                        None
+                    };
+                    if let Some(read) = read {
+                        return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                            _volume: self.volume, deferred_range_receipt: false, edit: None, read,
+                        })));
                     }
                 }
                 let mut bytes = vec![0; self.len];
@@ -5177,6 +5185,7 @@ struct VolumeReadPlan {
 enum VolumeAllocationRead {
     Member(PreparedMemberReads),
     Mirror(Box<PreparedMirrorPayloadRead>),
+    MirrorPair(Box<PreparedMirrorPayloadRead<2>>),
 }
 
 impl From<PreparedMemberReads> for VolumeAllocationRead {
@@ -5188,6 +5197,12 @@ impl From<PreparedMemberReads> for VolumeAllocationRead {
 impl From<PreparedMirrorPayloadRead> for VolumeAllocationRead {
     fn from(read: PreparedMirrorPayloadRead) -> Self {
         Self::Mirror(Box::new(read))
+    }
+}
+
+impl From<PreparedMirrorPayloadRead<2>> for VolumeAllocationRead {
+    fn from(read: PreparedMirrorPayloadRead<2>) -> Self {
+        Self::MirrorPair(Box::new(read))
     }
 }
 
@@ -5323,6 +5338,7 @@ impl VolumeReadPlan {
         let rows = match self.plan {
             VolumeAllocationRead::Member(plan) => plan.read(None),
             VolumeAllocationRead::Mirror(plan) => plan.read().map(|bytes| vec![Ok(bytes)]),
+            VolumeAllocationRead::MirrorPair(plan) => plan.read().map(|[a, b]| vec![Ok(a), Ok(b)]),
         };
         released();
         let Some(rows) = rows else {

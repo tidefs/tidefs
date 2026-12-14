@@ -1134,6 +1134,24 @@ Proof.
     apply Nat.eqb_eq in L, R; lia.
 Qed.
 
+(* The two allocations share one read lease per member. Both receipt
+   pairs and both whole payloads must verify before returning either slice. *)
+Definition mirror_two_payloads {A : Type} left_pin right_pin (first second : option A) :=
+  match first, second with
+  | Some a, Some b => if left_pin && right_pin then Some (a, b) else None
+  | _, _ => None
+  end.
+
+Theorem mirror_second_payload_refusal_discards_first {A : Type} left_pin right_pin (first : option A) :
+  mirror_two_payloads left_pin right_pin first None = None.
+Proof. now destruct first. Qed.
+
+Theorem mirror_two_payloads_share_exactly_two_member_pins {A : Type}
+    left_pin right_pin (first second : option A) a b :
+  mirror_two_payloads left_pin right_pin first second = Some (a, b) ->
+  left_pin = true /\ right_pin = true /\ first = Some a /\ second = Some b.
+Proof. destruct left_pin, right_pin, first, second; cbn; intros H; try discriminate; now inversion H. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}
