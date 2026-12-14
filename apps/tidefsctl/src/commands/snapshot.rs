@@ -2703,6 +2703,7 @@ fn handle_qualified_bookmark(raw: &str, source: Option<&str>, devices: Option<&[
             &target.pool, &target.source, devices, operation, args,
             |fs| fs.check_bookmark_create(bookmark, source).map(ControlFlow::Continue).map_err(|error| error.to_string()),
             |fs, admitted| create_admitted_bookmark(fs, bookmark, source, admitted),
+            |_| None,
         ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
         print_bookmark_created(Some(&target.pool), &target.target, &summary);
     } else {
@@ -2710,6 +2711,7 @@ fn handle_qualified_bookmark(raw: &str, source: Option<&str>, devices: Option<&[
             &target.pool, &target.source, devices, operation, args,
             |fs| fs.check_bookmark_delete(bookmark).map(ControlFlow::Continue).map_err(|error| error.to_string()),
             |fs, admitted| delete_admitted_bookmark(fs, bookmark, admitted),
+            |_| None,
         ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
         print_bookmark_deleted(Some(&target.pool), &target.target, &summary);
     }
@@ -2759,6 +2761,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
             },
             |fs, admitted| create_admitted_bookmark(fs, &bookmark_name, &source_name, admitted)
                 .map_err(describe_error),
+            |_| None,
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2830,6 +2833,7 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
                     .map_err(|error| describe_error(error.to_string()))
             },
             |fs, admitted| delete_admitted_bookmark(fs, &bookmark_name, admitted).map_err(describe_error),
+            |_| None,
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2952,6 +2956,7 @@ fn change_snapshot_hold(
                 .map(ControlFlow::Continue)
                 .map_err(describe_error),
             |fs, admitted| mutate(fs, Some(admitted)),
+            |_| None,
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -3039,6 +3044,7 @@ fn change_exported_filesystem_snapshot<A, T>(
     // A read-only result also carries the finding to report if release fails.
     inspect: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<(T, String), A>, String>,
     change: impl FnOnce(&mut LocalFileSystem, A) -> Result<T, String>,
+    confirmed_receipt: impl FnOnce(T) -> Option<String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_args(
@@ -3111,7 +3117,7 @@ fn change_exported_filesystem_snapshot<A, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_snapshot_claim_for_recovery(owner, error)),
     };
-    finish_offline_snapshot_mutation(result, owner.export_offline(), |_| None)
+    finish_offline_snapshot_mutation(result, owner.export_offline(), confirmed_receipt)
 }
 
 fn mutate_admitted_filesystem_snapshot<T>(
@@ -3314,6 +3320,7 @@ fn handle_prune(args: SnapshotPruneArgs) {
                 .map_err(|error| error.to_string()),
             |fs, admission| fs.prune_admitted_snapshots(admission)
                 .map_err(|error| format!("failed to prune snapshots: {error}")),
+            |report| Some(report.to_string()),
         )
     } else if let Some(pool) = args.pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
