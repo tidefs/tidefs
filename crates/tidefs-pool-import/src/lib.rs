@@ -1243,7 +1243,8 @@ pub fn with_exported_pool_inspection<T>(
 
 /// Open the selected exported roster read-only, retaining the members
 /// checked under the import claim. Every supplied path must select a
-/// member. Finish all member I/O in the callback.
+/// member. Never replace a preexisting import record. Finish all member I/O
+/// in the callback.
 pub fn with_exported_read_only_pool<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1252,7 +1253,7 @@ pub fn with_exported_read_only_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
-    with_offline_pool_claim(lock_dir, expected_pool, || {
+    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
         let selected = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
             .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
         let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
