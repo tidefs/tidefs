@@ -227,6 +227,16 @@ The fixture checks that renaming `source` to its hard link `alias` does
 nothing and that replacing a different open file, `occupied`, fails.
 It then moves `source` to `destination` and `occupied` to `source`.
 
+With [the compact preflight](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-two-rename-names-without-sending-a-directory),
+the first move sends no directory rows. On one Linux VM, count both
+directions of the observation connection at the loopback relay during
+`rename`, after a `stat` warms the stream. Discard samples that open a
+new observation connection. With three names, two samples per build
+each measured 1,648 bytes sent and 1,285 received before the change, and
+1,666 sent and 1,239 received after it. These counts include the other
+observation frames during `rename`, not edit traffic. The check saves
+28 bytes overall here; no latency or throughput change was measured.
+
 A write through the original descriptor must change `destination` and
 `alias`, not the new `source`. After all three voters restart, the same
 open file description must still read those bytes and truncate the right

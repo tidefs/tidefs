@@ -49169,11 +49169,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
-**Taken — session 6952, compact clustered FUSE rename preflight.**
-Replace the full directory reply before a rename with a bounded answer
-from one verified namespace. Keep missing source, same-inode alias,
-occupied target, vacancy, and pending retry distinct. Compare the mounted
-wire cost and verify exact edit history and cold readback.
+**Compact clustered FUSE rename preflight.** The voter returns both
+inode IDs from one verified namespace instead of sending the directory.
+The [mounted checks](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open)
+passed for aliases, occupied targets, name reuse and lost edit replies.
+A warm rename with three names used 28 fewer observation bytes overall.
+The verification walk and the edit format are unchanged.
 
 **Clustered FUSE file attributes after leader loss.** A file `GETATTR`
 can now wait for a new leader after a connection refusal and two closed

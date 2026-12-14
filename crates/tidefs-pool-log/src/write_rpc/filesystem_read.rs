@@ -553,6 +553,39 @@ mod directory_wire_tests {
     }
 
     #[test]
+    fn two_rename_names_keep_exact_byte_boundaries() {
+        let from = [0xff; MAX_NAME_BYTES];
+        let to = [b't'; MAX_NAME_BYTES];
+        let request = FilesystemObservation::RenameCheck { from: &from, to: &to };
+        let mut wire = Vec::new();
+        request.encode(&mut wire).unwrap();
+        assert_eq!(wire.len(), 1 + MAX_OPERAND_BYTES);
+        assert!(matches!(FilesystemObservation::decode(wire[0], &wire[1..]),
+            Ok(FilesystemObservation::RenameCheck { from: a, to: b }) if a == from && b == to));
+        assert!(FilesystemObservation::decode(4, &[4, b'a', b'b']).is_err());
+        assert!(FilesystemObservation::decode(4, &[1, b'/', b'b']).is_err());
+        assert!(FilesystemObservation::decode(4, &[1, b'a']).is_err());
+        wire.push(b'x');
+        assert!(FilesystemObservation::decode(wire[0], &wire[1..]).is_err());
+    }
+
+    #[test]
+    fn compact_rename_reply_requires_the_right_request_and_size() {
+        let request = FilesystemObservation::RenameCheck { from: b"a", to: b"b" };
+        let inode = Nz::new(2).unwrap();
+        let mut out = [0; RESULT];
+        out[32] = 3;
+        out[33..41].copy_from_slice(&inode.get().to_le_bytes());
+        assert!(matches!(rename_operands(&out, request),
+            Ok(FilesystemResult::RenameOperands([Some(source), None])) if source == inode));
+        assert!(rename_operands(&out[..RESULT - 1], request).is_err());
+        assert!(rename_operands(&out, FilesystemObservation::Directory).is_err());
+        assert!(rename_operands(&out, FilesystemObservation::RenameCheck { from: b"a", to: b"a" }).is_err());
+        out[41] = 1;
+        assert!(rename_operands(&out, request).is_err());
+    }
+
+    #[test]
     fn ordered_raw_names_share_an_inode_but_cannot_duplicate_rows() {
         let inode = Nz::new(2).unwrap();
         let list = vec![(b"one".to_vec(), inode), (vec![0xff], inode)];
