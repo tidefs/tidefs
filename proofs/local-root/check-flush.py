@@ -173,6 +173,8 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-retained-slice', 'tidefs-pool-runtime/src/named_pack_retained_slice.inc'),
             ('named-pack-slice-identity', 'tidefs-pool-runtime/src/named_pack_slice_identity.inc'),
             ('named-pack-slice-fits', 'tidefs-pool-runtime/src/named_pack_slice_fits.inc'),
+            ('named-pack-page-selected', 'tidefs-pool-runtime/src/named_pack_page_selected.inc'),
+            ('named-pack-page-rank', 'tidefs-pool-runtime/src/named_pack_page_rank.inc'),
             ('named-pack-source-limit', 'tidefs-pool-runtime/src/named_pack_source_limit.inc'),
             ('named-pack-source-charge', 'tidefs-pool-runtime/src/named_pack_source_charge.inc'),
             ('named-pack-singleton-fits', 'tidefs-pool-runtime/src/named_pack_singleton_fits.inc'),

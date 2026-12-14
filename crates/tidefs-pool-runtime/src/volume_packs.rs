@@ -9,18 +9,31 @@ const PACK_BYTES: usize = volume_map_wire::MAX_PACK_BLOCKS as usize * volume_ran
 
 type PlacedSlices = BTreeMap<(ObjectKey, usize, usize), (u16, [u8; 32])>;
 
-// Both callers authenticate the complete allocation before passing it here.
-// A duplicate slice can reuse a destination, even when the pack is full.
-fn place_retained_slice(
-    bytes: &mut Vec<u8>, placed: &mut PlacedSlices, span: &mut volume_ranges::Span,
-    first: usize, allocation: &[u8],
-) -> Result<bool> {
+fn retained_pack_slice(span: volume_ranges::Span, allocation: &[u8]) -> Result<&[u8]> {
     let block = volume_ranges::BLOCK;
     let begin = usize::from(span.offset) * block;
     let end = begin + usize::from(span.count) * block;
-    let retained = include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
+    include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
         "pack source slice exceeds its allocation",
-    ))?;
+    ))
+}
+
+fn set_pack_allocation(span: &mut volume_ranges::Span, page: u16, digest: [u8; 32]) {
+    span.pack_page = Some(page);
+    span.offset = 0;
+    span.object_blocks = span.count;
+    span.reference.digest = digest;
+}
+
+// A duplicate raw slice can reuse a destination, even when the pack is full.
+fn place_retained_raw_slice(
+    bytes: &mut Vec<u8>,
+    placed: &mut PlacedSlices,
+    span: &mut volume_ranges::Span,
+    allocation: &[u8],
+) -> Result<bool> {
+    let retained = retained_pack_slice(*span, allocation)?;
+    let begin = usize::from(span.offset) * volume_ranges::BLOCK;
     let identity = include!("named_pack_slice_identity.inc");
     let capacity = PACK_BYTES;
     let (page, digest) = match placed.entry(identity) {
@@ -29,42 +42,89 @@ fn place_retained_slice(
             if !include!("named_pack_slice_fits.inc") {
                 return Ok(false);
             }
-            let page = (bytes.len() / block) as u16;
+            let page = (bytes.len() / volume_ranges::BLOCK) as u16;
             bytes.extend_from_slice(retained);
             *entry.insert((page, *blake3::hash(retained).as_bytes()))
         }
     };
-    span.pack_page = Some(page);
-    span.offset = 0;
-    span.object_blocks = span.count;
-    span.reference.digest = digest;
+    set_pack_allocation(span, page, digest);
     Ok(true)
 }
 
-
-// Rank by distinct retained pages; the publisher still authenticates the
-// selected sources and checks the actual output charge separately.
-fn ranked_pack_sources(spans: &[volume_ranges::Span]) -> Vec<(usize, ObjectKey)> {
-    let slices: BTreeSet<_> = spans.iter().filter_map(|span| {
-        let first = u32::from(span.pack_page?) + u32::from(span.offset);
-        Some((span.reference.object_key, first, span.count))
-    }).collect();
-    let mut counts = BTreeMap::new();
-    for (key, _, count) in slices {
-        *counts.entry(key).or_insert(0) += usize::from(count);
+// The decoded leaf bounds each nonempty slice within a 64-page pack.
+// Rank by physical pages retained, not by the sum of logical slice lengths.
+fn ranked_pack_sources(spans: &[volume_ranges::Span]) -> Vec<(usize, ObjectKey, u64)> {
+    let mut masks = BTreeMap::new();
+    for span in spans {
+        let Some(page) = span.pack_page else {
+            continue;
+        };
+        let first = page + span.offset;
+        let range = (u64::MAX >> (u64::BITS - u32::from(span.count))) << first;
+        *masks.entry(span.reference.object_key).or_insert(0) |= range;
     }
-    let mut ranked: Vec<_> = counts.into_iter().map(|(key, count)| (count, key)).collect();
+    let mut ranked: Vec<_> = masks
+        .into_iter()
+        .map(|(key, mask)| (mask.count_ones() as usize, key, mask))
+        .collect();
     ranked.sort_unstable();
     ranked.truncate(COALESCING_SOURCE_LIMIT);
     ranked
 }
 
-fn fitting_pack_sources(ranked: &[(usize, ObjectKey)]) -> BTreeSet<ObjectKey> {
+fn fitting_pack_sources(ranked: &[(usize, ObjectKey, u64)]) -> BTreeMap<ObjectKey, u64> {
     let mut remaining = usize::from(volume_map_wire::MAX_PACK_BLOCKS);
-    ranked.iter().copied().map_while(|(count, key)| {
-        remaining = include!("named_pack_source_charge.inc")?;
-        Some(key)
-    }).collect()
+    ranked
+        .iter()
+        .copied()
+        .map_while(|(count, key, mask)| {
+            remaining = include!("named_pack_source_charge.inc")?;
+            Some((key, mask))
+        })
+        .collect()
+}
+
+fn append_compacted_pack(
+    bytes: &mut Vec<u8>,
+    spans: &mut [volume_ranges::Span],
+    key: ObjectKey,
+    mask: u64,
+    source: &[u8],
+) -> Result<()> {
+    let block = volume_ranges::BLOCK;
+    let base = (bytes.len() / block) as u16;
+    let mut verified = BTreeSet::new();
+    for span in spans {
+        let Some(page) = span.pack_page else {
+            continue;
+        };
+        if span.reference.object_key != key {
+            continue;
+        }
+        let start = usize::from(page) * block;
+        let end = start + usize::from(span.object_blocks) * block;
+        let allocation = source.get(start..end).ok_or(PoolRuntimeError::CorruptRoot(
+            "coalescing source allocation exceeds the pack",
+        ))?;
+        let binding = (page, span.object_blocks, span.reference.digest);
+        if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest
+        {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "coalescing source digest differs",
+            ));
+        }
+        let first = page + span.offset;
+        let retained = retained_pack_slice(*span, allocation)?;
+        let destination = base + include!("named_pack_page_rank.inc");
+        set_pack_allocation(span, destination, *blake3::hash(retained).as_bytes());
+    }
+    // Emit in source order so every retained interval is still contiguous.
+    for (page, data) in source.chunks_exact(block).enumerate() {
+        if include!("named_pack_page_selected.inc") {
+            bytes.extend_from_slice(data);
+        }
+    }
+    Ok(())
 }
 
 impl PoolRuntime {
@@ -211,7 +271,7 @@ impl PoolVolume {
                     entry.insert(check_volume_span_length(*span, payload)?)
                 }
             };
-            if place_retained_slice(&mut bytes, &mut placed, span, 0, allocation)? {
+            if place_retained_raw_slice(&mut bytes, &mut placed, span, allocation)? {
                 moved.push(index);
             }
         }
@@ -241,41 +301,30 @@ impl PoolVolume {
         // later singletons from the same bounded source window. A source
         // is never read twice, and a multi-pack turn does not try a suffix.
         let singleton = first.len() == 1;
-        let fallback = ranked.iter().skip(first.len())
-            .take_while(|&&(count, _)| include!("named_pack_singleton_fits.inc"))
+        let fallback = ranked
+            .iter()
+            .skip(first.len())
+            .take_while(|&&(count, _, _)| include!("named_pack_singleton_fits.inc"))
             .filter(|_| singleton)
-            .map(|&(_, key)| BTreeSet::from([key]));
+            .map(|&(_, key, mask)| BTreeMap::from([(key, mask)]));
         for candidates in std::iter::once(first).chain(fallback) {
             let mut spans = base.clone();
-            let mut source = BTreeMap::new();
-            for &key in &candidates {
-                source.insert(key, runtime.pool.read_complete_named_pack(key)?);
-            }
             let mut bytes = Vec::new();
-            let mut verified = BTreeSet::new();
-            let mut placed = BTreeMap::new();
-            for span in &mut spans {
-                let Some(page) = span.pack_page else { continue; };
-                let Some(source) = source.get(&span.reference.object_key) else { continue; };
-                let block = volume_ranges::BLOCK;
-                let first = usize::from(page) * block;
-                let end = first + usize::from(span.object_blocks) * block;
-                let allocation = source.get(first..end).ok_or(PoolRuntimeError::CorruptRoot(
-                    "coalescing source allocation exceeds the pack",
-                ))?;
-                let binding = (span.reference.object_key, page, span.object_blocks, span.reference.digest);
-                if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest {
-                    return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
-                }
-                if !place_retained_slice(&mut bytes, &mut placed, span, first, allocation)? {
-                    return Ok(Vec::new());
-                }
+            let mut source_bytes = 0;
+            for (&key, &mask) in &candidates {
+                let source = runtime.pool.read_complete_named_pack(key)?;
+                append_compacted_pack(&mut bytes, &mut spans, key, mask, &source)?;
+                source_bytes += source.len();
             }
-            if candidates.len() == 1 && source.values().any(|pack| pack.len() <= bytes.len()) {
+            if candidates.len() == 1 && source_bytes <= bytes.len() {
                 continue;
             }
             let pack = runtime.pool.named_pack_content_key(&bytes);
-            let retired = candidates.iter().copied().filter(|&key| key != pack).collect::<Vec<_>>();
+            let retired = candidates
+                .keys()
+                .copied()
+                .filter(|&key| key != pack)
+                .collect::<Vec<_>>();
             if retired.is_empty() {
                 return Ok(retired);
             }

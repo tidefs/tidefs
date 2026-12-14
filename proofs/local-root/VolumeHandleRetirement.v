@@ -646,7 +646,7 @@ Redirect "named-pack-retained-slice" Eval vm_compute in
 Print Assumptions coalesced_span_read_exact.
 
 Redirect "named-pack-slice-identity" Eval vm_compute in
-  "(span.reference.object_key, first + begin, retained.len())"%string.
+  "(span.reference.object_key, begin, retained.len())"%string.
 Print Assumptions same_pack_slice_can_reuse_one_copy.
 
 (* Only an absent identity adds bytes. Assume the output is initially empty
@@ -670,6 +670,77 @@ Qed.
 Redirect "named-pack-slice-fits" Eval vm_compute in
   "retained.len() <= capacity - bytes.len()"%string.
 Print Assumptions pack_output_charge_respects_capacity.
+
+(* Per pack key, select the union of retained pages and emit it in source
+   order. Every retained interval stays contiguous, even if several logical
+   spans overlap or if discarded pages separate intervals. The adapter uses
+   one low bit per validated page and popcounts only bits below the interval
+   start; each bit is set by at least one retained interval for that key. *)
+Fixpoint compact_pack_pages {Page : Type} (selected : nat -> bool) start
+    (pages : list Page) : list Page :=
+  match pages with
+  | [] => []
+  | page :: rest =>
+      let tail := compact_pack_pages selected (S start) rest in
+      if selected start then page :: tail else tail
+  end.
+
+Lemma compact_pack_pages_app {Page : Type} selected start (left right : list Page) :
+  compact_pack_pages selected start (left ++ right) =
+  compact_pack_pages selected start left ++
+    compact_pack_pages selected (start + List.length left) right.
+Proof.
+  revert start. induction left as [|page left IH]; intros start; cbn.
+  - now rewrite Nat.add_0_r.
+  - rewrite IH, Nat.add_succ_r. now destruct (selected start).
+Qed.
+
+Lemma compact_pack_pages_ranks {Page : Type} selected start (pages : list Page) :
+  List.length (compact_pack_pages selected start pages) =
+    List.length (filter selected (seq start (List.length pages))).
+Proof.
+  revert start. induction pages as [|page pages IH]; intros start; cbn; [reflexivity|].
+  now destruct (selected start); cbn; rewrite IH.
+Qed.
+
+Lemma compact_pack_pages_keeps_interval {Page : Type} selected start (pages : list Page) :
+  (forall index, index < List.length pages -> selected (start + index) = true) ->
+  compact_pack_pages selected start pages = pages.
+Proof.
+  revert start. induction pages as [|page pages IH]; intros start kept; cbn; [reflexivity|].
+  assert (head : selected start = true).
+  { replace start with (start + 0) by lia. apply kept. cbn. lia. }
+  rewrite head, IH; [reflexivity|].
+  intros index inside. replace (S start + index) with (start + S index) by lia.
+  apply kept. cbn. lia.
+Qed.
+
+Theorem overlapping_pack_slice_reads_exact {Page : Type} selected
+    (destination source_prefix retained source_suffix : list Page) :
+  (forall index, index < List.length retained ->
+    selected (List.length source_prefix + index) = true) ->
+  let first := List.length source_prefix in
+  let rank := List.length (filter selected (seq 0 first)) in
+  let output := destination ++
+    compact_pack_pages selected 0 (source_prefix ++ retained ++ source_suffix) in
+  firstn (List.length retained) (skipn (List.length destination + rank) output) = retained.
+Proof.
+  intros kept. cbn zeta. rewrite !compact_pack_pages_app. cbn.
+  rewrite (compact_pack_pages_keeps_interval _ _ retained kept).
+  rewrite <- (compact_pack_pages_ranks selected 0 source_prefix), <- length_app.
+  rewrite app_assoc.
+  set (prefix := destination ++ compact_pack_pages selected 0 source_prefix).
+  set (tail := compact_pack_pages selected (List.length source_prefix + List.length retained) source_suffix).
+  rewrite skipn_app, skipn_all, Nat.sub_diag. cbn.
+  rewrite firstn_app, firstn_all, Nat.sub_diag. now rewrite app_nil_r.
+Qed.
+
+Redirect "named-pack-page-selected" Eval vm_compute in
+  "mask & (1u64 << page) != 0"%string.
+Redirect "named-pack-page-rank" Eval vm_compute in
+  "((mask & ((1u64 << first) - 1)).count_ones() as u16)"%string.
+Print Assumptions overlapping_pack_slice_reads_exact.
+Print Assumptions compact_pack_pages_ranks.
 
 (* The coalescer takes at most four rows before charging the output.
    Admission may stop earlier. The backend still authenticates all chosen
@@ -1005,7 +1076,7 @@ Redirect "named-pack-source-limit" Eval vm_compute in
 Redirect "named-pack-source-charge" Eval vm_compute in
   "remaining.checked_sub(count)"%string.
 Redirect "named-pack-retarget-selected" Eval vm_compute in
-  "span.pack_page.is_some() && candidates.contains(&span.reference.object_key)"%string.
+  "span.pack_page.is_some() && candidates.contains_key(&span.reference.object_key)"%string.
 Print Assumptions coalescing_source_turn_bounded.
 Print Assumptions omitted_pack_span_keeps_key.
 
