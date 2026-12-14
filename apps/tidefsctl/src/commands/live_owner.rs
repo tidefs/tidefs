@@ -1403,15 +1403,24 @@ fn print_live_owner_response(
         }
     }
     let dataset_create_json = route.json && (route.command, route.operation) == ("dataset", "create");
-    if dataset_create_json {
+    let volume_resize_json = route.json && (route.command, route.operation) == ("dataset", "resize");
+    if dataset_create_json || volume_resize_json {
         if exit_code == 0 {
-            let receipt = parse_live_dataset_creation_receipt(&response.body, route)?;
+            let receipt = if volume_resize_json {
+                parse_live_volume_resize_receipt(&response.body, route)?
+            } else {
+                parse_live_dataset_creation_receipt(&response.body, route)?
+            };
             println!("{receipt:#}");
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
             return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                "failed live dataset creation must carry an error, not a receipt",
+                if volume_resize_json {
+                    "failed live volume resize must carry an error, not a receipt"
+                } else {
+                    "failed live dataset creation must carry an error, not a receipt"
+                },
             )));
         }
     }
@@ -1610,6 +1619,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset creation must carry an error, not a receipt",
+                )));
+            }
+            if volume_resize_json && detail.as_ref().is_some_and(|value| {
+                value["ok"].as_bool() == Some(true) || value.get("size").is_some()
+                    || value.get("block_size").is_some() || value.get("resize_generation").is_some()
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live volume resize must carry an error, not a receipt",
                 )));
             }
             if device_remove_json {
@@ -2093,17 +2110,51 @@ fn parse_live_dataset_creation_receipt(
         value["mountpoint"].is_null()
     };
     let geometry_matches = if kind == "volume" {
-        match route.args.0.get("size") {
-            Some(LivePoolAdminArg::U64(size)) => tidefs_pool_runtime::VolumeGeometry::new(*size)
-                .is_ok_and(|geometry| value["size"].as_u64() == Some(geometry.capacity_bytes)
-                    && value["block_size"].as_u64() == Some(u64::from(geometry.block_size_bytes))),
-            _ => false,
-        }
+        reply_confirms_volume_geometry(&value, route)
     } else {
         value["size"].is_null() && value["block_size"].is_null()
     };
     if !mount_matches || !geometry_matches {
         return Err(malformed("live dataset creation receipt did not confirm the requested mount or volume geometry"));
+    }
+    Ok(value)
+}
+
+fn reply_confirms_volume_geometry(value: &serde_json::Value, route: &LivePoolRoute<'_>) -> bool {
+    let Some(LivePoolAdminArg::U64(size)) = route.args.0.get("size") else {
+        return false;
+    };
+    tidefs_pool_runtime::VolumeGeometry::new(*size).is_ok_and(|geometry| {
+        value["size"].as_u64() == Some(geometry.capacity_bytes)
+            && value["block_size"].as_u64() == Some(u64::from(geometry.block_size_bytes))
+    })
+}
+
+fn parse_live_volume_resize_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON volume resize receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live volume resize receipt did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(name)) = route.args.0.get("name") else {
+        return Err(malformed("missing requested volume name"));
+    };
+    if value["name"].as_str() != Some(name.as_str()) || value["type"].as_str() != Some("volume")
+        || value["operation"].as_str() != Some("resize") || value["ok"].as_bool() != Some(true)
+    {
+        return Err(malformed("live volume resize receipt did not confirm the requested volume and operation"));
+    }
+    if !reply_confirms_volume_geometry(&value, route)
+        || !matches!((value["generation"].as_u64(), value["resize_generation"].as_u64()),
+            (Some(current), Some(resize)) if resize > 0 && current >= resize)
+    {
+        return Err(malformed("live volume resize receipt did not confirm the requested geometry and valid generations"));
     }
     Ok(value)
 }

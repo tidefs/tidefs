@@ -1177,6 +1177,25 @@ Qed.
 
 Print Assumptions live_dataset_creation_requires_exact_pool_and_requested_object.
 
+Definition live_volume_resize_receipt expected reply legacy_name volume reported_volume
+    capacity reported_capacity block_size reported_block_size success_shape :=
+  live_dataset_creation_receipt expected reply legacy_name volume reported_volume success_shape &&
+  Nat.eqb capacity reported_capacity && Nat.eqb block_size reported_block_size.
+
+Theorem live_volume_resize_requires_exact_pool_volume_and_geometry
+    expected reply legacy_name volume reported_volume capacity reported_capacity block_size reported_block_size success_shape :
+  live_volume_resize_receipt expected reply legacy_name volume reported_volume capacity reported_capacity
+    block_size reported_block_size success_shape = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ volume = reported_volume /\
+  capacity = reported_capacity /\ block_size = reported_block_size /\ success_shape = true.
+Proof.
+  unfold live_volume_resize_receipt. rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[Receipt Capacity] BlockSize].
+  apply live_dataset_creation_requires_exact_pool_and_requested_object in Receipt. tauto.
+Qed.
+
+Print Assumptions live_volume_resize_requires_exact_pool_volume_and_geometry.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=

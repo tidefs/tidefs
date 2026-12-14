@@ -1953,7 +1953,9 @@ impl VfsLocalFileSystem {
             return live_admin_ok_json(json!({
                 "ok": true,
                 "operation": "resize",
-                "pool": pool,
+                "pool": fs.store.pool().config().name,
+                "pool_name": fs.store.pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                 "name": name,
                 "type": "volume",
                 "size": result.geometry.capacity_bytes,

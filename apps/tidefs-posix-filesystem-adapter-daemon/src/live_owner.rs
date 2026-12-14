@@ -3514,7 +3514,9 @@ fn standalone_block_admin_request(
                     json!({
                         "ok": true,
                         "operation": "resize",
-                        "pool": request.pool,
+                        "pool": runtime.pool().config().name,
+                        "pool_name": runtime.pool().config().name,
+                        "pool_uuid": hex_uuid(&runtime.pool().pool_guid()),
                         "name": name,
                         "type": "volume",
                         "size": result.geometry.capacity_bytes,
