@@ -2146,6 +2146,10 @@ def stream_sibling(lab, source):
     command('SIBLING-RECALL')
     await_reader('CUT-SIBLING-RECALL-ARMED')
     lab.spawn(7, 'handoff-fragment')
+    lab.wait('writer armed', lambda: lab.has(7, 'CUT-FRAGMENT-WRITER-ARM'), 30, holders=(6, 7))
+    stdin = lab.vm[7].stdin
+    stdin.write(b'QUEUE-WRITER\n')
+    stdin.flush()
     lab.wait('writer ticket waiting on retained opener', lambda: lab.has(7, 'CUT-FRAGMENT-WRITER-QUEUED'),
              30, holders=(6, 7))
     started = time.monotonic()
