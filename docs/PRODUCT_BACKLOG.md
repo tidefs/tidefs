@@ -26952,15 +26952,12 @@ kills, not power cuts. This was not the pinned timed row, and neither the
 Integrated log SHA-256:
 `31bef9c9e2c0be740cd5ce31d421d8d12e540e273530f0e49c22937dce797a42`.
 
-**Taken — snajpagent (archive), verify root-extracted archive inode metadata.**
-Extend the source-tree validation for the full Linux archive acceptance row.
-Check archive modification times, UID, GID and link counts on both recovered
-passes without changing the existing comparisons or timed phases. Scope the
-ownership and link expectations to the trusted, root-owned Linux archive
-extracted as root; do not change the default verifier for other workloads.
-Prove that the check detects wrong owner and link count, then run a fixed
-matched TideFS and OpenZFS prefix through the same sync and fresh-mount cut.
-This does not claim the selftests slice's read-retention work.
+**Validation delivered: verify root-extracted archive inode metadata.**
+The [separate inode check](../validation/source-tree-slice/README.md#check-more-inode-fields-on-the-full-linux-archive)
+leaves the timed verifier unchanged. Both backends passed after a sync and
+forced cut on the [8,192-file prefix](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#qualify-the-inode-check-on-an-archive-prefix).
+The full archive now has a stat oracle but still needs a full mounted run
+with that oracle on the final candidate.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a

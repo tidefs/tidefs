@@ -25,6 +25,33 @@ The [full Linux archive comparison](linux-7.0-full-owner-cut-comparison.md)
 records exact verification after a forced owner and guest stop, and the
 remaining default TideFS performance gap.
 
+## Check more inode fields on the full Linux archive
+
+The timed checker verifies names, types, permissions, regular-file sizes,
+symlink targets, and file contents. For the trusted Linux source archive
+extracted as root with `tar --no-same-owner`, use a separate inode check for
+modification time, user and group IDs, and link count. The check expects
+UID and GID 0 throughout. Each file and symlink has one link; a directory has
+`2 +` its number of immediate subdirectories. The check does not compare the
+mount root, which is not an archive entry. It refuses tar entries with hard
+links, other owners, set-ID bits or non-integral timestamps.
+
+Generate the oracle once, outside measurement, and keep it outside the test
+filesystems. Do not substitute this check for extraction or the timed checks.
+Run `before-sync` once after extraction and `reopen-1` and `reopen-2` on the
+fresh mount, after each pass's timed `lstat` phase and before its byte phase.
+Use the same order on both backends. The check exits 3 on a mismatch and
+prints the first six examples.
+
+```sh
+stat_check=validation/source-tree-slice/verify-inode-stat.py
+python3 "$stat_check" manifest "$archive" "$stat_oracle"
+python3 "$stat_check" verify "$stat_oracle" "$mountpoint" --phase before-sync
+# After the last file and directory sync and the fresh writable mount:
+python3 "$stat_check" verify "$stat_oracle" "$mountpoint" --phase reopen-1
+python3 "$stat_check" verify "$stat_oracle" "$mountpoint" --phase reopen-2
+```
+
 ## Signed default mirror versus OpenZFS
 
 On `tidefs/tidefs@9ea3b74184eefdb4915da382fa1f2bac448eba44`, TideFS took

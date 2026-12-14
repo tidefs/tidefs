@@ -44,3 +44,33 @@ tests process and guest loss, not physical power loss.
 | Installed TideFS CLI | `1ce2f1a185d4bf24e2d2fba846d02d44b68d9b9c6b8837b90cdcbf888d4edc4a` |
 | TideFS full run log | `89baab294912d6c2be235110a79df22f1c5b5273dd232bf6cdd65dde24241b14` |
 | OpenZFS full run log | `f7e2b12a11f5e9cf2206cfb6dbc9c83f49dfc7080c80de9f9565b312930c9085` |
+
+## Qualify the inode check on an archive prefix
+
+The full run above did not compare user ID, group ID, or link count. The
+[separate inode checker](README.md#check-more-inode-fields-on-the-full-linux-archive)
+now compares these fields and modification time outside the timed phases.
+A local check detected a wrong directory link count, an extra hard link to a
+regular file, and a symlink whose owner and group differed from its target.
+
+The default local TideFS mount from `tidefs/tidefs@02e9626a` and OpenZFS
+2.2.2 (`2.2.2-0ubuntu9.5`) passed the new check on the same 8,192-file Linux
+7.0 prefix. Linux, the fresh raw image, guest resources, and storage options
+matched the full run above. Each backend verified the inode fields for all
+8,597 paths after extraction. After the last of 8,192 file and 405 directory
+syncs, TideFS lost its owner (exit 137), then both write guests were killed
+without export. Each fresh writable mount passed two name, metadata, link,
+and byte checks, including all 31,239,519 file bytes and the single symlink
+target. The check added no syncs and did not run inside any timed phase.
+
+| Input or result | SHA-256 |
+| --- | --- |
+| Linux 7.0 archive prefix | `50cdfc72ff92e1e0beb9ae9902c5e1739897e3004358158df0ef2ba945d82149` |
+| Prefix inode stat oracle | `c452ed2a99db702658b2c73fff6ed6e8290dd864c092b4246911fc2b92e4d8fd` |
+| Full inode stat oracle (generated, not run on a mount) | `d81892e9727c7b562e77df4b442bdc2738ca246af38e7529be69a7e325155cd6` |
+| Installed TideFS CLI | `cc222183e412bf4d24f5b48365b7afad3f68daba9415e8eb7e0358d7750aa3d3` |
+| TideFS prefix log | `b6cc5950a3acc289fad91360526bb2e11d906f8db6331a05b08791424f695c8d` |
+| OpenZFS prefix log | `1bdffc1547f5d38a449ec1c945c5cd387493955db232d4634c94e320eebaa75e` |
+
+This qualifies the checker on the prefix. It does not extend the earlier
+full-run stat result or establish performance parity.
