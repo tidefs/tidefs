@@ -2900,11 +2900,9 @@ against OpenZFS or CephFS. No runtime change landed on `master`.
 
 ### Share the last node RAM cell
 
-The experiment at `tidefs/tidefs@30057a75c` combines the local snapshot
-cell and clustered directory capture prototypes. Run its `voter.py CLI
-NEW_WORK_DIR --mounted --overwrite --mixed-cell snapshot` in private Linux
-mount and network namespaces with a fresh `/run`. Repeat with
-`--mixed-cell cluster` and a new work directory. Both runs used Linux
+Run `voter.py CLI NEW_WORK_DIR --mounted --overwrite --mixed-cell snapshot`
+in private Linux mount and network namespaces with a fresh `/run`. Repeat
+with `--mixed-cell cluster` and a new work directory. Both runs used Linux
 `6.8.0-147-generic`, a real read-only snapshot FUSE mount, and a real
 clustered FUSE mount backed by three authenticated voters. The fixture
 reserves 319 of the node's 320 128 KiB cells with Linux byte-range locks.
@@ -2928,17 +2926,23 @@ the correct names while retaining that charge. Closing the descriptor
 released the cell, and cold readback and committed grant handback passed.
 The local RAM and cluster-delegation Rocq checks also passed. This checks
 one node's retained cache, not kernel page-cache memory, cross-node limits,
-or competitive performance. Both runtime prototypes remain experimental.
+or competitive performance.
+
+The landed snapshot mount charges one 128 KiB cell per Pool and dataset
+when the host policy is configured. A full host serves snapshots without
+retaining clean data. With no policy, the legacy read cache is unchanged.
+The local `--snapshot-ram cell` check used a private `/run` with an empty
+`/run/tidefs`: two snapshots on separate Pools took distinct cells while
+a whole-Pool contender bypassed. All reads and cold reopen were exact.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| Combined CLI | `3e22cc12d6c558fbc8228ef8f604ec5608da2f330d04bef5d56a763735af5668` |
+| Full CLI | `666a366e0d897ab808d480d662acb36cfc041fdc7f5f013adea4004e62d3812d` |
 | Snapshot-first console | `e124d62be905ad8e743672326234b64ef4c5bd4f70d7db7211335e72c6264114` |
 | Cluster-first console | `00b19cbfe17ebba0f1f50ed7a634e0c9427ea08f97c7f03a19dd4187d34b18cf` |
-| Mixed fixture | `ae6859a27d5839fc013d6bf113b30b38c170bb362f1b500c664615fe1a52eed8` |
-| Clustered runner | `66c735b21ff723140fcb86f2073868727c6fe04041e411ebd7bd9735da9988e4` |
+| Local snapshot console | `eff190b92371f8ac9dc88ef60daea926ae5bf30d33ddc5ecc1ecb45e02be5188` |
 | Local RAM Rocq check | `3fe43fc2d3f227e7b64c4911cbdd4476f23eeb9cd8f133e44bf593c6f3f67359` |
-| Cluster-delegation Rocq audit | `ff33b5e18f18eabd4b6656c2a3f6e243e4c31b2dc707f916b1f6c16d974a3602` |
+| Cluster-delegation Rocq audit | `10faddeafe7e9d968675ce5eaf0b01faab2e6fd0e5ad6a0ade14661eae387ef2` |
 
 ### Retained holder range under node RAM admission
 

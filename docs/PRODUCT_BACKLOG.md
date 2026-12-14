@@ -29982,15 +29982,11 @@ refused a new listing when the host limit was full. A sync-only handle
 recovered a committed edit without publishing it twice. The last close
 released the dataset's charge. This does not add a cluster-wide budget.
 
-**Taken — snajpagent cache goal: charge local FUSE snapshots by dataset.**
-Replace the whole-Pool snapshot RAM reservation with one shared node cell.
-Validate that the shipped clustered directory mount and the snapshot path
-can each take back the last cell after the other drains.
-
-**Verified experimentally — local snapshots and clustered directory captures share one node limit.**
-[Both Linux FUSE runs](../validation/clustered-filesystem/README.md#share-the-last-node-ram-cell)
-kept at most one holder of the last 128 KiB cell. An unmount or the last
-directory close freed the cell for the other carrier. No runtime change landed.
+**Integrated — local snapshots and clustered directory captures share one node limit.**
+[Linux FUSE checks](../validation/clustered-filesystem/README.md#share-the-last-node-ram-cell)
+confirmed that either carrier can take the last 128 KiB cell after the
+other releases it. Two local snapshots on separate Pools can retain
+independent cells without borrowing whole-Pool capacity.
 
 **Measured — placement receipts for fresh clustered filesystem barriers.**
 The [prototype](../validation/clustered-filesystem/README.md#reread-exact-barrier-placements)
