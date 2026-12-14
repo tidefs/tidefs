@@ -1572,6 +1572,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
 
 pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Result<i32> {
     use crate::commands::{authz::require_local_only, quorum_holder::route};
+    use std::io::Write;
     use tidefs_pool_log::write_rpc::{MaintenanceOp, MaintenanceReply, ReplacementStatus};
 
     let _local = require_local_only("cluster volume-maintenance");
@@ -1588,7 +1589,7 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
             client.discover_block_operator(seal).await;
             route(&client, 1, async |slot| client.volume_maintenance(slot, seal, op).await).await
         });
-    Ok(match result {
+    let response = match result {
         Ok((slot, MaintenanceReply::Status(index, state, replacement))) => {
             let hold = state.hold.map_or_else(|| "none".into(), |h| h.to_string());
             let replacement = match replacement {
@@ -1597,33 +1598,33 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
                 ReplacementStatus::Joint { intent, retired } => format!("replacement=joint intent={intent} retire_slot={retired} incoming=4"),
                 ReplacementStatus::Committed { intent, retired } => format!("replacement=committed intent={intent} retired={retired} incoming=4"),
             };
-            println!("maintenance confirmed: revision={} hold={hold} applied={index} voter={slot} {replacement}", state.revision);
-            0
+            format!("maintenance confirmed: revision={} hold={hold} applied={index} voter={slot} {replacement}", state.revision)
         }
-        Ok((slot, MaintenanceReply::Held(hold))) => {
-            println!("maintenance held: hold={hold} voter={slot}");
-            0
-        }
-        Ok((slot, MaintenanceReply::Resumed(revision))) => {
-            println!("maintenance resumed: revision={revision} voter={slot}");
-            0
-        }
+        Ok((slot, MaintenanceReply::Held(hold))) => format!("maintenance held: hold={hold} voter={slot}"),
+        Ok((slot, MaintenanceReply::Resumed(revision))) => format!("maintenance resumed: revision={revision} voter={slot}"),
         Ok((_, MaintenanceReply::Busy)) => {
             match op {
                 MaintenanceOp::Resume(_) => eprintln!("maintenance refused: a committed voter replacement still owns the hold; retry the exact replacement"),
                 _ => eprintln!("maintenance refused: active grant or queued writer; drain and return the grant or cancel the exact pending writer ticket before entering"),
             }
-            3
+            return Ok(3);
         }
         Ok((_, MaintenanceReply::Stale)) => {
             eprintln!("maintenance refused: stale revision or hold; check quorum status before making a new request");
-            3
+            return Ok(3);
         }
         Err(e) => {
             eprintln!("maintenance unconfirmed: {e}; restore quorum and retry the exact request or check status");
-            2
+            return Ok(2);
         }
-    })
+    };
+    let mut out = io::stdout().lock();
+    writeln!(out, "{response}")
+        .and_then(|()| out.flush())
+        .map_err(|error| io::Error::other(format!(
+            "{response}; could not deliver maintenance response to stdout: {error}; check live maintenance status before proceeding"
+        )))?;
+    Ok(0)
 }
 
 fn rebuild_member_offline(

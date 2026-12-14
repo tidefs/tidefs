@@ -410,3 +410,34 @@ Proof.
   intros E H. unfold maintenance_resume. rewrite E, Nat.eqb_refl. simpl.
   unfold maintenance_enter. simpl. apply Nat.eqb_neq in H. now rewrite H.
 Qed.
+
+(* Stdout reports an already-confirmed view or transition. If delivery
+   fails, the response still names the confirmed hold and revision. *)
+Definition maintenance_output (delivered : bool) (s : maintenance_state) :=
+  (s, (if delivered then 0 else 1, maintenance_hold s, maintenance_revision s)).
+
+Theorem failed_enter_output_reports_the_hold_and_keeps_acquisition_closed s index queued :
+  maintenance_hold s = None -> maintenance_granted s = false -> maintenance_queued s = false ->
+  let after := maintenance_enter true (maintenance_revision s) index s in
+  let (state, response) := maintenance_output false after in
+  response = (1, Some index, maintenance_revision s) /\
+  maintenance_acquire queued state = state.
+Proof.
+  intros H G Q. unfold maintenance_enter, maintenance_output.
+  rewrite Nat.eqb_refl. simpl. rewrite H, G, Q. now simpl.
+Qed.
+
+Theorem failed_resume_output_reports_the_new_revision_and_rejects_delayed_enter s hold index :
+  maintenance_hold s = Some hold -> maintenance_revision s <> index ->
+  let after := maintenance_resume true hold index s in
+  let (state, response) := maintenance_output false after in
+  response = (1, None, index) /\
+  maintenance_enter true (maintenance_revision s) (S index) state = state.
+Proof.
+  intros H R. split.
+  - unfold maintenance_resume. now rewrite H, Nat.eqb_refl.
+  - now apply delayed_enter_cannot_reopen_after_resume.
+Qed.
+
+Print Assumptions failed_enter_output_reports_the_hold_and_keeps_acquisition_closed.
+Print Assumptions failed_resume_output_reports_the_new_revision_and_rejects_delayed_enter.
