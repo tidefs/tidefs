@@ -54088,6 +54088,10 @@ showed the deliberate minority refusal and a successful first reopen
 after the journals agreed on the new term. The earlier post-quorum
 `EIO` did not recur; its cause remains open.
 
+**Taken — session 6952, make the clustered FUSE LOOKUP refusal test reproducible.**
+Extend the shared request gate to distinguish lookup from root attributes
+and verify the report after unmount.
+
 **Clustered FUSE lookup diagnostics.** The
 [report after unmount](../validation/clustered-filesystem/README.md#identify-the-first-failed-name-lookup)
 identifies the first failed `LOOKUP` without including the filename.
