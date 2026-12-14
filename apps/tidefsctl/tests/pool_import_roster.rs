@@ -1656,6 +1656,71 @@ fn offline_status_preserves_a_dead_owners_import_record() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_refuses_invalid_import_record_files_without_waiting() {
+    use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let locks = Path::new("/run/tidefs/import");
+    fs::create_dir_all(locks).unwrap();
+    let claim = locks.join(uuid_hex(&pool.uuid));
+    let status = || {
+        Command::new("timeout")
+            .args(["--kill-after=1s", "5s", env!("CARGO_BIN_EXE_tidefsctl")])
+            .args(["pool", "status", &pool.name, "--json", "--devices"])
+            .args(&members)
+            .output()
+            .unwrap()
+    };
+    let digest_members = || members.each_ref().map(|member| digest(member));
+    let before = digest_members();
+    let assert_refused = |output: std::process::Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("health").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+    };
+
+    let fifo = Command::new("mkfifo").arg(&claim).output().unwrap();
+    assert!(fifo.status.success(), "{fifo:?}");
+    let inode = fs::symlink_metadata(&claim).unwrap().ino();
+    let refused = status();
+    let retained = fs::symlink_metadata(&claim).unwrap();
+    assert_eq!(retained.ino(), inode);
+    assert!(retained.file_type().is_fifo());
+    fs::remove_file(&claim).unwrap();
+    assert_refused(refused, "import record must be a regular file");
+
+    let oversized = vec![b' '; 257];
+    {
+        use std::io::Write;
+        File::create_new(&claim).unwrap().write_all(&oversized).unwrap();
+    }
+    let refused = status();
+    assert_eq!(fs::read(&claim).unwrap(), oversized);
+    fs::remove_file(&claim).unwrap();
+    assert_refused(refused, "import record exceeds 256 bytes");
+
+    let absent = work.path().join("absent-record");
+    symlink(&absent, &claim).unwrap();
+    let refused = status();
+    assert_eq!(fs::read_link(&claim).unwrap(), absent);
+    assert!(!absent.exists());
+    fs::remove_file(&claim).unwrap();
+    assert_refused(refused, "read import lock owner");
+
+    let idle = status();
+    assert!(idle.status.success(), "{idle:?}");
+    let report: serde_json::Value = serde_json::from_slice(&idle.stdout).unwrap();
+    assert_eq!(report["health"], "ONLINE", "{report}");
+    assert!(!claim.exists());
+    assert_eq!(digest_members(), before);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_a_shortened_member() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);
