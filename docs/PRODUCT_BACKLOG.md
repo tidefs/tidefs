@@ -3861,6 +3861,11 @@ the UTF-8 argument check. Two distinct test directories stayed unchanged;
 a valid UTF-8 path with the literal replacement character mounted and its
 data reopened, and background exact-path owner reuse still passed.
 
+**Taken — snajpagent 1c37, access mode in userspace Pool import receipts.**
+Report whether the new or reused owner is read-only in text and JSON, including
+when an import by name reuses a read-only owner. Do not change access or mount
+admission, or the kernel import path.
+
 **Userspace Pool import refuses unsupported options before owner reuse.**
 Previously, a running owner reported success despite a custom lock directory
 or encryption envelope it did not use. Linux checks now verify JSON refusal
