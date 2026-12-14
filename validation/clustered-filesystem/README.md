@@ -1783,6 +1783,18 @@ sustained performance acceptance.
 | Matched baseline and candidate election cuts | `1bf2bb4be27f37d36ce9bcdf1fb1db0f6fd90dcd74399608c50e126a8832b98b` |
 | Bounded observation cuts | `18d430136aed5fc29bb46de6e7ab32afae052d7910593d03b8e01ba996a07b47` |
 
+The signed candidate `tidefs/tidefs@3c40c2e7` repeated these checks with
+retained directory reads, `fstat`, and compact rename included. The two
+first writes returned in 4.027 and 4.023 seconds; the first resize
+returned in 4.026 seconds. A 4.75-second observation cut still refused
+before submission in 4.004 seconds. Twelve mounted arms also covered
+present and absent pathname lookup, pending `fsync` without republishing,
+and cold bytes and grant return. The two 96-write runs are smoke checks,
+not sustained performance evidence. Combined log SHA-256:
+`607de0d3ac505f1b6bc12e9f1ce20858590ced663566f6979772e4cd29247faa`.
+The implementation landed at `tidefs/tidefs@d55536629`; these measurements
+are from the candidate, not the exact shipped revision.
+
 <a id="late-observation-on-offline-5466ee2c"></a>
 
 Two independent mounted trials used the [disconnected installed CLI
