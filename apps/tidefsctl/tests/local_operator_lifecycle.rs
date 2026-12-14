@@ -10286,12 +10286,21 @@ fn ordinary_volume_snapshot_create_respects_readonly_source() {
 
 #[test]
 fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
+    check_offline_voter_bound_volume_edit(false);
+}
+
+#[test]
+fn offline_volume_destroy_reports_voter_authority_without_writes() {
+    check_offline_voter_bound_volume_edit(true);
+}
+
+fn check_offline_voter_bound_volume_edit(destroy: bool) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "bound-volume-resize");
+    let pool = Pool::new(work.path(), "bound-volume-edit");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     let target = |name| format!("{}/{name}", pool.name);
     let offline = |args: &[&str]| {
@@ -10330,8 +10339,27 @@ fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
     };
     let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
     inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
-    for size in ["2MiB", "8MiB"] {
-        let output = offline(&["volume", "resize", &target("bound"), "--size", size]);
+    let bound = target("bound");
+    let attempts = if destroy {
+        [false, true].map(|force| {
+            let mut args = vec!["volume", "destroy", bound.as_str()];
+            if force {
+                args.push("--force");
+            }
+            offline(&args)
+        })
+    } else {
+        ["2MiB", "8MiB"].map(|size| offline(&["volume", "resize", &bound, "--size", size]))
+    };
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert!(
+        matches!(
+            inotify::Reader::new(&watch, &mut buffer).next(),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        ),
+        "refused volume edit wrote the Pool member"
+    );
+    for output in attempts {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
@@ -10340,22 +10368,13 @@ fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
             "{output:?}"
         );
     }
-    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
-    assert!(
-        matches!(
-            inotify::Reader::new(&watch, &mut buffer).next(),
-            Err(rustix::io::Errno::WOULDBLOCK)
-        ),
-        "refused resize wrote the Pool member"
-    );
 
-    success(offline(&[
-        "volume",
-        "resize",
-        &target("local"),
-        "--size",
-        "8MiB",
-    ]));
+    let local = target("local");
+    if destroy {
+        success(offline(&["volume", "destroy", &local]));
+    } else {
+        success(offline(&["volume", "resize", &local, "--size", "8MiB"]));
+    }
     let runtime =
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
             .unwrap();
@@ -10366,14 +10385,18 @@ fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
             .unwrap(),
         Some(journal)
     );
-    assert_eq!(
-        runtime
-            .open_volume("local")
-            .unwrap()
-            .geometry()
-            .capacity_bytes,
-        8 << 20
-    );
+    if destroy {
+        assert!(!runtime.dataset_catalog().contains("local"));
+    } else {
+        assert_eq!(
+            runtime
+                .open_volume("local")
+                .unwrap()
+                .geometry()
+                .capacity_bytes,
+            8 << 20
+        );
+    }
 }
 
 #[test]
