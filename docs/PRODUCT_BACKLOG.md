@@ -57954,10 +57954,12 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: grow a virtio-blk volume across reattach.**
-Retire only the block function, expand its named volume, and let Linux
-reprobe it on the same card. Check the original bytes, the expanded range,
-and continued virtio-fs access while the volume is offline.
+Linux retired only virtio-blk, grew the named volume from 128 to 136 KiB,
+and reprobed it on the same LiteX card model. Virtio-fs stayed mounted and
+synced a file during the resize. Linux read zeroes in the added range and
+synced a write at the new end. A cold boot checked the original block data,
+the new write, the remaining hole, and the filesystem data. The test used
+independent Pools and did not exercise a physical card.
 
 **Taken — FPGA gateware maintainer: install the SUME storage launcher.**
 Ship the trusted launcher and its modules with the existing card owner in
