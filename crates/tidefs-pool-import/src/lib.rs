@@ -2516,6 +2516,15 @@ const SUPPORTED_COMPAT_FEATURES: u64 = tidefs_types_pool_label_core::features::D
     | tidefs_types_pool_label_core::features::TOPOLOGY_ROSTER_V1
     | tidefs_types_pool_label_core::features::POOL_LIFECYCLE_V1;
 
+fn import_label_offset(
+    label_offsets: &BTreeMap<PathBuf, u64>,
+    path: &Path,
+) -> Result<u64, ImportError> {
+    label_offsets.get(path).copied().ok_or_else(|| ImportError::Assembly {
+        msg: format!("import requires every supplied device to be a selected Pool member: {path:?}"),
+    })
+}
+
 fn build_label_agreement_report_for_paths(
     device_paths: &[PathBuf],
     label_offsets: &BTreeMap<PathBuf, u64>,
@@ -2523,8 +2532,8 @@ fn build_label_agreement_report_for_paths(
     let mut members = Vec::with_capacity(device_paths.len());
 
     for device_path in device_paths {
+        let label_offset = import_label_offset(label_offsets, device_path)?;
         let mut file = DeviceHandle::open_ro(device_path, 0)?.file;
-        let label_offset = label_offsets.get(device_path).copied().unwrap_or(0);
         let (label, device_layout_v1, topology_roster_v1, pool_lifecycle_v1) =
             read_member_label_from_file(&mut file, device_path, label_offset)?;
         ensure_supported_label_features(
@@ -2595,8 +2604,8 @@ fn build_committed_root_agreement_report_for_paths(
     let mut members = Vec::with_capacity(device_paths.len());
 
     for device_path in device_paths {
+        let label_offset = import_label_offset(label_offsets, device_path)?;
         let mut file = DeviceHandle::open_ro(device_path, 0)?.file;
-        let label_offset = label_offsets.get(device_path).copied().unwrap_or(0);
         let (label, _, _, _) = read_member_label_from_file(&mut file, device_path, label_offset)?;
         let committed_root = recover_member_committed_root(&mut file, device_path, min_epoch)?;
         members.push(CommittedRootAgreementMember {

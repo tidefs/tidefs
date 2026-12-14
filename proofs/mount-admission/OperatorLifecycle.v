@@ -445,6 +445,29 @@ Theorem foreground_mount_still_requires_directory_recheck preflight :
   foreground_mount_start true preflight false = false.
 Proof. destruct preflight; reflexivity. Qed.
 
+(* Discovery can describe a partial roster, but every supplied path must
+   have a selection. The admission rescan is independent of preflight. *)
+Definition foreground_import_setup (selections : list (option nat)) :=
+  forallb (fun selected => match selected with Some _ => true | None => false end) selections.
+
+Definition foreground_import_rescan (selected : option nat) (read_at : nat -> bool) :=
+  match selected with Some offset => read_at offset | None => false end.
+
+Theorem unused_path_denies_foreground_import_setup selections :
+  In None selections -> foreground_import_setup selections = false.
+Proof.
+  intro Unused. unfold foreground_import_setup.
+  destruct forallb eqn:Selected; [|reflexivity].
+  rewrite forallb_forall in Selected. specialize (Selected None Unused). discriminate.
+Qed.
+
+Theorem absent_rescan_selection_has_no_primary_fallback read_at :
+  foreground_import_rescan None read_at = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unused_path_denies_foreground_import_setup.
+Print Assumptions absent_rescan_selection_has_no_primary_fallback.
+
 Print Assumptions invalid_mount_directory_denies_foreground_custody.
 Print Assumptions foreground_mount_still_requires_directory_recheck.
 

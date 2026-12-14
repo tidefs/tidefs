@@ -431,14 +431,24 @@ fn scan_device_pool_config(
     devices: &[PathBuf],
     operation: &str,
 ) -> tidefs_pool_scan::PoolConfig {
-    let entries = match tidefs_pool_scan::scan_labels(devices) {
-        Ok(entries) => entries,
+    let selected = match tidefs_pool_scan::scan_labels_with_offsets(devices) {
+        Ok(selected) => selected,
         Err(err) => {
             eprintln!("tidefsctl {operation}: label scan failed for '{pool_name}': {err}");
             process::exit(1);
         }
     };
-    let config = match tidefs_pool_scan::PoolAssembler::assemble(&entries, None) {
+    // Assembly can omit an input; do not create runtime state for that request.
+    if let Some(unused) = selected.entries.iter()
+        .find(|entry| !selected.offsets.contains_key(&entry.device_path))
+    {
+        eprintln!(
+            "tidefsctl {operation}: import requires every supplied device to be a selected Pool member: {:?}: {}",
+            unused.device_path, unused.label_status.escape_debug(),
+        );
+        process::exit(1);
+    }
+    let config = match tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("tidefsctl {operation}: pool assembly failed for '{pool_name}': {err}");
