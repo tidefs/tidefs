@@ -2076,3 +2076,44 @@ an OpenZFS or CephFS comparison. The run did not pass the noise gate.
 | Candidate CLI | `52ce8ec109c8d5408e2ccd7d19b2c672ec923afdc0e045d97f631457a28bd8fb` |
 | Trace summary (both builds) | `1c4da04c7d8e8734b3b0f78aeb78d4ab8884cd5dde0c16dc9051e5f0180cd877` |
 | Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |
+
+### Pair adjacent root metadata
+
+Compare the full CLI at `tidefs/tidefs@4debbc201` with
+`experiment/cluster-fs-root-metadata` at `tidefs/tidefs@2e57b939a`.
+Run `voter.py` with `--mounted --overwrite --read-siblings 13
+--measure-root-metadata --measure-read trace` in fresh output directories
+in private network and mount namespaces. Use `--measure-read time` for
+three untraced pairs in control/candidate, candidate/control,
+control/candidate order.
+
+Enrollment reused the existing catalog. Its new allocator was three
+sectors away, while the retained predecessor's allocator still touched
+that catalog. The candidate read that adjacent pair together and checked
+both frame digests before parsing. It retained no bytes across requests.
+A failed pair fell back to the original reads; unrelated frame checks
+and quorum were unchanged.
+
+On Linux `6.8.0-147-generic`, 64 exact 17-byte reads used 1,792 member
+reads on the control and 1,728 on the candidate: 28 and 27 per request.
+Both transferred 7,864,320 bytes. Both refused damaged catalog,
+allocator, sibling, and predecessor frames and returned exact bytes on
+the same descriptor after restoration. EOF, minority refusal, cold
+readback, committed handback, and the Rocq audit passed.
+
+| Build | Median reads/s | Median run p95 | Rate spread | p95 spread |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 805.5 | 1.330 ms | 1.85% | 13.38% |
+| Candidate | 781.1 | 1.616 ms | 1.59% | 16.52% |
+
+Each timing run verified 512 reads. Spread is the range divided by the
+median. No trial established a gain; the p95 spread also exceeded the
+5% noise gate. This was not an OpenZFS or CephFS comparison.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `1fe6d554109044da4406f38c76709ab7ccc3940ff840e70411c3ab437eb69e60` |
+| Candidate CLI | `0b53ab8943c6f5d22913308dd61dc9b79112fd55343b1e9f699509a1203c87e0` |
+| Control trace summary | `7408c0a39dd699f0841925384c37a66008c5537295e5eb3f7b744311fb102ce6` |
+| Candidate trace summary | `0da1c1227c9446400b9591c6f27529bd7ea6ad61f4d5c5514422319667030623` |
+| Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |
