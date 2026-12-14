@@ -19478,9 +19478,11 @@ dependency without another append; the old inventory refused that receipt.
 The [trial](design/recovered-ingest-drain.md#publish-reachability-before-choosing-the-completed-root)
 does not validate Runtime reclaim, holds or retirement.
 
-**Taken — snajpagent: separate whole-stream ingest retirement from physical reuse.**
-Check whether the selected completion can retire the entire frozen head
-without another root publication, while keeping old ranges charged.
+**Design — retire an entire frozen ingest head with its completion.**
+The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
+selects exact coverage and closure together. Recovery need not append
+another root to retire the log. It still charges the old ranges until
+custody, retention and funded physical reclaim permit reuse.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen

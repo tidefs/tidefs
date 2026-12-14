@@ -243,11 +243,12 @@ serve unrelated writers while it drains.
    pending; committed deletions still hide their old receipts. If an
    append or its readback is uncertain, fence the owner and resolve the
    same assignment on a fresh replay under a renewed claim.
-4. **Serve only after exact retirement.** Prove the assigned completion
-   and retirement were selected and that prior I/O custody ended. Then
-   release the hold and enable ordinary writes on this same owner. Resume
-   both queues as bounded work from the resulting frontier. Do not
-   rescan the member or assume the queues finished because open succeeded.
+4. **Serve only after exact retirement.** Verify the assigned completion
+   and durable retirement and establish that prior I/O custody ended.
+   Release only the unused completion credit; keep occupied and retained
+   ranges charged. Enable ordinary writes on this same owner and resume
+   both queues as bounded work from the resulting frontier. Do not rescan
+   the member or assume the queues finished because open succeeded.
 
 The current raw checkpoint admission refuses while any Pool deletion
 handoff is pending. Reusing that blanket check would deadlock at exact
@@ -374,7 +375,7 @@ the hold retires, then verify both can finish and reopen cleanly.
 | Reservation, no completion assigned | Carry the exact descriptor and coverage unchanged. It cannot convert or release the hold. |
 | Exact completion assigned | Wait. Carrying the descriptor into a new Pool root would replace the completion's assigned predecessor, even if the filesystem payload is identical. |
 | Exact completion selected, retirement pending | Carry the exact completion and retirement reference unchanged. Do not retain the old write permission or release any space still needed for retirement. |
-| Exact retirement selected and prior I/O custody ended | Omit the descriptor when the existing retention rules no longer need its objects or ranges. |
+| Exact retirement selected and prior I/O custody ended | Carry forward the charge for retained ranges until the reclaim rules permit reuse. Omit the descriptor only when neither recovery nor accounting still needs it. |
 
 After completion, a later root must retain proof of the exact selected
 completion. A newer root generation, by itself, is not that proof.
@@ -497,6 +498,9 @@ progress through lost media.
 | Durable head, before final root selection | Revalidate and restore the unpaid finishing bound. Resume only through the reserved path; do not let an ordinary writer take it. |
 | Final root covers the interval, before durable log retirement | Do not replay covered effects. Keep the remaining retirement reserve and the log region pinned. |
 | Exact durable retirement, with provider custody ended | Release the corresponding liability. Do not free physical bytes that are still linked or whose births are not reusable. |
+
+Those conditions do not require two root publications. For the first
+whole-stream singleton, [select logical retirement with the completion](#retire-the-frozen-head-in-the-completion-root).
 
 A clean stop or crash does not manufacture evidence of request completion.
 A new owner may rely on the kernel release or provider fence it actually
@@ -702,10 +706,10 @@ receipt choices. `I1` changes reachability, not the logical choice:
    name `I1` and that the recovered view can resolve the exact `R1` prepare.
    Then use the existing receipt selector to choose `R1`. On cold `I1/R0`,
    never rewrite the now-indexed frames; authenticate the installed
-   candidate and proceed only with that selection. On `I1/R1`, retire
-   only, using the exact assignment and coverage carried by the selected
-   completion. On `I0/R1`, refuse rather than completing a guessed inventory
-   or rolling back the receipt. Before proceeding from a repairable
+   candidate and proceed only with that selection. On `I1/R1`, resolve
+   retirement from the exact selected completion, not by running the
+   operation again. Refuse `I0/R1` rather than completing a guessed
+   inventory or rolling back the receipt. Before proceeding from a repairable
    partial choice, validate the exact surviving view and its references,
    use only its existing mate repair, and verify convergence. Do not repair
    past an unresolved or contradictory pair and do not rewrite an
@@ -719,10 +723,9 @@ addresses for the control frames too.
 The ordered publication model below permits `I1/R0` only for an inventory
 that preserves the entire predecessor closure and contains the exact
 completion. Different selector generations prove neither. This is a
-candidate, not a claim that today's public API implements the transition.
-In particular, it does not yet bound a repeatable retirement after
-`I1/R1` or establish that a cramped singleton has room to stage `I1`.
-Do not acknowledge on the strength of the prepare protocol alone.
+candidate, not a claim that today's public API implements the transition
+or that a cramped singleton has room to stage `I1`. Do not acknowledge
+on the strength of the prepare protocol alone.
 
 Cut the first carrier before and between the span selector writes,
 between span readback and the receipt witness, during receipt selection,
@@ -790,6 +793,85 @@ A wide Pool cannot serialize its checkpoint workload behind a singleton
 drain or encode all members' inventories for each stream. Limit the trial
 to one owner and compare the entire interval through recovery and
 retirement. This design establishes no equal-guarantee performance gain.
+
+### Retire the frozen head in the completion root
+
+For the first singleton, finish one entire frozen stream birth or do not
+use this path. Select its final mapping and a **closed-through record**
+in the same canonical root. The record is durable log retirement for
+that exact birth and head, not an instruction to append a tombstone on
+the next open. Do not try this for a prefix with an uncovered suffix.
+
+1. Stop earlier head advances and end their writers' custody. Bind
+   the exact Pool, dataset, stream birth, terminal head identity and
+   interval to the completion assignment. Select that assignment before
+   a replayable reply. If the bound head is not yet durable, allow just
+   that exact head publication under the assignment. Verify it and all
+   its operands before replying. Every restart of the assigned
+   predecessor must refuse further advances. A volatile writer lock is
+   insufficient. The completion root must cover exactly the frozen
+   interval and name its final mapping and outstanding physical charges.
+   A sequence comparison or an empty volatile queue cannot prove closure.
+2. Select the completion through the ordered inventory and receipt
+   path. Carry the exact closure and retained ranges in the completed
+   root. Use the existing selected receipt to authenticate the root;
+   do not require the root body to contain its own receipt digest. A
+   torn, unresolved or older choice cannot assert retirement. An old
+   selected root still requires the exact log and completion credit.
+3. If reopen verifies the completing receipt and root, check the exact
+   closure and final dependencies. Do not read the retired log to
+   rediscover whether the stream ended. Until the selectors settle and
+   prior provider custody ends, neither release credit nor allow reuse.
+   At `fbb5d3015`, a surviving old normal receipt copy can still win
+   over a newer witness (`raw_receipt_wire::select`). The witness alone
+   cannot release anything. Use existing verified mate repair if needed;
+   do not allocate another Store birth or receipt generation. After
+   settlement, reconstruct the unused completion credit from the
+   selected state each time. Do not apply a refund delta on each reopen.
+4. Logical retirement consumes no second append. It does not make old
+   bytes free. Keep the charged log, metadata and workspace ranges out
+   of new append windows and allocation until the existing retention
+   and inventory path can prove they are unreferenced in every
+   recoverable view, including retained readers, snapshots or clones.
+   Staged bodies reused by the final mapping are live data, not retired
+   log space.
+   Fund that physical cleanup and its control writes separately; it
+   cannot depend on first spending the space it is about to recover.
+   Any later root that drops a reference must either carry forward the
+   charge or have exact evidence of physical reuse authority. Reuse an
+   address only with a fresh stream birth. The first carrier need not
+   recycle a busy log in place, but must bound occupied retired space:
+   do not admit a second protected stream until the first workspace can
+   safely be reused. If cleanup cannot fit, refuse the protected mode
+   rather than drain on borrowed capacity.
+
+`RecoveredIngestDrain.WholeStreamRetirement` models the distinction:
+matching closure with settled selectors and ended custody permits
+releasing finishing credit; it cannot free a range retained by any
+recoverable view. It assumes verified bytes, range bounds and custody.
+
+On a private singleton, stop after the successor witness, after either
+normal receipt write, and after the final verified selection. Repeat
+cold open at the same cut with both cleanup queues pending. Check exact
+old or completed composition, unchanged record frontier and receipt
+ceiling during reopen and selector repair, and no new replay of the
+closed stream. Substitute a partial closure or a wrong birth with the
+same sequence; require refusal. Before physical reclaim, a competing
+allocation must still see the retained ranges as charged. After exact
+reclaim, verify one fresh birth can reuse the space without replaying the
+old head. This test remains open; a real closed head, a restorable hold
+and a bounded physical reclaim must precede replayable replies.
+
+**Is this good enough?** Removing a retirement append saves a barrier
+only if completion already needs the selected root. A narrow singleton
+still needs space for the retained log and a funded reclaim turn; use
+direct placement when it cannot keep both. A global stream-close gate
+would serialize HPC checkpoints on the slowest writer. Keep this trial
+local; any wider design must retire independently protected intervals
+without losing cross-root retention. Charge the retained bytes, the
+admission pause and eventual physical reclaim when comparing with
+matched OpenZFS/Ceph. Do not count logical retirement as recovered
+capacity or an equal-guarantee speedup.
 
 ## Check the recovery boundary on the carrier
 

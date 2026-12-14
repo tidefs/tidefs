@@ -655,7 +655,9 @@ equivalent roster and failure evidence before adoption.
    durable log retirement, and terminal custody. If the log fills,
    schedule drain and throttle. Reserve head and retirement progress
    separately so a full log does not have to allocate from the waiting
-   transaction or overwrite a live record.
+   transaction or overwrite a live record. The first protected singleton
+   may [retire a whole frozen head in the completion root](recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root);
+   the same selection does not authorize physical reuse.
 
 ### Can one wait protect the last overwrite?
 

@@ -436,3 +436,72 @@ Qed.
 
 Print Assumptions empty_slots_cannot_discharge_a_handoff.
 Print Assumptions an_unrelated_handoff_does_not_block_empty_slots.
+
+Module WholeStreamRetirement.
+
+(* The birth identifies Pool, dataset and stream incarnation. The head
+   token identifies the exact authenticated head, not its sequence alone. *)
+Record head := Head { birth : nat; token : nat; first : nat; last : nat }.
+
+Definition same_head a b :=
+  (birth a =? birth b) && (token a =? token b) &&
+  (first a =? first b) && (last a =? last b).
+
+Definition release_finishing expected closed completion_exact settled ended :=
+  same_head expected closed && completion_exact && settled && ended.
+
+Theorem release_requires_exact_closed_head expected closed exact settled ended :
+  release_finishing expected closed exact settled ended = true ->
+  expected = closed /\ exact = true /\ settled = true /\ ended = true.
+Proof.
+  destruct expected as [b t f l], closed as [b' t' f' l']; simpl.
+  unfold release_finishing, same_head; cbn.
+  rewrite !andb_true_iff.
+  intros ((((((B & T) & F) & L) & E) & S) & C).
+  apply Nat.eqb_eq in B, T, F, L. subst. auto.
+Qed.
+
+(* Physical reuse needs its own selected inventory and retention proof.
+   A missing pin from this owner alone does not prove all views released. *)
+Definition may_reuse finishing_released (retained : list bool) reclaim_selected :=
+  finishing_released && negb (existsb (fun pinned => pinned) retained) && reclaim_selected.
+
+Theorem a_retained_view_blocks_reuse closed retained selected :
+  In true retained -> may_reuse closed retained selected = false.
+Proof.
+  intro H. assert (existsb (fun pinned => pinned) retained = true) as P.
+  { apply existsb_exists. now exists true. }
+  unfold may_reuse. now rewrite P; simpl; repeat rewrite andb_false_r.
+Qed.
+
+Theorem logical_close_is_not_a_reclaim_decision retained :
+  may_reuse true retained false = false.
+Proof. unfold may_reuse. now rewrite andb_false_r. Qed.
+
+Theorem outstanding_custody_blocks_reuse expected closed exact settled retained selected :
+  may_reuse (release_finishing expected closed exact settled false) retained selected = false.
+Proof. unfold may_reuse, release_finishing. now rewrite andb_false_r. Qed.
+
+(* Residual credit is projected anew from the selected state. [gross]
+   includes the two disjoint charges (retained bytes, unused reservation).
+   Neither reconstruction nor logical close subtracts bytes from retained. *)
+Definition available (gross retained finishing : nat) (closed : bool) :=
+  gross - retained - (if closed then 0 else finishing).
+
+Theorem close_releases_only_unused_credit gross retained finishing :
+  retained + finishing <= gross ->
+  available gross retained finishing true =
+    available gross retained finishing false + finishing.
+Proof. unfold available. lia. Qed.
+
+Theorem retained_bytes_do_not_become_credit_on_close gross retained finishing :
+  retained <= gross -> available gross retained finishing true + retained = gross.
+Proof. unfold available. lia. Qed.
+
+Print Assumptions release_requires_exact_closed_head.
+Print Assumptions a_retained_view_blocks_reuse.
+Print Assumptions logical_close_is_not_a_reclaim_decision.
+Print Assumptions outstanding_custody_blocks_reuse.
+Print Assumptions close_releases_only_unused_credit.
+Print Assumptions retained_bytes_do_not_become_credit_on_close.
+End WholeStreamRetirement.
