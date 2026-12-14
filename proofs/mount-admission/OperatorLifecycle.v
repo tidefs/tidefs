@@ -1636,6 +1636,20 @@ Qed.
 
 Print Assumptions live_dataset_inventory_requires_valid_ids_and_unique_paths_and_ids.
 
+Definition live_snapshot_inventory_keys_valid filesystem_names volume_paths volume_ids :=
+  unique_dataset_keys filesystem_names && unique_dataset_keys volume_paths && unique_dataset_keys volume_ids.
+
+Theorem live_snapshot_inventory_requires_distinct_names_paths_and_ids
+    filesystem_names volume_paths volume_ids :
+  live_snapshot_inventory_keys_valid filesystem_names volume_paths volume_ids = true ->
+  NoDup filesystem_names /\ NoDup volume_paths /\ NoDup volume_ids.
+Proof.
+  unfold live_snapshot_inventory_keys_valid. rewrite !andb_true_iff.
+  intros [[Names Paths] Ids]. repeat split; now apply unique_dataset_keys_no_duplicates.
+Qed.
+
+Print Assumptions live_snapshot_inventory_requires_distinct_names_paths_and_ids.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.

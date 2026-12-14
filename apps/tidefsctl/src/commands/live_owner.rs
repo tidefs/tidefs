@@ -2557,11 +2557,27 @@ fn parse_live_snapshot_inventory(
     let (Some(filesystems), Some(volumes)) = (value["snapshots"].as_array(), value["volume_snapshots"].as_array()) else {
         return Err(malformed("live snapshot inventory is missing its row arrays"));
     };
-    if !filesystems.iter().all(valid_live_filesystem_snapshot_row) {
-        return Err(malformed("live snapshot inventory contains an invalid filesystem snapshot row"));
+    let mut names = HashSet::new();
+    for row in filesystems {
+        let Some(name) = row["name"].as_str().filter(|_| valid_live_filesystem_snapshot_row(row)) else {
+            return Err(malformed("live snapshot inventory contains an invalid filesystem snapshot row"));
+        };
+        if !names.insert(name) {
+            return Err(malformed("live snapshot inventory contains a duplicate filesystem snapshot name"));
+        }
     }
-    if !volumes.iter().all(valid_live_volume_snapshot_row) {
-        return Err(malformed("live snapshot inventory contains an invalid volume snapshot row"));
+    let mut paths = HashSet::new();
+    let mut ids = HashSet::new();
+    for row in volumes {
+        let (Some(path), Some(id)) = (row["path"].as_str(), row["id"].as_str()) else {
+            return Err(malformed("live snapshot inventory contains an invalid volume snapshot row"));
+        };
+        if !valid_live_volume_snapshot_row(row) {
+            return Err(malformed("live snapshot inventory contains an invalid volume snapshot row"));
+        }
+        if !paths.insert(path) || !ids.insert(id) {
+            return Err(malformed("live snapshot inventory contains a duplicate volume snapshot path or ID"));
+        }
     }
     Ok(value)
 }
