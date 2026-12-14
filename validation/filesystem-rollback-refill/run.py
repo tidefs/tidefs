@@ -11,6 +11,7 @@ import time
 
 MIB = 1 << 20
 WITNESS = hashlib.shake_256(b"captured witness").digest(128 << 10)
+PARENT_WITNESS = hashlib.shake_256(b"parent witness").digest(128 << 10)
 POST_SNAPSHOT = hashlib.shake_256(b"post-snapshot file").digest(16 * MIB)
 
 
@@ -25,7 +26,7 @@ def available(path):
     return stats.f_bavail * stats.f_frsize
 
 
-def measure(cli_path, scratch, copies, mode):
+def measure(cli_path, scratch, copies, mode, named):
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
 
     def cli(*args, check=True):
@@ -70,16 +71,31 @@ def measure(cli_path, scratch, copies, mode):
 
         def stop():
             nonlocal owner
-            cli("pool", "export", name)
+            for attempt in range(10):
+                result = cli("pool", "export", name, check=False)
+                if result.returncode == 0:
+                    break
+                if not named or "was detached but its carrier is still draining;" not in result.stderr:
+                    raise RuntimeError(result)
+                time.sleep(0.1 * (attempt + 1))
+            else:
+                raise RuntimeError(result)
             assert owner.wait(timeout=45) == 0
             owner = None
             assert not os.path.ismount(mount)
 
-        snapshot = f"{name}@before"
-        witness = mount / "witness"
-        victim = mount / "victim"
+        source = f"{name}/child" if named else name
+        source_mount = mount / "child" if named else mount
+        snapshot = f"{source}@before"
+        witness = source_mount / "witness"
+        victim = source_mount / "victim"
+        parent_witness = mount / "parent-witness"
         try:
             start()
+            if named:
+                write_synced(parent_witness, PARENT_WITNESS)
+                cli("filesystem", "create", source)
+                assert os.path.ismount(source_mount)
             write_synced(witness, WITNESS)
             cli("snapshot", "create", snapshot)
             write_synced(victim, POST_SNAPSHOT)
@@ -87,7 +103,7 @@ def measure(cli_path, scratch, copies, mode):
             before = available(mount)
             if mode == "unlink":
                 victim.unlink()
-                root = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                root = os.open(source_mount, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     os.fsync(root)
                 finally:
@@ -97,6 +113,11 @@ def measure(cli_path, scratch, copies, mode):
                 assert "rolled back to snapshot 'before'" in reply, reply
             stop()
             start()
+            if named:
+                if not os.path.ismount(source_mount):
+                    cli("filesystem", "mount", source, source_mount)
+                assert os.path.ismount(source_mount)
+                assert parent_witness.read_bytes() == PARENT_WITNESS
             assert witness.read_bytes() == WITNESS
             cli("snapshot", "scrub", snapshot)
             if mode == "keep":
@@ -117,10 +138,12 @@ def measure(cli_path, scratch, copies, mode):
             else:
                 raise AssertionError("refill failed to reach ENOSPC")
             assert witness.read_bytes() == WITNESS
-            print(json.dumps(dict(copies=copies, mode=mode, seed_bytes=len(POST_SNAPSHOT),
+            if named:
+                assert parent_witness.read_bytes() == PARENT_WITNESS
+            stop()
+            print(json.dumps(dict(copies=copies, mode=mode, named=named, seed_bytes=len(POST_SNAPSHOT),
                                   before_bytes=before, cold_bytes=cold, idle_bytes=idle,
                                   synced_refill_bytes=i * MIB)), flush=True)
-            stop()
         finally:
             if owner is not None:
                 cli("pool", "export", name, check=False)
@@ -141,9 +164,10 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--copies", type=int, choices=(1, 2), nargs="+", default=(1, 2))
     parser.add_argument("--mode", choices=("keep", "unlink", "rollback"), nargs="+", default=("keep", "unlink", "rollback"))
+    parser.add_argument("--named", action="store_true", help="apply the action to a child; refill from its parent")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("requires an isolated Linux guest with root, FUSE, and mount permissions")
     for copies in args.copies:
         for mode in args.mode:
-            measure(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), copies, mode)
+            measure(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), copies, mode, args.named)
