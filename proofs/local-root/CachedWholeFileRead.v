@@ -1696,6 +1696,20 @@ Proof. reflexivity. Qed.
 Print Assumptions inline_keeps_fixed_worker_gauge.
 Print Assumptions deferred_has_live_gauge.
 
+(* The writable reader can only reply from a checked current view or
+   from the guarded live read. Neither path publishes payload copies. *)
+Definition complete_pinned_read (same_view : bool) (verified : option nat)
+    (visible : nat) : nat :=
+  match same_view, verified with true, Some value => value | _, _ => visible end.
+Theorem withdrawn_read_returns_live_bytes verified visible :
+  complete_pinned_read false verified visible = visible.
+Proof. reflexivity. Qed.
+Theorem refused_plan_returns_live_bytes same_view visible :
+  complete_pinned_read same_view None visible = visible.
+Proof. now destruct same_view. Qed.
+Print Assumptions withdrawn_read_returns_live_bytes.
+Print Assumptions refused_plan_returns_live_bytes.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

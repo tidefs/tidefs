@@ -765,9 +765,35 @@ direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
 or filesystem only where the direct/no-cache and hold boundaries match;
 report this stall witness as progress, not parity or throughput.
 
+### Revalidate a writable mount's pinned read at completion
+
+The fixed-view worker can also serve explicit `O_DIRECT` reads on a
+writable `noatime` Linux root mount with no kernel writeback. It still
+requires the clean open view, the exact member receipts, and optional
+worker credit. The FUSE session retains the handle until completion.
+The worker must not take the adapter engine lock or submit a second job
+while it holds the credit.
+
+After reading, check the exact open view and handle generation under
+the selected Pool owner. A write, truncate, reclaim, or root replacement
+can withdraw the view. If it is gone, discard the worker result, including
+any error from that predecessor, and read the current file under the same
+owner, including dirty bytes and the live EOF. A refused member plan uses
+that guarded path too. The inode number cannot be reused by rollback,
+which preserves the allocation high-water mark. No direct reply installs
+payload in either cache. Export drains the job before the session drops
+its engine.
+
+Test the mounted worker with a buffered hit, independent file sync, and
+a same-file edit during the hold. Require exact replacement bytes after
+withdrawal and exact data after export and reimport. A missing credit or
+view must leave the request inline. If a disjoint durable operation must
+wait for worker credit, or if an edit can leak an obsolete reply from a
+withdrawn view, leave writable mounts serial.
+
 ### Report fixed direct-read dispatch by Pool
 
-For a valid fixed Linux direct request, count one disposition near
+For a valid Linux fixed-view direct request, count one disposition near
 handoff: admitted to the worker, kept inline because the session is
 busy, or kept inline because the engine declined. Engine refusal covers
 missing credit, an unavailable view, and unsupported requests. It is not

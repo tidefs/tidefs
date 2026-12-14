@@ -66,6 +66,37 @@ payload fill. The dataset appears under `uncharged_history` in JSON
 while its worker runs and after it completes. The read does not create
 a resident payload entry. Both files must still reopen with exact bytes.
 
+### Revalidate direct reads on a writable mount
+
+Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
+`serial` on `tidefs/tidefs@01c05a86e` and `progress` on the candidate.
+Keep the same Linux `noatime` mount, sparse member, and worker slots.
+The candidate must serve a buffered owner hit and complete an unrelated
+`fsync` while the 256 KiB direct read is held. Use `without-credit` to
+check inline fallback.
+
+| Sequence | Build and credit | Hit before release | Buffered `pread` |
+|---:|---|---|---:|
+| 1 | Baseline, 3 slots | No | 1,009.056 ms |
+| 2 | Candidate, 3 slots | Yes | 1.178 ms |
+| 3 | Candidate, 3 slots | Yes | 1.599 ms |
+| 4 | Baseline, 3 slots | No | 1,017.824 ms |
+| 5 | Candidate, Pool limit 0 | No | 1,019.615 ms |
+
+Use `progress --check-activity` with `--writable overwrite`, `truncate`,
+or `rollback`. Each edit completes while the direct read is held. The
+first result must include the dirty overwrite, end at the shortened EOF,
+or return the restored snapshot bytes, respectively. All three passed
+with exact bytes after reimport. The original read-only case also passed.
+
+The first preflights overlapped compilation and did not verify progress:
+one status call outlasted the interposer and one sibling sync timed out.
+The final runs opened the clean direct handle after fixture setup and
+ran without builds. These times show progress under the controlled hold,
+not unforced throughput or a comparison with OpenZFS or Ceph. The four
+focused filesystem and 156 adapter tests, Clippy, and the Rocq check of
+`CachedWholeFileRead.v` passed.
+
 ## Overlap across mounted datasets
 
 The fixture first commits exact content and exports normally. After a cold

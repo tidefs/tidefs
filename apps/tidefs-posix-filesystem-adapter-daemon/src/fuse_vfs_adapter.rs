@@ -3205,13 +3205,26 @@ enum LocalReadRetention {
     ReadOnlyImport,
 }
 
+// Keep the admitted engine handle alive through its final direct reply.
+struct FixedReadCompletion {
+    fh: u64,
+    done: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl FixedReadCompletion {
+    fn wait(self) {
+        let done = self.done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = done.recv();
+    }
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
-    fixed_read_completion: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+    fixed_read_completion: Option<FixedReadCompletion>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3827,10 +3840,17 @@ impl FuseVfsAdapter {
             && !self.guest_transport
     }
 
-    fn prepare_fixed_host_direct_read(
+    fn prepare_host_pinned_direct_read(
         &mut self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
     ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
-        if !self.fixed_host_reader() || offset < 0
+        let mutable_local = cfg!(target_os = "linux")
+            && self.local_read_retention == LocalReadRetention::Daemon
+            && !self.read_only
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+            && !self.force_direct_io
+            && !self.writeback_cache_enabled
+            && !self.guest_transport;
+        if !(self.fixed_host_reader() || mutable_local) || offset < 0
             || (offset as u64) % DIRECT_IO_ALIGNMENT != 0
             || u64::from(size) % DIRECT_IO_ALIGNMENT != 0
         {
@@ -3846,7 +3866,7 @@ impl FuseVfsAdapter {
             return None;
         }
         if let Some(done) = self.fixed_read_completion.as_mut() {
-            if matches!(done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+            if matches!(done.done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                 if let Ok(mut cache) = self.page_cache.lock() {
                     cache.record_fixed_read_inline(true);
                 }
@@ -9853,8 +9873,7 @@ impl Filesystem for FuseVfsAdapter {
         // The FUSE loop will admit no more jobs. Let the captured member
         // view and reply finish before dropping the mounted engine.
         if let Some(done) = self.fixed_read_completion.take() {
-            let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = done.recv();
+            done.wait();
         }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
@@ -10272,9 +10291,9 @@ impl Filesystem for FuseVfsAdapter {
         // The request flag is only a shortcut. Admission checks the saved
         // handle and direct-I/O flags before moving the reply off-thread.
         if flags & libc::O_DIRECT != 0 {
-            if let Some(start) = self.prepare_fixed_host_direct_read(ino, fh, offset, size, lock_owner) {
+            if let Some(start) = self.prepare_host_pinned_direct_read(ino, fh, offset, size, lock_owner) {
                 let (done, completion) = std::sync::mpsc::channel::<()>();
-                self.fixed_read_completion = Some(Mutex::new(completion));
+                self.fixed_read_completion = Some(FixedReadCompletion { fh, done: Mutex::new(completion) });
                 let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
                 let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
                 start(Box::new(move |result| {
@@ -10439,6 +10458,11 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
+        if self.fixed_read_completion.as_ref().is_some_and(|job| job.fh == fh) {
+            if let Some(done) = self.fixed_read_completion.take() {
+                done.wait();
+            }
+        }
         let result = self.dispatch_release(ino, fh, flags as u32, lock_owner, flush);
         reply_empty_ok_or_errno(reply, result);
     }

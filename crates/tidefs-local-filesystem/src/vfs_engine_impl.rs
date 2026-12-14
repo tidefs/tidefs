@@ -8113,7 +8113,7 @@ impl VfsEngine for VfsLocalFileSystem {
         offset: u64,
         size: u32,
     ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
-        if !self.read_only || self.timestamp_policy != TimestampPolicy::Noatime
+        if self.timestamp_policy != TimestampPolicy::Noatime
             || !crate::content::MemberReadPlan::detached_request_size(size as usize)
         {
             return None;
@@ -8124,7 +8124,9 @@ impl VfsEngine for VfsLocalFileSystem {
         {
             return None;
         }
-        self.fs.prepare_fixed_open_read(fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize)
+        self.fs.prepare_fixed_open_read(
+            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only,
+        )
     }
 
     fn record_read_access(

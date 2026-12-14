@@ -27327,10 +27327,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, revalidate a writable mount's pinned direct read.**
-Try one optional worker read on a writable Linux `noatime` root. Check
-that an unrelated buffered hit can finish while the read waits, and that
-a same-file edit withdraws the view before the worker replies.
+**Writable Linux FUSE can revalidate a pinned direct read at completion.**
+With `noatime`, a clean singleton open view, and optional worker credit,
+the [mounted check](../validation/local-read-progress/README.md#revalidate-direct-reads-on-a-writable-mount)
+kept a buffered owner hit and disjoint sync moving during a held read.
+Same-file overwrite, truncate, and rollback returned the current bytes.
+This does not qualify writeback, attached, or clustered mounts.
 
 **Pool cache status shows fixed direct-read dispatch.**
 Pool and dataset reports distinguish worker dispatch, a busy session and

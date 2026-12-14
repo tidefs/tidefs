@@ -932,7 +932,8 @@ pub trait VfsEngine {
         Ok((bytes, None))
     }
 
-    /// Admit an independently pinned direct read on a fixed read-only view.
+    /// Admit a direct read on an independently pinned view. A mutable
+    /// implementation must check that view again before using the result.
     /// A refusal leaves the caller on the ordinary read path. Invoke the
     /// returned job only after releasing the engine and request locks.
     fn prepare_fixed_direct_read(

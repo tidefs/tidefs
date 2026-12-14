@@ -3183,16 +3183,21 @@ impl SharedPoolDatasetOwner {
         bytes
     }
 
-    // The FUSE carrier also checks its fixed local host mode. State it here
-    // against the actual store, not just against a read-only VFS wrapper.
+    // The FUSE carrier checks its noatime standalone host mode. A
+    // read-only VFS wrapper alone does not make the backing store fixed.
     fn prepare_fixed_open_read(
-        &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
+        &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
     ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
-        if self.attached || self.dataset != ROOT_DATASET_ID || !self.borrow().store.pool().is_read_only() {
+        if self.attached || self.dataset != ROOT_DATASET_ID {
             return None;
         }
         let permit = self.worker_budget.try_reserve_optional()?;
-        let (view, reader) = self.pin_open_range(inode, handle, generation, len)?;
+        let selected = self.borrow();
+        if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
+            return None;
+        }
+        let (view, reader) = self.pin_open_range(inode, binding.0, binding.1, len)?;
+        drop(selected);
         self.member_read_worker_pool()?;
         let owner = self.clone();
         let workers = Arc::clone(&self.member_read_workers);
@@ -3204,17 +3209,41 @@ impl SharedPoolDatasetOwner {
                         Some(plan) => plan.read(None),
                         None => Ok(None),
                     });
+                let bytes = if read_only {
+                    read.and_then(|bytes| match bytes {
+                        Some(bytes) => Ok(bytes),
+                        None => owner.direct_member_read(inode, offset, len),
+                    })
+                } else {
+                    owner.complete_mutable_open_read(&view, binding, offset, len, read)
+                };
                 drop(view);
-                let bytes = read.and_then(|bytes| match bytes {
-                    Some(bytes) => Ok(bytes),
-                    None => owner.direct_member_read(inode, offset, len),
-                });
                 let result = bytes.map_err(|error| vfs_engine_impl::map_errno(&error));
                 drop(owner);
                 drop(permit);
                 reply(result);
             });
         }))
+    }
+
+    fn complete_mutable_open_read(
+        &self, view: &Arc<OpenFileRead>, binding: (u64, u64), offset: u64, len: usize,
+        read: Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
+        // The raw lease is gone before taking the owner. Never wait here
+        // for the adapter engine, another worker, or another worker credit.
+        let owner = self.borrow();
+        let current = !owner.store.publication_requires_reopen()
+            && self.open_file_reads.lock().unwrap()[self.open_read_slots()].iter().flatten().any(|entry| {
+                entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
+                    && entry.bindings.contains(&Some(binding))
+            });
+        if current {
+            if let Some(bytes) = read? {
+                return Ok(bytes);
+            }
+        }
+        owner.read_file_range_by_inode(view.file.inode, offset, len)
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,
@@ -23088,9 +23117,21 @@ mod orphan_index_integration_tests {
         let read = |inode, handle| child.read_open_range(inode, handle, 1, span as u64, span).unwrap();
         assert_eq!(read(edited, 1).as_deref(), Some(&original[span..]));
         assert_eq!(read(edited, 2).as_deref(), Some(&original[span..]));
+        let (predecessor, lease) = child.pin_open_range(edited, 1, 1, span).unwrap();
+        drop(lease);
+        assert_eq!(child.complete_mutable_open_read(
+            &predecessor, (1, 1), span as u64, span, Ok(None),
+        ).unwrap(), original[span..]);
         let replacement = vec![0x62; span];
         let mut offset = span as u64;
         child.write_open_handle(edited, &mut offset, false, &replacement, TimestampPolicy::Noatime).unwrap();
+        assert_eq!(child.complete_mutable_open_read(
+            &predecessor, (1, 1), span as u64, span, Ok(Some(original[span..].to_vec())),
+        ).unwrap(), replacement);
+        assert_eq!(child.complete_mutable_open_read(
+            &predecessor, (1, 1), span as u64, span, Err(FileSystemError::CorruptContent { inode_id: edited }),
+        ).unwrap(), replacement);
+        drop(predecessor);
         assert!(read(edited, 1).is_none() && read(edited, 2).is_none());
         assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
         child.flush_open_handle(edited).unwrap();
