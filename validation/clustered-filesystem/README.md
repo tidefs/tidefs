@@ -1502,14 +1502,33 @@ stopped at least one run. One slot-one trial instead elected voter 2.
 Waiting for both enrollment listeners before bootstrap, in a disposable
 fixture copy, did not make the other reply-cut cases reach the cut.
 These runs do not establish why startup stalled. No product or fixture
-defaults changed. Minority return and a live holder's recovery of a lost
-recall reply remain unverified on this build.
+defaults changed. Minority return remains unverified on this build.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Tested CLI | `b8fc4aa8a4f5bc9e26432fa59f08c4cf1339e9ce4e59df6613716c65f311a825` |
 | Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
 | Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
+
+#### Recover a lost recall reply after leader loss
+
+With OpenRaft `0.10.2`, a holder opened the renamed file on copies of
+the stopped cluster's members and journals. During unmount, a relay
+withheld 208 encrypted recall reply bytes. The fixture stopped voter 1
+before the holder received that reply. The stopped journal contained
+recall 10 in term 4 and no release for grant 2.
+
+The surviving pair committed a new recall at index 12 and one release
+at index 13 in term 5. The release named the same grant and writer
+certificate and referred to recall 12. The holder confirmed the return
+2.198 seconds after unmount began. With voter 1 still down, a third
+writer read the exact contents of `renamed` and returned its own grant.
+The pair retained the exact earlier commands and member bytes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Successful lost-recall log | `77799b242427ae4296829a04354ae1c40f53785c4ef3d793b41d1ce9724772c5` |
 
 #### Confirm a lost release reply after leader loss
 

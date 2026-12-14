@@ -51715,10 +51715,11 @@ the CLI distinguishes a [failed status request](../validation/clustered-filesyst
 from a response without a verified view. The refusal, request count,
 and authorization are unchanged. Only a verified view names the grant.
 
-**Taken — session 6952, verify clustered FUSE recovery of a lost recall reply.**
-Stop the leader with a committed recall reply withheld and no release
-committed. Keep the holder alive and check the new recall, exact release,
-and successor readback on the surviving pair.
+**Clustered FUSE lost recall reply with pre-vote.** The
+[mounted handback](../validation/clustered-filesystem/README.md#recover-a-lost-recall-reply-after-leader-loss)
+stopped the leader after the recall committed and before any release.
+The surviving pair renewed the recall in a new term and committed one
+release. A successor read the file and returned its own grant.
 
 **Clustered FUSE cold handback after holder death.** The
 [two cold followers](../validation/clustered-filesystem/README.md#recover-a-committed-release-after-the-holder-dies)
@@ -51736,8 +51737,8 @@ the exact bytes and returned its own grant while the leader was down.
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
 withheld, the cold pair preserved the recall and refused a successor,
-but the refusal did not identify the grant. Minority return and a live
-holder's lost-recall recovery remain unverified on this build. Offline
+but the refusal did not identify the grant. Minority return remains
+unverified on this build. Offline
 replay of the cold pair's agreed prefix recovered the exact `Busy`
 attempt and returned the recalled grant for that attempt. After fixing
 the standalone probe's loopback setup, the copied pair elected and
