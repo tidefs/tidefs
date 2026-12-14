@@ -38823,6 +38823,37 @@ and equal-durability performance remain unqualified.
 | Matched Strict without named turnover | `42a23aeabdbad000487142e5063e85072a33a72fe5e4f0f997b7e360fa7689af` |
 | Named replacement VM cuts | `8217dec854d577f754b06569220c79d6f0862c4d717ae6f0f0e9ca77a106dd34` |
 
+**Verified privately — bounded reclaim-queue reuse during sustained refill.**
+After a 225 MiB FUSE fill, Strict and Writeback each completed 63 × 3 MiB
+file overwrites with `fsync`, plus 768 completed kernel flushes for 4 KiB
+direct writes across three named-volume LBAs. Each retained one live
+mapped reclaim index across 64 observed births. Named writes added zero
+live rows after warmup. File overwrites added 26 live rows in Strict and
+18 in Writeback over the whole run, rather than about 90 across three
+writes in the earlier trial. The matched short Strict control without
+queue turnover retained 104 live reclaim indexes after three overwrites.
+Cold read-only import verified all files, the full expected volume and
+unchanged member digests. The checked model preserves retained and serial
+names and admits recurrence at fresh mapped births; it does not verify
+Rust or media. These are compact-fixture correctness runs, not a
+new-member, native-writer, physical power-loss or performance qualification.
+
+| Private VM evidence | SHA-256 |
+| --- | --- |
+| CLI `ae6e04370` | `5ff559dcde3412ea269040711884c9a94d84216b59cd1cbefb05e92bedf4a53f` |
+| Sustained Strict | `8cdeace81fb9755dbc823d693b16d5d1d2af40af2869a445dc6170c2c3d64e0a` |
+| Sustained Writeback | `ae87f326b8ec27ec4501200aba8e143d742361ef24efbb57ef3ea94eb4476e11` |
+| Strict control without queue turnover | `d3519839d0a1df0845a31f6eaae8621a8c07593210a8ff73667065de77e1b7c1` |
+
+**Taken — session three, ordinary singleton bootstrap of mapped placement.**
+Use an ordinary operator create and mounted writable import, with no
+fixture conversion or test switch. Settle the serial inventory and its
+replay stop before selecting any mapped successor; an interrupted first
+selection must recover the previous canonical graph. Keep the candidate
+private until all release readers and durability/performance gates agree.
+This covers Store-backed standalone operator/FUSE/ublk, not native serial
+span admission or native writer changes.
+
 **Taken — session three, mapped mounted reclaim index and page turnover.**
 The named warm workload stopped growing the placement graph, but three
 3 MiB FUSE replacements added roughly 90 live rows. Separate mounted
