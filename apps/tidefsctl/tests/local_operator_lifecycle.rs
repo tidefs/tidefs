@@ -5202,15 +5202,27 @@ fn offline_snapshot_holds_require_a_readable_captured_root() {
 
 #[test]
 fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
-    check_offline_volume_destroy_payload(true);
+    check_offline_volume_destroy_payload(VolumeDeletionTarget::Snapshot);
 }
 
 #[test]
 fn offline_volume_destroy_refuses_damaged_payload_before_writes() {
-    check_offline_volume_destroy_payload(false);
+    check_offline_volume_destroy_payload(VolumeDeletionTarget::Volume);
 }
 
-fn check_offline_volume_destroy_payload(snapshot: bool) {
+#[test]
+fn offline_volume_clone_delete_refuses_damaged_payload_before_writes() {
+    check_offline_volume_destroy_payload(VolumeDeletionTarget::Clone);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VolumeDeletionTarget {
+    Volume,
+    Snapshot,
+    Clone,
+}
+
+fn check_offline_volume_destroy_payload(target: VolumeDeletionTarget) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
     use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
@@ -5252,14 +5264,29 @@ fn check_offline_volume_destroy_payload(snapshot: bool) {
             )
             .unwrap();
         let mut volume = runtime.open_volume("vol").unwrap();
-        volume.write_blocks(&runtime, 0, &saved).unwrap();
+        let payload = if target == VolumeDeletionTarget::Clone {
+            &latest
+        } else {
+            &saved
+        };
+        volume.write_blocks(&runtime, 0, payload).unwrap();
         volume.flush(&mut runtime).unwrap();
         drop(volume);
-        if snapshot {
-            runtime.create_volume_snapshot("vol@saved").unwrap();
-            let mut volume = runtime.open_volume("vol").unwrap();
-            volume.write_blocks(&runtime, 0, &latest).unwrap();
-            volume.flush(&mut runtime).unwrap();
+        match target {
+            VolumeDeletionTarget::Volume => {}
+            VolumeDeletionTarget::Snapshot => {
+                runtime.create_volume_snapshot("vol@saved").unwrap();
+                let mut volume = runtime.open_volume("vol").unwrap();
+                volume.write_blocks(&runtime, 0, &latest).unwrap();
+                volume.flush(&mut runtime).unwrap();
+            }
+            VolumeDeletionTarget::Clone => {
+                runtime.create_volume_snapshot("vol@saved").unwrap();
+                runtime.create_volume_clone("clone", "vol@saved").unwrap();
+                let mut clone = runtime.open_volume("clone").unwrap();
+                clone.write_blocks(&runtime, 0, &saved).unwrap();
+                clone.flush(&mut runtime).unwrap();
+            }
         }
     }
 
@@ -5278,15 +5305,16 @@ fn check_offline_volume_destroy_payload(snapshot: bool) {
         );
         at as u64
     };
-    let (kind, path) = if snapshot {
-        ("snapshot", "vol@saved")
-    } else {
-        ("volume", "vol")
+    let (args, path): (&[&str], &str) = match target {
+        VolumeDeletionTarget::Volume => (&["volume", "destroy"], "vol"),
+        VolumeDeletionTarget::Snapshot => (&["snapshot", "destroy"], "vol@saved"),
+        VolumeDeletionTarget::Clone => (&["snapshot", "clone", "delete"], "clone"),
     };
     let selector = format!("{}/{path}", pool.name);
     let destroy = || {
         ctl()
-            .args([kind, "destroy", &selector, "--devices"])
+            .args(args)
+            .args([&selector, "--devices"])
             .arg(&pool.member)
             .output()
             .unwrap()
@@ -5297,7 +5325,7 @@ fn check_offline_volume_destroy_payload(snapshot: bool) {
     };
     let selected = || {
         let runtime = inspect();
-        let id = if snapshot {
+        let id = if target == VolumeDeletionTarget::Snapshot {
             runtime.dataset_catalog().snapshot_lookup(path).unwrap()
         } else {
             runtime.dataset_catalog().lookup(path).unwrap()
@@ -5305,6 +5333,8 @@ fn check_offline_volume_destroy_payload(snapshot: bool) {
         *runtime.dataset_root(id).unwrap()
     };
     let original = selected();
+    let origin = (target == VolumeDeletionTarget::Clone)
+        .then(|| inspect().volume_snapshot_summary_at("vol@saved").unwrap());
     let raw = File::options().write(true).open(&pool.member).unwrap();
     raw.write_all_at(&[saved[0] ^ 1], offset).unwrap();
     raw.sync_all().unwrap();
@@ -5335,9 +5365,15 @@ fn check_offline_volume_destroy_payload(snapshot: bool) {
     assert!(output.contains("logically destroyed"), "{output}");
     let runtime = inspect();
     assert!(!runtime.dataset_catalog().contains(path));
-    if snapshot {
+    if target != VolumeDeletionTarget::Volume {
         let volume = runtime.open_volume("vol").unwrap();
         assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), latest);
+    }
+    if let Some(origin) = origin {
+        assert_eq!(
+            runtime.volume_snapshot_summary_at("vol@saved").unwrap(),
+            origin
+        );
     }
 }
 
