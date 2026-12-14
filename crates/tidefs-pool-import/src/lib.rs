@@ -1983,9 +1983,9 @@ pub fn verify_live_member_geometry(tree: &DeviceType) -> Result<(), ImportError>
     verify_opened_member_capacities(tree, &mut members)
 }
 
-/// Bind live import reuse to the labels on the same handles used for the
-/// geometry checks. A successful check grants no write custody.
-pub fn verify_live_import_members(
+/// Bind an explicit live Pool request to the labels on the same handles
+/// used for the geometry checks. A successful check grants no write custody.
+pub fn verify_live_selected_members(
     config: &PoolConfig,
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), ImportError> {

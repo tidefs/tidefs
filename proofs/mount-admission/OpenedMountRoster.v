@@ -124,29 +124,30 @@ Theorem non_member_replacement_never_authorizes_label_io discovered :
   admits_opened_member discovered OtherFile = false.
 Proof. reflexivity. Qed.
 
-(* Geometry alone cannot stand in for identity on a reopened member. *)
-Section LiveImport.
+(* An explicit request may select an existing Pool owner only if its
+   reopened members match discovery, regardless of the owner operation. *)
+Section ExplicitLivePoolRequest.
   Context {Member : Type}.
   Variable equal : Member -> Member -> bool.
   Hypothesis equal_exact : forall a b, equal a b = true -> a = b.
 
-  Definition reuse_opened_member geometry selected opened :=
+  Definition accepts_opened_member geometry selected opened :=
     geometry && match opened with
                 | Some member => equal selected member
                 | None => false
                 end.
 
-  Theorem blank_opened_member_refuses_live_import geometry selected :
-    reuse_opened_member geometry selected None = false.
+  Theorem blank_opened_member_refuses_live_pool_request geometry selected :
+    accepts_opened_member geometry selected None = false.
   Proof. now destruct geometry. Qed.
 
-  Theorem live_import_receipt_matches_opened_member geometry selected opened :
-    reuse_opened_member geometry selected (Some opened) = true -> selected = opened.
-  Proof. unfold reuse_opened_member. rewrite andb_true_iff. intros [_ H]. now apply equal_exact. Qed.
-End LiveImport.
+  Theorem explicit_live_pool_request_matches_opened_member geometry selected opened :
+    accepts_opened_member geometry selected (Some opened) = true -> selected = opened.
+  Proof. unfold accepts_opened_member. rewrite andb_true_iff. intros [_ H]. now apply equal_exact. Qed.
+End ExplicitLivePoolRequest.
 
-Print Assumptions blank_opened_member_refuses_live_import.
-Print Assumptions live_import_receipt_matches_opened_member.
+Print Assumptions blank_opened_member_refuses_live_pool_request.
+Print Assumptions explicit_live_pool_request_matches_opened_member.
 
 (* Offline inspection consumes the selected opened roster, but does not
    have the serving carrier's authority to read a split receipt ceiling. *)
