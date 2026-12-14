@@ -347,10 +347,9 @@ fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
     let first = fs.create_file("/first", 0o640).unwrap().inode_id;
     let collide = std::env::var_os("TIDEFS_TEST_COLLIDE_SUCCESSOR_STRIPE").is_some();
     if collide {
-        // Force two different inodes onto the same reconciliation stripe.
-        for i in 1..WRITE_CACHE_RECONCILIATION_STRIPES {
-            fs.create_file(&format!("/stripe-{i}"), 0o600).unwrap();
-        }
+        fs.advance_native_probe_inode_floor(
+            first.get() + WRITE_CACHE_RECONCILIATION_STRIPES as u64,
+        );
     }
     let peer_ino = fs.create_file("/peer", 0o640).unwrap().inode_id;
     if collide {

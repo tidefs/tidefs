@@ -3,12 +3,12 @@ use super::{
     stage_filesystem_checkpoint, FilesystemCheckpointOutcome, FilesystemStatePublication,
     TransactionIdentity,
 };
+use crate::write_buffer_space::BufferedClaim;
 use crate::{
     admission::LocalAdmissionPermit, reclaim_persistence, AdmittedBufferedWrite,
-    BPlusTreeReclaimQueue, FileSystemError, InodeId, InodeRecord,
-    LocalFileSyncStart, MountedCommitAttempt, NodeKind, PoolDatasetOwner, Result, SpaceAccounting,
+    BPlusTreeReclaimQueue, FileSystemError, InodeId, InodeRecord, LocalFileSyncStart,
+    MountedCommitAttempt, NodeKind, PoolDatasetOwner, Result, SpaceAccounting,
 };
-use crate::write_buffer_space::BufferedClaim;
 use tidefs_pool_runtime::{
     DatasetRootKind, DatasetRootUpdate, FilesystemReclaimQueueUpdate, ParkedFileWrite,
     ParkedFileWriteSlot, SubmittedFilesystemCheckpoint, ROOT_DATASET_ID,
@@ -57,6 +57,15 @@ impl PoolDatasetOwner {
     pub fn prepare_native_checkpoint_probe(&mut self) {
         self.stop_background_scheduler();
         self.enable_idle_reclaim();
+    }
+
+    /// Leave a gap in inode allocation so the mount test can exercise a
+    /// cache-stripe collision without filling the checkpoint reclaim queue.
+    pub fn advance_native_probe_inode_floor(&mut self, floor: u64) {
+        self.filesystem
+            .state
+            .inode_authority
+            .advance_next_inode_id(floor);
     }
 
     pub fn begin_native_checkpoint_probe(
