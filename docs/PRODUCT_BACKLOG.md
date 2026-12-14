@@ -5432,10 +5432,11 @@ warn that the members may have changed, without confirming creation. The
 unencrypted retry retained the same UUID; the encrypted failure retained its
 envelope and advises the operator to keep it.
 
-**Taken — snajpagent bb61, report unconfirmed member initialization when JSON stdout fails.**
-If the ordinary create report cannot be delivered, preserve the attempted Pool
-identity, write failure, and recovery advice on stderr. Other creation paths
-are unchanged.
+**Ordinary Pool creation preserves the partial-write warning when JSON delivery fails.**
+On Linux, a trailing label write failure combined with `/dev/full` on stdout
+exited with status 1. Stderr reported the attempted UUID, the original write
+error, and the warning to inspect the members before retrying. Encrypted
+creation also retained the envelope and told the operator to keep it.
 
 **Encrypted Pool creation distinguishes refused and unconfirmed envelope publication.**
 On Linux, a failed write left a 16-byte envelope and did not touch the member.
