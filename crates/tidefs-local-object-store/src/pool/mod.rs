@@ -26650,8 +26650,9 @@ mod tests {
         };
         let image = || blake3::hash(&fs::read(&member.path).unwrap());
         let key = ObjectKey::from_name(b"ingest dependency subject");
+        let other = ObjectKey::from_name(b"second ingest dependency");
         let body = b"equal content does not transfer an assignment";
-        let expected = |pool: &Pool| {
+        let expected = |pool: &Pool, key| {
             let birth = pool.raw_receipt_identity(IoClass::Data, key).unwrap();
             let wire = pool.raw_primary_store().read_raw_plain_frame_once(birth.receipt).unwrap().unwrap();
             IngestDependencyIdentity {
@@ -26660,14 +26661,18 @@ mod tests {
                 receipt_digest: digest32(&wire),
             }
         };
+        let mut budget = ReplacementReadCredit { reads: 32, bytes: 1 << 20 };
 
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         pool.put(IoClass::Data, Pool::canonical_root_key(), b"selected composition").unwrap();
         pool.put(IoClass::Data, key, body).unwrap();
+        pool.put(IoClass::Data, other, &[0x42; 32 << 10]).unwrap();
         pool.sync_all().unwrap();
-        let original = expected(&pool);
+        let original = expected(&pool, key);
+        let mut batch = [original, expected(&pool, other)];
+        batch.sort_unstable_by_key(|dep| dep.key);
         let old_location = pool.raw_primary_store().location_of(key).unwrap();
-        assert!(pool.verify_ingest_startup_dependency(&original).is_err());
+        assert!(pool.verify_ingest_startup_dependencies(&batch, &mut budget).is_err());
         let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(key);
         assert_eq!(moved.sequence, old_location.sequence);
         assert_ne!(moved.record_offset, old_location.record_offset);
@@ -26677,19 +26682,49 @@ mod tests {
         let inspect = closed();
         inspect.read_ingest_startup_root().unwrap();
         assert_eq!(inspect.raw_primary_store().location_of(key), Some(moved));
-        assert_eq!(expected(&inspect), original);
-        inspect.verify_ingest_startup_dependency(&original).unwrap();
-        let mut wrong_receipt = original;
-        wrong_receipt.receipt_digest[0] ^= 1;
-        assert_invalid_options_reason_contains(inspect.verify_ingest_startup_dependency(&wrong_receipt),
-            "exact receipted dependency");
+        assert_eq!(expected(&inspect, key), original);
+        let store = inspect.raw_primary_store();
+        let mut exact = ReplacementReadCredit::default();
+        for dep in &batch {
+            let pair = inspect.raw_receipt_identity_at(dep.key).unwrap();
+            for frame in [pair.receipt, pair.payload] {
+                let (reads, bytes) = store.raw_frame_read_bound(frame);
+                exact.reads += reads;
+                exact.bytes += bytes;
+            }
+        }
+        assert!(exact.reads > 4); // The larger body needs separate header and tail reads.
+        // The first receipt would fail if read, even when only the last
+        // frame makes the batch exceed the budget.
+        let mut wrong_receipt = batch;
+        wrong_receipt[0].receipt_digest[0] ^= 1;
+        for limit in [ReplacementReadCredit { reads: exact.reads - 1, ..exact },
+                      ReplacementReadCredit { bytes: exact.bytes - 1, ..exact }] {
+            let mut short = limit;
+            assert_invalid_options_reason_contains(
+                inspect.verify_ingest_startup_dependencies(&wrong_receipt, &mut short), "read budget is too small",
+            );
+            assert_eq!(short, limit);
+        }
+        let mut full = exact;
+        assert_invalid_options_reason_contains(
+            inspect.verify_ingest_startup_dependencies(&wrong_receipt, &mut full), "exact receipted dependency",
+        );
+        assert_eq!(full, ReplacementReadCredit::default());
+        let mut full = exact;
+        assert_invalid_options_reason_contains(
+            inspect.verify_ingest_startup_dependencies(&[batch[0]; 2], &mut full), "exact receipted dependency",
+        );
+        assert_eq!(full, exact);
+        inspect.verify_ingest_startup_dependencies(&batch, &mut full).unwrap();
+        assert_eq!(full, ReplacementReadCredit::default());
         drop(inspect);
         assert_eq!(image(), before);
 
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         pool.put(IoClass::Data, key, body).unwrap();
         pool.sync_all().unwrap();
-        let replacement = expected(&pool);
+        let replacement = expected(&pool, key);
         assert!(replacement.payload_birth > original.payload_birth);
         assert!(replacement.receipt_birth > original.receipt_birth);
         drop(pool);
@@ -26698,8 +26733,8 @@ mod tests {
         let inspect = closed();
         inspect.read_ingest_startup_root().unwrap();
         assert_eq!(inspect.get(IoClass::Data, key).unwrap().as_deref(), Some(body.as_slice()));
-        inspect.verify_ingest_startup_dependency(&replacement).unwrap();
-        assert_invalid_options_reason_contains(inspect.verify_ingest_startup_dependency(&original),
+        inspect.verify_ingest_startup_dependencies(&[replacement], &mut budget).unwrap();
+        assert_invalid_options_reason_contains(inspect.verify_ingest_startup_dependencies(&batch, &mut budget),
             "exact receipted dependency");
         drop(inspect);
         assert_eq!(image(), before);

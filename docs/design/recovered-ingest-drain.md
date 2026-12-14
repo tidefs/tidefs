@@ -803,7 +803,7 @@ and refuse an assignment copied to a new root birth or redirected to an
 equally large range. Refusal must leave the image and both queues
 unchanged.
 
-The closed Pool can now verify one plain receipted dependency. It
+The closed Pool can verify a batch of plain receipted dependencies. It
 compares both record births and the expected digest of the receipt wire,
 then checks that receipt against the payload. On a 64 MiB Linux
 file-backed singleton, it accepted a relocated frame at the original
@@ -812,6 +812,17 @@ replacement. It also refused a mismatched receipt digest. Inspection
 left the member images unchanged. The test did not verify a whole
 descriptor, its closure, or its workspace. Linux log SHA-256:
 `40caa3948a71fb403831f7bdc47e920ee5f0790269d756ab394625ecf40c8fa9`.
+
+The batch takes one budget for positioned read requests and framed bytes.
+It accepts at most 64 sorted, unique keys, checks the pending handoffs
+once, and charges the total before reading any dependency frame. Charge
+the whole admitted batch even if a later read or verification fails; an
+error cannot refill the budget. The Linux test admitted an exact fit and
+refused a budget short by one request or one byte before reaching an
+intentionally mismatched receipt digest. This bounds dependency reads
+after startup replay; it does not authenticate the completeness of a
+descriptor or bound replay itself. Linux log SHA-256:
+`463c87caa4154cb5d13c414e59091cdedb3cc2e69d39bac5068fc49487e0ec85`.
 
 #### Retry in a range excluded from ordinary replay
 
