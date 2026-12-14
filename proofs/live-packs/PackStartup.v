@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool Arith.
+From Stdlib Require Import Bool Arith Lia.
 
 (* The launcher prepares this worker dormant. Only the serving callback can
    release it; a startup refusal stops and joins the unreleased worker. The
@@ -151,7 +151,4 @@ Proof. reflexivity. Qed.
 Theorem overlapping_pack_maps_fit cap old captured accepted incoming :
   old <= cap -> accepted <= captured -> incoming <= captured ->
   pack_map_room true captured cap = true -> old + captured + accepted + incoming <= 4 * cap.
-Proof. simpl; intros A B C D. apply Nat.leb_le in D.
-  transitivity (cap + cap + cap + cap); [repeat apply Nat.add_le_mono; eauto using Nat.le_trans|].
-  now rewrite Nat.add_0_r.
-Qed.
+Proof. unfold pack_map_room; simpl; intros A B C D. apply Nat.leb_le in D. lia. Qed.
