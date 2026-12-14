@@ -117,3 +117,39 @@ Theorem no_amortized_barrier_saving_through_two writes :
 Proof. unfold baseline_waits, complete_window_waits. lia. Qed.
 
 Print Assumptions no_amortized_barrier_saving_through_two.
+
+(* Staging and witness sync do not move the decision. A selected fold
+   reads the verified canonical image, not the retained source window. *)
+Section FoldAuthority.
+Context {State Write : Type} (apply_write : State -> Write -> State).
+
+Definition recover_fold (selected : bool) (base : State) (prefix : list Write)
+    (canonical : option State) :=
+  if selected then canonical else Some (fold_left apply_write prefix base).
+
+Theorem same_view_across_exact_fold base prefix canonical :
+  canonical = fold_left apply_write prefix base ->
+  recover_fold false base prefix (Some canonical) =
+  recover_fold true base prefix (Some canonical).
+Proof. simpl. now intros ->. Qed.
+
+Theorem selected_fold_ignores_old_source base stale1 stale2 canonical :
+  recover_fold true base stale1 canonical = recover_fold true base stale2 canonical.
+Proof. reflexivity. Qed.
+
+Theorem damaged_selected_fold_refuses base prefix :
+  recover_fold true base prefix None = None.
+Proof. reflexivity. Qed.
+End FoldAuthority.
+
+Definition fold_retry_receipt converged fresh_sync exact_closure :=
+  converged && fresh_sync && exact_closure.
+
+Theorem converged_copies_alone_do_not_authorize_receipt exact :
+  fold_retry_receipt true false exact = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions same_view_across_exact_fold.
+Print Assumptions selected_fold_ignores_old_source.
+Print Assumptions damaged_selected_fold_refuses.
+Print Assumptions converged_copies_alone_do_not_authorize_receipt.

@@ -229,6 +229,9 @@ struct Recovered {
     live: Bodies,
     retained: Bodies,
     armed: Option<(Window, Prefix)>,
+    state: State,
+    view: Retained,
+    selected: Choice,
 }
 
 #[derive(Clone, Copy)]
@@ -401,7 +404,11 @@ fn read_bodies(
     choice: Choice,
     policy: ReadPolicy,
 ) -> Result<Recovered> {
-    let (base, window) = read_window(member, key, choice)?;
+    let (base, window) = if choice.root.slot == fold::DESCRIPTOR_SLOT {
+        (fold::read_descriptor(member, choice)?, None)
+    } else {
+        read_window(member, key, choice)?
+    };
     let (state, view) =
         Member::verify_metadata(&member.file, member.format, base).map_err(|_| invalid())?;
     let bodies = |mappings: [Locator; 3]| -> Result<Bodies> {
@@ -427,6 +434,9 @@ fn read_bodies(
         live,
         retained,
         armed,
+        state,
+        view,
+        selected: choice,
     })
 }
 
@@ -444,6 +454,7 @@ pub fn recover(
         live,
         retained,
         armed,
+        ..
     } = with_layout(path, locks, id, dataset, false, |member| {
         load(member, &layout_key(key), ReadPolicy::Cold)
     })?;
@@ -496,6 +507,9 @@ pub fn submit(
         window.store(&member.file, &prefix, mapping, &live[mapping], byte)
     })
 }
+
+mod fold;
+pub use fold::fold;
 
 #[cfg(test)]
 mod tests;
