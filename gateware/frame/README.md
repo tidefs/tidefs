@@ -706,11 +706,9 @@ python3 -B gateware/frame/rtl/check_sume.py build/tidefs-sume
 This produces Verilog, XDC, an embedded DDR initialization BIOS,
 management CSR headers and `tidefs_sume_io.ports`. Omit `--bios` to
 inspect the hardware interface without compiling the BIOS. The BIOS
-initializes DDR; it does not fetch storage grants. Link
-[the SUME register adapter](firmware/sume.c) and
-[the management driver](firmware/card.c) into the trusted application.
-The application owns the grant transport, retains history outside the
-board, and keeps the JTAG and serial interfaces private.
+initializes DDR; it does not fetch storage grants. Use the private serial
+management application below to supply grants. Keep the serial and JTAG
+interfaces private.
 
 The external `tidefs_sume_io` module implements neither storage nor
 virtqueues. Supply the two-function PCIe endpoint, MACs, transceivers and
@@ -731,6 +729,51 @@ and the [held-payload CDC constraints](#constrain-the-pcie-clock-crossing).
 Do not use the generated port declaration as an IP substitute. The
 reference build has been elaborated and its BIOS cross-compiled. It has
 not been placed and routed with those IP blocks or qualified on a board.
+
+### Provision SUME from named storage owners
+
+Build the [management application](firmware/sume_main.c) against the
+reference build's generated headers and the same RISC-V toolchain:
+
+```sh
+root=$PWD
+mkdir -p build/tidefs-sume-manager
+make -C build/tidefs-sume-manager -f "$root/gateware/frame/firmware/sume.mk" \
+    BUILD_DIR="$root/build/tidefs-sume"
+```
+
+On the trusted board console, load `tidefs-sume-manager.bin` at
+`0x40000000` using the LiteX BIOS serial loader. Do not send grant bytes
+until the application has started and the loader has closed the TTY. The
+application uses binary serial at 115200 baud, 8-N-1. It does not print
+keys, use a network management port, or write durable history on the FPGA.
+A CRC detects transmission errors; it does not authenticate the supervisor.
+Keep the console connection exclusive and physically trusted.
+
+Run [`sume_control.py`](linux/sume_control.py) under the trusted supervisor.
+Pass the local serial character device, a JSON board map, and two inherited
+private stream descriptors from the [named-owner managers](linux/manager.py),
+block first. The map contains `region` (511 for this design), the virtio-fs
+mount `tag`, and `block` and `file` objects. Each object supplies
+`dma_base`, `dma_limit`, `card_mac`, `owner_mac`, `attachment`, and `timeout`
+in system clocks. Use the same MAC addresses and attachment IDs as the
+owner selections. Derive the DMA ranges from the external endpoint's
+actual host mappings, never from a guest request. The map contains no keys.
+
+The supervisor sends a single `B` or `F` on the broker's private standard
+input only after it has excluded the selected guest function, completed
+FLR, fenced old DMA and drained that MAC. The broker sends `D` to that
+owner only after a positive retirement. Require a clean report and exit
+from each manager separately; serial success alone does not prove a clean
+Pool export. Losing a reply is not permission to retry, reset or release
+mappings. Leave the unresolved history for explicit recovery. A new serial
+application session provisions a cold board; it does not implement live
+owner rebind over serial.
+
+`linux/check.sh --provision --wide-ddr` runs the host broker over a private
+PTY against the freestanding command handler in the LiteX/Linux carrier.
+It checks both real owners, guest readback and the retirement failure path.
+It does not run the RISC-V binary or physical UART on a card.
 
 ### Provision the card from LiteX
 

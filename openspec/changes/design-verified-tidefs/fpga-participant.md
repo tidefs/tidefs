@@ -221,6 +221,25 @@ readback enables a replacement, or if Linux cannot repeat the mounted
 copy and independent handoffs through the same code. Check freestanding
 compilation separately from the native execution against generated RTL.
 
+### Provision SUME from the named-owner streams
+
+Use one private management serial connection after the stock BIOS boots a
+small application. The application consumes a complete checksummed command
+and calls the same C lifecycle driver as the Linux card carrier. The host
+retains ownership history and the private worker streams. No endpoint or
+MAC can invoke management. Never send keys in command arguments, a ROM
+image, or output. A tag and checksum bind each response to the command;
+this is corruption detection, not authentication. Keep the port exclusive.
+
+Read both complete grants before issuing boot. After any lost or ambiguous
+response stop issuing commands and leave unresolved histories intact. Never
+retransmit. To request retirement, the platform supervisor must have stopped
+guest access, completed FLR and stopped old DMA, and drained the selected
+MAC at a frame boundary. Only an acknowledging retirement may send the
+owner `D`; a clean storage result also requires the manager's own report.
+Preserve the other link through individual retirement. The firmware and
+controller do not treat serial disconnect as a fence or a clean export.
+
 ### Recover one storage attachment
 
 At `tidefs/tidefs@941eea7fb`, a fenced link needs a cold reset to
