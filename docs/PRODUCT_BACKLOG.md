@@ -4280,6 +4280,11 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
+**Taken — session e384, refuse unfit file grants before offline rollback writes.**
+When restoring a filesystem snapshot would make selected file reservations
+exceed the Pool's total capacity, refuse before writable recovery. Do not
+use transient free space as an early gate or change the live rollback check.
+
 **Offline rollback retains the exact admitted snapshot through recovery.**
 The filesystem and volume writers compare the typed reference before rollback.
 In Linux QA, a recreated volume snapshot at the same name was refused without
