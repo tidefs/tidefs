@@ -94,7 +94,7 @@ write)
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
     case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-independent-journal) ;;
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -196,7 +196,7 @@ write)
         packs status | grep -q '"directory":[[:space:]]*null'
         echo PACK-SELF-BACKING-REFUSED
     fi
-    if [ "$pack_case" = ext4-self-journal ]; then
+    if [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ]; then
         # Format against an independent journal, then override it at mount
         # with an exact copy on the serving disk. Data stays on /dev/vdc.
         move_chunk=20
@@ -207,10 +207,32 @@ write)
         mkdir /journal-data /journal-alias
         mount -t ext4 -o journal_path=/dev/ublkb0 /dev/vdc /journal-data
         echo PACK-EXT4-JOURNAL-OVERRIDE
-        mkdir -m 700 /journal-data/packs
-        mount -o bind /journal-data/packs /journal-alias
+        journal_pack=/journal-data/packs
+        if [ "$pack_case" = ext4-loop-journal ]; then
+            mkdir /journal-loop
+            cp /journal-loop.raw "/journal-data/backing image"
+            sync
+            bad_loop=$(attach_loop "/journal-data/backing image")
+            mount -t ext4 "$bad_loop" /journal-loop
+            journal_pack=/journal-loop/packs
+            # A different inode at the reported path cannot establish this
+            # loop's backing topology, even on the same filesystem.
+            touch /journal-data/replacement
+            mount -o bind /journal-data/replacement "/journal-data/backing image"
+            mkdir -m 700 "$journal_pack"
+            if packs configure "$journal_pack" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            grep -q 'loop backing file identity differs from kernel status' /tmp/refused
+            [ -z "$(ls -A "$journal_pack")" ]
+            umount "/journal-data/backing image"
+            echo PACK-EXT4-LOOP-JOURNAL
+        fi
+        mkdir -m 700 -p "$journal_pack"
+        mount -o bind "$journal_pack" /journal-alias
         echo PACK-EXT4-JOURNAL-TRY
-        for candidate in /journal-data/packs /journal-alias; do
+        for candidate in "$journal_pack" /journal-alias; do
             if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
                 cat /tmp/refused
                 exit 69
@@ -218,7 +240,7 @@ write)
             cat /tmp/refused
             grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
         done
-        [ -z "$(ls -A /journal-data/packs)" ]
+        [ -z "$(ls -A "$journal_pack")" ]
         packs status | grep -q '"directory":[[:space:]]*null'
         echo PACK-EXT4-JOURNAL-REFUSED
     fi
@@ -250,8 +272,12 @@ write)
             dmsetup --noudevsync --noudevrules remove inner
         fi
     fi
-    if [ "$pack_case" = ext4-self-journal ]; then
+    if [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ]; then
         umount /journal-alias
+        if [ "$pack_case" = ext4-loop-journal ]; then
+            umount /journal-loop
+            losetup -d "$bad_loop"
+        fi
         umount /journal-data
     fi
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
@@ -267,7 +293,7 @@ cold)
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
-            [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-independent-journal ]; then
+            [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]

@@ -6,10 +6,10 @@ pack_case = sys.argv[2]
 def start(mode):
     name = Path(f'{mode}.console')
     extra = []
-    if pack_case in ('ext4-self-journal', 'ext4-independent-journal'):
+    if pack_case in ('ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal'):
         extra = ['-drive', 'file=journal-test.raw,format=raw,if=none,id=journal-test,cache=none',
                  '-device', 'virtio-blk-pci,drive=journal-test,serial=tidefs-pack-journal']
-    if pack_case == 'ext4-self-journal':
+    if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
         extra += ['-drive', 'file=journal-spare.raw,format=raw,if=none,id=journal-spare,cache=none',
                   '-device', 'virtio-blk-pci,drive=journal-spare,serial=tidefs-pack-spare']
     with name.open('xb') as log:
@@ -70,8 +70,10 @@ try:
                 assert re.search(r'PACK-SUBSET-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-SELF-BACKING-REFUSED' in log
-            if pack_case == 'ext4-self-journal':
+            if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
                 assert 'PACK-EXT4-JOURNAL-OVERRIDE' in log and 'PACK-EXT4-JOURNAL-REFUSED' in log
+            if pack_case == 'ext4-loop-journal':
+                assert 'PACK-EXT4-LOOP-JOURNAL' in log
             if pack_case == 'ext4-independent-journal':
                 assert 'PACK-EXT4-JOURNAL-INDEPENDENT' in log
             if pack_case == 'stacked-backing':
@@ -155,7 +157,7 @@ try:
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
     elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
-                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-independent-journal'):
+                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:
