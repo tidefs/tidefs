@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::fmt::Display;
+use std::fmt::{Arguments, Display};
+use std::io::{self, Write};
 use std::sync::OnceLock;
 use tidefs_vfs_engine::{ByteSize, ByteUnits};
 
@@ -66,18 +67,40 @@ pub(crate) fn property_operands<'a>(
     }
 }
 
+/// A failed stdout delivery must not hide an existing refusal.
+fn write_property_report(report: Arguments<'_>, refusal: Option<&str>) {
+    let output = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = output {
+        let mut stderr = io::stderr().lock();
+        if let Some(reason) = refusal {
+            let _ = writeln!(stderr, "tidefsctl: {reason}");
+        }
+        let _ = writeln!(stderr, "tidefsctl: failed to write property report to stdout: {error}");
+        std::process::exit(1);
+    }
+}
+
+pub(crate) fn write_property_json_refusal(operation: &str, reason: &str) {
+    let report = serde_json::json!({"ok": false, "operation": operation, "error": reason});
+    write_property_report(format_args!("{report}"), Some(reason));
+}
+
 /// Print an offline property response in the same shape as the live route.
 pub(crate) fn print_property_report(response: tidefs_vfs_engine::LivePoolAdminResponse, json: bool) {
     use tidefs_vfs_engine::LivePoolAdminResponseBody::{Error, MachineJson, Text};
     match response.body {
-        Text(text) => println!("{text}"),
+        Text(text) => write_property_report(format_args!("{text}"), None),
         MachineJson(value) => {
             let value: serde_json::Value = serde_json::from_str(&value).expect("valid property JSON");
-            println!("{}", serde_json::to_string_pretty(&value).expect("property JSON serializes"));
+            let pretty = serde_json::to_string_pretty(&value).expect("property JSON serializes");
+            write_property_report(format_args!("{pretty}"), None);
         }
         Error { message, .. } => {
             if json {
-                println!("{}", serde_json::json!({"ok": false, "operation": "get", "error": message}));
+                write_property_json_refusal("get", &message);
             } else {
                 eprintln!("tidefsctl: {message}");
             }

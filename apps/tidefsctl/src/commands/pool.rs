@@ -2517,7 +2517,7 @@ fn pool_export_live_args(force: bool) -> LivePoolAdminArgs {
 
 fn exit_pool_property_error(operation: &str, json: bool, error: &str) -> ! {
     if json {
-        println!("{}", serde_json::json!({"ok": false, "operation": operation, "error": error}));
+        crate::output::write_property_json_refusal(operation, error);
     } else {
         eprintln!("tidefsctl pool {operation}: {error}");
     }

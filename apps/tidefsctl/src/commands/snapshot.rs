@@ -1429,7 +1429,12 @@ fn handle_get(args: SnapshotGetArgs) {
     match result {
         Ok(response) => crate::output::print_property_report(response, json),
         Err(error) => {
-            volume_snapshot_exit("get", exported_snapshot_inspection_error(error), json)
+            let reason = exported_snapshot_inspection_error(error);
+            if json {
+                crate::output::write_property_json_refusal("get", &reason);
+                process::exit(1);
+            }
+            volume_snapshot_exit("get", reason, false)
         }
     }
 }
