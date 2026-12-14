@@ -6500,8 +6500,16 @@ after the authenticated frame route reply and before either work request.
 still left the old build returning `EIO`; the fixed installed reader returned
 exact bytes on its original read. Only an endpoint confirmed still in INIT
 can repeat route setup, once, within the original control deadline. The
-reason for the spontaneous kernel routing error remains unknown. The
-separate post-minority refusal at the source read-pair lookup is still open.
+reason for the spontaneous kernel routing error remains unknown.
+
+**Taken — session nine, source read-pair lookup after minority recovery.**
+On the stock Linux carrier without a deliberate source Raft split, the
+original descriptor recovered the warm read. Its next cold read reached
+the frame source, then returned `EIO` before the source sent a route
+reply. Trace the second source pair lookup from the live holder through
+the voter barrier in `tidefs-pool-log`; keep exact first-read bytes and
+real minority refusal as separate checks. This does not claim standby
+selection or signed Raft rejoin qualification.
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
