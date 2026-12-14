@@ -4364,6 +4364,11 @@ checked path refused and left the count at zero. After restoring the root,
 the next hold succeeded and survived export. Release and offline mutations
 are unchanged.
 
+**Taken — session e384, verify retained root before offline snapshot hold placement.**
+Extend the existing live hold root check to the exported root filesystem's
+explicit-device hold preflight and writer. Leave release and qualified routing
+unchanged.
+
 **Live hold inventory includes mounted children.** On Linux, both Pool name
 and explicit members reported the root hold alongside qualified child holds.
 Unmount hid a child row, remount restored it, and releasing the last hold
