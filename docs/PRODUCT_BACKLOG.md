@@ -55294,10 +55294,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: recover from a single Ethernet path loss.**
-Cut one forwarding path while Linux uses both devices. Check that the other
-path continues, the affected attachment does not return cleanly after an
-ambiguous operation, and a verified successor can read the durable state.
+**Taken — FPGA gateware maintainer: bind the SUME owners to dedicated Linux Ethernet interfaces.**
+Check inherited raw frame sockets against the selected interfaces before
+starting either owner. Verify both devices through those sockets and refuse
+swapped or unbound interfaces before touching attachment history.
+
+The Ethernet bridge dropped both stable replies to a block write. Linux
+reported I/O errors on block but still wrote and synced a file. The file
+owner returned cleanly; the fenced block owner did not. After explicit
+approval of the exact recovered root, a fresh guest read the block write
+whose replies were lost and the sibling's synced file.
 
 The trusted SUME launcher verified the two inherited TAP bindings before
 admission. Unbound and swapped ports sent no board command and changed
