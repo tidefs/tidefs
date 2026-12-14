@@ -62,8 +62,9 @@ and throttle. It extends this design without adding another root selector.
 
 The volume Runtime owns logical block mapping. A radix slot covers 1 MiB;
 its leaf names ordered 4 KiB spans, with holes implicit. The leaf records an
-exact immutable allocation reference and its offset for each span. A flush
-packs only changed nonzero blocks within a slot into one new allocation.
+exact immutable allocation reference and its offset for each span. Local
+flushes pack changed data blocks within a slot into allocations of at most
+64 KiB. Quorum replay keeps its own fixed packing rule.
 A discard or shrink trims references; it never copies the retained prefix.
 Reads authenticate the whole allocation for any span they touch, and
 retirement follows every surviving span through live and retained roots.
@@ -525,8 +526,30 @@ the owner. [VolumeOwnerFence.IdleWriteback](../../proofs/local-root/VolumeOwnerF
 checks that only confirmation clears the dirty state, the next clean
 barrier still syncs, and idle polls cannot erase a saved error.
 
-Clean or oversized images skip the owner. A small dirty export pays one
-owner check per empty poll and at most one prepared flush per turn. New
+**Separate writeback from preparation.** On `c66eb0e98` both orders
+passed at 4 KiB. A 128 KiB overwrite left 868,352 file bytes unspent,
+and the later FLUSH failed. One off-owner preparation permit covers at
+most 64 KiB of payload. Treating that as a publication limit strands a
+dirty export even when both payload objects fit one guarded commit.
+
+Keep every previously eligible image. For a larger one, use the normal
+guarded flush only if it fits the existing eight-leaf and eight-descendant
+budgets and its whole append claim fits the Pool's 256 KiB shared prepare
+budget. Read the claim as a scheduling estimate, never as proof of fit.
+On a complete raw mirror it includes map and root costs. Even if the
+payload used the entire budget, packing separately in each nonempty
+leaf costs at most four full objects plus seven for rounding. With eight
+leaves, nine map nodes and one volume root this gives at most 29 objects.
+[DirtyVolumeMap.GuardedWriteback](../../proofs/local-root/DirtyVolumeMap.v)
+checks that count assuming the quote covers the payload blocks. The
+publisher still checks the encoded batch, live prices and owner.
+Do not split the dirty map across roots, increase the two off-owner
+permits or change the client flush path. If neither route fits, leave
+the claim pending for an explicit flush.
+
+Clean or oversized images skip the owner. A dirty export may read the
+claim ledger once per empty poll, check the owner and start at most one
+flush. Preparing a larger image holds the owner and can stall FUSE. New
 requests can wait for that flush. Reject this route if the [delayed
 case](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
 still misses the scan, or a failed publication can yield a clean reply.

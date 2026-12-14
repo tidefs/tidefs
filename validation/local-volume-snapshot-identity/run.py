@@ -22,7 +22,7 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
-case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last'),
+case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide'),
                   help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
@@ -35,6 +35,9 @@ cli = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 original = b'S' * 4096
 modified = b'W' * 4096
+if args.file_grant == 'mirror-wide':
+    original = hashlib.shake_256(b'saved volume').digest(128 << 10)
+    modified = hashlib.shake_256(b'live volume').digest(len(original))
 
 
 def ctl(*args, expected=0):
@@ -71,7 +74,7 @@ def history(root):
     mnt.mkdir()
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
-    mirror_grant = args.file_grant in ('mirror-first', 'mirror-last')
+    mirror_grant = args.file_grant in ('mirror-first', 'mirror-last', 'mirror-wide')
     if mirror_grant:
         sizes = (160, 160)
     elif args.file_grant:
@@ -144,12 +147,9 @@ def history(root):
             assert f.write(data) == len(data)
             os.fsync(f.fileno())
 
-    def read(disk):
-        with disk.open('rb', buffering=0) as f:
-            return f.read(8192)
-
     def check(data, disk):
-        assert read(disk) == data + bytes(4096), disk
+        with disk.open('rb', buffering=0) as f:
+            assert f.read(len(data) + 4096) == data + bytes(4096), disk
 
     def describe(target):
         report = json.loads(ctl('snapshot', 'get', target, 'all', '--json').stdout)
@@ -262,11 +262,11 @@ def history(root):
                     n = min(step, length - off)
                     assert os.pread(f.fileno(), n, off) == bytes(n), off
 
-        def verify_volume(disk, *pages):
+        def verify_volume(disk, *prefixes):
             with disk.open('rb', buffering=0) as f:
-                first = f.read(4096)
-                assert first in pages, disk
-                for off in range(4096, 8 * step, step):
+                first = f.read(len(original))
+                assert first in prefixes, disk
+                for off in range(len(original), 8 * step, step):
                     n = min(step, 8 * step - off)
                     assert f.read(n) == bytes(n), (disk, off)
                 assert not f.read(1), disk
@@ -283,13 +283,13 @@ def history(root):
             # it earlier could flush the volume before the intended point.
             fd = os.open(disk, os.O_RDWR | os.O_DIRECT | os.O_NOFOLLOW)
             try:
-                with mmap.mmap(-1, 4096) as page:
-                    page[:] = modified
-                    assert os.pwrite(fd, page, 0) == len(page)
+                with mmap.mmap(-1, len(modified)) as buf:
+                    buf[:] = modified
+                    assert os.pwrite(fd, buf, 0) == len(buf)
                 if args.file_grant == 'mirror-first':
                     os.fsync(fd)
                 result = convert()
-                if args.file_grant == 'mirror-last':
+                if args.file_grant != 'mirror-first':
                     try:
                         os.fsync(fd)
                     except OSError as e:
@@ -353,7 +353,7 @@ def history(root):
                 elif 'label export withheld' in (root / 'convert.owner.log').read_text():
                     assert labels == ['ACTIVE'], labels
             with attach(source) as disk:
-                # Failed sync gives no guarantee which complete page survived.
+                # Failed sync gives no guarantee which complete image survived.
                 allowed = (modified, original) if block_error else (modified,)
                 live = verify_volume(disk, *allowed)
             with attach(clone) as disk:

@@ -1413,13 +1413,12 @@ evidence that it used combined file preparation.
      publish a small dirty image under mirror history pressure. With
      `--file-grant mirror-last`, all 20 MiB, the later FLUSH, clean export
      and cold reads passed. A poll is not reserved space.
-     **Taken — session six, mounted volume writeback:** cross the small
-     preparation limit with a 128 KiB direct write in the same delayed
-     FLUSH gate. Check full file conversion, both volume images, shutdown
-     and reopen. Keep the queue independent of payload size and mirror
-     policy. Leave Runtime ledger pricing to session two. Continuous block
-     traffic and multiple dirty exports still need coverage.
-     Before this change FUSE stopped short. The direct overwrite returned
+     **Beyond one preparation pack:** `--file-grant mirror-wide` now
+     spends the same grant alongside a 128 KiB direct write. The owner
+     can use a bounded guarded flush without raising the 64 KiB limit
+     for preparation outside the owner. Larger claims, continuous block
+     traffic and multiple dirty exports still need a funded route.
+     Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
      and the old volume. Protect the cost of publishing the accepted

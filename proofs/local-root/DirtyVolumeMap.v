@@ -88,6 +88,34 @@ Proof.
 Qed.
 End PreparedLeaf.
 
+(* A guarded idle publication packs the whole dirty graph, not just one
+   off-owner preparation. Each leaf rounds its own nonzero blocks up to
+   16-block objects. The mirror append quote must cover those blocks;
+   the real publisher still checks the encoded sizes and available space. *)
+Module GuardedWriteback.
+Definition total (xs : list nat) := fold_right Nat.add 0 xs.
+Definition objects blocks := total (map (fun n => (n + 15) / 16) blocks).
+
+Lemma leaf_rounding blocks :
+  16 * objects blocks <= total blocks + 15 * length blocks.
+Proof.
+  unfold objects, total. induction blocks as [|n rest IH]; [cbn; lia|].
+  cbn [map fold_right length].
+  pose proof (Nat.Div0.mul_div_le (n + 15) 16). lia.
+Qed.
+
+(* At most one new leaf per touched slot, one map node per distinct
+   descendant, the map root and the semantic volume root. The selecting
+   Pool root is not part of this dependency count. Units are 4 KiB. *)
+Theorem guarded_graph_fits_object_limit blocks descendants claim :
+  length blocks <= 8 -> descendants <= 8 ->
+  total blocks <= claim -> claim <= 64 ->
+  objects blocks + length blocks + descendants + 2 <= 29.
+Proof. pose proof (leaf_rounding blocks). lia. Qed.
+End GuardedWriteback.
+
+Print Assumptions GuardedWriteback.guarded_graph_fits_object_limit.
+
 (* Two mounted volumes can own ready work without either reserving a turn
    in the selecting publisher. Installation updates just the selected
    dataset in the current root, not in the preparer's earlier Pool view. *)

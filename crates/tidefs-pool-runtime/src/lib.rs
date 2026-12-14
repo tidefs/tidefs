@@ -7340,20 +7340,34 @@ impl PoolVolume {
         self.dirty_ranges.is_empty() && runtime.standalone_checkpoint_closed()
     }
 
+    fn has_bounded_flush_leaves(&self) -> bool {
+        (1..=8).contains(&self.dirty_ranges.len()) && self.root.generation != u64::MAX
+    }
+
+    /// A whole guarded flush may fit even when packing outside the owner
+    /// would exceed one preparation permit. The claim is a work estimate,
+    /// not permission to append. The live owner still admits the publication.
+    #[must_use]
+    pub fn fits_mounted_idle_writeback(&self) -> bool {
+        self.can_prepare_local_flush()
+            || (self.has_bounded_flush_leaves()
+                && self.local_flush_map_fits(self.root.geometry.map_level())
+                && self.claim.reserved_bytes() <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
+    }
+
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
         const MAX_WIDE_BASE_SPANS: usize = 64;
         const MAX_WIDE_EDITS: usize = 64;
-        let leaves = self.dirty_ranges.len();
-        if !(1..=8).contains(&leaves) || self.root.generation == u64::MAX {
+        if !self.has_bounded_flush_leaves() {
             return false;
         }
         let edits = self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>();
         let spans_fit = || self.dirty_ranges.values().map(|dirty| dirty.base.len()).sum::<usize>()
             <= MAX_WIDE_BASE_SPANS;
         if edits <= volume_ranges::PAYLOAD_BLOCKS {
-            return leaves <= 5 || spans_fit();
+            return self.dirty_ranges.len() <= 5 || spans_fit();
         }
         // Tombstones count toward map work but not the payload allocation.
         edits <= MAX_WIDE_EDITS && spans_fit()
@@ -15418,6 +15432,33 @@ mod tests {
         }
         assert_eq!(volume.dirty_ranges[&0].base.len(), 65);
         assert!(volume.prepare_local_flush().is_none());
+    }
+
+    #[test]
+    fn guarded_idle_writeback_keeps_the_smaller_preparation_limit() {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 5);
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        assert!(!volume.fits_mounted_idle_writeback());
+        let pack = vec![1; PAYLOAD_BLOCKS * BLOCK];
+        volume.write_blocks(&owner, 0, &pack).unwrap();
+        assert!(volume.can_prepare_local_flush());
+        assert!(volume.fits_mounted_idle_writeback());
+        volume.write_blocks(&owner, PAYLOAD_BLOCKS as u64, &pack).unwrap();
+        assert!(!volume.can_prepare_local_flush());
+        assert!(volume.fits_mounted_idle_writeback());
+
+        // Four packs alone fill the budget. The map and roots still cost
+        // bytes. Passing on the idle turn must leave the entire claim live.
+        volume.write_blocks(&owner, 2 * PAYLOAD_BLOCKS as u64, &pack.repeat(2)).unwrap();
+        assert!(!volume.fits_mounted_idle_writeback());
+        assert_eq!(owner.pending_payload.total(), volume.claim.reserved_bytes());
+        volume.flush(&mut owner).unwrap();
+        assert!(!volume.fits_mounted_idle_writeback());
+        assert_eq!(owner.pending_payload.total(), 0);
+        assert_eq!(volume.read_blocks(&owner, 0, 4 * PAYLOAD_BLOCKS as u64).unwrap(), pack.repeat(4));
     }
 
     #[test]
