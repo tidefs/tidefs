@@ -1406,6 +1406,64 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_mount_inventory_hides_paths_below_a_covered_parent() {
+    struct Cover<'a>(&'a Path);
+    impl Drop for Cover<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("umount").arg(self.0).status();
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "covered-parent");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("root");
+    fs::create_dir_all(&pool.mount).unwrap();
+    json(pool.create().arg("--no-mount"));
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &child]));
+    let child_mount = pool.mount.join("child");
+    let payload = child_mount.join("file");
+    fs::write(&payload, b"TideFS child data").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+
+    let check = |visible: bool| {
+        let report = ready_pool_status(&pool.name);
+        let inventory = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+        let rows = inventory["items"].as_array().unwrap();
+        let path = |name| &rows.iter().find(|row| row["name"] == name).unwrap()["mountpoint"];
+        assert_eq!(report["pid"], imported["pid"], "{report}");
+        assert_eq!(report["pool_uuid"], imported["pool_uuid"], "{report}");
+        assert!(report["physical_capacity"].is_object(), "{report}");
+        assert_eq!(
+            [&report["mountpoint"], path(pool.name.as_str()), path(child.as_str())],
+            [&serde_json::json!(visible.then_some(&pool.mount)),
+             &serde_json::json!(visible.then_some(&pool.mount)),
+             &serde_json::json!(visible.then_some(&child_mount))],
+            "inventory reported a path below a covered parent",
+        );
+        assert_eq!(report["carrier_statfs"].is_object(), visible, "{report}");
+    };
+    check(true);
+
+    let source = work.path().join("cover");
+    let foreign_child = source.join("root/child");
+    fs::create_dir_all(&foreign_child).unwrap();
+    fs::write(foreign_child.join("file"), b"covered by host data").unwrap();
+    success(Command::new("mount").arg("--bind").arg(&source).arg(&parent).output().unwrap());
+    let cover = Cover(&parent);
+    assert_eq!(fs::read(&payload).unwrap(), b"covered by host data");
+    check(false);
+    drop(cover);
+    check(true);
+    assert_eq!(fs::read(&payload).unwrap(), b"TideFS child data");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "root-carrier");
