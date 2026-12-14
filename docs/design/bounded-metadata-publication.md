@@ -661,6 +661,32 @@ on a small host and observing inherited pages may still dominate; on a
 large host one Pool selector still orders commits. This does not reduce
 ordinary close barriers, so a sync-only gain cannot close the archive gap.
 
+### Check the ordered update separately from receipt admission
+
+[MountedManifestKeyInstall.v](../../proofs/local-root/MountedManifestKeyInstall.v)
+checks that a complete edit preserves exact key uniqueness. An unselected
+attempt retains the old index. Installing the successor requires the same
+owner and the exact selected root; uncertain selection leaves no usable
+index. The model assumes the owner supplied every removed row and checked
+all inserted rows.
+
+[OrderedManifestCommitment.v](../../proofs/local-root/OrderedManifestCommitment.v)
+checks that replacing one logical range using exact sibling summaries gives
+the same count and digest as rebuilding the ordered tree. A missing required
+page still defeats admission. The model assumes the observation list covers
+all required pages and that the siblings come from the selected tree. It
+neither verifies storage receipts nor proves hash security.
+
+In a Linux LocalFileSystem component trial, a staged overwrite and unlink
+produced the same signed flat manifest as the full writer and reopened with
+the expected rows and content. Injecting an error in the actual file sync
+before root selection kept the predecessor selected. Encoding only the
+changed rows still required a full scan for the flat checksum and signed
+digest. The trial did not change the default mounted writer or measure a
+speedup. An ordered root would remove that flat scan only when all readers
+can verify the same layout; it would not remove the required physical page
+observations.
+
 ### Reject the design on the mounted path
 
 Compare one changed file and parent against full decoding at fixed delta
