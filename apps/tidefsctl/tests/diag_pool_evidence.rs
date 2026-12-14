@@ -59,6 +59,100 @@ fn diag(members: &[&Path]) -> Value {
     bundle["pools"].clone()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn ordinary_exported_diag_reports_only_a_checked_composition() {
+    use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
+    use tidefs_pool_import::pool_import_owned_for_named_fixed_roster;
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("private-diagnostic-member");
+    let members = std::slice::from_ref(&member);
+    let lock_dir = Path::new("/run/tidefs/import");
+    let name = "diag-composition";
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let create = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool",
+            "create",
+            "--no-mount",
+            name,
+            "--file-devices",
+            "--json",
+            "--devices",
+        ])
+        .arg(&member)
+        .output()
+        .unwrap();
+    assert!(create.status.success(), "{create:?}");
+    let created: Value = serde_json::from_slice(&create.stdout).unwrap();
+    assert_eq!(created["committed_root_epoch"], 1);
+    let pool_guid = tidefs_pool_scan::scan_labels(members).unwrap()[0].pool_guid.unwrap();
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let inspect = |availability, fact_set, generation: Option<u64>, owner_required| {
+        let before = digest();
+        let report = diag(&[&member]);
+        let entry = &report["entries"][0];
+        assert_eq!(report["availability"], availability, "{report}");
+        assert_eq!(entry["fact_set"], fact_set, "{report}");
+        assert_eq!(entry["name"], name);
+        assert_eq!(entry["state"], "EXPORTED");
+        assert_eq!(entry["live_owner_required"], owner_required);
+        assert_eq!(entry["committed_root_count"], u32::from(generation.is_some()));
+        assert_eq!(
+            entry["selected_composition_generation"],
+            serde_json::json!(generation)
+        );
+        assert!(entry["latest_txg"].is_null());
+        assert!(!report.to_string().contains("private-diagnostic-member"));
+        assert_eq!(digest(), before);
+    };
+
+    inspect(
+        "limited", "exported-label-only-no-selected-composition", None, false,
+    );
+
+    let mut owner =
+        pool_import_owned_for_named_fixed_roster(members, lock_dir, pool_guid, name).unwrap();
+    inspect("limited", "exported-label-only-import-claim-held", None, true);
+    let pool = owner
+        .open_fixed_roster_pool(temp.path(), &StoreOptions::default(), AdmittedPoolOpen::Writable)
+        .unwrap();
+    let mut runtime = PoolRuntime::open(pool).unwrap();
+    owner.activate_admitted_labels().unwrap();
+    runtime.replace_pool_properties(Default::default()).unwrap();
+    runtime.replace_pool_properties(Default::default()).unwrap();
+    let generation = runtime.generation();
+    assert_eq!(generation, 2);
+    drop(runtime);
+    owner.export().unwrap();
+    inspect(
+        "available", "exported-offline-selected-composition", Some(generation), false,
+    );
+
+    // Break the checksum on all three selector copies of this private image;
+    // its labels and bootstrap root remain intact.
+    let file = File::options().read(true).write(true).open(&member).unwrap();
+    for offset in [282_624, 286_720, 290_816] {
+        let mut bytes = [0; 80];
+        file.read_exact_at(&mut bytes, offset).unwrap();
+        assert!(bytes.iter().any(|byte| *byte != 0));
+        bytes[79] ^= 0x80;
+        file.write_all_at(&bytes, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    inspect(
+        "limited", "exported-label-only-composition-unavailable", None, false,
+    );
+}
+
 #[test]
 fn offline_pool_evidence_requires_agreeing_exported_labels_and_located_root() {
     let temp = tempfile::tempdir().unwrap();
