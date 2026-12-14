@@ -1233,7 +1233,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1813,7 +1813,15 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
                 [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
         esac
-        reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        if [ "$mode" = read-ready-pipe ]; then
+            busybox mkfifo -m 600 /reader-stderr || fail 'make live reader stderr pipe'
+            exec 4<>/reader-stderr
+            cat </reader-stderr >/holder.log 4>&- &
+            stderr_reader=$!
+            reader "$reader_2_holder" 2 /state/private "$source" 2>/reader-stderr 4>&- &
+        else
+            reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        fi
     fi
     pid=$!
     if [ "$mode" = read-late-host-refusal ]; then
@@ -2309,6 +2317,59 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'restored read used another attachment'
         echo 'CUT-FRAGMENT-RECOVERED'
         IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-READER ] || fail 'missing reader verification command'
+    fi
+    if [ "$mode" = read-ready-pipe ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        busybox mkfifo -m 600 /reader-input || fail 'make cold read command pipe'
+        busybox dmesg -n 3 || fail 'set console log level'
+        consumer warm-then-refuse /dev/ublkb0 </reader-input 4>&- &
+        read_pid=$!
+        exec 5>/reader-input
+        IFS= read -r action </dev/ttyS0 && [ "$action" = FILL-STDERR ] || fail 'expected stderr fill command'
+        kill -TERM "$stderr_reader" || fail 'stop draining live reader stderr'
+        wait "$stderr_reader" 2>/dev/null || :
+        consumer fill-source-pipe || fail 'fill live reader stderr pipe'
+        grant_view CUT-READY-PIPE-BEFORE
+        echo 'CUT-READY-PIPE-FULL'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = READ-COLD ] || fail 'expected cold read command'
+        printf '%s\n' "$action" >&5
+        exec 5>&-
+        wait "$read_pid" || fail 'cold read did not return exact EIO'
+        i=0
+        while kill -0 "$pid" && [ "$i" -lt 100 ]; do
+            i=$((i+1))
+            sleep .1
+        done
+        consumer check-source-pipe || fail 'reader stderr is no longer full and blocking'
+        grant_view CUT-READY-PIPE-AFTER
+        if kill -0 "$pid"; then
+            cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq 'pipe_write' || fail 'reader not blocked on stderr'
+            echo 'CUT-READY-PIPE-BLOCKED'
+            # Negative control only: remove the full page, then drain the log.
+            busybox dd if=/reader-stderr of=/dev/null bs=4096 count=1 2>/dev/null || fail 'drain full stderr page'
+            cat </reader-stderr >>/holder.log 4>&- &
+            stderr_reader=$!
+            wait "$pid" || fail 'reader did not retire after stderr drained'
+            i=0
+            until grep -Fq 'reader grant returned at committed index' /holder.log; do
+                i=$((i+1))
+                [ "$i" -lt 50 ] || fail 'missing diagnostic after unblocking stderr'
+                sleep .1
+            done
+            kill -TERM "$stderr_reader" 2>/dev/null || :
+            wait "$stderr_reader" 2>/dev/null || :
+            cat /holder.log
+            check_reader_return
+            echo 'CUT-READY-PIPE-RELEASED'
+        else
+            wait "$pid" || fail 'reader did not retire with stderr full'
+        fi
+        set -- /state/private/*.returned
+        [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained reader checkpoint'
+        [ ! -S "$socket" ] && [ ! -e /dev/ublkb0 ] || fail 'stale reader endpoint or disk'
+        echo 'CUT-SINK-DONE'
+        poweroff -f
+        exit 0
     fi
     if [ "$mode" = read-reply-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'

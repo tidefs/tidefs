@@ -2435,6 +2435,11 @@ posts a receive. The source must not SEND. The runner requires `EIO`, an
 unchanged direct-read buffer, no new RXE packets, and a matching flush before
 the sink returns its grant. It then verifies the same writer handoff.
 
+Add `--sink-ready-pipe-full` to fill the sink's stderr after warmup and
+before the cold read. Leave it full and unread through teardown. The sink
+must still return only its own grant and leave no disk or socket. Check the
+return with quorum status, not the discard message, which can be dropped.
+
 With `--rxe-root`, use `--minority-read --blocks 2` to stop both non-source
 voters while a reader holds an open `O_DIRECT` descriptor. In minority, two
 cold reads and one warm read must return `EIO` without changing the

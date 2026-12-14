@@ -7700,10 +7700,22 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, discarded block reader receive with full stderr.**
-After a lost READY, Linux refused the read, but the sink blocked on stderr
-while handling the flushed receive. Preserve exact discard and return
-requirements without waiting for stderr.
+**Fixed — a full stderr pipe no longer strands a reader after receive discard.**
+In the [installed Linux handoff check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
+the switch withheld READY after the sink posted its receive. The Linux read
+returned `EIO` without changing the buffer. The prior sink blocked on stderr
+and retained its grant until the test drained the pipe. The candidate kept
+stderr full and unread, removed the disk and socket, and returned only the
+sink grant. The queued writer waited for the source to return, verified both
+original blocks, synced and verified a third, and returned its own grant.
+The ordinary READY cut logged the matching receive flush before grant return.
+The Rocq suite and two-block restart over software RXE also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `3b789537f8fed2872d42543e6f880aa7761f5dd3ed1b4af3d0f5967c67913e8f` |
+| Prior CLI console archive | `2a8bdb400304b8e5201f0679b12a6396e5ab4f3f8785baa926c06fdc770e4757` |
+| Candidate console and switch archive | `c018d6900a6b2d9aacc3e1c5d47fcf704eaeaa03d16ab6226deab57468c7f37d` |
 
 **Fixed — a full stderr pipe no longer strands a recalled live block writer.**
 In the [installed Linux handoff check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),

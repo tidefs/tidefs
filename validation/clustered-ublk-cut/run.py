@@ -654,7 +654,7 @@ class Lab:
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
-                                    'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
+                                    'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-ready-pipe', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
                                     'write-recall', 'write-recall-pipe', 'write-successor')
             serial_input |= successor_probe or mode in (
@@ -3222,7 +3222,7 @@ def run(opts, tmp, expiry_window):
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
         elif opts.source_reply_cut or opts.sink_ready_cut or opts.source_pre_tls_pair_cut:
-            mode = 'read-reply-cut'
+            mode = 'read-ready-pipe' if opts.sink_ready_pipe_full else 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.hold_source_recall:
             read_during_source_recall(lab, source)
@@ -3774,6 +3774,12 @@ def run(opts, tmp, expiry_window):
             lab.wait('exact direct warm guard before cutting peer control', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'no verified warm guard over RXE')
+            if opts.sink_ready_pipe_full:
+                commands = lab.vm[6].stdin
+                commands.write(b'FILL-STDERR\n')
+                commands.flush()
+                lab.wait('reader stderr filled before the READY cut', lambda: lab.has(6, 'CUT-READY-PIPE-FULL'),
+                         15, holders=(6,))
             lab.frame_fault = 'ready' if opts.sink_ready_cut else 'reply'
             with lab.vm[6].stdin as commands:
                 commands.write(b'READ-COLD\n')
@@ -3784,7 +3790,18 @@ def run(opts, tmp, expiry_window):
                     lab.dropped_frame_control and lab.roce == before,
                     f'expected one established demand and no further RXE: sessions={lab.frame_sessions}, '
                     f'route calls={lab.frame_routes}, dropped packets={lab.dropped_frame_control}')
-            if opts.sink_ready_cut:
+            if opts.sink_ready_pipe_full:
+                before_grants = reissue_grants(lab, 6, 'CUT-READY-PIPE-BEFORE')
+                after_grants = reissue_grants(lab, 6, 'CUT-READY-PIPE-AFTER')
+                reader, = [g for g in before_grants if g['holder'] == READERS[1] and g['mode'] == 'read']
+                require(lab.frame_ready == lab.frame_sessions, 'READY was not sent after posting the receive')
+                if lab.has(6, 'CUT-READY-PIPE-BLOCKED'):
+                    require(reader in after_grants and lab.has(6, 'receive discarded: Flushed') and
+                            lab.has(6, 'CUT-READY-PIPE-RELEASED'), 'pipe stall was not isolated to receive discard')
+                    raise RuntimeError('a full stderr pipe retained the sink grant at receive discard')
+                require(after_grants == [g for g in before_grants if g != reader],
+                        'sink did not return only its own grant with stderr full')
+            elif opts.sink_ready_cut:
                 require(lab.frame_ready == lab.frame_sessions and lab.has(6, 'receive discarded: Flushed'),
                         'no sent READY and matching flushed receive')
                 lines = lab.lines[6]
@@ -4171,6 +4188,8 @@ def main():
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--source-reply-cut', action='store_true',
                         help='withhold one authenticated frame reply before the sink posts its receive')
+    parser.add_argument('--sink-ready-pipe-full', action='store_true',
+                        help='with --sink-ready-cut, fill sink stderr after the warm guard')
     parser.add_argument('--sink-ready-cut', action='store_true',
                         help='withhold the sink READY after posting a receive, before the source can SEND')
     parser.add_argument('--fragment-control-cut', action='store_true',
@@ -4305,6 +4324,8 @@ def main():
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')
         opts.reader_host_ram = 'free'
         opts.reader_cache_frames = 2
+    require(not opts.sink_ready_pipe_full or opts.sink_ready_cut,
+            '--sink-ready-pipe-full requires --sink-ready-cut')
     require(not (opts.source_reply_cut and opts.sink_ready_cut), 'cut either the source reply or the sink READY')
     require(not (opts.source_reply_cut or opts.sink_ready_cut) or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
