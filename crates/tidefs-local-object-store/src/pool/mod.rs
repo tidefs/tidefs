@@ -26910,6 +26910,89 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn held_ingest_member_refuses_writable_pool_before_pending_cleanup() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "held-ingest", 64 << 20);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_INGEST_FENCE_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let path = &config.devices[0].path;
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let victim = ObjectKey::from_name(b"held ingest cleanup victim");
+        pool.put(IoClass::Data, root, b"selected composition").unwrap();
+        pool.put(IoClass::Data, victim, b"pending cleanup").unwrap();
+        let data = vec![0x75; 1 << 20];
+        let mut retired = Vec::new();
+        let first = ObjectKey::from_name(0_u64.to_le_bytes());
+        for i in 0..56_u64 {
+            let key = ObjectKey::from_name(i.to_le_bytes());
+            if i < 32 {
+                pool.put_with_receipt(IoClass::Data, key, &data).unwrap();
+                retired.push(key);
+            } else {
+                pool.raw_primary_store_mut().put(key, &data).unwrap();
+            }
+        }
+        let at = pool.raw_primary_store().location_of(first).unwrap().record_offset.next_multiple_of(4096) + (1 << 20);
+        pool.sync_all().unwrap();
+        let (installed, omitted) = pool.checkpoint_one_raw_member_online_with_retirement(
+            None, &retired, |_, body| body == data.as_slice(),
+        ).unwrap();
+        assert!(installed > 0);
+        assert_eq!(omitted.len(), retired.len());
+        // The current owner is only a fixture installer. Pin space before
+        // constructing the committed handoff ordinary recovery would spend.
+        let hold = [at, 62 << 20].into_iter().map(|pos| pos..pos + 4096)
+            .find(|range| pool.raw_primary_store().verify_ingest_workspace_exclusion(range.clone()).is_ok())
+            .expect("one checkpoint gap outside replay");
+        pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone()).unwrap();
+        pool.put(IoClass::Data, root, b"selected composition").unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, victim).unwrap());
+        let pending = pool.pending_deletion_for_subject(IoClass::Data, victim).unwrap();
+        assert_eq!(pending.phase, PendingDeletionPhase::Committed);
+        pool.sync_all().unwrap();
+        pool.export().unwrap();
+        drop(pool);
+
+        let digest = || {
+            let mut reader = fs::File::open(path).unwrap().take(64 << 20);
+            let mut hash = blake3::Hasher::new();
+            assert_eq!(std::io::copy(&mut reader, &mut hash).unwrap(), 64 << 20);
+            hash.finalize()
+        };
+        let admitted = |view| {
+            let rw = view != AdmittedPoolOpen::IngestStartupInspection;
+            let file = fs::OpenOptions::new().read(true).write(rw).open(path).unwrap();
+            let mut selected_label = vec![0; pool_label::POOL_LABEL_SIZE];
+            file.read_exact_at(&mut selected_label, 0).unwrap();
+            Pool::open_admitted(config.clone(), props.clone(), &options, view,
+                [(path.clone(), AdmittedPoolMember { file, selected_label })].into())
+        };
+        let before = digest();
+        let reason = "selected ingest workspace hold";
+        assert_invalid_options_reason_contains(Pool::open(config.clone(), props.clone(), &options), reason);
+        assert_invalid_options_reason_contains(admitted(AdmittedPoolOpen::Writable), reason);
+        assert_invalid_options_reason_contains(admitted(AdmittedPoolOpen::OfflineRebake), reason);
+        let closed = admitted(AdmittedPoolOpen::IngestStartupInspection).unwrap();
+        assert_eq!(closed.read_ingest_startup_root().unwrap().0, b"selected composition");
+        closed.verify_ingest_startup_hold(hold).unwrap();
+        assert_eq!(closed.pending_deletion_for_subject(IoClass::Data, victim), Some(pending));
+        assert!(closed.get(IoClass::Data, victim).unwrap().is_none());
+        assert_eq!(digest(), before);
+    }
+
+    #[test]
     fn raw_pool_open_spends_append_space_before_runtime_can_restore_ingest_hold() {
         let dir = tempfile::tempdir().unwrap();
         let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);

@@ -896,6 +896,12 @@ Store replay has already checked the hold against retained records and
 the append window. The equality check rereads the fixed span and receipt
 selectors without walking the history again. It grants no write authority.
 
+Writable Pool reopen refuses a recovered hold before receipt repair or
+deletion cleanup. It checks the Store state from the actual opened handle
+without another scan. This keeps restart closed on a fixture hold; it does
+not stop a writer that was already open, and does not replace native claim
+or old-reader admission checks for a future installer.
+
 On Linux file and loop members, the check accepted the proposed range
 under the settled predecessor and refused it once the successor inventory
 retained a frame there. Mixed selectors and a selector change after open

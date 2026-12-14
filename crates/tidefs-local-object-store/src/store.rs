@@ -13040,7 +13040,7 @@ impl LocalObjectStore {
     }
 
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
-    #[cfg(feature = "ingest-test-fixture")]
+    #[cfg(any(test, feature = "ingest-test-fixture"))]
     #[doc(hidden)]
     pub fn install_ingest_hold_for_test(&mut self, hold: std::ops::Range<u64>) -> Result<()> {
         self.ensure_writable("install fixture workspace")?;
