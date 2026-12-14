@@ -159,6 +159,41 @@ speedup, comparable durability under power loss, or performance parity.
 CLI SHA-256: `280c0334431f24d89ecb06b9d1ab23f305e578f5f6e112e0bea56103d445f39c`.
 Log SHA-256: `e811b34f5017001422abb17687f86950173a9313e34a353f1ab791ed1b48ee49`.
 
+#### Trace volume sync after the file writer finishes
+
+A traced repeat on the same `tidefs/tidefs@e041b4e02` ELF paired all
+12,289 client volume `fsync` windows with their mounted callbacks.
+Tracefs retained all 205,522 records. After the last file reply, 11,359
+volume replies remained. The 29.468 s tail included 20.590 s in `fsync`
+and 8.759 s in `pwrite`. Clean export, exact reimport, saved views, clone,
+and rollback passed. The file writer missed all 1,536 deadlines.
+
+| Exclusive time inside post-file volume `fsync` | Seconds |
+| --- | ---: |
+| Before mounted callback entry | 0.611 |
+| After mounted callback return | 0.636 |
+| Inside callback, outside runtime flush | 1.199 |
+| Inside runtime flush, outside shared publication | 0.291 |
+| Shared publication, outside prepare and selection | 6.619 |
+| Shared prepare | 6.090 |
+| Shared selection, outside verification and receipt selection | 0.500 |
+| Selection roster verification | 0.560 |
+| Receipt selection | 4.083 |
+
+Shared publication accounted for 17.852 s of the 20.590 s in `fsync`.
+No call reached the probed full-Pool sync helper within shared selection;
+this does not mean the path skipped member barriers. The callback probe
+does not separate owner-lock wait from preparation or other callback
+work. The largest unseparated interval is inside shared publication.
+Measure predecessor verification and dependency planning there before
+adding workers or changing the scheduler. Do not remove receipt checks
+or barriers based on these timings.
+
+The probe run and untraced repeat varied substantially even on the same
+ELF. This is a diagnosis, not a speedup or a power-loss qualification.
+Trace SHA-256: `da5a0ed1d576cb9223c3f9eebfed169ab5ee06aaf891d6e3817df54251c7b4e0`.
+Transcript SHA-256: `1d5282d9ad21188bb43d5dbc038613f1ee071575346ef26c726a01231be0fae2`.
+
 ### Three matched mixed trials on 0c2830283
 
 **Clean recovery passed. Performance failed.** All six fresh mirrors

@@ -42288,10 +42288,12 @@ TideFS still missed 1,535 of 1,536 file deadlines. Exact reopen passed.
 Trace the current flush path before changing write admission; this single
 repeat does not attribute the shift to a change or qualify performance.
 
-**Taken — snajpagent: trace the paced mirror's post-file volume FLUSH.**
-Attribute observed volume `fsync` time to the mounted callback and its
-durable publication phases on a pinned block-enabled build. No changes
-to scheduler, reclaim, or acknowledgment floors.
+**Measured — shared publication dominates the paced post-file volume sync.**
+The [pinned trace](../validation/sustained-mirror-zvol/README.md#trace-volume-sync-after-the-file-writer-finishes)
+placed 17.852 of 20.590 `fsync` seconds inside shared publication. Exact
+reopen passed. The largest unseparated interval is inside that routine;
+measure predecessor verification and dependency planning before tuning
+admission. The trace did not isolate owner-lock wait.
 
 **Not shipped — same-commit reuse of the selected reclaim queue.**
 The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)
