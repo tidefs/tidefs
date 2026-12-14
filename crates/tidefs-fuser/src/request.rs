@@ -530,7 +530,7 @@ impl<'a> Request<'a> {
                 se.proto_major = v.major();
                 se.proto_minor = v.minor();
 
-                let mut config = KernelConfig::new(x.capabilities(), x.max_readahead());
+                let mut config = KernelConfig::new(x.capabilities(), x.max_readahead(), v);
                 #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
                 {
                     config.syncfs_offered = x.offers_syncfs();
@@ -1230,6 +1230,23 @@ mod tests {
         assert_eq!(reply[8..16], frame[8..16]);
         let small = session().dispatch(&frame, false, reply.len() - 1);
         assert_eq!(small.unwrap_err().kind(), invalid);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    #[test]
+    fn no_flush_requires_kernel_support_without_remote_locks_or_writeback() {
+        use abi::consts::{FUSE_FLOCK_LOCKS, FUSE_POSIX_LOCKS, FUSE_WRITEBACK_CACHE};
+        let flags = FUSE_FLOCK_LOCKS | FUSE_POSIX_LOCKS | FUSE_WRITEBACK_CACHE;
+        let config = |major, minor| KernelConfig::new(flags, 4096, ll::Version(major, minor));
+        assert!(!config(7, 34).supports_no_flush());
+        assert!(!config(8, 35).supports_no_flush());
+        assert!(config(7, 35).supports_no_flush());
+        for flag in [FUSE_FLOCK_LOCKS, FUSE_POSIX_LOCKS, FUSE_WRITEBACK_CACHE] {
+            let mut cfg = config(7, 38);
+            assert!(cfg.supports_no_flush());
+            cfg.add_capabilities(flag).unwrap();
+            assert!(!cfg.supports_no_flush());
+        }
     }
 
     #[test]

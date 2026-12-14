@@ -457,6 +457,38 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Close a clean reader without a synchronous flush
+
+At `tidefs/tidefs@f267c41c9`, an open, read and close can hit in Linux
+but still wait for the owner on every close, including each duplicate.
+A fixed read-only local import has no data to flush. Its owner still
+uses `FLUSH` to release POSIX locks. Omitting that callback while the
+owner holds the locks can strand them until the last `RELEASE`.
+
+For this one import, use the local kernel as the lock authority. Select
+both POSIX locks and `flock` at mount time, before any file opens. All
+readers of the same inode on this mount, including direct readers,
+must use that same authority. Closing any descriptor releases the
+process's record locks. A duplicate keeps the open description and its
+`flock` alive until the last close. This depends on the single local
+mount and its fixed view. It doesn't coordinate locks across imports.
+
+Require a Linux kernel offering FUSE 7.35 or later, `noatime`, buffered
+mount policy and no writeback. Keep the existing binding's INIT reply
+version and other capabilities. Request `FOPEN_NOFLUSH` only on the
+read-only opens that qualify to keep pages. Exclude guest, attached,
+cluster, snapshot and writable imports. Keep direct I/O flushes and
+explicit syncs. Never skip final `RELEASE`. A kernel that still calls
+`FLUSH` gets the ordinary handler. A failed initialization establishes
+no open policy.
+
+Compare the release CLI with the previous close policy and OpenZFS on
+warm reopens. Reject a missing conflict, a lock that outlives its owner,
+changed bytes or times, a missing final release, or fewer flushes on
+writable reimport. Check callback counts separately from throughput.
+The change removes a round trip, not the cost of open and release. It
+adds no per-file allocation, lock or copy.
+
 ### Check for open writers only when they affect page retention
 
 At `tidefs/tidefs@db8571b47` the adapter inspected all live handles

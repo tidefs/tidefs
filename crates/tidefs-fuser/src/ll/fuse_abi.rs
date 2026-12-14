@@ -175,6 +175,8 @@ pub mod consts {
     pub const FOPEN_CACHE_DIR: u32 = 1 << 3; // allow caching this directory
     #[cfg(feature = "abi-7-31")]
     pub const FOPEN_STREAM: u32 = 1 << 4; // the file is stream-like (no file position at all)
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub const FOPEN_NOFLUSH: u32 = 1 << 5; // omit per-close flush on clean handles (FUSE 7.35+)
 
     #[cfg(target_os = "macos")]
     pub const FOPEN_PURGE_ATTR: u32 = 1 << 30;

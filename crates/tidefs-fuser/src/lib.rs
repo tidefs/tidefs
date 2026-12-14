@@ -202,6 +202,8 @@ pub struct KernelConfig {
     capabilities: u32,
     requested: u32,
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    no_flush_supported: bool,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     syncfs_offered: bool,
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     syncfs_requested: bool,
@@ -219,10 +221,13 @@ pub struct KernelConfig {
 }
 
 impl KernelConfig {
-    fn new(capabilities: u32, max_readahead: u32) -> Self {
+    fn new(capabilities: u32, max_readahead: u32, _kernel: ll::Version) -> Self {
         Self {
             capabilities,
             requested: default_init_flags(capabilities),
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            no_flush_supported: _kernel.major() == ll::fuse_abi::FUSE_KERNEL_VERSION
+                && _kernel.minor() >= 35,
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
             syncfs_offered: false,
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
@@ -308,6 +313,14 @@ impl KernelConfig {
         }
         self.requested |= capabilities_to_add;
         Ok(())
+    }
+
+    /// Can an open omit FLUSH without bypassing writeback or remote locks?
+    /// Call during INIT. Don't request writeback or remote locks after opting in.
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub fn supports_no_flush(&self) -> bool {
+        self.no_flush_supported
+            && self.requested & (FUSE_WRITEBACK_CACHE | FUSE_POSIX_LOCKS | FUSE_FLOCK_LOCKS) == 0
     }
 
     /// Request mount-wide sync callbacks if the Linux kernel offers them.

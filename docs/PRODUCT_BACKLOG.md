@@ -26005,10 +26005,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, avoid a clean close round trip on fixed local reads.**
-Check Linux advisory lock ownership and per-close FLUSH on the explicit
-read-only import. Keep final RELEASE, direct I/O and mutable imports.
-Test duplicate descriptors and the mounted warm reopen comparison.
+**Fixed local readers can close without a synchronous FUSE flush.**
+Linux handled advisory locks and skipped 2,056 clean flushes without
+losing a final release. [Paired warm reopens](../validation/mounted-ram-admission/README.md#clean-close-on-a-fixed-local-import)
+rose from 2,542 to 3,066.5/s. Results alongside OpenZFS varied, with
+TideFS at 10.9% of its median rate. Writable imports kept all flushes.
 
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),

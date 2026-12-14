@@ -4,15 +4,18 @@
 
 import argparse
 from contextlib import contextmanager, ExitStack
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess as sp
+import sys
 import tempfile
 import time
 
-from run import Pool, configure, mounted, require_private_runtime
+from run import Pool, assert_file_locked, configure, mounted, require_private_runtime
 
 
 PAGE = 4096
@@ -573,9 +576,56 @@ def owner_cpu_ticks(pid):
     return int(fields[11]) + int(fields[12])
 
 
+def check_clean_close(path):
+    # Query the shared record lock from a different process. An attempted
+    # write lock would fail on a read-only descriptor even without conflict.
+    def record_owner():
+        query = """
+import fcntl, os, struct, sys
+with open(sys.argv[1], 'rb', buffering=0) as f:
+    layout = '@hhqqi4x'  # Linux x86-64 struct flock
+    want = struct.pack(layout, fcntl.F_WRLCK, os.SEEK_SET, 23, 1, 0)
+    lock = fcntl.fcntl(f, fcntl.F_GETLK, want)
+    kind, _, _, _, pid = struct.unpack(layout, lock)
+    print(0 if kind == fcntl.F_UNLCK else pid)
+"""
+        return int(sp.check_output([sys.executable, '-c', query, path], timeout=10))
+
+    with path.open('rb', buffering=0) as reader:
+        fcntl.lockf(reader, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, 23)
+        assert record_owner() == os.getpid()
+        os.close(os.dup(reader.fileno()))
+        assert record_owner() == 0
+        assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+        # FSYNC is separate from the close callback. Record the existing
+        # read-only refusal without requiring a future owner to refuse it.
+        try:
+            os.fsync(reader.fileno())
+        except OSError as error:
+            if error.errno != errno.EROFS:
+                raise
+            print('read-only fsync: EROFS', flush=True)
+        else:
+            print('read-only fsync: success', flush=True)
+
+    # A direct reader shares the lock namespace. A duplicate keeps the
+    # flock, unlike the process lock above, until its final close.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_DIRECT), 'rb', buffering=0) as direct:
+        with path.open('rb', buffering=0) as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with os.fdopen(os.dup(reader.fileno()), 'rb', buffering=0) as duplicate:
+                reader.close()
+                assert_file_locked(direct, True)
+                assert os.pread(duplicate.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+        assert_file_locked(direct, False)
+    print('record lock released on dup close; flock held through final close', flush=True)
+
+
 def compare_reopens(pool, other, mode):
     pool.mount('read-only', '--read-only')
     initial = pool.file.stat()
+    if mode == 'clean':
+        check_clean_close(pool.file)
     if mode in ('attrs-before', 'attrs', 'getattr'):
         # A retained descriptor isolates GETATTR from name lookup and open.
         def probes():
@@ -637,7 +687,7 @@ def compare_reopens(pool, other, mode):
         for run in range(4):
             for name, path in readers[::1 if run % 2 == 0 else -1]:
                 before = pool.activity() if name == 'fuse' else None
-                cpu = owner_cpu_ticks(pool.owner.pid) if name == 'fuse' and mode in ('held', 'unrelated') else None
+                cpu = owner_cpu_ticks(pool.owner.pid) if name == 'fuse' and mode in ('held', 'unrelated', 'clean') else None
                 result = reopen_batch(path, 512)
                 if cpu is not None:
                     result['owner_cpu_ticks'] = owner_cpu_ticks(pool.owner.pid) - cpu
@@ -735,7 +785,7 @@ if __name__ == '__main__':
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
                                           'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
-    mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'unrelated', 'attrs-before', 'attrs',
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'unrelated', 'clean', 'attrs-before', 'attrs',
                                           'getattr', 'metadata-before', 'metadata'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

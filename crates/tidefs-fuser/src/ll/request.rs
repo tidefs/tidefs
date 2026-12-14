@@ -2502,7 +2502,8 @@ mod tests {
             let Operation::Init(init) = req.operation().unwrap() else {
                 panic!("expected INIT");
             };
-            let mut config = crate::KernelConfig::new(init.capabilities(), init.max_readahead());
+            let mut config =
+                crate::KernelConfig::new(init.capabilities(), init.max_readahead(), init.version());
             config.syncfs_offered = init.offers_syncfs();
             config.add_capabilities(flags).unwrap();
             if requested {

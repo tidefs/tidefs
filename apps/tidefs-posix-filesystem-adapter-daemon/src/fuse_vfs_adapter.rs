@@ -3398,6 +3398,8 @@ pub struct FuseVfsAdapter {
     /// always cross the daemon boundary.
     force_direct_io: bool,
     local_read_retention: LocalReadRetention,
+    #[cfg(target_os = "linux")]
+    kernel_reader_locks: bool,
     /// Atime update policy: StrictAtime, RelativeAtime (default), or NoAtime.
     timestamp_policy: TimestampPolicy,
     /// Suppress automatic atime updates for directory lookup/read access.
@@ -3505,6 +3507,8 @@ impl FuseVfsAdapter {
             force_sync_writes: false,
             force_direct_io: false,
             local_read_retention: LocalReadRetention::Disabled,
+            #[cfg(target_os = "linux")]
+            kernel_reader_locks: false,
             timestamp_policy,
             suppress_dir_atime: false,
             notifier: notifier.clone(),
@@ -4113,6 +4117,16 @@ impl FuseVfsAdapter {
             .contains(&ino)
     }
 
+    #[cfg(target_os = "linux")]
+    fn can_use_kernel_reader_locks(&self, no_flush_supported: bool) -> bool {
+        no_flush_supported
+            && self.fixed_local_metadata()
+            && self.read_only
+            && !self.force_direct_io
+            && !self.writeback_cache_enabled
+            && !self.guest_transport
+    }
+
     fn fuse_open_flags_with_read_state(
         &self,
         open_flags: u32,
@@ -4146,6 +4160,12 @@ impl FuseVfsAdapter {
         };
         if keep_pages {
             reply_flags |= fuser::consts::FOPEN_KEEP_CACHE;
+            // No dirty data or daemon-held locks on this fixed import.
+            // RELEASE still retires the handle after the last close.
+            #[cfg(target_os = "linux")]
+            if self.kernel_reader_locks && !self.writeback_cache_enabled {
+                reply_flags |= fuser::consts::FOPEN_NOFLUSH;
+            }
         }
         reply_flags
     }
@@ -9857,9 +9877,7 @@ impl Filesystem for FuseVfsAdapter {
         const CAP_DO_READDIRPLUS: u32 = 1 << 13;
         const CAP_HANDLE_KILLPRIV: u32 = 1 << 19;
         const CAP_DONT_MASK: u32 = 1 << 6;
-        let required = CAP_POSIX_LOCKS
-            | CAP_FLOCK_LOCKS
-            | CAP_POSIX_ACL
+        let required = CAP_POSIX_ACL
             | CAP_PARALLEL_DIROPS
             | CAP_DO_READDIRPLUS
             | CAP_HANDLE_KILLPRIV
@@ -9889,6 +9907,18 @@ impl Filesystem for FuseVfsAdapter {
             return Ok(());
         }
 
+        // FLUSH releases POSIX locks on every close, even for dup(). Only
+        // skip it when Linux owns the locks for the entire local mount,
+        // including readers that ask for direct I/O.
+        #[cfg(target_os = "linux")]
+        let kernel_locks = self.can_use_kernel_reader_locks(config.supports_no_flush());
+        #[cfg(not(target_os = "linux"))]
+        let kernel_locks = false;
+        let required = if kernel_locks {
+            required
+        } else {
+            required | CAP_POSIX_LOCKS | CAP_FLOCK_LOCKS
+        };
         match config.add_capabilities(required) {
             Ok(()) => eprintln!("tidefs-vfs: required FUSE caps negotiated (0x{required:08x})"),
             Err(rej) => {
@@ -9898,8 +9928,11 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _ = config.add_capabilities(perf);
         #[cfg(target_os = "linux")]
-        if config.request_syncfs() {
-            eprintln!("tidefs-vfs: requested mount-wide FUSE sync");
+        {
+            self.kernel_reader_locks = kernel_locks;
+            if config.request_syncfs() {
+                eprintln!("tidefs-vfs: requested mount-wide FUSE sync");
+            }
         }
         Ok(())
     }
@@ -21434,6 +21467,40 @@ mod tests {
         }
         let strict = adapter.with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
         assert!(!keep(&strict, libc::O_RDONLY));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vfs_adapter_cache_flags_clean_close_needs_kernel_locks_on_fixed_import() {
+        let mut adapter = fresh_test_adapter()
+            .with_writeback_cache_disabled()
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_local_read_cache_retention(false);
+        let no_flush = |a: &FuseVfsAdapter, flags: i32| {
+            a.fuse_open_flags_for_request(flags as u32) & fuser::consts::FOPEN_NOFLUSH != 0
+        };
+        assert!(!adapter.can_use_kernel_reader_locks(true));
+        adapter.set_read_only();
+        assert!(!adapter.can_use_kernel_reader_locks(true));
+        let mut adapter = adapter.with_local_read_cache_retention(true);
+        assert!(!adapter.can_use_kernel_reader_locks(false));
+        assert!(!no_flush(&adapter, libc::O_RDONLY));
+        adapter.kernel_reader_locks = adapter.can_use_kernel_reader_locks(true);
+        assert!(no_flush(&adapter, libc::O_RDONLY));
+        for flags in [libc::O_DIRECT, libc::O_TRUNC, libc::O_WRONLY, libc::O_RDWR] {
+            assert!(!no_flush(&adapter, flags));
+        }
+        adapter.guest_transport = true;
+        assert!(!adapter.can_use_kernel_reader_locks(true));
+        adapter.guest_transport = false;
+        let adapter = adapter.with_writeback_cache_enabled();
+        assert!(!adapter.can_use_kernel_reader_locks(true));
+        assert!(!no_flush(&adapter, libc::O_RDONLY));
+        let adapter = adapter
+            .with_writeback_cache_disabled()
+            .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
+        assert!(!adapter.can_use_kernel_reader_locks(true));
+        assert!(!no_flush(&adapter, libc::O_RDONLY));
     }
 
     #[test]

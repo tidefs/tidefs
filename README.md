@@ -489,6 +489,13 @@ A trim must cover the incoming payload and table growth without freeing
 more than twice the payload size. A later request for one of the dropped
 pages must fetch it again.
 
+On an explicit read-only local import, Linux can keep clean pages across
+buffered reopens. With `noatime`, writeback off and FUSE 7.35 or later,
+Linux can also skip the per-close flush for those readers. The kernel
+manages advisory locks for the mount, including direct readers. Direct
+I/O still sends flushes. The owner releases each handle on final close.
+Strict mode and writable imports keep the existing close policy.
+
 On a child filesystem attached to a local Pool, the daemon can serve a
 short final page from a complete file. It checks the whole inode for
 changes, including writes beyond the requested range. Closing a buffered

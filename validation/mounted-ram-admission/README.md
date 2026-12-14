@@ -739,6 +739,72 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Clean close on a fixed local import
+
+Linux skipped 2,056 synchronous `FLUSH` requests on 2,056 cached file
+opens and still sent 2,056 final `RELEASE` requests. With both TideFS
+builds mounted together, the new build ran faster in eight of eight
+pairs. Median throughput rose 20.6%, from 2,542 to 3,066.5 reopens/s.
+Median batch p95 fell from 482 to 429 µs.
+
+The comparison alongside OpenZFS gave mixed results. The new build
+lost the first series and won the reverse series. One baseline batch
+took 41.65 seconds. Across all 16 batches per build, including that
+stall, the median rose from 2,328 to 2,374 reopens/s and median p95
+worsened from 539 to 554 µs. OpenZFS alongside the new build reached
+21,850.5 reopens/s and 72.5 µs. TideFS reached 10.9% of that rate and
+took 7.6 times as long at p95. Neither build needed another owner
+payload read during timing. The callback reduction is clear, but the
+size of the wall-time gain is uncertain.
+
+Use the [read-only reopen procedure](#read-only-local-reopens) on x86-64
+Linux `6.8.0-147-generic`, with OpenZFS `2.2.2-0ubuntu9.5`. Build the
+release CLI at `tidefs/tidefs@f267c41c9` with the unused import removed
+as in `tidefs/tidefs@d3b2618dc`, then add the clean close change.
+
+1. Run `warm-reads.py --reopen clean` with the usual CLI and scratch
+   arguments. Use build order before, after, after, before. Each invocation
+   alternates filesystem order over four batches of 512 reopens.
+2. For the paired check, keep separate read-only Pools with identical
+   files mounted on both TideFS builds. Warm each with eight reopens,
+   then alternate build order for eight pairs of `reopen_batch(path, 512)`.
+   Check bytes, owner read counts, inode number, atime and ctime as in
+   the comparison with OpenZFS. Repeat step 1 with build order reversed.
+3. Outside the timers, trace `--reopen kernel` on each build with
+   `strace -f -qq -xx -s8 -e trace=read -P /dev/fuse -o TRACE`. Use a
+   separate output file for each build. Count the opcode in bytes 4–7
+   of each request, grouping by `INIT` (26). Count resumed reads too.
+
+The table includes eight warmups and 2,048 measured opens on the first
+read-only mount. Both writable controls kept all 19 flushes. They
+checked the overwritten bytes and shorter EOF after truncation and on
+another read-only import.
+
+| Mount | OPEN (14) | FLUSH (25), before → after | RELEASE (18) | READ (15) |
+|---|---:|---:|---:|---:|
+| Read-only | 2056 | 2056 → 0 | 2056 | 1 |
+| Writable | 19 | 19 → 19 | 19 | 18 |
+| Read-only after truncate | 2 | 2 → 0 | 2 | 1 |
+
+Before timing, `--reopen clean` checks lock lifetimes. A second process
+saw the reader's record lock until the reader closed a duplicate. A
+separate direct reader couldn't take an exclusive `flock` until the last
+duplicate closed. Both builds returned `EROFS` on explicit read-only
+`fsync`. This check doesn't establish writable or cross-mount locking.
+
+| Series | Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms | Reopens/s per batch | p95 µs per batch |
+|---|---|---|---:|---:|---|---|---|
+| First | Before | TideFS FUSE | 2195.0 | 618.0725 | 219.511, 518.095, 393.673, 41652.368, 222.374, 238.327, 228.337, 224.684 | 2332, 988, 1301, 12, 2302, 2148, 2242, 2279 | 545.463, 1737.694, 1205.902, 304698.790, 634.529, 571.387, 560.757, 601.616 |
+| First | Before | OpenZFS | 22919.5 | 66.9195 | 25.090, 23.650, 28.037, 24.282, 21.022, 19.503, 20.272, 21.166 | 20406, 21649, 18262, 21086, 24356, 26252, 25257, 24190 | 80.857, 87.342, 85.091, 71.358, 55.920, 51.442, 48.154, 62.481 |
+| First | After | TideFS FUSE | 1452.5 | 1188.7475 | 1535.145, 517.048, 506.047, 598.519, 238.295, 229.020, 228.491, 270.537 | 334, 990, 1012, 855, 2149, 2236, 2241, 1893 | 4701.275, 1628.481, 1868.863, 2382.653, 622.072, 612.167, 584.565, 749.014 |
+| First | After | OpenZFS | 19901.5 | 80.3735 | 48.423, 44.385, 29.413, 25.694, 22.666, 21.540, 25.760, 24.251 | 10574, 11535, 17407, 19927, 22589, 23770, 19876, 21112 | 115.207, 117.443, 80.298, 80.449, 66.600, 58.224, 92.547, 78.458 |
+| Reverse | Before | TideFS FUSE | 2569.5 | 481.3540 | 209.886, 220.332, 194.045, 197.495, 185.875, 198.815, 213.609, 199.686 | 2439, 2324, 2639, 2592, 2755, 2575, 2397, 2564 | 532.562, 518.642, 488.677, 470.875, 463.370, 485.024, 477.684, 474.935 |
+| Reverse | Before | OpenZFS | 22427.0 | 63.0310 | 25.233, 23.131, 21.836, 19.431, 24.338, 25.529, 22.535, 21.454 | 20291, 22134, 23448, 26350, 21037, 20056, 22720, 23865 | 72.371, 66.629, 58.945, 48.213, 69.262, 85.460, 59.433, 54.067 |
+| Reverse | After | TideFS FUSE | 3087.0 | 424.3135 | 166.986, 164.750, 159.461, 182.355, 148.263, 167.138, 156.821, 204.203 | 3066, 3108, 3211, 2808, 3453, 3063, 3265, 2507 | 422.981, 425.646, 348.780, 454.066, 324.150, 457.665, 385.611, 523.177 |
+| Reverse | After | OpenZFS | 23194.5 | 58.0800 | 58.067, 25.426, 22.336, 21.022, 21.045, 20.425, 22.103, 22.045 | 8817, 20137, 22923, 24355, 24329, 25067, 23164, 23225 | 245.099, 89.616, 57.887, 56.686, 57.416, 50.355, 58.273, 64.000 |
+| Paired | Before | TideFS FUSE | 2542.0 | 481.9920 | 200.124, 394.856, 211.107, 201.945, 175.540, 200.828, 188.652, 213.942 | 2558, 1297, 2425, 2535, 2917, 2549, 2714, 2393 | 477.074, 866.281, 543.207, 486.910, 385.288, 467.524, 441.221, 529.946 |
+| Paired | After | TideFS FUSE | 3066.5 | 428.6830 | 185.610, 260.067, 180.800, 148.036, 156.335, 154.816, 159.914, 174.663 | 2758, 1969, 2832, 3459, 3275, 3307, 3202, 2931 | 438.132, 1195.701, 488.870, 331.242, 357.133, 359.342, 419.234, 462.611 |
+
 ### Close beside 8,192 unrelated readers
 
 With readers on another file, TideFS used a median of 80 ms of owner

@@ -141,3 +141,29 @@ Print Assumptions busy_owner_uses_existing_release.
 Print Assumptions sampled_release_same_decision.
 Print Assumptions shared_handle_prevents_finalization.
 Print Assumptions relink_before_final_check.
+
+(* Only the fixed local mount can delegate all lock owners to its kernel.
+   Direct opens share that authority but still send FLUSH. *)
+Definition kernel_locks (local_fixed offered buffered_mount writeback : bool) :=
+  andb (andb local_fixed offered) (andb buffered_mount (negb writeback)).
+Definition no_flush local_fixed offered buffered_mount writeback keep :=
+  andb (kernel_locks local_fixed offered buffered_mount writeback) keep.
+Theorem no_flush_only_fixed l o b w k :
+  no_flush l o b w k = true -> l = true /\ o = true /\ b = true /\ w = false /\ k = true.
+Proof. destruct l, o, b, w, k; simpl; intuition discriminate. Qed.
+
+(* The caller holds a process lock and a description lock. The booleans
+   report a surviving process lock, surviving description lock and final
+   release. A separate open does not extend the description lifetime. *)
+Definition close_locks (kernel skip duplicate : bool) :=
+  (andb (negb kernel) skip, duplicate, negb duplicate).
+Theorem close_preserves_lock_lifetimes l o b w k dup :
+  close_locks (kernel_locks l o b w) (no_flush l o b w k) dup =
+  close_locks false false dup.
+Proof. unfold no_flush. now destruct (kernel_locks l o b w). Qed.
+Theorem daemon_needs_flush_on_duplicate :
+  close_locks false true true <> close_locks false false true.
+Proof. discriminate. Qed.
+Print Assumptions no_flush_only_fixed.
+Print Assumptions close_preserves_lock_lifetimes.
+Print Assumptions daemon_needs_flush_on_duplicate.
