@@ -975,6 +975,25 @@ unchanged and pointing the existing selector at an excluded receipt
 does not work. Don't add a side lookup or a second choosing record to
 make it work.
 
+Use the same canonical receipt selector to choose the freeze root. Its
+receipt authenticates the composition, which names the exact terminal
+birth and receipt. The append cursor locates records; it does not choose
+the freeze. The closed reader requires a clean stop in the ordinary
+append window even when a tear leaves the selected receipt and its
+dependencies intact. Keep this check. Put unselected retry bytes in the
+held range outside ordinary replay so they cannot obscure the stop.
+If the chosen root needs a damaged record, refuse even if the
+predecessor is readable. This assumes the fixed selectors remain
+recoverable under the admitted fault. It does not authorize dropping an
+uncertain suffix on an ordinary writable open.
+
+Select once at freeze, not once per candidate append. That keeps the
+fixed selector I/O off the streaming hot path. Charge bounded closure
+verification separately from ordinary replay. The singleton serializes
+canonical root selection; account for that wait, the frame reads, and both
+freeze and drain in any equal-guarantee comparison. Do not copy this
+singleton ordering onto each client of a wide Pool.
+
 For the first private trial, use the existing selectors in order. Let
 `I0` be the predecessor inventory, `I1` an inventory that adds the sealed
 completion, and `R0` and `R1` the exact predecessor and completion

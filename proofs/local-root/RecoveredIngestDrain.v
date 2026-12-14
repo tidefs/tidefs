@@ -347,6 +347,27 @@ Qed.
 
 Print Assumptions terminal_coverage_comes_from_the_exact_record.
 
+(* Fixed selectors choose a root independently of its append dependencies.
+   Replay authenticates only the chosen closure, not any older valid one. *)
+Section SelectedClosure.
+Context {Root : Type}.
+Definition admit_selected_closure (selected : Root) (verify : Root -> bool) :=
+  if verify selected then Some selected else None.
+
+Theorem damage_outside_selected_closure_preserves_admission selected before after :
+  before selected = after selected ->
+  admit_selected_closure selected before = admit_selected_closure selected after.
+Proof. unfold admit_selected_closure. now intros ->. Qed.
+
+Theorem damaged_selected_closure_refuses_without_fallback selected older verify :
+  verify selected = false -> verify older = true ->
+  admit_selected_closure selected verify = None.
+Proof. intros Damaged _. unfold admit_selected_closure. now rewrite Damaged. Qed.
+End SelectedClosure.
+
+Print Assumptions damage_outside_selected_closure_preserves_admission.
+Print Assumptions damaged_selected_closure_refuses_without_fallback.
+
 Definition complete_mapping d :=
   (0 <? width (interval d)) &&
   forallb (fun row => 0 <? extent_bytes row) (mapping d) &&
