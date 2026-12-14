@@ -823,15 +823,20 @@ pub fn check_detached_filesystem_destroy(
         runtime, dataset_id, root_authentication_key,
     )?;
     let keys = FilesystemObjectKeyspace::new(dataset_id);
-    let raw = runtime.pool().raw_primary_store();
+    let pool = runtime.pool();
+    let raw = pool.raw_primary_store();
+    let orphan = keys.orphan_index();
     if raw.location_of(keys.intent_log_head()).is_some()
-        || raw.location_of(keys.orphan_index()).is_some()
+        || raw.location_of(orphan).is_some()
+        // A primary-only deletion can leave the replicated marker selected.
+        || (matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
+            && pool.get_with_current_receipt(DeviceIoClass::Data, orphan)?.is_some())
     {
         return Err(FileSystemError::CorruptState {
             reason: "filesystem destroy requires an empty intent log and orphan index; recover the target first",
         });
     }
-    if !runtime.pool().pending_replicated_repair_recovery_evidence_all(DeviceIoClass::Data)?.is_empty() {
+    if !pool.pending_replicated_repair_recovery_evidence_all(DeviceIoClass::Data)?.is_empty() {
         return Err(FileSystemError::CorruptState {
             reason: "filesystem destroy refuses an unfinished replicated repair transition",
         });

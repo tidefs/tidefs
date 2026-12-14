@@ -29,6 +29,20 @@ Theorem live_owner_still_requires_detached_authentication quiet leaf admitted re
   select_destroy true false quiet leaf admitted recovered = false.
 Proof. reflexivity. Qed.
 
+(* Primary payload absence is not Pool-wide absence. The Pool read may
+   establish absence, find a current marker, or leave authority uncertain. *)
+Definition admits_orphan_absence primary_marker (pool_marker : option bool) :=
+  negb primary_marker &&
+  match pool_marker with Some false => true | _ => false end.
+
+Theorem primary_absence_cannot_override_a_current_orphan_receipt :
+  admits_orphan_absence false (Some true) = false.
+Proof. reflexivity. Qed.
+
+Theorem uncertain_orphan_receipt_refuses_destroy primary_marker :
+  admits_orphan_absence primary_marker None = false.
+Proof. destruct primary_marker; reflexivity. Qed.
+
 (* An absent paged index is ordinary. A selected index that cannot be
    authenticated or decoded must not be discarded by selecting destruction. *)
 Definition reclaim_index_admitted (readable : option bool) :=
