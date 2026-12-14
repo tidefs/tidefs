@@ -2236,6 +2236,28 @@ fn handle_pool_export(
             println!("{report}");
             process::exit(1);
         }
+        Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release }) => {
+            let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
+            let recovery = "inspect the local import claim before moving or re-importing the Pool";
+            if json {
+                println!("{}", serde_json::json!({
+                    "ok": false,
+                    "command": "pool",
+                    "operation": "export",
+                    "pool_name": pool_name,
+                    "pool_uuid": pool_uuid,
+                    "kind": "exported_labels_claim_release_failed",
+                    "label_state": "Exported",
+                    "claim_released": false,
+                    "force_requested": force,
+                    "error": release.to_string(),
+                    "recovery": recovery,
+                }));
+            } else {
+                eprintln!("Pool '{pool_name}' ({pool_uuid}) labels verified as Exported, but the import claim was not released: {release}; {recovery}");
+            }
+            process::exit(1);
+        }
         Err(err) if json => exit_pool_export_error(&pool_name, true, Some(config.pool_uuid), err),
         Err(err) => {
             eprintln!("tidefsctl: pool export failed: {err}");

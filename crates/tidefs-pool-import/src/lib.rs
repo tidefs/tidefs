@@ -156,6 +156,11 @@ pub enum ImportError {
         /// The failure releasing the exact local claim.
         release: Box<ImportError>,
     },
+    /// The offline labels were verified as Exported, but the claim was not released.
+    ExportedLabelsClaimRelease {
+        /// The failure releasing the exact local claim.
+        release: Box<ImportError>,
+    },
     /// Offline destroy reached label publication or resumed label zeroing,
     /// but did not confirm the requested terminal state on every member.
     DestroyLabelPublicationUnconfirmed {
@@ -271,6 +276,9 @@ impl std::fmt::Display for ImportError {
             }
             Self::ExportClaimRelease { export, release } => {
                 write!(f, "{export}; release import claim for recovery: {release}")
+            }
+            Self::ExportedLabelsClaimRelease { release } => {
+                write!(f, "Pool labels verified as Exported; release import claim: {release}")
             }
             Self::DestroyLabelPublicationUnconfirmed { source, .. } => {
                 write!(f, "{source}; Pool destroy label publication is unconfirmed")
@@ -1674,7 +1682,12 @@ pub fn pool_export(
     expected_name: &str,
     force: bool,
 ) -> Result<(), ImportError> {
-    with_offline_pool_claim(lock_dir, expected_pool, || {
+    let record = acquire_import_lock(
+        &lock_dir.join(hex_uuid(&expected_pool)),
+        expected_pool,
+        ImportClaim::Ordinary,
+    )?;
+    let exported = (|| {
         let mut admitted = open_label_admin_devices(device_paths, expected_pool, false)?;
         if admitted.len() != device_paths.len() {
             return Err(ImportError::Assembly {
@@ -1706,6 +1719,11 @@ pub fn pool_export(
             verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
         export_admitted_labels(admitted, force)
+    })();
+    let release = release_import_lock(lock_dir, &expected_pool, &record);
+    exported?;
+    release.map_err(|release| ImportError::ExportedLabelsClaimRelease {
+        release: Box::new(release),
     })
 }
 
