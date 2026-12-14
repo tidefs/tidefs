@@ -26685,10 +26685,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, carry visible EOF with mounted owner read bytes.**
-Use the length from the same buffered local view for fill admission. Keep
-fallback engines, writes and dirty overlays, offset windows, and atime
-semantics. No change to FUSE receive scheduling in this slice.
+**Local buffered reads carry file length into cache admission.**
+Use the same owner view for bytes and visible size instead of looking up
+attributes after the read. The fill ticket still fences writes and rollback.
+The [mounted comparison](../validation/mounted-ram-admission/README.md#admit-whole-files-using-size-from-the-read)
+verified exact short reads, cold fills and warm hits. Timing varied across
+both filesystems and did not establish a speedup. Dispatch remains serial.
 
 **Mount read caches bound delayed fills without keeping write history.**
 On an eligible miss, one of 16 slots guards the fill. Writes revoke slots

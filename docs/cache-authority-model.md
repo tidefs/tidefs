@@ -704,6 +704,33 @@ writable owner read path stalls under a full table. Use mutation and
 rollback witnesses, matched owner reads against the previous build and
 OpenZFS, and label any concurrency ceiling observed only in a unit test.
 
+### Carry visible EOF with the owner read
+
+At `tidefs/tidefs@e33e1a1de`, a miss at offset zero needs both the
+bytes and visible file size. A full-size reply may be a prefix rather
+than an entire file. The adapter reads the bytes, then takes the
+engine lock for `getattr`. A fill ticket already guards against
+intervening writes and dataset replacement. The second call still
+reacquires the owner and projects attributes that admission does not use.
+
+Return the visible size from the inode record that the local buffered
+read uses to clip and overlay its bytes. The buffer may extend past
+committed EOF; use its live size rather than a separate committed
+record. A read-result size does not bypass the fill ticket. No size is
+inferred from a successful read length. Engines that do not return a
+size, and separate block-volume reads, keep the existing size fallback.
+Timestamp handling stays with the same read. Warm hits do not request
+size. Offset reads still admit only a repeated full window.
+
+This change does not add worker queues or change directory or FUSE
+receive scheduling. The exact size will be useful if a future detached
+read returns a view-specific admission result. Reject this slice if a
+partial prefix can become a whole-file entry, visible buffered EOF
+changes, fallback engines lose fills, or sparse extension or rollback
+permits stale admission. Use local engine and adapter fixtures for the
+size witnesses, and mounted cold fills and warm hits against the prior
+build and OpenZFS for the performance comparison.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock

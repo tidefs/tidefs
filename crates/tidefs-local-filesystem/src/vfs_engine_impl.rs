@@ -7140,7 +7140,7 @@ impl VfsLocalFileSystem {
         size: u32,
         _ctx: &RequestCtx,
         record_access: bool,
-    ) -> std::result::Result<Vec<u8>, Errno> {
+    ) -> std::result::Result<(Vec<u8>, Option<u64>), Errno> {
         let live = self.validate_file_handle(fh)?;
         if live.enforce_access_mode && !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
@@ -7150,17 +7150,19 @@ impl VfsLocalFileSystem {
             if let Some(bytes) = self.fs.read_open_range(
                 fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize,
             ).map_err(|error| map_errno(&error))? {
-                return Ok(bytes);
+                return Ok((bytes, None));
             }
         }
         let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
+                .map(|bytes| (bytes, None))
         } else if self.read_only && self.retain_buffered_manifest {
             self.fs.borrow().read_buffered_with_retained_manifest(
                 &self.fs.read_cache_budget, fh.inode_id, offset, size as usize,
-            )
+            ).map(|(bytes, size)| (bytes, Some(size)))
         } else {
-            self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
+            self.fs.borrow().read_file_range_by_inode_with_size(fh.inode_id, offset, size as usize)
+                .map(|(bytes, size)| (bytes, Some(size)))
         };
         let data = match result {
             Ok(data) => data,
@@ -8118,7 +8120,7 @@ impl VfsEngine for VfsLocalFileSystem {
         size: u32,
         ctx: &RequestCtx,
     ) -> std::result::Result<Vec<u8>, Errno> {
-        self.read_impl(fh, offset, size, ctx, true)
+        self.read_impl(fh, offset, size, ctx, true).map(|(bytes, _)| bytes)
     }
 
     fn read_without_atime(
@@ -8128,7 +8130,18 @@ impl VfsEngine for VfsLocalFileSystem {
         size: u32,
         ctx: &RequestCtx,
     ) -> std::result::Result<Vec<u8>, Errno> {
-        self.read_impl(fh, offset, size, ctx, false)
+        self.read_impl(fh, offset, size, ctx, false).map(|(bytes, _)| bytes)
+    }
+
+    fn read_with_visible_size(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        size: u32,
+        ctx: &RequestCtx,
+        without_atime: bool,
+    ) -> std::result::Result<(Vec<u8>, Option<u64>), Errno> {
+        self.read_impl(fh, offset, size, ctx, !without_atime)
     }
 
     fn record_read_access(
@@ -8388,8 +8401,8 @@ impl VfsEngine for VfsLocalFileSystem {
             }
             let size = (requested - next).min(131_072) as u32;
             let chunk = match self.read_impl(source_fh, offset_in + next, size, ctx, false) {
-                Ok(chunk) if chunk.is_empty() => break,
-                Ok(chunk) => chunk,
+                Ok((chunk, _)) if chunk.is_empty() => break,
+                Ok((chunk, _)) => chunk,
                 Err(errno) => {
                     error = Some(errno);
                     break;
@@ -17162,6 +17175,25 @@ mod tests {
 
         let data = engine.read(&fh, 2, 5, &ctx()).unwrap();
         assert_eq!(data, b"cdefg");
+    }
+
+    #[test]
+    fn read_visible_size_describes_prefix_and_pending_sparse_growth() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (_, fh) = engine.create(root, b"visible-eof", 0o644, 0, &ctx()).unwrap();
+        engine.write(&fh, 0, b"head", &ctx()).unwrap();
+        engine.fsync(&fh, false, &ctx()).unwrap();
+        let (prefix, length) = engine.read_with_visible_size(&fh, 0, 3, &ctx(), false).unwrap();
+        assert_eq!((prefix.as_slice(), length), (&b"hea"[..], Some(4)));
+        engine.write(&fh, 8192, b"tail", &ctx()).unwrap();
+        let (prefix, length) = engine.read_with_visible_size(&fh, 0, 4, &ctx(), true).unwrap();
+        assert_eq!((prefix.as_slice(), length), (&b"head"[..], Some(8196)));
+        let (end, length) = engine.read_with_visible_size(&fh, 8188, 24, &ctx(), true).unwrap();
+        assert_eq!((end.as_slice(), length), (&b"\0\0\0\0tail"[..], Some(8196)));
+        let (empty, length) = engine.read_with_visible_size(&fh, 8196, 24, &ctx(), false).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(length, Some(8196));
     }
 
     #[test]

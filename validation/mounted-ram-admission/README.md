@@ -2156,6 +2156,49 @@ regression. They verify the memory bound and coherence change, not OpenZFS
 parity. The batches without `DONTNEED` bypassed the TideFS owner, so they
 do not measure the change. This is not a clustered comparison.
 
+### Admit whole files using size from the read
+
+Run `warm-reads.py --cycle whole-fills` with the release CLI at
+`tidefs/tidefs@e33e1a1de` and the candidate in ABBA order. Use the same
+nine-vCPU Linux 6.8.0-147 guest. Alternate writable `noatime` TideFS
+and OpenZFS 2.2.2-0ubuntu9.5 on equivalent sparse members with 4 KiB
+alignment, BLAKE3, and no OpenZFS compression. Each batch reads 32
+files of 4,113–4,144 bytes with descriptors open before timing. Each
+`pread` requests 12 KiB, checks the exact short reply, and follows
+`POSIX_FADV_DONTNEED`. File creation and sync are outside the timed
+batch. Check that the first batch reaches the TideFS owner and fills
+32 whole files and that the second reaches the owner and hits all 32.
+OpenZFS may serve the first batch from its ARC; this is not a cold
+media comparison.
+
+Each entry is reads/s / pread p95 in µs. Throughput includes the advice
+and byte checks. The latency measure covers only `pread`.
+
+| Sequence | TideFS build | Read | TideFS batches | OpenZFS batches |
+|---:|---|---|---|---|
+| 1 | Before | First | 4,053 / 344.50; 3,698 / 380.93; 3,529 / 384.75; 3,870 / 452.85 | 22,213 / 59.27; 31,161 / 34.07; 38,439 / 40.38; 29,994 / 47.26 |
+| 1 | Before | Warm | 6,691 / 199.94; 7,469 / 126.63; 7,385 / 189.48; 5,602 / 205.31 | 22,796 / 40.75; 20,853 / 73.56; 21,711 / 52.45; 25,746 / 56.34 |
+| 2 | After | First | 3,648 / 298.89; 2,513 / 335.78; 3,078 / 333.40; 3,170 / 338.94 | 21,726 / 38.57; 15,049 / 89.68; 14,146 / 65.64; 18,032 / 57.08 |
+| 2 | After | Warm | 7,016 / 203.60; 6,123 / 252.16; 6,542 / 125.16; 5,881 / 173.74 | 18,573 / 74.47; 14,122 / 94.66; 11,306 / 86.58; 16,337 / 61.67 |
+| 3 | After | First | 2,455 / 646.53; 2,212 / 520.44; 1,138 / 3711.44; 2,371 / 469.55 | 7,457 / 163.90; 13,744 / 78.42; 6,246 / 131.34; 12,368 / 90.29 |
+| 3 | After | Warm | 6,784 / 147.11; 3,715 / 295.82; 2,751 / 405.84; 3,538 / 292.25 | 11,266 / 120.54; 10,840 / 104.86; 8,320 / 101.14; 9,499 / 164.26 |
+| 4 | Before | First | 1,649 / 908.65; 2,614 / 496.09; 1,989 / 978.10; 2,311 / 479.04 | 7,165 / 147.70; 7,420 / 170.18; 10,206 / 101.72; 14,321 / 128.65 |
+| 4 | Before | Warm | 4,001 / 214.08; 4,222 / 237.31; 4,022 / 239.29; 4,938 / 195.47 | 12,576 / 77.19; 14,875 / 70.43; 10,026 / 100.08; 8,873 / 142.04 |
+
+Across eight first-read batches per build, TideFS changed from 3,072 to
+2,484 reads/s, at 465.94 to 404.25 µs p95. OpenZFS changed from 18,267
+to 13,945 reads/s, at 80.49 to 84.05 µs p95. Warm TideFS hit throughput
+changed from 5,270 to 6,002 reads/s, at 202.63 to 227.88 µs p95. That
+hit path did not change. Both references varied across runs; this does
+not isolate a performance effect of the removed metadata lookup.
+
+The candidate passed the mounted `--replacement read-tickets` and
+`--rollback-observations below-limit` checks. It preserved exact bytes
+after overwrite, sparse extension, truncate, rollback, and reimport.
+The 24 focused filesystem and 152 adapter tests passed. Clippy passed
+with existing warnings. Rocq checked `CachedWholeFileRead.v`, including
+rejection of partial prefixes and revoked fills.
+
 ### Count forgotten inode numbers
 
 Run `--replacement file-history-loss-before` with the release CLI at

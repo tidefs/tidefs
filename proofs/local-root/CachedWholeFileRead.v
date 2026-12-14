@@ -1640,6 +1640,26 @@ Print Assumptions inode_change_revokes_its_fill.
 Print Assumptions unrelated_write_preserves_fill.
 Print Assumptions replacement_revokes_every_fill.
 
+(* The owner reports the visible size from the same clipped view as
+   the bytes. A ticket separately rejects an intervening replacement. *)
+Definition observed_whole (live : bool) (offset request bytes : nat)
+    (visible_size : option nat) : bool :=
+  match visible_size with
+  | Some size => live && (offset =? 0) && (size =? bytes) && (bytes <=? request)
+  | None => false
+  end.
+Theorem prefix_cannot_be_whole live offset request bytes size :
+  bytes < size -> observed_whole live offset request bytes (Some size) = false.
+Proof. intro H. unfold observed_whole. destruct (size =? bytes) eqn:E.
+  - apply Nat.eqb_eq in E. lia.
+  - now rewrite andb_false_r.
+Qed.
+Theorem revoked_size_cannot_admit offset request bytes size :
+  observed_whole false offset request bytes size = false.
+Proof. now destruct size. Qed.
+Print Assumptions prefix_cannot_be_whole.
+Print Assumptions revoked_size_cannot_admit.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

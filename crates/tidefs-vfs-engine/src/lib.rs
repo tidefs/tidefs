@@ -904,6 +904,25 @@ pub trait VfsEngine {
         self.read(fh, offset, size, ctx)
     }
 
+    /// Return the bytes and, when available, the visible length of the
+    /// same file view used to read them. Do not infer the length from the
+    /// bytes returned. `None` leaves length validation to the caller.
+    fn read_with_visible_size(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        size: u32,
+        ctx: &RequestCtx,
+        without_atime: bool,
+    ) -> Result<(Vec<u8>, Option<u64>), Errno> {
+        let bytes = if without_atime {
+            self.read_without_atime(fh, offset, size, ctx)?
+        } else {
+            self.read(fh, offset, size, ctx)?
+        };
+        Ok((bytes, None))
+    }
+
     /// Record an automatic read access timestamp update for `inode`.
     ///
     /// Adapters use this when a successful read is served from an adapter-side

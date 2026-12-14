@@ -12123,17 +12123,19 @@ impl PoolDatasetOwner {
         offset: u64,
         length: usize,
     ) -> Result<Vec<u8>> {
-        self.read_file_range_by_inode_with_target(
-            inode_id,
-            &format!("inode:{}", inode_id.get()),
-            offset,
-            length,
-        )
+        self.read_file_range_by_inode_with_size(inode_id, offset, length)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn read_file_range_by_inode_with_size(
+        &self, inode: InodeId, offset: u64, length: usize,
+    ) -> Result<(Vec<u8>, u64)> {
+        self.read_file_range_by_inode_and_size(inode, &format!("inode:{}", inode.get()), offset, length)
     }
 
     pub(crate) fn read_buffered_with_retained_manifest(
         &self, budget: &tidefs_cache_core::Governor, inode: InodeId, offset: u64, length: usize,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, u64)> {
         let record = self.inode(inode)?;
         if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
             || self.has_buffered_file_state(inode)
@@ -12141,16 +12143,17 @@ impl PoolDatasetOwner {
             || length == 0 || offset >= record.size
             || (offset == 0 && length as u64 >= record.size)
         {
-            return self.read_file_range_by_inode(inode, offset, length);
+            return self.read_file_range_by_inode_with_size(inode, offset, length);
         }
         let clipped = length.min(usize::try_from(record.size - offset).unwrap_or(usize::MAX));
         let reader = self.mounted_content_reader();
         if let Some(data) = self.buffered_read_manifest.borrow_mut()
             .read_range(&reader, budget, self.generation(), &record, offset, clipped)?
         {
-            return Ok(data);
+            return Ok((data, record.size));
         }
-        self.read_committed_content_range(inode, &record, offset, length)
+        let bytes = self.read_committed_content_range(inode, &record, offset, length)?;
+        Ok((bytes, record.size))
     }
 
     fn read_file_range_by_inode_with_target(
@@ -12160,6 +12163,13 @@ impl PoolDatasetOwner {
         offset: u64,
         length: usize,
     ) -> Result<Vec<u8>> {
+        self.read_file_range_by_inode_and_size(inode_id, target, offset, length)
+            .map(|(bytes, _)| bytes)
+    }
+
+    fn read_file_range_by_inode_and_size(
+        &self, inode_id: InodeId, target: &str, offset: u64, length: usize,
+    ) -> Result<(Vec<u8>, u64)> {
         let record = self.inode(inode_id)?;
         if record.kind() != NodeKind::File {
             if record.kind() == NodeKind::Dir {
@@ -12172,7 +12182,8 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
-        self.read_content_range(inode_id, &record, offset, length)
+        let bytes = self.read_content_range(inode_id, &record, offset, length)?;
+        Ok((bytes, record.size))
     }
 
     /// Record a copy_file_range intent-log entry for crash-recovery replay.

@@ -5988,15 +5988,22 @@ impl FuseVfsAdapter {
             resolved_engine_fh
         };
 
+        let observe_size = fill_ticket.is_some() && plan.offset == 0 && !has_block_volume;
+        let without_atime = suppress_atime || writeback_write_only_cache_fill;
         let read_engine = |engine: &(dyn VfsEngineStatFs + Send)| {
-            if suppress_atime || writeback_write_only_cache_fill {
-                engine.read_without_atime(&engine_fh, plan.offset, plan.size, ctx)
+            if observe_size {
+                engine.read_with_visible_size(&engine_fh, plan.offset, plan.size, ctx, without_atime)
             } else {
-                engine.read(&engine_fh, plan.offset, plan.size, ctx)
+                let bytes = if without_atime {
+                    engine.read_without_atime(&engine_fh, plan.offset, plan.size, ctx)?
+                } else {
+                    engine.read(&engine_fh, plan.offset, plan.size, ctx)?
+                };
+                Ok((bytes, None))
             }
         };
         let mut adapter_must_record_read_access = false;
-        let engine_data = if has_block_volume && !extents.is_empty() {
+        let (engine_data, read_size) = if has_block_volume && !extents.is_empty() {
             // Check whether the requested range overlaps any dirty
             // (unflushed) ranges.  Dirty ranges must be served from
             // the engine; clean ranges may come from the block-volume
@@ -6028,7 +6035,7 @@ impl FuseVfsAdapter {
                                         // Block-volume read failed; fall back to engine.
                                         drop(bv_guard);
                                         let e = self.engine.lock().unwrap();
-                                        return read_engine(e.as_ref()).map(R::from);
+                                        return read_engine(e.as_ref()).map(|(bytes, _)| R::from(bytes));
                                     }
                                 }
                             }
@@ -6038,7 +6045,7 @@ impl FuseVfsAdapter {
                         }
                     }
                     adapter_must_record_read_access = true;
-                    buf
+                    (buf, None)
                 } else {
                     let e = self.engine.lock().unwrap();
                     read_engine(e.as_ref())?
@@ -6070,10 +6077,12 @@ impl FuseVfsAdapter {
             let got = engine_data.len() as u64;
             let requested = u64::from(plan.size);
             let file_size = if plan.offset == 0 {
-                let e = self.engine.lock().unwrap();
-                e.getattr(InodeId::new(ino), None, ctx)
-                    .map(|attr| attr.posix.size)
-                    .ok()
+                read_size.or_else(|| {
+                    let e = self.engine.lock().unwrap();
+                    e.getattr(InodeId::new(ino), None, ctx)
+                        .map(|attr| attr.posix.size)
+                        .ok()
+                })
             } else {
                 None
             };

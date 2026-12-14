@@ -139,6 +139,51 @@ def compare(pool, other, non_root):
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
+def compare_whole_fills(pool, other):
+    # Fresh inodes per run, with handles open before timing. A larger
+    # request tests the measured cold read and the cached short EOF reply.
+    count = 32
+    for run in range(4):
+        with ExitStack() as stack:
+            handles = {'fuse': [], 'zfs': []}
+            paths = [('fuse', pool.mnt), ('zfs', other.parent)]
+            for i in range(count):
+                content = bytes([(run * count + i) % 251]) * (PAGE + 17 + i)
+                for name, parent in paths:
+                    path = parent / f'fill-{run}-{i}'
+                    with path.open('xb', buffering=0) as writer:
+                        assert writer.write(content) == len(content)
+                        os.fsync(writer.fileno())
+                    reader = stack.enter_context(path.open('rb', buffering=0))
+                    fd = reader.fileno()
+                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+                    handles[name].append((fd, content))
+            for warm in (False, True):
+                for name, _ in paths if run % 2 == 0 else reversed(paths):
+                    before = pool.activity() if name == 'fuse' else None
+                    times = []
+                    wall = time.perf_counter_ns()
+                    for fd, content in handles[name]:
+                        os.posix_fadvise(fd, 0, len(content), os.POSIX_FADV_DONTNEED)
+                        start = time.perf_counter_ns()
+                        read = os.pread(fd, 3 * PAGE, 0)
+                        times.append(time.perf_counter_ns() - start)
+                        assert read == content
+                    elapsed = time.perf_counter_ns() - wall
+                    if before is not None:
+                        after = pool.activity()
+                        for k, expected in dict(hits=count if warm else 0,
+                                                fills=0 if warm else count,
+                                                misses=0 if warm else count,
+                                                window_hits=0).items():
+                            assert after[k] - before[k] == expected, (warm, k, before, after)
+                    print(json.dumps(dict(run=run, fs=name, warm=warm, count=count,
+                                          reads_per_second=round(1e9 * count / elapsed),
+                                          pread_p95_ns=sorted(times)[(95 * count - 1) // 100])), flush=True)
+        pool.payload_residency(files=(run + 1) * count,
+                               file_bytes=(run + 1) * sum(PAGE + 17 + i for i in range(count)))
+
+
 def compare_rotation(pool, other, mode):
     # Each file has distinct data and one repeated window. Do not drop
     # pages on either filesystem or time setup and status collection.
@@ -818,7 +863,9 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
             return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
-            if cycle.startswith('rotate'):
+            if cycle == 'whole-fills':
+                compare_whole_fills(pool, other)
+            elif cycle.startswith('rotate'):
                 compare_rotation(pool, other, cycle)
             elif cycle.startswith('batch'):
                 compare_batches(pool, other, cycle)
@@ -848,7 +895,7 @@ if __name__ == '__main__':
                                           'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
                                           'rotate-five', 'rotate-five-before', 'rotate-stats',
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
-                                          'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
+                                          'rotate-group-history', 'rotate-offset-before', 'rotate-offset', 'whole-fills'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'unrelated', 'clean', 'attrs-before', 'attrs',
                                           'getattr', 'metadata-before', 'metadata', 'fixed-stat-before', 'fixed-stat'),
