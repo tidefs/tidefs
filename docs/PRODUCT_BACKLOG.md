@@ -54806,6 +54806,10 @@ unchanged journals and reads on the existing holder. Passing preflight
 does not authorize a mount; the mount rechecks device identity before
 attachment.
 
+**Taken — session 6952, retain mount directory identity through handoff.**
+Refuse attachment if the directory was replaced while a writer waited,
+and verify that the unused grant returns.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
