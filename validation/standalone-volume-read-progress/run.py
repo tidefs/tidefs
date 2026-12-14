@@ -1200,6 +1200,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert (encoding / 'held').exists(), 'first pair did not reach follower packing'
                 offers = encoding / 'offers'
                 assert offers.read_bytes() == b'oo', 'first pair was not joined'
+                leader_first = pair_in_flight == 'leader-first'
+                if leader_first:
+                    synced(first)
+                else:
+                    assert not select([first.stdout], [], [], .25)[0], 'leader bypassed the held follower'
+                assert not select([second.stdout], [], [], 0)[0], 'follower replied during packing hold'
+                selected = int(leader_first)
+                assert [max(pool_root_generations(path)) for path in images] == [n + selected for n in before]
+                print('leader FLUSH ' + ('selected during' if leader_first else 'waited behind')
+                      + ' the held follower pack', flush=True)
                 next_arm.touch(exist_ok=False)
                 blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
                 start(blocker)
@@ -1219,9 +1229,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 synced(blocker)
                 synced(serial)
                 synced(queued)
-                assert not select([first.stdout, second.stdout], [], [], 0)[0], 'first pair replied during packing hold'
+                pending = [second.stdout] if leader_first else [first.stdout, second.stdout]
+                assert not select(pending, [], [], 0)[0], 'unexpected reply during packing hold'
                 later = 1 if pair_in_flight == 'paired' else 2
-                assert [max(pool_root_generations(path)) for path in images] == [n + later for n in before]
+                assert [max(pool_root_generations(path)) for path in images] == [n + later + selected for n in before]
                 print(f'later FLUSHes completed in {later} publication(s) while the first pair was held', flush=True)
                 os.write(extra_sync_gate, b'g')
                 os.close(extra_sync_gate)
@@ -1325,7 +1336,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 print('both FLUSHes got EIO and both retries stayed fenced', flush=True)
             else:
                 if not late_serial:
-                    for actor in (first, second):
+                    for actor in (second,) if pair_in_flight == 'leader-first' else (first, second):
                         synced(actor)
                 if not pair_in_flight:
                     if serial:
@@ -1377,7 +1388,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if serial:
                 print(f'all {len(volumes)} named volumes reopened byte-exact', flush=True)
                 if pair_in_flight:
-                    steps = later + 1
+                    steps = later + 1 + selected
                 else:
                     steps = 3 if serial_credit else 2 if overflow_during_sync else expected_generations
                 assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
@@ -2226,7 +2237,7 @@ if __name__ == "__main__":
                             help='start both participants without a committed map')
         parser.add_argument('--early-follower', choices=('wait', 'overlap'),
                             help='check follower packing before releasing the first member sync')
-        parser.add_argument('--pair-in-flight', choices=('paired', 'serial'),
+        parser.add_argument('--pair-in-flight', choices=('paired', 'serial', 'leader-first'),
                             help='hold the first pair while two later FLUSHes arrive under a second sync hold')
         parser.add_argument('--late-serial', action='store_true',
                             help='start the second serial FLUSH after the pair has published')
