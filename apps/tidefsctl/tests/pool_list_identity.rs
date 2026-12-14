@@ -1826,6 +1826,55 @@ fn live_pool_check_json_preserves_outcome_when_stdout_fails() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_pool_check_text_preserves_outcome_when_stdout_fails() {
+    use LivePoolAdminCommand::{PoolIntegrityCheck, PoolRepair};
+
+    for (operation, request, code, findings) in [
+        ("integrity-check", PoolIntegrityCheck, 0, Some("pass: yes\n  scope: named filesystem")),
+        ("integrity-check", PoolIntegrityCheck, 2, Some("pass: no\n  issues: unreadable checked content")),
+        ("repair", PoolRepair, 0, Some("outcome: completed\n  writeback: completed")),
+        ("repair", PoolRepair, 2, Some("outcome: incomplete\n  writeback: started\n  failure: could not reconcile repair")),
+        ("repair", PoolRepair, 2, Some("outcome: refused\n  writeback: none\n  refusal: no repair needed")),
+        ("integrity-check", PoolIntegrityCheck, 2, None),
+        ("repair", PoolRepair, 2, None),
+    ] {
+        let report = findings.map(|findings| format!("pool {operation}: exact\n  {findings}\n"));
+        let run = |fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let response = match &report {
+                Some(text) => LivePoolAdminResponse::command_report_text(code, text.strip_suffix('\n').unwrap()),
+                None => LivePoolAdminResponse::error(code, "owner declined request"),
+            };
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &["pool", operation, "exact"], false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        let normal = run(false);
+        let failed = run(true);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(normal.status.code(), Some(code), "{normal:?}");
+        if let Some(report) = report {
+            assert!(normal.stderr.is_empty(), "{normal:?}");
+            assert_eq!(normal.stdout, report.as_bytes());
+            assert_eq!(failed.status.code(), Some(1), "{error}");
+            assert!(error.starts_with(&format!("tidefsctl pool {operation}: failed to write live {operation} text to stdout:")), "{error}");
+            assert_eq!(error.split_once('\n').unwrap().1, report);
+        } else {
+            assert!(normal.stdout.is_empty(), "{normal:?}");
+            assert_eq!(failed.status.code(), Some(code), "{error}");
+            assert!(error.contains("refused request: owner declined request"), "{error}");
+            assert_eq!(normal.stderr, failed.stderr);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_integrity_json_checks_failed_findings_before_printing() {
     let findings = json!({

@@ -3319,7 +3319,7 @@ fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_repair_refusals_report_the_serving_pool_identity() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "mounted-repair-identity");
@@ -3338,6 +3338,23 @@ fn live_repair_refusals_report_the_serving_pool_identity() {
         assert_eq!(ready_pool_status(&pool.name)["pool_uuid"], uuid);
         let before = digest(&pool.member);
         let output = ctl().args(["pool", "repair", &pool.name, "--json"]).output().unwrap();
+        let repair = || {
+            let mut command = ctl();
+            command.args(["pool", "repair", &pool.name]);
+            command
+        };
+        let normal = repair().output().unwrap();
+        assert_eq!(normal.status.code(), Some(1), "{normal:?}");
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        let text = String::from_utf8(normal.stdout).unwrap();
+        assert!(text.contains(&format!("pool repair: {}", pool.name)) && text.contains(reason), "{text}");
+        assert!(text.contains("outcome:                refused") && text.contains("writeback:              none"), "{text}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = repair().stdout(Stdio::from(full)).output().unwrap();
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{error}");
+        assert!(error.starts_with("tidefsctl pool repair: failed to write live repair text to stdout:"), "{error}");
+        assert_eq!(error.split_once('\n').unwrap().1, text);
         let after = digest(&pool.member);
         pool.export();
 
@@ -21744,7 +21761,7 @@ fn integrity_remove_and_destroy_refuse_two_mounted_pools_with_the_same_name() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn integrity_reports_the_offline_root_and_live_named_filesystem_scope() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
@@ -21797,8 +21814,14 @@ fn integrity_reports_the_offline_root_and_live_named_filesystem_scope() {
     assert_eq!(report["scope"], "filesystem-dataset");
     assert_eq!(report["dataset_path"], "named");
     assert_eq!(report["filesystem"]["directory_count"], 1);
-    let text = success(check(&pool, false).output().unwrap());
-    assert!(String::from_utf8_lossy(&text).contains("filesystem dataset 'named' (not the whole Pool)"));
+    let text = String::from_utf8(success(check(&pool, false).output().unwrap())).unwrap();
+    assert!(text.contains("filesystem dataset 'named' (not the whole Pool)"));
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let failed = check(&pool, false).stdout(Stdio::from(full)).output().unwrap();
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{error}");
+    assert!(error.starts_with("tidefsctl pool integrity-check: failed to write live integrity-check text to stdout:"), "{error}");
+    assert_eq!(error.split_once('\n').unwrap().1, text);
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 }
