@@ -96,11 +96,16 @@ fn tree_snapshot(base: &Path) -> Vec<(String, &'static str)> {
 fn held_directory_recovers_its_path_without_warming_unrelated_directories() {
     use rustix::fs::{CWD, RawDir, RenameFlags, renameat_with};
     use std::mem::MaybeUninit;
-    use tidefs_local_filesystem::{LocalFileSystem, vfs_engine_impl::VfsLocalFileSystem};
+    use tidefs_local_filesystem::{
+        LocalFileSystem, RootAuthenticationKey, human::local_filesystem::StoreOptions,
+        vfs_engine_impl::VfsLocalFileSystem,
+    };
 
     let mut shared = None;
     let mut mount = MountedVfs::new_with_engine("directory-path-miss", |store| {
-        let mut fs = LocalFileSystem::open(store).unwrap();
+        let mut fs = LocalFileSystem::open_with_root_authentication_key(
+            store, StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
         fs.create_dir("/target", 0o755).unwrap();
         fs.create_file("/target/payload", 0o600).unwrap();
         fs.replace_file("/target/payload", b"still the same inode").unwrap();
