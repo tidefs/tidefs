@@ -3559,7 +3559,7 @@ area against the device and rejects a table that cannot fit. It reads the
 header and table rather than the reserved padding. A complete table still
 supplies its footer; the scan does not modify the device.
 
-**Open: report current root evidence for ordinary exported Pools.** On
+**Taken — snajpagent ba0690, report selected composition evidence for ordinary exported Pools.** On
 Linux, an ordinary regular-file `pool create --no-mount` returned bootstrap
 epoch 1, but `diag --devices` returned `limited` with no committed root. The
 scanner looks for a segment-table header or footer; ordinary creation writes
