@@ -53027,6 +53027,10 @@ sync recovered the write exactly once. The mount refused an append
 and a new holder read the expected bytes after restart. The cause of
 the original delay remains unknown.
 
+**Taken — session 6952, verify a cold pair preserves an unresolved resize reservation.**
+Lose the committed resize reply, unmount without confirming it, and
+check that the two cold followers refuse a new writer without the leader.
+
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.
 After [lost replies](../validation/clustered-filesystem/README.md#unmount-with-an-unresolved-edit),
