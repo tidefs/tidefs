@@ -3235,6 +3235,37 @@ attribute a throughput change to the scratch read. Keep it opt-in on
 the experiment branch. Broker authentication, admission and both
 publication barriers did not change. There was no new OpenZFS run.
 
+#### Measure the cost of fresh broker authentication
+
+The broker's own scope refresh took about half the median admission
+interval. The trace splits admission without caching process identity
+or changing when the broker acquires custody.
+
+| Admission interval, median (µs) | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| Receive and decode request | 9.7 | 9.2 |
+| Open, inspect and lock exact record | 21.4 | 20.7 |
+| Read and decode owner record | 9.3 | 9.1 |
+| Refresh broker boot and PID/time namespace scope | 78.7 | 75.6 |
+| Check owner process start | 25.7 | 25.6 |
+| Check credits and charge a slot | 1.4 | 1.4 |
+| Total admission | 156.2 | 152.7 |
+
+Each arm ran three times per capacity in the same binary. Each timed
+arm published 384 writes and counted 768 backing flushes. Tracing the
+admission steps moved median throughput by less than 1% at either
+capacity relative to the WRITE trace without those steps. The suite
+also changed the recorded start after a successful mounted write,
+without replacing the inode or changing the peer PID. The broker
+refused the next write, and cold reopen recovered the prior bytes.
+
+Keep the fresh scope and owner checks. The measured scope refresh is
+less than 0.08 ms per write on this guest, even before accounting for
+overlap. Do not trade custody guarantees for that bound. Return to the
+publication and data path. Before changing authority or barriers,
+measure how much time a candidate can save against a fresh, same-batch
+OpenZFS control and test exact recovery at the affected cuts.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3299,6 +3330,8 @@ publication barriers did not change. There was no new OpenZFS run.
 | WRITE phase release build, matched trace controls and regression manifest | `07c9eb42a93ed63f7776f7fc303f4035c232430e3d1f53726ebb6b41871f8854` |
 | Compact pair scratch comparison and tests | `ea11753fb907e29e54f54b68c704828d3d517a83` |
 | Pair scratch build, traced and untraced comparisons, and fault manifest | `18fa86d6218a3f93ccc6b5a90b598e1c972ee369d0dc8f615ce364a1eeadf0a4` |
+| Compact broker admission trace and native stale owner test | `652752788d59a95da8b4e668887b33d7d6a5f478` |
+| Admission trace build, controls, regression and stale owner manifest | `90b934220966492f9d2b391804ad8f5facc34a543d6083f11d69be3c3343eef5` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
