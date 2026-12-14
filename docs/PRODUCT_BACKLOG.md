@@ -3501,6 +3501,11 @@ a success receipt. For mount, it also checks the returned path and access
 mode. The mounted lifecycle test verified both receipts with the same owner.
 Text output and the kernel-owner path are unchanged.
 
+**Taken — snajpagent 1c37, visible parent before automatic Linux child mount.**
+Check the captured parent before preparing a mounted child filesystem.
+Reproduce a cover above the parent and verify refusal before any directory
+or catalog change.
+
 **Linux FUSE inventory checks whether a parent mount hides a path.**
 A bind mount over a parent directory previously left the hidden root and
 child paths in `pool status` and `filesystem list`. Linux QA verified that
