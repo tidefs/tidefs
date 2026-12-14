@@ -42392,10 +42392,11 @@ reopen passed. The largest unseparated interval is inside that routine;
 measure predecessor verification and dependency planning before tuning
 admission. The trace did not isolate owner-lock wait.
 
-**Taken — snajpagent: separate the mounted shared-publication costs.**
-Trace predecessor verification, root reservation, and batch work outside
-prepare and selection on the paced mirror. This does not change standalone
-FLUSH, mounted reclaim, or durability checks.
+**Measured — dependency batch work dominates the remaining publication time.**
+The [pinned trace](../validation/sustained-mirror-zvol/README.md#separate-the-work-around-shared-prepare-and-selection)
+placed 5.143 of 6.674 seconds outside prepare and selection in the batch.
+Predecessor verification took 0.396 seconds. Exact reopen passed. Separate
+existence checks, append, and readback before choosing an optimization.
 
 **Not shipped — same-commit reuse of the selected reclaim queue.**
 The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)

@@ -194,6 +194,32 @@ ELF. This is a diagnosis, not a speedup or a power-loss qualification.
 Trace SHA-256: `da5a0ed1d576cb9223c3f9eebfed169ab5ee06aaf891d6e3817df54251c7b4e0`.
 Transcript SHA-256: `1d5282d9ad21188bb43d5dbc038613f1ee071575346ef26c726a01231be0fae2`.
 
+#### Separate the work around shared prepare and selection
+
+A repeat on the same `tidefs/tidefs@e041b4e02` ELF added probes for root
+reservation, mirror predecessor verification, and the dependency batch.
+It matched all 12,289 volume syncs and retained all 302,800 trace records.
+The post-file tail contained 20.586 s of `fsync` across 11,353 replies.
+Of those calls, 11,339 took the probed prepare and selection path. Clean
+reimport again verified live data, saved views, clone, and volume rollback.
+
+| Work inside shared publication, outside prepare and selection | Seconds |
+| --- | ---: |
+| Root reservation | 0.559 |
+| Mirror predecessor verification | 0.396 |
+| Dependency batch, excluding nested prepare and selection | 5.143 |
+| Shared publication outside those probes | 0.577 |
+
+The dependency batch accounted for 77% of this interval. That measurement
+includes more than planning: it does not separate existence checks,
+appends, and readback. Split those phases before proposing a change. These
+timings do not support removing predecessor verification or adding a worker
+for it. The run did not change acknowledgment behavior or qualify speed
+or power-loss durability.
+
+Trace SHA-256: `f1b42516c74945e7c7f66375f11af62a46f3b28bff1578718787b2141f51ec31`.
+Transcript SHA-256: `c736aad24a9041b8ff2ab1a15c8960e303234d370759b6e0e7fb3510595a441d`.
+
 ### Three matched mixed trials on 0c2830283
 
 **Clean recovery passed. Performance failed.** All six fresh mirrors
