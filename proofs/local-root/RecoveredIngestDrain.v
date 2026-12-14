@@ -320,6 +320,33 @@ Record descriptor := Descriptor {
 
 Definition dependencies d := map object (mapping d).
 
+(* The selected root names an exact terminal record and stream. The
+   authenticated record supplies the only map, not a second list carried
+   by the enclosing envelope. Dataset-root identity includes its digest. *)
+Record terminal := Terminal {
+  terminal_record : nat;
+  terminal_stream : nat;
+  terminal_base : nat;
+  terminal_map : list extent
+}.
+
+Definition select_terminal record stream base observed :=
+  if (record =? terminal_record observed) && (0 <? stream) &&
+     (stream =? terminal_stream observed) && (base =? terminal_base observed)
+  then Some (terminal_map observed) else None.
+
+Theorem terminal_coverage_comes_from_the_exact_record record stream base observed rows :
+  select_terminal record stream base observed = Some rows ->
+  record = terminal_record observed /\ stream = terminal_stream observed /\
+  base = terminal_base observed /\ rows = terminal_map observed.
+Proof.
+  unfold select_terminal. destruct (_ && _ && _ && _) eqn:Checked; try discriminate.
+  intros [= <-]. rewrite !andb_true_iff in Checked.
+  destruct Checked as [[[R _] S] B]. apply Nat.eqb_eq in R, S, B. auto.
+Qed.
+
+Print Assumptions terminal_coverage_comes_from_the_exact_record.
+
 Definition complete_mapping d :=
   (0 <? width (interval d)) &&
   forallb (fun row => 0 <? extent_bytes row) (mapping d) &&

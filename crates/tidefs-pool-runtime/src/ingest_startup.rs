@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Closed inspection envelope for the singleton trial. No runtime publisher.
-use super::{decode_pool_root, take_array, take_u16, take_u32, take_u64, CanonicalPoolRoot,
+use super::{decode_pool_root, take_array, take_u16, take_u64, CanonicalPoolRoot, DatasetId, DatasetRootKind,
     IngestStartupRootIdentity, ObjectKey, Pool, PoolRuntimeError, ReplacementReadCredit, Result};
 use tidefs_local_object_store::pool::IngestDependencyIdentity;
 
-const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP2";
+const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP3";
+const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ1";
 const MAX_DEPENDENCIES: usize = 64;
 const MAPPING_ROW_BYTES: usize = 88;
 const DEPENDENCY_READ_CREDIT: ReplacementReadCredit = ReplacementReadCredit {
@@ -26,37 +27,65 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     let receipt_birth = take_u64(bytes, &mut at)?;
     let start = take_u64(bytes, &mut at)?;
     let end = take_u64(bytes, &mut at)?;
-    let head_bytes = take_u64(bytes, &mut at)?;
-    let count = usize::from(take_u16(bytes, &mut at)?);
-    let composition_len = take_u32(bytes, &mut at)? as usize;
+    let dataset = DatasetId::from_bytes(take_array(bytes, &mut at)?);
+    let stream = take_u64(bytes, &mut at)?;
+    let head = IngestDependencyIdentity {
+        pool: pool_id, member, topology,
+        key: terminal_key(dataset, stream),
+        payload_len: take_u64(bytes, &mut at)?,
+        payload_birth: take_u64(bytes, &mut at)?,
+        receipt_birth: take_u64(bytes, &mut at)?,
+        receipt_digest: take_array(bytes, &mut at)?,
+    };
     if pool_id != pool.pool_guid() || !identity.matches_position(member, topology, root_birth, receipt_birth)
-        || !(1..=MAX_DEPENDENCIES).contains(&count)
+        || stream == 0 || head.payload_birth >= head.receipt_birth || head.receipt_birth >= root_birth
     {
         return Err(invalid());
     }
-    let composition_at = at + count * MAPPING_ROW_BYTES;
-    if composition_at.checked_add(composition_len) != Some(bytes.len()) {
-        return Err(invalid());
-    }
-    let root = decode_pool_root(&bytes[composition_at..])?;
+    let root = decode_pool_root(&bytes[at..])?;
     if generation != root.generation || generation == 0
         || root.pack_directory.is_some() || root.replicated_volume.is_some()
     {
         return Err(invalid());
     }
-    // Consecutive whole objects cover [0, head_bytes). The same rows
-    // supply the dependency identities, so no second list can omit one.
+    let base = root.dataset_roots.get(&dataset).filter(|base| base.kind == DatasetRootKind::Filesystem)
+        .ok_or_else(invalid)?;
+    pool.verify_ingest_startup_hold(start..end)?;
+    // Both phases share the fixed budget. No map rows come from the envelope.
+    let mut budget = DEPENDENCY_READ_CREDIT;
+    let bytes = pool.read_ingest_startup_head(&head, &mut budget)?;
+    let invalid = || PoolRuntimeError::CorruptRoot("invalid closed ingest terminal record");
+    if !bytes.starts_with(TERMINAL_MAGIC) {
+        return Err(invalid());
+    }
+    let mut at = TERMINAL_MAGIC.len();
+    if take_array::<16>(&bytes, &mut at)? != *dataset.as_bytes()
+        || take_u64(&bytes, &mut at)? != stream
+        || take_array::<32>(&bytes, &mut at)? != *base.object_key.as_bytes()
+        || take_array::<32>(&bytes, &mut at)? != base.digest
+        || take_u64(&bytes, &mut at)? != base.semantic_generation
+    {
+        return Err(invalid());
+    }
+    let head_bytes = take_u64(&bytes, &mut at)?;
+    let count = usize::from(take_u16(&bytes, &mut at)?);
+    if !(1..=MAX_DEPENDENCIES).contains(&count) || at + count * MAPPING_ROW_BYTES != bytes.len() {
+        return Err(invalid());
+    }
     let mut mapped_bytes = 0_u64;
     let mut dependencies = Vec::with_capacity(count);
     for _ in 0..count {
         let dep = IngestDependencyIdentity {
             pool: pool_id, member, topology,
-            key: ObjectKey::from_bytes32(take_array(bytes, &mut at)?),
-            payload_len: take_u64(bytes, &mut at)?,
-            payload_birth: take_u64(bytes, &mut at)?,
-            receipt_birth: take_u64(bytes, &mut at)?,
-            receipt_digest: take_array(bytes, &mut at)?,
+            key: ObjectKey::from_bytes32(take_array(&bytes, &mut at)?),
+            payload_len: take_u64(&bytes, &mut at)?,
+            payload_birth: take_u64(&bytes, &mut at)?,
+            receipt_birth: take_u64(&bytes, &mut at)?,
+            receipt_digest: take_array(&bytes, &mut at)?,
         };
+        if dep.key == head.key || dep.payload_birth >= dep.receipt_birth || dep.receipt_birth >= head.payload_birth {
+            return Err(invalid());
+        }
         mapped_bytes = mapped_bytes.checked_add(dep.payload_len)
             .filter(|&sum| dep.payload_len != 0 && sum <= head_bytes)
             .ok_or_else(invalid)?;
@@ -70,17 +99,23 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
         return Err(invalid());
     }
     dependencies.dedup();
-    pool.verify_ingest_startup_hold(start..end)?;
-    // The descriptor does not get to set its own verification budget.
-    let mut budget = DEPENDENCY_READ_CREDIT;
     pool.verify_ingest_startup_dependencies(&dependencies, &mut budget)?;
     Ok(root)
+}
+
+fn terminal_key(dataset: DatasetId, stream: u64) -> ObjectKey {
+    let mut name = [0; 32];
+    name[..8].copy_from_slice(TERMINAL_MAGIC);
+    name[8..24].copy_from_slice(dataset.as_bytes());
+    name[24..].copy_from_slice(&stream.to_le_bytes());
+    ObjectKey::from_name(name)
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::{canonical_pool_root_key, encode_pool_root, tests::runtime, DeviceIoClass, StoreOptions};
+    use crate::{canonical_pool_root_key, encode_pool_root, tests::runtime, DatasetFlags, DatasetRootRef,
+        DatasetType, DeviceIoClass, StoreOptions, SyncGuarantee, ROOT_DATASET_ID};
     use std::{fs, io::Read, os::unix::fs::FileExt};
     use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen, PoolProperties};
     use tidefs_local_object_store::pool_label::POOL_LABEL_SIZE;

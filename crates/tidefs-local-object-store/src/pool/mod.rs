@@ -13727,6 +13727,26 @@ impl Pool {
     pub fn verify_ingest_startup_dependencies(
         &self, expected: &[IngestDependencyIdentity], budget: &mut ReplacementReadCredit,
     ) -> Result<()> {
+        self.visit_ingest_startup_dependencies(expected, budget, |_| {})
+    }
+
+    /// Fetch one exact terminal record, charging the same framed-read budget
+    /// used for its dependencies. The caller interprets authenticated bytes.
+    pub fn read_ingest_startup_head(
+        &self, expected: &IngestDependencyIdentity, budget: &mut ReplacementReadCredit,
+    ) -> Result<Vec<u8>> {
+        if expected.payload_len > 8192 {
+            return Err(StoreError::InvalidOptions { reason: "ingest terminal record exceeds 8192 bytes" });
+        }
+        let mut bytes = Vec::new();
+        self.visit_ingest_startup_dependencies(std::slice::from_ref(expected), budget, |payload| bytes = payload)?;
+        Ok(bytes)
+    }
+
+    fn visit_ingest_startup_dependencies(
+        &self, expected: &[IngestDependencyIdentity], budget: &mut ReplacementReadCredit,
+        mut visit: impl FnMut(Vec<u8>),
+    ) -> Result<()> {
         const MAX_DEPENDENCIES: usize = 64;
         let invalid = || StoreError::InvalidOptions {
             reason: "ingest startup requires an exact receipted dependency",
@@ -13780,6 +13800,7 @@ impl Pool {
             }
             let payload = store.read_raw_plain_frame_once(birth.payload)?.ok_or_else(invalid)?;
             verify_detached_payload(&payload, &receipt)?;
+            visit(payload);
         }
         Ok(())
     }
