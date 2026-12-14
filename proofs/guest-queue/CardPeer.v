@@ -341,6 +341,18 @@ Theorem paired_return_requires_both block_drained file_drained exported exited :
   handback block_drained file_drained exported exited = true ->
   block_drained = true /\ file_drained = true /\ exported = true /\ exited = true.
 Proof. unfold handback. rewrite !Bool.andb_true_iff. intuition. Qed.
+
+(* A crash between history writes may leave one record clean. An ordinary
+   restart requires both clean. Recovery requires at least one busy record,
+   both exact recorded sessions, and confirmed approval of one root. *)
+Definition recover fenced block_busy file_busy block_exact file_exact root_exact :=
+  fenced && (block_busy || file_busy) && block_exact && file_exact && root_exact.
+
+Theorem paired_recovery_requires_exact_approval fenced block_busy file_busy block_exact file_exact root_exact :
+  recover fenced block_busy file_busy block_exact file_exact root_exact = true ->
+  fenced = true /\ (block_busy = true \/ file_busy = true) /\
+    block_exact = true /\ file_exact = true /\ root_exact = true.
+Proof. unfold recover. rewrite !Bool.andb_true_iff, Bool.orb_true_iff. intuition. Qed.
 End PairedPool.
 
 (* The Wishbone slave checks the sequence and the link checks the session.

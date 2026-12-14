@@ -112,7 +112,8 @@ pub(super) fn run() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
         (None, None) => (),
-        (Some(mode), None) if mode == "--paired" => return paired(&manager),
+        (Some(mode), None) if mode == "--paired" => return paired(&manager, false),
+        (Some(mode), None) if mode == "--paired-probe" => return paired(&manager, true),
         _ => return Err(io::Error::other("expected inherited ports only")),
     }
     let link = Link {
@@ -186,7 +187,7 @@ pub(super) fn run() -> io::Result<()> {
     Ok(())
 }
 
-fn paired(mut manager: &UnixStream) -> io::Result<()> {
+fn paired(mut manager: &UnixStream, probe_only: bool) -> io::Result<()> {
     use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
     use std::{io::IoSliceMut, mem::MaybeUninit};
     let mut raw = [0];
@@ -229,8 +230,8 @@ fn paired(mut manager: &UnixStream) -> io::Result<()> {
     else {
         return Err(io::Error::other("expected writable block and file pair"));
     };
-    if block.recovery
-        || file.recovery
+    if block.recovery != file.recovery
+        || (probe_only && !file.recovery)
         || block.attachment == file.attachment
         || block_key == file_key
     {
@@ -248,11 +249,26 @@ fn paired(mut manager: &UnixStream) -> io::Result<()> {
             manager: file_drain.as_fd(),
         },
     ];
+    let confirm_root = |token: [u8; 40]| {
+        let mut channel = manager;
+        channel.write_all(&token)?;
+        if !probe_only {
+            let mut approval = [0; 40];
+            channel.read_exact(&mut approval)?;
+            if approval != token {
+                return Err(io::Error::other("paired recovery root not confirmed"));
+            }
+        }
+        Ok(())
+    };
+    let mut file_target = file.target(&file_metadata);
+    file_target.confirm_root = file.recovery.then_some(&confirm_root);
     let closed = block.target(&block_metadata).serve_pair(
-        &file.target(&file_metadata),
+        &file_target,
         links,
         RootAuthenticationKey::from_bytes32(root),
         (*uid, *gid),
+        probe_only,
         |geometry, generation| {
             Ok((
                 ready(manager, &block, block_key, generation, Some(geometry))?,
@@ -260,5 +276,8 @@ fn paired(mut manager: &UnixStream) -> io::Result<()> {
             ))
         },
     )?;
+    if probe_only {
+        return Ok(());
+    }
     manager.write_all(&closed.to_le_bytes())
 }

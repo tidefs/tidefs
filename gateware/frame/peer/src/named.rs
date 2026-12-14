@@ -457,14 +457,15 @@ impl Target<'_> {
         .map_err(error)
     }
 
-    /// First shared carrier: two live writable datasets, one ordinary
-    /// import, and one common close. No live replacement or partial recovery.
+    /// Two live writable datasets, one import, and one common close.
+    /// A recovery probe returns without activating the writer.
     pub fn serve_pair(
         &self,
         file_target: &Target<'_>,
         links: [Link<'_>; 2],
         key: RootAuthenticationKey,
         persona: (u32, u32),
+        probe_only: bool,
         ready: impl FnOnce(Geometry, u64) -> io::Result<(Grant, Grant)>,
     ) -> io::Result<u64> {
         if self.pool != file_target.pool
@@ -475,7 +476,9 @@ impl Target<'_> {
             || self.dataset == file_target.dataset
             || [self, file_target]
                 .iter()
-                .any(|target| target.name.contains('@') || target.confirm_root.is_some())
+                .any(|target| target.name.contains('@'))
+            || self.confirm_root.is_some()
+            || (probe_only && file_target.confirm_root.is_none())
         {
             return Err(error(
                 "paired attachment requires one ordinary Pool roster and two live datasets",
@@ -496,6 +499,19 @@ impl Target<'_> {
                     AdmittedPoolOpen::MountAccessProbe,
                 )
                 .map_err(error)?;
+            if PoolDatasetOwner::probe_mounted_access_on_pool(probe, file_target.name, Some(key))
+                .map_err(error)?
+                != MountedAccessReadonlyProbe::Resolved(false)
+            {
+                return Err(error("paired filesystem is not a live writable dataset"));
+            }
+            let probe = owner
+                .open_mounted_pool(
+                    self.metadata,
+                    &StoreOptions::default(),
+                    AdmittedPoolOpen::MountAccessProbe,
+                )
+                .map_err(error)?;
             let runtime = PoolRuntime::open(probe).map_err(error)?;
             let floor = file_target.check(&runtime)?.max(self.check(&runtime)?);
             let volume = self.volume(&runtime)?;
@@ -504,20 +520,9 @@ impl Target<'_> {
             }
             let capacity = volume.geometry().capacity_bytes;
             drop(volume);
-            drop(runtime);
-            let probe = owner
-                .open_mounted_pool(
-                    self.metadata,
-                    &StoreOptions::default(),
-                    AdmittedPoolOpen::MountAccessProbe,
-                )
-                .map_err(error)?;
-            if PoolDatasetOwner::probe_mounted_access_on_pool(probe, file_target.name, Some(key))
-                .map_err(error)?
-                != MountedAccessReadonlyProbe::Resolved(false)
-            {
-                return Err(error("paired filesystem is not a live writable dataset"));
-            }
+            // Approval is checked while holding the same member custody as
+            // dataset admission. A probe exits without activating labels.
+            file_target.confirm_recovery(&runtime)?;
             Ok((floor, capacity))
         })();
         let (floor, capacity) = match checked {
@@ -527,6 +532,10 @@ impl Target<'_> {
                 return Err(problem);
             }
         };
+        if probe_only {
+            owner.release_for_recovery().map_err(error)?;
+            return Ok(floor);
+        }
         let serial = volume_serial(self.pool, DatasetId(self.dataset));
         let config = file_target.mount_config(owner, false, key);
         run_named_guest_with_owner(config, persona, |dataset, generation, owner, dispatch| {

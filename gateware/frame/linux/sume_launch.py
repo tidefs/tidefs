@@ -28,15 +28,21 @@ class LaunchRefused(ValueError):
     """Fixed, non-secret launcher diagnostics."""
 
 
-def approved_root(config, selection):
+def approved_root(config, selection, paired=False, probe=False):
     if 'retired_session' not in selection:
         if 'approved_root' in config:
             raise ValueError('root approval supplied without a retired session')
         return None
     session = selection['retired_session']
+    if type(session) is not int or session < (0 if paired else 1):
+        raise LaunchRefused('invalid retired session')
+    if probe:
+        if 'approved_root' in config:
+            raise LaunchRefused('root probe does not take an approval')
+        return None
     approved = config['approved_root']
     generation, digest = approved['generation'], bytes.fromhex(approved['digest'])
-    if type(session) is not int or session < 1 or len(digest) != 32 or generation < 1:
+    if type(generation) is not int or len(digest) != 32 or not 1 <= generation < 1 << 64:
         raise LaunchRefused('invalid recovery approval')
     return ROOT.pack(generation, digest)
 
@@ -73,11 +79,11 @@ def verify_frame_port(port, fd, owner_mac, interfaces):
         frame.detach()
 
 
-def deployment(config):
+def deployment(config, probe=False):
     mapping = plan(config['map'])
     paired = config.get('shared_pool', False)
-    if type(paired) is not bool:
-        raise LaunchRefused('expected a boolean shared_pool')
+    if type(paired) is not bool or (probe and not paired):
+        raise LaunchRefused('root probe requires shared_pool')
     ports, fds, pools, histories, interfaces = [], set(), set(), set(), set()
     for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
         port = config[key]
@@ -106,17 +112,21 @@ def deployment(config):
             os.fstat(fd)
             fds.add(fd)
         verify_frame_port(port, ethernet, bytes(selection['owner']), interfaces)
-        ports.append((selection, history, ethernet, root_fd, approved_root(port, selection)))
+        ports.append((selection, history, ethernet, root_fd, approved_root(port, selection, paired, probe)))
     if paired:
         block, file = (port[0] for port in ports)
         if (len(pools) != 1 or block['devices'] != file['devices']
                 or block['pool_name'] != file['pool_name'] or block['dataset'] == file['dataset']
                 or block['attachment'] == file['attachment']
-                or any('@' in selection['name'] or 'retired_session' in selection
-                       for selection in (block, file))
+                or any('@' in selection['name'] for selection in (block, file))
                 or any(next(iter(selection['export'].values()))['read_only'] is not False
                        for selection in (block, file))):
             raise LaunchRefused('shared_pool requires two live writable datasets on one exact roster')
+        retired = ['retired_session' in selection for selection in (block, file)]
+        if (probe or any(retired)) and not all(retired):
+            raise LaunchRefused('paired recovery requires both exact recorded sessions')
+        if ports[0][-1] != ports[1][-1]:
+            raise LaunchRefused('paired recovery requires one approved root')
     return mapping, ports
 
 
@@ -140,22 +150,23 @@ def emit(event, **fields):
     print(json.dumps(dict(event=event, **fields), separators=(',', ':')), flush=True)
 
 
-def launch(config, fences):
-    mapping, ports = deployment(config)
-    if any(token is not None for *_, token in ports):
+def launch(config, fences, probe=False):
+    mapping, ports = deployment(config, probe)
+    if probe or any(token is not None for *_, token in ports):
         # Only the platform supervisor may tell us that the old card, DMA
         # and owners have been stopped. Do not start a recovery probe on EOF.
         if not select.select([fences], [], [], 120)[0] or os.read(fences, 1) != b'R':
             raise LaunchRefused('recovery requires an explicit platform fence')
     with ExitStack() as stack:
-        serial = open_serial(config['serial'])
-        stack.callback(os.close, serial)
+        serial = None if probe else open_serial(config['serial'])
+        if serial is not None:
+            stack.callback(os.close, serial)
         with os.fdopen(ports[1][3], 'rb', buffering=0) as credential:
             root = secret(credential.fileno())
         if config.get('shared_pool', False):
             from paired_owner import run
             try:
-                run(config['peer'], mapping, ports, fences, serial, root, emit, serve)
+                run(config['peer'], mapping, ports, fences, serial, root, emit, serve, probe)
             finally:
                 root[:] = bytes(len(root))
             return
@@ -202,6 +213,8 @@ def main():
     parser.add_argument('config', type=Path, help='trusted deployment JSON; no secrets')
     parser.add_argument('--open-ports', action='store_true',
                         help='open the two configured Ethernet ports, then drop CAP_NET_RAW')
+    parser.add_argument('--probe-paired-root', action='store_true',
+                        help='report a recovered Pool root without opening the board or issuing grants')
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit('run SUME with an unprivileged owner')
@@ -216,7 +229,7 @@ def main():
             if args.open_ports:
                 from packet_bootstrap import open_then_drop
                 open_then_drop(stack, config)
-            launch(config, 0)
+            launch(config, 0, args.probe_paired_root)
     except LaunchRefused as error:
         raise SystemExit(f'SUME launcher refused: {error}') from None
     except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.TimeoutExpired) as error:

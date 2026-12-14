@@ -10,24 +10,38 @@ import struct
 import subprocess as sp
 from contextlib import ExitStack
 
-from manager import binding, receive, resume, save
+from manager import ROOT, binding, load_history, receive, save
 
 
-def run(peer, mapping, ports, fences, serial, root, emit, serve):
+def run(peer, mapping, ports, fences, serial, root, emit, serve, probe):
+    approved = ports[0][-1]
+    recovering = probe or approved is not None
     with ExitStack() as stack:
         control, local = socket.socketpair()
         stack.enter_context(control)
         stack.enter_context(local)
         control.settimeout(120)
         channels, drain, admitted = [], [], []
+        any_busy = False
         for selection, history, ethernet, _, _ in ports:
             state = stack.enter_context(history.open('r+b'))
             fd = state.fileno()
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             identity = binding(selection)
-            session, floor = resume(fd, identity, None)
+            last, floor, busy = load_history(fd, identity)
+            if recovering:
+                if selection['retired_session'] != last:
+                    raise ValueError('paired recovery requires the exact recorded sessions')
+            elif busy:
+                raise ValueError('unresolved paired attachment handback')
+            any_busy |= busy
+            if last == (1 << 64) - 1:
+                raise ValueError('attachment sessions exhausted')
+            session = last + 1
             floor = max(floor, selection['minimum_generation'])
-            payload = json.dumps(dict(selection, session=session, minimum_generation=floor)).encode()
+            fields = dict(selection, session=session, minimum_generation=floor, recovery=recovering)
+            fields.pop('retired_session', None)
+            payload = json.dumps(fields).encode()
             if not 1 <= len(payload) <= 65536:
                 raise ValueError('invalid paired selection length')
             key = os.urandom(32)
@@ -35,7 +49,9 @@ def run(peer, mapping, ports, fences, serial, root, emit, serve):
             parent, child = socket.socketpair()
             channels.append(stack.enter_context(parent))
             drain.append(stack.enter_context(child))
-        worker = sp.Popen([peer, '--paired'], stdin=sp.DEVNULL, stdout=local)
+        if recovering and not any_busy:
+            raise ValueError('paired recovery requires an unresolved attachment')
+        worker = sp.Popen([peer, '--paired-probe' if probe else '--paired'], stdin=sp.DEVNULL, stdout=local)
         try:
             local.close()
             fds = array.array('i', [entry[2] for entry in ports] + [sock.fileno() for sock in drain])
@@ -46,9 +62,23 @@ def run(peer, mapping, ports, fences, serial, root, emit, serve):
             for _, _, _, _, payload, key in admitted:
                 control.sendall(struct.pack('<I', len(payload)) + payload + key)
             control.sendall(root)
+            if recovering:
+                candidate = receive(control, ROOT.size)
+                generation, digest = ROOT.unpack(candidate)
+                if any(generation < pin[3] for pin in admitted):
+                    raise ValueError('regressed paired recovery root')
+                if probe:
+                    if worker.wait(timeout=120) or control.recv(1):
+                        raise ValueError('failed paired root probe')
+                    emit('recovery_candidate', generation=generation, digest=digest.hex())
+                    return
+                if candidate != approved:
+                    raise ValueError('paired recovery root differs from approval')
+                control.sendall(candidate)
             ready = [receive(control, 37) for _ in ports]
             opened, = struct.unpack('<Q', ready[0][:8])
-            if ready[0][:8] != ready[1][:8] or any(opened < pin[3] for pin in admitted):
+            if (ready[0][:8] != ready[1][:8] or any(opened < pin[3] for pin in admitted)
+                    or (recovering and opened < generation)):
                 raise ValueError('regressed or inconsistent paired opening pin')
             grants = []
             for (fd, identity, session, _, _, key), record in zip(admitted, ready, strict=True):

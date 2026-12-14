@@ -178,6 +178,9 @@ carrier checks the resulting process credentials, not the kernel itself.
 datasets and durable busy records are required for admission; two port
 drains, export and worker exit are required for a clean return. It uses
 the existing exclusive import claim, not a second Pool writer.
+Paired recovery additionally requires a platform fence, at least one
+unresolved history, both exact recorded sessions, and a matching approval
+of the same Pool root. A clean record on one side cannot admit the pair.
 
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)

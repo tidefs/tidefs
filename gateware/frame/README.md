@@ -880,8 +880,8 @@ launcher admits both datasets before boot and uses one mounted Pool owner
 for both ports. It confirms neither handback until both ports drain and
 the worker closes and exports the Pool. Run `--shared-pool` to check
 wrong-dataset refusal and both devices across a cold reattach. This mode
-does not yet accept snapshots, read-only selections, live replacement,
-or explicit recovery. Independent Pools keep their existing lifecycle.
+does not yet accept snapshots, read-only selections, or live replacement.
+Independent Pools keep their existing lifecycle.
 
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
@@ -896,6 +896,24 @@ it with the `generation` and 64 hexadecimal digits in `digest`. Send `R`
 on the launcher's private standard input only after fencing the old card
 and its DMA and stopping its owners. The launcher checks every requested
 root before confirming any of them. It does not choose a root for you.
+
+For `shared_pool`, specify `retired_session` for both selections. Use
+the exact numbers recorded in the histories, even if a crash between
+history writes left one clean. At least one history must be busy. A
+history with a torn or invalid record still stops admission; do not edit
+it to force a restart. To inspect the candidate, run `sume_launch.py
+--probe-paired-root` with the same configuration, frame descriptors and
+key pipe, but omit both `approved_root` entries. Send `R` only after
+fencing. This prints the selected generation and digest without opening
+the board, activating a writer, or changing either history. Validate the
+candidate before approving it. To recover, run without the probe option,
+supply the identical approved generation and digest on both ports, and
+send the fence again. The launcher checks the selected root again under
+the retained import claim before admitting either port.
+
+`linux/check.sh --recover-paired --wide-ddr` kills the shared owner after
+Linux syncs both datasets, checks refusal without both exact sessions and
+matching root approval, and verifies both datasets on the successors.
 
 Wait for the JSON `admitted` record on stdout before letting the guest
 probe the devices. The record includes both session numbers. For final

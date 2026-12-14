@@ -89,12 +89,19 @@ def enroll(path, selection, last):
             os.close(directory)
 
 
-def resume(fd, identity, retired):
+def load_history(fd, identity):
     record = os.pread(fd, STATE.size + 33, 0)
     body = record[:STATE.size]
     if len(record) != STATE.size + 32 or record[STATE.size:] != hashlib.sha256(identity + body).digest():
         raise ValueError('damaged or mismatched attachment history')
     last, floor, busy = STATE.unpack(body)
+    if busy not in (0, 1) or floor == 0:
+        raise ValueError('invalid attachment history')
+    return last, floor, bool(busy)
+
+
+def resume(fd, identity, retired):
+    last, floor, busy = load_history(fd, identity)
     if busy and retired is None:
         raise ValueError('unresolved attachment handback')
     if retired is not None and (busy != 1 or type(retired) is not int or retired != last):
