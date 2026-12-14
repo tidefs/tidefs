@@ -23,6 +23,7 @@ pub struct Mount {
     pub live_write: bool,
     pub probe_wide_write: bool,
     pub commit_wide_write: bool,
+    pub mixed_admission: bool,
 }
 
 const ROOT: u64 = 1;
@@ -71,6 +72,7 @@ struct Arena {
     live_write: bool,
     probe_wide_write: bool,
     commit_wide_write: bool,
+    mixed_admission: bool,
     pair: Option<PairWrite>,
     control: Control,
     selecting: Option<Selecting>,
@@ -217,6 +219,16 @@ impl Arena {
         }
     }
 
+    fn active_write_credits(&self) -> usize {
+        self.writes.iter().flatten().count() + 2 * usize::from(self.pair.is_some())
+    }
+
+    fn accepts_write(&self, count: usize) -> bool {
+        let waiting = self.waiting.iter().map(|write| write.bytes.credits()).sum::<usize>();
+        let charged = if self.mixed_admission { waiting } else { waiting + self.active_write_credits() };
+        charged + count <= WRITE_LIMIT
+    }
+
     fn drive_writes(&mut self) -> io::Result<()> {
         if self.broken {
             if let Some(pair) = self.pair.take() { self.fail_write(pair.start.0, Some(pair.reply), libc::EIO); }
@@ -233,10 +245,12 @@ impl Arena {
             }
             return Ok(());
         }
-        // Waiting and posted requests share the same two-slot byte budget.
-        // Credit is spent only after the owner collects the exact retirement.
+        // A wide head takes both active credits together. No later narrow
+        // write can take a credit needed by the head while it waits.
         let mut pressure = None;
-        while let Some(write) = self.waiting.pop_front() {
+        while let Some(head) = self.waiting.front() {
+            if self.active_write_credits() + head.bytes.credits() > WRITE_LIMIT { break; }
+            let write = self.waiting.pop_front().expect("observed waiting WRITE");
             if let Some((reason, write)) = self.post_write(write) {
                 self.waiting.push_front(write);
                 pressure = Some(reason);
@@ -521,9 +535,7 @@ impl Filesystem for Arena {
             reply.error(libc::EOPNOTSUPP); return;
         }
         let mapping = (handle.key, offset / GRAIN_BYTES);
-        let charged = self.waiting.iter().map(|write| write.bytes.credits()).sum::<usize>()
-            + self.writes.iter().flatten().count() + 2 * usize::from(self.pair.is_some());
-        if charged + count as usize > WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.key.0 == ino) {
+        if !self.accepts_write(count as usize) || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.key.0 == ino) {
             reply.error(libc::EAGAIN); return;
         }
         let early = count == 1 && self.live_write && (handle.flags | request_flags) & libc::O_SYNC == 0;
@@ -572,7 +584,8 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     };
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
         reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write,
-        probe_wide_write: config.probe_wide_write, commit_wide_write: config.commit_wide_write, pair: None, control,
+        probe_wide_write: config.probe_wide_write, commit_wide_write: config.commit_wide_write,
+        mixed_admission: config.commit_wide_write && config.mixed_admission, pair: None, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];

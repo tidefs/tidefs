@@ -29,6 +29,7 @@ fn main() -> Result<(), String> {
         live_write: std::env::var_os("TIDEFS_ARENA_QA_LIVE_WRITE").as_deref() == Some(std::ffi::OsStr::new("1")),
         probe_wide_write: std::env::var_os("TIDEFS_ARENA_QA_PROBE_WIDE_WRITE").as_deref() == Some(std::ffi::OsStr::new("1")),
         commit_wide_write: std::env::var_os("TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE").as_deref() == Some(std::ffi::OsStr::new("1")),
+        mixed_admission: std::env::var_os("TIDEFS_ARENA_QA_MIXED_ADMISSION").as_deref() == Some(std::ffi::OsStr::new("1")),
         key: key.try_into().map_err(|_| "arena key must have exactly 32 bytes")?,
     }))
 }
