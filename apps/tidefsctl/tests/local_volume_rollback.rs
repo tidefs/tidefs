@@ -38,6 +38,107 @@ fn assert_no_member_writes(members: &[PathBuf], run: impl FnOnce()) {
 }
 
 #[test]
+fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-bound-rollback",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("member.img")];
+    File::create(&members[0])
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let created = json(
+        ctl()
+            .args([
+                "pool",
+                "create",
+                &pool,
+                "--file-devices",
+                "--no-mount",
+                "--devices",
+            ])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let journal = [42; 32];
+    let original = {
+        let mut runtime =
+            PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options)
+                .unwrap();
+        for name in ["bound", "local"] {
+            runtime
+                .create_volume(
+                    name,
+                    runtime.next_named_dataset_id().unwrap(),
+                    4 << 20,
+                    Vec::new(),
+                    DatasetFlags::NONE,
+                    SyncGuarantee::Local,
+                )
+                .unwrap();
+            runtime
+                .create_volume_snapshot(&format!("{name}@saved"))
+                .unwrap();
+            let mut volume = runtime.open_volume(name).unwrap();
+            volume.write_blocks(&runtime, 0, &[0x61; 4096]).unwrap();
+            volume.flush(&mut runtime).unwrap();
+        }
+        let id = runtime.dataset_catalog().lookup("bound").unwrap();
+        let reference = *runtime.dataset_root(id).unwrap();
+        runtime
+            .bind_replicated_volume("bound", *id.as_bytes(), reference.digest, journal)
+            .unwrap();
+        reference
+    };
+
+    let rollback = |name| {
+        ctl()
+            .args([
+                "snapshot",
+                "rollback",
+                &format!("{pool}/{name}@saved"),
+                "--devices",
+            ])
+            .args(&members)
+            .output()
+            .unwrap()
+    };
+    assert_no_member_writes(&members, || {
+        let refused = rollback("bound");
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("replicated volume requires the voter quorum"),
+            "{refused:?}"
+        );
+    });
+    success(rollback("local"));
+    let runtime =
+        PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
+            .unwrap();
+    assert_eq!(runtime.dataset_root(original.dataset_id), Some(&original));
+    assert_eq!(
+        runtime
+            .replicated_volume_journal("bound", *original.dataset_id.as_bytes(), original.digest)
+            .unwrap(),
+        Some(journal)
+    );
+    let bound = runtime.open_volume("bound").unwrap();
+    let local = runtime.open_volume("local").unwrap();
+    assert_eq!(bound.read_blocks(&runtime, 0, 1).unwrap(), [0x61; 4096]);
+    assert_eq!(local.read_blocks(&runtime, 0, 1).unwrap(), [0; 4096]);
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_rollback_restores_an_exported_mirror() {
     check_offline_mirror_rollback(None, false);
