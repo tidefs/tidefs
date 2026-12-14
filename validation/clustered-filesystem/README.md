@@ -485,6 +485,23 @@ physical power-loss or throughput result.
 | Overwrite console | `620367b2e202d71340ef40217a25a4e58bcab0ac6b73a93f97e0668d51c67103` |
 | Rename console | `440707f2c0b9d421e7e46a2f5068eb26212e8ff589d56a7755ab034b82871268` |
 
+#### Signed clustered repeat on 333038d3e
+
+The [signed `tidefs/tidefs@333038d3e` receiver](../offline-transfer/README.md#offline-verified-333038d3e)
+passed both overwrite and rename again on the packaged Linux `7.3.8`
+kernel. With the committed reply withheld, `syncfs` resolved the pending
+edit on the retained descriptor without advancing the apply cursors or
+changing member digests. Both arms refused `syncfs` with `EIO` in a
+minority, verified exact cold bytes after all voters restarted, and
+returned the grant. The rename arm also verified directory capture.
+These three voters shared one isolated KVM guest; the tests do not
+qualify independent failure domains or sustained throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Combined carrier log | `70cdd9bb57f1cbdb32308061d8b858846c06a5c1201d5b31c81a07e9dcf40d1b` |
+| Overwrite and rename result | `76ddc0dce307d1072ace399db1cb537e36b86dfd7dd947de840acd9615dd0e85` |
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode

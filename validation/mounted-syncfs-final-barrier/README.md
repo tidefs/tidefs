@@ -91,3 +91,20 @@ from that verified receiver with its store bound read-only.
 | Upstream kernel selftest, both images | `cd2523855b93f8369e91632d3382f9c6cc14fd7562c657165b4672f556e686fe` |
 | Installed local carrier summary | `a1cfda8e8293abb9e566e99c5f8fba53776b766b7fede59f4c86420a9c1a63e2` |
 | Failed barrier FUSE request and replies | `3baa3bfb140cfaa70f45645d40ff56c92d1271ae0be7adb8009a79bfb223b86a` |
+
+## Signed local repeat on 333038d3e
+
+The [signed, disconnected receiver](../offline-transfer/README.md#offline-verified-333038d3e)
+again passed the local KVM control, clean, and final-sync fault arms on
+`tidefs/tidefs@333038d3e`. The stock control returned zero without sending
+opcode 50. The packaged Linux `7.3.8` kernel forwarded the clean request
+before any file or directory sync. With one injected final member sync
+failure, the request and all four follow-up operations returned `EIO`.
+Fresh read-only boots after both cuts verified the same inode and exact
+payload, and the extra name was absent. The failed sync did not
+acknowledge the write; these are VM cuts, not physical power cuts.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Local carrier summary | `c3e89493f21de3f1bbd740614a5555026f9ce67addad283f36a0199d2a96775b` |
+| Fault-arm request and reply trace | `f2c396e96c686cf532394e750a3c4d8b6ebc123d1834c5487ab52a48f4379e54` |
