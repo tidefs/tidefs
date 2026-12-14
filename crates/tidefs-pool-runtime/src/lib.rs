@@ -7477,15 +7477,31 @@ impl PoolVolume {
         (idle || notified) && self.fits_mounted_writeback()
     }
 
-    /// A whole guarded flush may fit even when packing outside the owner
-    /// would exceed one preparation permit. The claim is a work estimate,
-    /// not permission to append. The live owner still admits the publication.
-    #[must_use]
+    const MAX_MIRROR_DEPENDENCIES: usize = 32;
+
+    /// Scheduling only. Keep the small cases and allow one chunk of edits
+    /// across the same bounded map. The owner still funds the whole graph.
     fn fits_mounted_writeback(&self) -> bool {
         self.can_prepare_local_flush()
             || (self.has_bounded_flush_leaves()
                 && self.local_flush_map_fits(self.root.geometry.map_level())
-                && self.claim.reserved_bytes() <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
+                && (self.claim.reserved_bytes() <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES
+                    || self.fits_guarded_volume_graph()))
+    }
+
+    // Charge holes as payload, round each leaf separately and reserve the
+    // full descendant budget plus map and volume roots. No payload walk.
+    fn fits_guarded_volume_graph(&self) -> bool {
+        let mut edits = 0;
+        let mut objects = PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS + 2;
+        for leaf in self.dirty_ranges.values() {
+            edits += leaf.edits.len();
+            objects += 1 + leaf.edits.len().div_ceil(volume_ranges::PAYLOAD_BLOCKS);
+            if edits > usize::from(volume_ranges::BLOCKS) || objects > Self::MAX_MIRROR_DEPENDENCIES {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -7748,6 +7764,15 @@ impl PoolVolume {
         Ok(())
     }
 
+    fn needs_guarded_mirror_plan(&self, runtime: &PoolRuntime, publication: LocalVolumePublication) -> bool {
+        runtime.root.file_reservations.total != 0
+            && !publication.standalone && self.export_pin.is_some()
+            && runtime.root.replicated_volume.is_none()
+            && self.has_bounded_flush_leaves()
+            && self.local_flush_map_fits(self.root.geometry.map_level())
+            && self.fits_guarded_volume_graph()
+    }
+
     fn flush_inner(
         &mut self,
         runtime: &mut PoolRuntime,
@@ -7781,24 +7806,33 @@ impl PoolVolume {
         let EncodedVolumeRoot { root, reference, bytes } = encoded;
         let mirror_batch = replicated.is_none()
             && runtime.external_mutation_deadline.is_none()
-            && runtime.pool.properties().low_watermark_bytes == 0
+            && objects.len() < Self::MAX_MIRROR_DEPENDENCIES
             && runtime.pool.has_complete_raw_protection_mirror()
-            && objects.len() < 32
-            && objects.iter().try_fold(bytes.len(), |sum, (_, bytes)| sum.checked_add(bytes.len()))
-                .is_some_and(|len| len <= 256 * 1024);
+            && (self.needs_guarded_mirror_plan(runtime, publication)
+                || (runtime.pool.properties().low_watermark_bytes == 0
+                    && objects.iter().try_fold(bytes.len(), |sum, (_, bytes)| sum.checked_add(bytes.len()))
+                        .is_some_and(|len| len as u64 <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)));
         if batch || mirror_batch {
-            // Prepare the semantic root with the immutable graph it names.
-            // Neither makes the successor reachable. The Pool owns whether
-            // these can share the checkpoint's barrier under ordinary Data credit.
-            let mut dependencies: Vec<_> = objects
-                .iter()
-                .map(|(key, bytes)| (*key, bytes.as_slice()))
-                .collect();
-            dependencies.push((reference.object_key, bytes.as_slice()));
+            // Pool can decline a shared barrier and still admit the ordinary
+            // coupled plan. Do not stage a large mirror graph piecemeal
+            // while a file grant competes for the same member credit.
+            let dependencies = objects.iter().map(|(key, bytes)| (*key, bytes.as_slice()))
+                .chain(std::iter::once((reference.object_key, bytes.as_slice())));
+            let mut inline = [(ObjectKey::default(), &[][..]); Self::MAX_MIRROR_DEPENDENCIES];
+            let wide;
+            let dependencies = if objects.len() < inline.len() {
+                for (slot, entry) in inline.iter_mut().zip(dependencies) {
+                    *slot = entry;
+                }
+                &inline[..=objects.len()]
+            } else {
+                wide = dependencies.collect::<Vec<_>>();
+                wide.as_slice()
+            };
             let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
             runtime.publish_volume_writeback(
                 reference,
-                &dependencies,
+                dependencies,
                 protected_data,
                 publication,
                 before_unscoped,
@@ -15641,10 +15675,11 @@ mod tests {
         assert!(!volume.can_prepare_local_flush());
         assert!(volume.take_mounted_writeback_turn(true));
 
-        // Four packs alone fill the budget. The map and roots still cost
-        // bytes. Passing on the idle turn must leave the entire claim live.
+        // A shared barrier cannot fit four packs plus their roots, but
+        // the bounded guarded publication can still take the turn.
         volume.write_blocks(&owner, 2 * PAYLOAD_BLOCKS as u64, &pack.repeat(2)).unwrap();
-        assert!(!volume.take_mounted_writeback_turn(true));
+        assert!(!volume.can_prepare_local_flush());
+        assert!(volume.take_mounted_writeback_turn(true));
         assert_eq!(owner.pending_payload.total(), volume.claim.reserved_bytes());
         volume.flush(&mut owner).unwrap();
         assert!(!volume.take_mounted_writeback_turn(true));
