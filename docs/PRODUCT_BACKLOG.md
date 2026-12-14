@@ -5353,6 +5353,10 @@ before removing the snapshot. Export and reopen kept the exact snapshot root;
 repairing the manifest allowed deletion without changing the live file.
 The coupled singleton path and prune are unchanged.
 
+**Taken — session e384, refuse offline snapshot mutation setup errors before taking the claim.**
+Exercise offline snapshot creation with an unusable metadata directory. The
+failure must leave no import claim or member writes; a clean retry must work.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
