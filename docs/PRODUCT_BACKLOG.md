@@ -4306,6 +4306,11 @@ warn that the members may have changed, without confirming creation. The
 unencrypted retry retained the same UUID; the encrypted failure retained its
 envelope and advises the operator to keep it.
 
+**Taken — snajpagent 065d, truthful encrypted Pool envelope publication failures.**
+Distinguish a refused envelope path from an incomplete envelope created by
+this attempt. Report that member initialization did not start in either case
+and preserve the original error without deleting the envelope path.
+
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
 of its final character. Text and JSON now report the 255-byte limit before
