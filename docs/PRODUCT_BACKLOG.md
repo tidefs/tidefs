@@ -3562,6 +3562,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, report live Pool export JSON output failures.**
+Check stdout after a verified live export receipt or refusal. On output
+failure, report whether the owner completed or refused export. Leave
+text output and offline export unchanged.
+
 **Live Linux Pool export reports partial filesystem drain.**
 If an export removes mounts from the owner's registry before a later
 unmount refuses, the error reports how many it removed and confirms that
