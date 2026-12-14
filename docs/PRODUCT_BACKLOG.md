@@ -29313,6 +29313,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
+**Taken — Pool cache delivery: coalesce adjacent retained voter root metadata.**
+Try a bounded per-read buffer for the three exact root metadata placements.
+Verify every frame independently and retain the individual-read fallback.
+Measure actual clustered FUSE calls and bytes before attempting release timing.
+
 **Experimental — reuse the digest of an exact clustered filesystem root.**
 The [matched FUSE trial](../validation/clustered-filesystem/README.md#exact-logical-digest-receipts)
 kept every media and quorum check. Median partial-read throughput rose
