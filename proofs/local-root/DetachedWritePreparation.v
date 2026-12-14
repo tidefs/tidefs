@@ -1347,6 +1347,29 @@ Proof.
     repeat split; try assumption; try (intros ->; simpl in Bound; now apply Nat.leb_le in Bound); auto.
 Qed.
 
+(* With one partial boundary, only that chunk needs a payload.
+   Two distinct partial boundaries are not covered by this plan. *)
+Definition one_mirrored_range_boundary start_partial end_partial first last :=
+  (start_partial || end_partial) &&
+  (negb (start_partial && end_partial) || (first =? last)).
+
+Theorem one_mirrored_range_boundary_refuses_two first last :
+  first <> last -> one_mirrored_range_boundary true true first last = false.
+Proof. cbn. now apply Nat.eqb_neq. Qed.
+
+Theorem mirrored_range_boundary_matches_guarded
+    old captured start len i clean current verified birth :
+  clean && current && verified && birth = true ->
+  (verified = true -> birth = true -> captured i = old i) ->
+  partial_chunk_byte captured (fun _ => 0) start len i =
+  partial_chunk_byte old (fun _ => 0) start len i.
+Proof.
+  intros Live Exact. repeat rewrite andb_true_iff in Live.
+  destruct Live as [[[_ _] Read] Birth].
+  unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len)); [reflexivity|now apply Exact].
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)

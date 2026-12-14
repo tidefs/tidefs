@@ -777,7 +777,7 @@ pub(crate) type BorrowedBoundaryRows<'a> = [Option<(&'a ContentChunkRef, &'a [u8
 
 pub(crate) struct VerifiedBoundaryRow {
     row: ContentChunkRef,
-    birth: RawReceiptIdentity,
+    birth: RawProtectionIdentity,
     bytes: Vec<u8>,
 }
 
@@ -813,7 +813,7 @@ impl RetainedPatchManifest {
                 let len = content_chunk_len(layout.chunk_size, size, rows[index].chunk_index).ok()?;
                 bytes.resize(len as usize, 0);
                 resize_tail = Some(VerifiedBoundaryRow {
-                    row: rows[index].clone(), birth: births[index].1, bytes,
+                    row: rows[index].clone(), birth: RawProtectionIdentity::Singleton(births[index].1), bytes,
                 });
             }
         }
@@ -850,7 +850,7 @@ impl ConfirmedManifestRowsRead {
         let mut edges = [None, None];
         for (edge, (row, birth)) in edges.iter_mut().zip(rows.into_iter().flatten()) {
             let bytes = checked.next()?.ok()??;
-            *edge = Some(VerifiedBoundaryRow { row, birth, bytes });
+            *edge = Some(VerifiedBoundaryRow { row, birth: RawProtectionIdentity::Singleton(birth), bytes });
         }
         checked.next().is_none().then_some(edges)
     }
@@ -1312,17 +1312,7 @@ impl<'a> MountedContentReadAuthority<'a> {
                 let len = content_chunk_len(layout.chunk_size, layout.file_size, index)? as usize;
                 return Ok(Some(CapturedChunkPredecessor::Hole { index, len }));
             };
-            if row.placement_receipt_generation == 0 {
-                return Ok(None);
-            }
-            let key = self.keyspace.content_chunk(inode, row.data_version, index);
-            let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
-                return Ok(None);
-            };
-            Ok(Some(CapturedChunkPredecessor::Materialized {
-                reference: row.clone(), birth,
-                payload: PredecessorChunkPayload::Mirror(Box::new(read)),
-            }))
+            self.capture_mirror_file_chunk(inode, row)
         };
         let Some(left) = capture(first)? else { return Ok(None); };
         let Some(second) = second else {
@@ -1334,6 +1324,39 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(None);
         }
         Ok(Some(CapturedChunkPredecessors::MirrorPair(Box::new([left, right]))))
+    }
+
+    fn capture_mirror_file_chunk(
+        &self, inode: InodeId, row: &ContentChunkRef,
+    ) -> Result<Option<CapturedChunkPredecessor>> {
+        if row.placement_receipt_generation == 0 {
+            return Ok(None);
+        }
+        let key = self.keyspace.content_chunk(inode, row.data_version, row.chunk_index);
+        let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
+            return Ok(None);
+        };
+        Ok(Some(CapturedChunkPredecessor::Materialized {
+            reference: row.clone(), birth, payload: PredecessorChunkPayload::Mirror(Box::new(read)),
+        }))
+    }
+
+    pub(crate) fn capture_mirror_range_boundary(
+        &self, record: &InodeRecord, retained: &RetainedPatchManifest, offset: u64, length: u64,
+    ) -> Option<CapturedChunkPredecessor> {
+        let inode = record.inode_id;
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(inode, record, retained)? else {
+            return None;
+        };
+        let effective = length.min(record.size.saturating_sub(offset));
+        let [Some(index), None] = punch_boundary_indices(offset, effective, record.size, u64::from(layout.chunk_size))? else {
+            return None;
+        };
+        let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
+        if row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()? {
+            return None;
+        }
+        self.capture_mirror_file_chunk(inode, row).ok().flatten()
     }
 
     pub(crate) fn capture_cold_allocation(
@@ -1452,7 +1475,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         &self, inode: InodeId, row: &'row VerifiedBoundaryRow,
     ) -> Option<(&'row ContentChunkRef, &'row [u8])> {
         let key = self.keyspace.content_chunk(inode, row.row.data_version, row.row.chunk_index);
-        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(row.birth))
+        (self.pool.raw_protection_identity(DeviceIoClass::Data, key).as_ref() == Some(&row.birth))
             .then_some((&row.row, row.bytes.as_slice()))
     }
 
@@ -3598,6 +3621,12 @@ pub(crate) enum PredecessorChunkPayload {
 }
 
 impl CapturedChunkPredecessor {
+    pub(crate) fn read_mirror_range_boundary(self, inode: InodeId) -> Option<BoundaryRows> {
+        let Self::Materialized { reference, birth, payload } = self else { return None; };
+        let bytes = payload.decode(inode, &reference).ok().flatten()?;
+        Some([Some(VerifiedBoundaryRow { row: reference, birth, bytes }), None])
+    }
+
     fn index(&self) -> u64 {
         match self {
             Self::Hole { index, .. } | Self::Replaced { index } => *index,
@@ -5053,7 +5082,7 @@ pub(crate) fn punch_covers_whole_chunks(offset: u64, length: u64, eof: u64, grai
     length != 0 && offset % grain == 0 && (length % grain == 0 || length == eof.saturating_sub(offset))
 }
 
-fn punch_boundary_indices(offset: u64, length: u64, eof: u64, grain: u64) -> Option<[Option<u64>; 2]> {
+pub(crate) fn punch_boundary_indices(offset: u64, length: u64, eof: u64, grain: u64) -> Option<[Option<u64>; 2]> {
     if length == 0 {
         return None;
     }

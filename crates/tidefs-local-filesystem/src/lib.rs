@@ -3755,8 +3755,10 @@ impl SharedPoolDatasetOwner {
         let Some((record, whole_chunks)) = geometry else { return (owner, None, None); };
         let reader = owner.mounted_content_reader();
         let Some(read) = reader.prepare_initial_patch_manifest(&record).ok().flatten() else {
-            // Mirror preparation does not capture a boundary payload.
-            if !whole_chunks {
+            if !whole_chunks && !matches!(
+                punch_boundary_indices(offset, length.min(record.size - offset), record.size, u64::from(content_chunk_size())),
+                Some([Some(_), None]),
+            ) {
                 return (owner, None, None);
             }
             let Some(read) = reader.prepare_mirror_write_manifest(&record).ok().flatten() else {
@@ -3764,9 +3766,23 @@ impl SharedPoolDatasetOwner {
             };
             drop(owner);
             let retained = read.read().ok().flatten();
-            // The mutation rechecks the clean inode, live birth and
-            // whole-chunk geometry in the stored layout before reuse.
-            return (self.lock_selected(), retained, None);
+            let owner = self.lock_selected();
+            if whole_chunks {
+                return (owner, retained, None);
+            }
+            let plan = retained.as_ref().and_then(|retained| {
+                if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                    return None;
+                }
+                let live = owner.inode(inode).ok()?;
+                owner.mounted_content_reader().capture_mirror_range_boundary(&live, retained, offset, length)
+            });
+            let Some(plan) = plan else { return (owner, None, None); };
+            drop(owner);
+            let edges = plan.read_mirror_range_boundary(inode);
+            // The mutation rechecks the live manifest, geometry, and both
+            // boundary births. An absent edge requires ordinary admission.
+            return (self.lock_selected(), retained.filter(|_| edges.is_some()), edges);
         };
 
         drop(owner);
