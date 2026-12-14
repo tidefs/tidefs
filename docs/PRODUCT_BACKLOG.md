@@ -1215,6 +1215,9 @@ evidence that it used combined file preparation.
      original fields, including identical repetitions and a valid value
      after a malformed one. Keep the unrelated volume write payable
      through every refusal and reopen.
+     **Taken — session six:** make the locked Linux build of the owner
+     check and `tidefsctl` work from read-only sources. Keep the local
+     filesystem dependency check and the same dependency versions.
      [Reject generic placement edits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).
      On `7d833d48e` all eight direct edits survived reopen without
      changing a typed root or its receipt. Test set, clear and replacement
