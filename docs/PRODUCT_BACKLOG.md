@@ -1292,6 +1292,10 @@ evidence that it used combined file preparation.
      legal pair, a quota failure, loss of a required member and unchanged
      disk geometry. Flush accepted data and verify it after cold import.
      Compare scan and index cost including updates and foreground p95.
+     **Taken — session six:** cap `Pool::raw_data_append_credit` by
+     distinct eligible members for wider layouts. On four uneven members
+     check three-copy FUSE availability, reservation refusal and reopen
+     in `validation/local-fuse-quota`. Keep the Runtime ledger separate.
      **The Pool now caps two-copy credit outside the largest member.**
      In the [mounted quota test](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
      available space fell from 328,413,184 to 128,917,504 bytes on all
