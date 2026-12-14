@@ -166,3 +166,34 @@ Print Assumptions punch_releases_the_entire_requested_allocation.
 Print Assumptions punch_preserves_other_charges.
 Print Assumptions punch_preserves_bytes_outside_the_visible_edit.
 Print Assumptions failed_punch_stage_preserves_the_prior_image.
+
+Section HoleCopy.
+Context {Byte : Type} (zero : Byte).
+Definition copy_hole (staged : bool) (old : @Image Byte) first count :=
+  if staged then
+    image (Nat.max (eof old) (first + count))
+      (fun pos => if covers first count pos || (eof old <=? pos) then zero else bytes old pos)
+      (fun pos => charged old pos && negb (covers first count pos))
+  else old.
+
+Lemma failed_hole_copy_preserves_destination old first count :
+  copy_hole false old first count = old.
+Proof. reflexivity. Qed.
+
+Lemma selected_hole_copy_grows_and_releases_only_copied_allocation old first count :
+  eof (copy_hole true old first count) = Nat.max (eof old) (first + count) /\
+  (forall pos, charged (copy_hole true old first count) pos =
+    charged old pos && negb (covers first count pos)).
+Proof. split; reflexivity. Qed.
+
+Lemma selected_hole_copy_preserves_prior_bytes_outside_range old first count pos :
+  pos < eof old -> covers first count pos = false ->
+  bytes (copy_hole true old first count) pos = bytes old pos.
+Proof.
+  intros InFile Out; cbn [copy_hole bytes].
+  now rewrite Out, (proj2 (Nat.leb_gt _ _) InFile).
+Qed.
+End HoleCopy.
+Print Assumptions failed_hole_copy_preserves_destination.
+Print Assumptions selected_hole_copy_grows_and_releases_only_copied_allocation.
+Print Assumptions selected_hole_copy_preserves_prior_bytes_outside_range.

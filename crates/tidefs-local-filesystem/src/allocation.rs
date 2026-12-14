@@ -302,6 +302,54 @@ pub(crate) fn content_allocation_entries_for_layout(
     Ok(entries)
 }
 
+/// A growing hole copy ends at the new EOF, so only predecessor chunks
+/// before its start can survive. Predict both their allocation and birth
+/// keys before staging, including any boundary shared with a snapshot.
+pub(crate) fn planned_growing_hole_copy_entries(
+    old_layout: &ContentLayout,
+    new_record: &InodeRecord,
+    hole_start: u64,
+) -> Result<BTreeMap<ObjectKey, u64>> {
+    let grain = old_layout.write_chunk_size();
+    let mut entries = BTreeMap::new();
+    let mut insert = |index, birth| {
+        entries.insert(
+            content_chunk_object_key_for_version(new_record.inode_id, birth, index),
+            u64::from(grain),
+        );
+    };
+    match old_layout {
+        ContentLayout::Inline(content) => {
+            let prefix = hole_start.min(content.bytes.len() as u64) as usize;
+            for (index, bytes) in content.bytes[..prefix].chunks(grain as usize).enumerate() {
+                if bytes.iter().any(|&byte| byte != 0) {
+                    insert(index as u64, new_record.data_version);
+                }
+            }
+        }
+        ContentLayout::Chunked(manifest) => {
+            for row in &manifest.chunks {
+                let start = content_chunk_start(grain, row.chunk_index)?;
+                if start >= hole_start {
+                    break;
+                }
+                if row.is_hole() {
+                    continue;
+                }
+                let end = start + u64::from(row.len);
+                let len = content_chunk_len(grain, new_record.size, row.chunk_index)?;
+                let birth = if len == row.len && end <= hole_start {
+                    row.data_version
+                } else {
+                    new_record.data_version
+                };
+                insert(row.chunk_index, birth);
+            }
+        }
+    }
+    Ok(entries)
+}
+
 pub(crate) fn planned_chunk_allocation_entries_for_full_content(
     record: &InodeRecord,
 ) -> Result<BTreeMap<ObjectKey, u64>> {

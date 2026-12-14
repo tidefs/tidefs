@@ -4358,6 +4358,14 @@ struct UnwrittenReservation<'a> {
     bytes: u64,
 }
 
+enum HoleEdit<'a> {
+    Punch {
+        retained: Option<&'a RetainedPatchManifest>,
+        edges: Option<&'a BoundaryRows>,
+    },
+    Copy,
+}
+
 /// Configuration for authenticated filesystem open paths.
 pub struct LocalFileSystemOpenConfig<'a> {
     pub options: StoreOptions,
@@ -15540,7 +15548,9 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.punch_hole_by_inode_with_target(inode_id, path, offset, length, None, None)
+        self.edit_file_hole(
+            inode_id, path, offset, length, HoleEdit::Punch { retained: None, edges: None },
+        )
     }
 
     pub(crate) fn punch_hole_by_inode(
@@ -15551,26 +15561,34 @@ impl PoolDatasetOwner {
         retained: Option<&RetainedPatchManifest>,
         edges: Option<&BoundaryRows>,
     ) -> Result<InodeRecord> {
-        self.punch_hole_by_inode_with_target(
+        self.edit_file_hole(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
-            retained,
-            edges,
+            HoleEdit::Punch { retained, edges },
         )
     }
 
-    fn punch_hole_by_inode_with_target(
+    pub(crate) fn copy_file_hole(
+        &mut self, inode_id: InodeId, offset: u64, length: u64,
+    ) -> Result<InodeRecord> {
+        self.edit_file_hole(inode_id, &format!("inode:{}", inode_id.get()), offset, length, HoleEdit::Copy)
+    }
+
+    fn edit_file_hole(
         &mut self,
         inode_id: InodeId,
         target: &str,
         offset: u64,
         length: u64,
-        retained: Option<&RetainedPatchManifest>,
-        edges: Option<&BoundaryRows>,
+        edit: HoleEdit<'_>,
     ) -> Result<InodeRecord> {
-        self.ensure_mutation_allowed("punch file hole by inode")?;
+        let operation = match edit {
+            HoleEdit::Copy => "copy file hole",
+            HoleEdit::Punch { .. } => "punch file hole",
+        };
+        self.ensure_mutation_allowed(operation)?;
         let logical_size = self.effective_file_size(inode_id);
         let record = self.committed_inode_record(inode_id)?;
         if record.kind() != NodeKind::File {
@@ -15587,8 +15605,13 @@ impl PoolDatasetOwner {
         if length == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
-        offset.checked_add(length).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
-        if offset >= logical_size && self.accounted_extent_bytes(inode_id, offset, length).1 == 0 {
+        let end = offset.checked_add(length).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+        let (retained, edges) = match edit {
+            HoleEdit::Punch { retained, edges } => (retained, edges),
+            HoleEdit::Copy => (None, None),
+        };
+        let grows = matches!(edit, HoleEdit::Copy) && end > logical_size;
+        if !grows && offset >= logical_size && self.accounted_extent_bytes(inode_id, offset, length).1 == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
         let retained = retained.filter(|_| {
@@ -15608,10 +15631,14 @@ impl PoolDatasetOwner {
 
         let opened_group = self.filesystem.mutation_delta.is_none();
         let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
-        self.begin_mutation("punch file hole")?;
-        let updated = if visible_length != 0 {
+        let mut rewrite = None;
+        self.begin_mutation(operation)?;
+        let updated = if grows || visible_length != 0 {
             let tick = next_generation_after(self.filesystem.state.generation);
             let mut updated = record.clone();
+            if grows {
+                updated.size = end;
+            }
             updated.data_version = tick;
             updated.metadata_version = tick;
             Self::advance_subtree_revision(&mut updated);
@@ -15623,25 +15650,56 @@ impl PoolDatasetOwner {
                 }
                 (reader.current_whole_chunk_punch_layout(&record, manifest, offset, visible_length), [None, None])
             });
-            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-            let pool_store = self.store.pool_mut().pool_store_mut();
-            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-            let staged = punch_hole_content(PunchHoleContent {
-                store: &mut content_store,
-                inode_id,
-                old_record: &record,
-                verified_layout,
-                verified_edges,
-                new_record: &updated,
-                hole_offset: offset,
-                hole_length: visible_length,
-                #[cfg(feature = "quorum-write")]
-                quorum_store: self.filesystem.quorum_store.as_mut(),
-                compression_policy: &self.filesystem.content_compression_policy,
-            });
-            if let Err(error) = staged {
-                self.refuse_staged_range_mutation(0, opened_group, was_recorded);
-                return Err(error);
+            let staged = (|| {
+                let old_layout = if grows {
+                    Some(self.read_committed_content_layout(inode_id, &record)?)
+                } else {
+                    None
+                };
+                #[cfg(feature = "policy-observation")]
+                let mut blocks = 0;
+                if let Some(layout) = &old_layout {
+                    let entries = allocation::planned_growing_hole_copy_entries(layout, &updated, offset)?;
+                    #[cfg(feature = "policy-observation")]
+                    {
+                        let new = allocation_bytes(&entries)?;
+                        blocks = new.div_ceil(u64::from(content_chunk_size()));
+                        if new > self.authenticated_live_content_allocation_bytes(&record)? {
+                            self.ensure_obligation_capacity("staging_dirty", blocks, Some(inode_id))?;
+                        }
+                    }
+                    self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
+                }
+                let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+                let pool_store = self.store.pool_mut().pool_store_mut();
+                let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+                let written = punch_hole_content(PunchHoleContent {
+                    store: &mut content_store,
+                    inode_id,
+                    old_record: &record,
+                    verified_layout: old_layout.as_ref().or(verified_layout),
+                    verified_edges,
+                    new_record: &updated,
+                    hole_offset: offset,
+                    hole_length: if grows { length } else { visible_length },
+                    #[cfg(feature = "quorum-write")]
+                    quorum_store: self.filesystem.quorum_store.as_mut(),
+                    compression_policy: &self.filesystem.content_compression_policy,
+                })?;
+                let Some(old_layout) = old_layout else { return Ok(None); };
+                let side_state = self.rewrite_side_state_after_content_write(
+                    inode_id, &old_layout, record.size == 0, &updated, &written,
+                )?;
+                #[cfg(feature = "policy-observation")]
+                self.record_policy_allocation_claim(inode_id, blocks, tick);
+                Ok(Some(side_state))
+            })();
+            match staged {
+                Ok(side_state) => rewrite = side_state,
+                Err(error) => {
+                    self.refuse_staged_range_mutation(0, opened_group, was_recorded);
+                    return Err(error);
+                }
             }
             let actual = self.bump_generation();
             debug_assert_eq!(actual, tick);
@@ -15653,7 +15711,7 @@ impl PoolDatasetOwner {
         // No visible bytes or charges change until content staging succeeds.
         let freed_bytes = data_bytes.saturating_add(reserved_bytes);
         if freed_bytes != 0 {
-            if data_bytes != 0 {
+            if data_bytes != 0 && rewrite.is_none() {
                 self.record_reclaim_delta(inode_id, data_bytes);
             }
             let _ = self
@@ -15665,7 +15723,7 @@ impl PoolDatasetOwner {
             self.filesystem.state.space_accounting.track_physical_free(data_bytes);
             self.filesystem.dataset_capacity.record_free(freed_bytes);
         }
-        if let Some(buf) = &self.filesystem.intent_log_buffer {
+        if let (HoleEdit::Punch { .. }, Some(buf)) = (edit, &self.filesystem.intent_log_buffer) {
             let _ = buf.append(
                 tidefs_intent_log::IntentLogRecord::Fallocate {
                     ino: inode_id.get(),
@@ -15690,6 +15748,13 @@ impl PoolDatasetOwner {
             .lock()
             .expect("locked")
             .clear_range(inode_id, offset, length);
+        if let Some((trim, allocation)) = rewrite {
+            let committed = self.commit_content_rewrite(updated, trim)?;
+            if let Some(entries) = allocation {
+                self.filesystem.authenticated_content_allocation_cache.record_live_entries(&committed, &entries);
+            }
+            return Ok(committed);
+        }
         self.commit_mutation(updated)
     }
 

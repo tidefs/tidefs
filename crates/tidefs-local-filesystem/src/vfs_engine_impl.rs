@@ -8413,8 +8413,7 @@ impl VfsEngine for VfsLocalFileSystem {
 
         let source_path = self.inode_path(source_fh.inode_id).ok();
         let dest_path = self.inode_path(dest_fh.inode_id).ok();
-        if let (Some(source_path), Some(dest_path)) = (source_path.as_deref(), dest_path.as_deref())
-        {
+        if let (Some(source_path), Some(_)) = (source_path.as_deref(), dest_path.as_deref()) {
             let sparse_zero_copy = self
                 .fs
                 .borrow()
@@ -8425,13 +8424,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 {
                     let mut fs = self.fs.borrow_mut();
                     if copied > 0 {
-                        let dest_end = offset_out.checked_add(copied).ok_or(Errno::EINVAL)?;
-                        let dest_size = fs.stat(dest_path).map_err(|e| map_errno(&e))?.size;
-                        if dest_end > dest_size {
-                            fs.truncate_file(dest_path, dest_end)
-                                .map_err(|e| map_errno(&e))?;
-                        }
-                        fs.punch_hole(dest_path, offset_out, copied)
+                        fs.copy_file_hole(dest_fh.inode_id, offset_out, copied)
                             .map_err(|e| map_errno(&e))?;
                     }
                     let _ = fs.apply_deferred_timestamp_update(
