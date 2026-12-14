@@ -11,6 +11,7 @@
 //! object-store evacuation arguments fail closed instead of acting as operator
 //! pool media.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
@@ -292,10 +293,19 @@ fn device_path_arg_or_exit(
 
 fn exit_device_error(operation: &str, pool: &str, json: bool, error: String) -> ! {
     if json {
-        println!("{}", serde_json::json!({
+        let report = serde_json::json!({
             "ok": false, "command": "device", "operation": operation,
             "pool_name": pool, "error": error,
-        }));
+        });
+        let delivery = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+        };
+        if let Err(delivery_error) = delivery {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "tidefsctl device {operation}: Pool '{pool}': {error}");
+            let _ = writeln!(stderr, "tidefsctl device {operation}: failed to write JSON refusal to stdout: {delivery_error}");
+        }
     } else {
         eprintln!("tidefsctl device {operation}: {error}");
     }
