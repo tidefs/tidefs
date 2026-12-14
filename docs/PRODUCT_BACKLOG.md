@@ -3761,6 +3761,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve the remote snapshot send confirmation when stdout fails.**
+After the remote receiver acknowledges the stream, finish the requested local
+copy attempt and retain the remote confirmation on stderr if stdout fails.
+
 **Cluster and device status preserve JSON refusals when stdout fails.**
 Linux verified exit status 1 and the original JSON on stderr for requests
 without a reachable owner and for cluster status with a reachable FUSE owner
