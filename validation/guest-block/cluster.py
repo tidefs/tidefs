@@ -17,7 +17,7 @@ import time
 HERE = Path(__file__).resolve().parent
 STAGING = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))
 BYTES = 64 << 20
-WRITERS = [f'{n:02x}' * 16 for n in (71, 72)]
+WRITERS = [f'{n:02x}' * 16 for n in (71, 72, 73)]
 
 
 def require(value, message):
@@ -46,7 +46,7 @@ def run(opts, base):
         addrs = [f'127.0.0.1:{s.getsockname()[1]}' for s in six]
     peers = range(1, 4)
     deployment = STAGING['volume_deployment'](cli, base / 'deployment', report, certs,
-                                               addrs[:3], addrs[3:], WRITERS)
+                                               addrs[:3], addrs[3:], WRITERS if opts.socket_refusal else WRITERS[:2])
     processes = []
 
     def start(name, argv):
@@ -85,13 +85,20 @@ def run(opts, base):
             '--deployment', deployment, '--state-dir', home / 'state', '--devices', disk,
             '--private-key', certs / f'v{i}.key', '--holder-service-key', certs / f's{i}.key'])
 
-    def holder(n):
+    def holder(n, socket_name='s'):
         home = base / f'h{n}'
         home.mkdir()
-        sock = home / 's'
+        sock = home / socket_name
         return start(f'holder{n}', [cli, 'block', 'cluster-guest', '--deployment', deployment,
             '--holder', WRITERS[n-1], '--private-key', certs / f'w{n}.key',
             '--state-dir', home, '--socket', sock]), sock
+
+    def grant_status(n):
+        report = json.loads(sp.check_output([cli, 'cluster', 'volume-status', '--deployment', deployment,
+            '--holder', WRITERS[n-1], '--private-key', certs / f'w{n}.key', '--json']))
+        require(report['status'] == 'confirmed' and report['source'] == 'quorum',
+                f'no authoritative grant view: {report}')
+        return report
 
     try:
         voters = {i: voter(i) for i in peers}
@@ -104,6 +111,18 @@ def run(opts, base):
             time.sleep(.025)
         require(len(elected) == 1, 'did not observe exactly one ready leader')
         for n in (1, 2):
+            if n == 2 and opts.socket_refusal:
+                before = grant_status(3)
+                require(not before['grants'], f'original writer did not return: {before}')
+                # This filename can be inspected but cannot be bound as a Unix socket.
+                refused, name = holder(3, 'x' * 120)
+                require(refused[0].wait(timeout=12) == 1 and not name.exists(), 'invalid guest socket was not refused')
+                require(any('path must be shorter' in line for line in lines(refused)), 'not a listener path refusal')
+                after = grant_status(3)
+                print(f'guest block: socket refusal grant view {before} -> {after}', flush=True)
+                require(all(after[k] == before[k] for k in ('pool_id', 'dataset_id', 'applied_index',
+                            'grants', 'own_pending_writer_ticket')) and not list(name.parent.glob('*.once')),
+                        'failed socket bind activated the holder or changed quorum state')
             owner, sock = holder(n)
             if n == 2 and opts.no_confirm:
                 wait(owner, 'tidefsctl block cluster-guest: writer grant busy; no device attached')
@@ -156,7 +175,9 @@ def run(opts, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--no-confirm', action='store_true')
+    fault = p.add_mutually_exclusive_group()
+    fault.add_argument('--no-confirm', action='store_true')
+    fault.add_argument('--socket-refusal', action='store_true')
     for arg in ('cli', 'kernel', 'initrd', 'logs'):
         p.add_argument(arg, type=lambda s: Path(s).resolve())
     opts = p.parse_args()
