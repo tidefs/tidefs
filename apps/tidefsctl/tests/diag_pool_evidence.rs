@@ -15,6 +15,24 @@ use tidefs_types_pool_label_core::{
     encode_label, seal_label, PoolLabelV1, PoolState, POOL_LABEL_SIZE, POOL_LABEL_V1_EXT_WIRE_SIZE,
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn diagnostic_json_stdout_failure_is_a_cli_error() {
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["diag", "--json"])
+        .stdout(Stdio::from(full))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("tidefsctl diag: failed to write support bundle to stdout:"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 const SYSTEM_AREA: u64 = 512 * 1024;
 const MEMBER_BYTES: u64 = 2 * SYSTEM_AREA;
 
