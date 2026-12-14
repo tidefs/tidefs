@@ -3546,6 +3546,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, require clean block detach before direct Linux Pool topology edits.**
+Use the existing block attachment registry to refuse ordinary device removal,
+replacement, and repair through a direct mount while an attachment is active
+or failed to close. Verify active refusal and acknowledged detach on Linux.
+
 **Direct Linux Pool topology edits refuse after a child fails to close.**
 When a child's FUSE connection is aborted and its close fails, `device
 remove`, `device replace`, and `pool repair` report the recorded close error
