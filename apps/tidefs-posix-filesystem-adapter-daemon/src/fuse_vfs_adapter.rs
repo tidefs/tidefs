@@ -5958,7 +5958,7 @@ impl FuseVfsAdapter {
         size: u32,
         lock_owner: Option<u64>,
     ) -> Result<Vec<u8>, Errno> {
-        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, lock_owner, <[u8]>::to_vec)
+        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, 0, lock_owner, <[u8]>::to_vec)
     }
 
     // Non-root group resolution reads the caller's process status. Keep it
@@ -5971,6 +5971,7 @@ impl FuseVfsAdapter {
         fh: u64,
         offset: i64,
         size: u32,
+        _request_flags: i32,
         lock_owner: Option<u64>,
         copy_hit: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Errno> {
@@ -6017,6 +6018,15 @@ impl FuseVfsAdapter {
                 return Err(Errno::EINVAL);
             }
         }
+        // F_SETFL can change O_NOATIME after open. Use the current request
+        // flag for the timestamp only, never for handle authority.
+        #[cfg(target_os = "linux")]
+        let suppress_atime = !self.guest_transport
+            && self.timestamp_policy == TimestampPolicy::StrictAtime
+            && _request_flags & libc::O_NOATIME != 0;
+        #[cfg(not(target_os = "linux"))]
+        let suppress_atime = false;
+
         // A mount that cannot retain payload needs neither a cache probe nor
         // metadata for a fill. The authoritative read path is the same.
         let retain = self.retain_payload && !fuse_direct_io && !writeback_write_only_cache_fill;
@@ -6046,7 +6056,7 @@ impl FuseVfsAdapter {
                 hit.map(|data| (data, elapsed))
             });
             if let Some((data, elapsed)) = cached {
-                if !data.as_ref().is_empty() && self.active_read_atime_policy() {
+                if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
                 } else {
                     timer.finish_at(elapsed);
@@ -6081,6 +6091,13 @@ impl FuseVfsAdapter {
             resolved_engine_fh
         };
 
+        let read_engine = |engine: &(dyn VfsEngineStatFs + Send)| {
+            if suppress_atime || writeback_write_only_cache_fill {
+                engine.read_without_atime(&engine_fh, plan.offset, plan.size, ctx)
+            } else {
+                engine.read(&engine_fh, plan.offset, plan.size, ctx)
+            }
+        };
         let mut adapter_must_record_read_access = false;
         let engine_data = if has_block_volume && !extents.is_empty() {
             // Check whether the requested range overlaps any dirty
@@ -6114,7 +6131,7 @@ impl FuseVfsAdapter {
                                         // Block-volume read failed; fall back to engine.
                                         drop(bv_guard);
                                         let e = self.engine.lock().unwrap();
-                                        return e.read(&engine_fh, plan.offset, plan.size, ctx).map(R::from);
+                                        return read_engine(e.as_ref()).map(R::from);
                                     }
                                 }
                             }
@@ -6127,20 +6144,15 @@ impl FuseVfsAdapter {
                     buf
                 } else {
                     let e = self.engine.lock().unwrap();
-                    e.read(&engine_fh, plan.offset, plan.size, ctx)?
+                    read_engine(e.as_ref())?
                 }
             } else {
                 let e = self.engine.lock().unwrap();
-                e.read(&engine_fh, plan.offset, plan.size, ctx)?
+                read_engine(e.as_ref())?
             }
         } else {
             let e = self.engine.lock().unwrap();
-            let read_result = if writeback_write_only_cache_fill {
-                e.read_for_cache_fill(&engine_fh, plan.offset, plan.size, ctx)
-            } else {
-                e.read(&engine_fh, plan.offset, plan.size, ctx)
-            };
-            match read_result {
+            match read_engine(e.as_ref()) {
                 Ok(data) => data,
                 Err(errno) => {
                     drop(e);
@@ -6193,7 +6205,7 @@ impl FuseVfsAdapter {
             let _ = e.release(&fallback);
         }
 
-        if adapter_must_record_read_access && !engine_data.is_empty() {
+        if !suppress_atime && adapter_must_record_read_access && !engine_data.is_empty() {
             self.finish_successful_read_atime(ino, ctx);
         }
 
@@ -6810,7 +6822,7 @@ impl FuseVfsAdapter {
                     && (copy_start != off || copy_end != off.saturating_add(page_size))
                 {
                     match u32::try_from(page_size) {
-                        Ok(read_size) => engine.read_for_cache_fill(efh, off, read_size, ctx).ok(),
+                        Ok(read_size) => engine.read_without_atime(efh, off, read_size, ctx).ok(),
                         Err(_) => None,
                     }
                 } else {
@@ -7848,7 +7860,7 @@ impl FuseVfsAdapter {
                                 let length = end.saturating_sub(start);
                                 let length_u32 = u32::try_from(length).map_err(|_| Errno::EFBIG)?;
                                 let data =
-                                    engine.read_for_cache_fill(&handle, start, length_u32, ctx)?;
+                                    engine.read_without_atime(&handle, start, length_u32, ctx)?;
                                 if data.len() != length as usize {
                                     return Err(Errno::EIO);
                                 }
@@ -10275,7 +10287,7 @@ impl Filesystem for FuseVfsAdapter {
         fh: u64,
         offset: i64,
         size: u32,
-        _flags: i32,
+        flags: i32,
         lock_owner: Option<u64>,
         reply: ReplyData,
     ) {
@@ -10307,7 +10319,7 @@ impl Filesystem for FuseVfsAdapter {
             }
         }
         match self.dispatch_read_with_context(
-            || Self::ctx_from_req(req), ino, fh, offset, size, lock_owner,
+            || Self::ctx_from_req(req), ino, fh, offset, size, flags, lock_owner,
             |bytes| req.copy_for_reply(bytes),
         ) {
             Ok(data) => reply.data(&data),
@@ -12752,19 +12764,19 @@ mod tests {
             root_ctx()
         };
         let adapter = &mut fixture.adapter;
-        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, None, <[u8]>::to_vec), Err(Errno::EBADF));
+        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, 0, None, <[u8]>::to_vec), Err(Errno::EBADF));
         assert_eq!(calls.get(), 0);
         // A miss consumes one context. A noatime hit consumes none.
         for _ in 0..2 {
-            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, <[u8]>::to_vec).unwrap();
+            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, 0, None, <[u8]>::to_vec).unwrap();
             assert_eq!(data, b"data");
             assert_eq!(calls.get(), 1);
         }
         adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, None, <[u8]>::to_vec).unwrap();
+        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, 0, None, <[u8]>::to_vec).unwrap();
         assert!(empty.is_empty());
         assert_eq!(calls.get(), 1);
-        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, <[u8]>::to_vec).unwrap();
+        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, 0, None, <[u8]>::to_vec).unwrap();
         assert_eq!(data, b"data");
         assert_eq!(calls.get(), 2);
     }

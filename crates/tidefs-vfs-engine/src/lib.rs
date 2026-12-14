@@ -889,15 +889,12 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<Vec<u8>, Errno>;
 
-    /// Read bytes for internal cache maintenance without recording POSIX
-    /// read access time.
+    /// Read bytes without recording POSIX access time.
     ///
-    /// Adapters use this to preserve untouched bytes while staging dirty
-    /// writeback-cache pages. That read is an implementation detail of the
-    /// write path, not a successful userspace read, so it must not consume
-    /// the next relatime atime update. Engines that cannot separate the
-    /// paths may fall back to [`VfsEngine::read`].
-    fn read_for_cache_fill(
+    /// Local mounted engines implement this for reads with `O_NOATIME`
+    /// and for internal writeback page fills. Engines without access
+    /// timestamp handling can use their ordinary read implementation.
+    fn read_without_atime(
         &self,
         fh: &EngineFileHandle,
         offset: u64,

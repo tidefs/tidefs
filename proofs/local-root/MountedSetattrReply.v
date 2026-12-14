@@ -96,3 +96,35 @@ Proof. reflexivity. Qed.
 
 Print Assumptions local_linux_strict_open_and_close_preserve_atime.
 Print Assumptions local_linux_strict_observed_read_can_advance_atime.
+
+(* The current READ flag governs the access effect on both a cache hit and
+   an engine read. Neither the flags at OPEN nor the data source decide it.
+   This models requests visible to FUSE, not kernel-only accesses. *)
+Definition observed_read_records_atime (local_linux_strict noatime : bool) :=
+  negb (andb local_linux_strict noatime).
+
+Definition observed_read (local_linux_strict noatime : bool)
+    (old now : nat) (result : option nat) :=
+  (result, match result with
+           | Some _ => if observed_read_records_atime local_linux_strict noatime
+                       then now else old
+           | None => old
+           end).
+
+Theorem observed_noatime_preserves_result_and_timestamp old now result :
+  observed_read true true old now result = (result, old).
+Proof. destruct result; reflexivity. Qed.
+
+Theorem clearing_noatime_restores_observed_read_atime old first second bytes :
+  observed_read true false
+    (snd (observed_read true true old first (Some bytes))) second (Some bytes)
+    = (Some bytes, second).
+Proof. reflexivity. Qed.
+
+Theorem observed_read_other_carriers_unchanged noatime old now result :
+  observed_read false noatime old now result = observed_read false false old now result.
+Proof. reflexivity. Qed.
+
+Print Assumptions observed_noatime_preserves_result_and_timestamp.
+Print Assumptions clearing_noatime_restores_observed_read_atime.
+Print Assumptions observed_read_other_carriers_unchanged.
