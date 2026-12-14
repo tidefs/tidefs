@@ -22769,7 +22769,10 @@ credit. [The reservation model](design/local-fuse-concurrency.md#budget-the-whol
 checks the bound for a protected peer. The shared-worker cap is not a
 reservation or a fairness guarantee. Qualify the unreserved control and
 a width-funded profile through real mounted contention before changing
-the runtime.
+the runtime. The [prepaid offer design](design/local-fuse-concurrency.md#charge-before-staging-a-broker-offer)
+separates provider credit from bytes queued before authentication and
+results retained by the owner. Its model passed. Linux transport and
+same-contract performance are unqualified.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

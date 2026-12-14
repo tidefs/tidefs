@@ -400,8 +400,7 @@ For the first protected trial, fund exact Pool reservations against the
 configured host ceiling before accepting the workload. Keep both Pools
 on one host WRITE pool and keep READ on its separate pool. For each
 promised slot, reserve enough of every resource for the largest request
-that slot can accept. Attribute
-credits to Pool identity, not to the client or live owner process. Owner
+that slot can accept. Attribute credits to Pool identity, not to the client or live owner process. Owner
 turnover does not refund a provider that can still touch those bytes.
 Do not lend reserved capacity or add a per-mount fallback in this trial.
 Keep the broker's terminal provider charge separate from the owner's
@@ -425,6 +424,83 @@ or progress on a stalled shared backing device.
 | --- | --- |
 | Compact lane credit checks and two-inode fixture | `5b7860b6c18c049a66f9531113eb2c59c9459807` |
 | Protected reservation model | `HostExecutorWideAdmission.v`; six closed results checked by Rocq 9.3 |
+
+#### Charge before staging a broker offer
+
+The protected compact profile bounds admitted WRITE payloads, not the
+memory retained by submissions. The owner hashes and copies the request
+into a sealed memory file before it connects to the broker. It sends a
+112-byte ticket per grain and three file references: member, import
+custody, and body. A wide offer sends two tickets but still uses three
+references. The socket can retain those references before the broker
+receives, authenticates, and charges the job. Busy means the broker did
+not place a body; it does not mean the owner avoided the copy or that no
+bytes waited in the transport.
+
+| Lifetime on the pinned compact carrier | What the existing limit covers |
+| --- | --- |
+| Owner receives the FUSE WRITE and makes the offer | Two pending writes and three payload grains per writable fixture mount. The receive loop has a separate fixed buffer of 16 MiB plus 4 KiB per session despite negotiating a lower WRITE width. This is allocated buffer size, not measured resident memory. |
+| Before the broker accepts the job | The broker keeps at most 32 accepted handshake sockets and requests a listener backlog of 32. Neither parameter prices the queued file references, their referenced bytes, or the mount's input copy. Do not add them together and report that sum as a byte bound. |
+| Broker has admitted the offer | Three WRITE jobs and four payload grains in the default three-worker profile, or five grains in the protected profile. The charge covers provider work until the broker collects its terminal result. Worker scratch is separate: one reusable grain per worker by default and one temporary second grain for a wide transfer; paired-read mode uses two reusable grains per worker instead. |
+| Broker has collected body completion | The owner keeps the WRITE reply, placement grant, and import custody through publication. The publisher uses its own one-grain readback buffer. The separate READ path keeps its output file through result collection and can hold a copied grain while it replies. Budget both lifetimes rather than treating body completion as a refund for the mount. |
+
+For the first prepaid trial, reuse the existing reserved job as the
+right to stage its body. Before allocating or transferring a payload,
+ask the service for a slot using bounded metadata only. Authenticate the
+owner and charge the Pool and host for the maximum input, result, and
+references that this use can retain. Keep the kernel and mounted receive
+buffers and worker scratch in a separately backed fixed allowance. Do not
+hold a provider thread or the Pool owner lock while waiting for a slot.
+Return Busy without creating the body or issuing a media destination.
+The Pool still decides the exact destination and when it is safe to use;
+a broker slot gives it no placement or publication authority.
+
+Choose a handoff that enforces the limit before a sender can queue an
+unfunded body. A length check after receiving an arbitrary file reference
+is insufficient. Compare a bounded slot backed by broker-owned buffers
+with a metadata-first grant and a per-use payload channel. The latter
+needs an explicit limit on how many unconsumed attachments the channel
+can retain. Do not add a per-write round trip to the required path until
+measuring its cost; a bounded batch of grants or reusable slots can avoid
+that cost without permitting unbounded offers. Do not share writable
+buffer access between owner incarnations; a ticket check cannot stop an
+old mapping or provider from writing into a recycled slot.
+
+Post only the exact immutable input and original ticket. If submission
+could have started provider work, keep it in flight until it drains.
+On owner loss or a timeout, stop issuing grants to that incarnation.
+Keep the charge until queued references are gone, providers are terminal,
+and someone consumes or discards the result. For a grant that never
+posted, still prove the attachment channel drained before refunding it.
+Do not require new admission credit to collect a result or revoke a
+closed use. The owner separately keeps the placement fenced until
+provider release and selected recovery allow reuse. READ and WRITE keep
+independent lanes and no mount runs work on a fallback executor.
+
+[HostExecutorPrepaidOffer.v](../../proofs/local-root/HostExecutorPrepaidOffer.v)
+checks admission before attachment, bounded length, charge lifetime,
+stale results, and generation advance in one slot. It assumes the
+transport can enforce metadata-only offers and report a drained endpoint.
+It assumes the provider reports terminal release and the caller reports
+actual consumption or discard. It does not prove a Linux socket or
+mapping makes those statements true, or that the system schedules fairly.
+
+Test the prepaid and current carriers with the same mounted workload and
+backing. Fill one Pool's slots and show that a refused request creates no
+body or transferable reference. Fill the handshake path separately. Hold
+one use at grant, attachment, provider execution, and result retention;
+kill the submitting owner at each boundary. An eligible peer must still
+complete using its own credit. Verify one exact refund after a real drain,
+no refund for a stale attempt, and exact cold data after takeover. Count
+stage-specific peak bytes, descriptors, copies and wakeups in a diagnostic
+run. Compare throughput and per-Pool tails without instrumentation at the
+same durability boundary. Reject designs that move the unbounded work
+into kernel queues or buy the same bound at an unmeasured foreground cost.
+
+| Evidence | Pin |
+| --- | --- |
+| Compact submitter, broker and private fixture | `e023d4a7d71e51ecf2cc056247944dfb01deb4cd` |
+| Prepaid offer state machine | `HostExecutorPrepaidOffer.v`; eleven closed results checked by Rocq 9.3 |
 
 ### Linux backend drain probe
 
