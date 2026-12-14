@@ -77,6 +77,29 @@ Section FallbackRoster.
   Proof. reflexivity. Qed.
 End FallbackRoster.
 
+(* Each eligible member has one Pool identity across its verified copies.
+   Only that Pool's members can influence its complete or fallback choice. *)
+Section DiagnosticPoolScope.
+  Context {member selection : Type}.
+  Variable belongs : member -> bool.
+  Variable select : list member -> option selection.
+
+  Definition inspect_pool members := select (filter belongs members).
+
+  Theorem unrelated_members_do_not_change_diagnostic_selection members others :
+    Forall (fun m => belongs m = false) others ->
+    inspect_pool (members ++ others) = inspect_pool members.
+  Proof.
+    intros Unrelated.
+    assert (filter belongs others = nil) as Empty.
+    { induction Unrelated as [|m tail Outside _ IH]; simpl; [reflexivity|].
+      now rewrite Outside, IH. }
+    unfold inspect_pool. now rewrite filter_app, Empty, app_nil_r.
+  Qed.
+End DiagnosticPoolScope.
+
+Print Assumptions unrelated_members_do_not_change_diagnostic_selection.
+
 (* Assembly uses one name only if every selected member of the Pool agrees.
    Selection of the copies precedes this check. *)
 Section AssemblyName.

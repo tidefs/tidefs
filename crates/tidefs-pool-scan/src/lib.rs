@@ -1405,6 +1405,45 @@ enum ScanBackingIdentity {
 /// topology and lifecycle selection. Callers must still validate opened
 /// members before writing; this path scan does not grant custody.
 pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabels, ScanError> {
+    select_scanned_labels(read_member_labels(device_paths)?)
+}
+
+/// Select evidence independently for each Pool in explicit diagnostic inputs.
+/// Check backing identity across the whole input, and refuse a member whose
+/// verified copies disagree on Pool identity rather than assigning it twice.
+/// Blank paths do not belong to any Pool. This grants no import custody.
+pub fn scan_diagnostic_pools(
+    device_paths: &[PathBuf],
+) -> Result<BTreeMap<[u8; 16], SelectedLabels>, ScanError> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for (info, copies) in read_member_labels(device_paths)? {
+        let Some(first) = copies.verified.first() else {
+            continue;
+        };
+        let pool_guid = first.label.pool_guid;
+        if copies
+            .verified
+            .iter()
+            .any(|copy| copy.label.pool_guid != pool_guid)
+        {
+            return Err(ScanError::LabelEvidence {
+                path: info.device_path,
+                msg: "redundant labels disagree on Pool identity".into(),
+            });
+        }
+        groups.entry(pool_guid).or_default().push((info, copies));
+    }
+    groups
+        .into_iter()
+        .map(|(pool_guid, members)| {
+            select_scanned_labels(members).map(|selected| (pool_guid, selected))
+        })
+        .collect()
+}
+
+fn read_member_labels(
+    device_paths: &[PathBuf],
+) -> Result<Vec<(DeviceInfo, ScannedMemberLabels)>, ScanError> {
     let mut scanned = Vec::with_capacity(device_paths.len());
     let mut seen = BTreeMap::new();
     for p in device_paths {
@@ -1433,7 +1472,7 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
         scanned.push((info, copies));
     }
 
-    select_scanned_labels(scanned)
+    Ok(scanned)
 }
 
 /// Reselect complete label authority on already opened members. Paths identify

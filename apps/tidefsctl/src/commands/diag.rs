@@ -6,7 +6,6 @@
 //! live-owner facts, and unavailable placeholders are labeled separately so a
 //! bundle is not mistaken for storage authority or validation evidence.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process;
 
@@ -114,8 +113,8 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         );
     }
 
-    let selected = match tidefs_pool_scan::scan_labels_with_offsets(device_paths) {
-        Ok(selected) => selected,
+    let by_pool = match tidefs_pool_scan::scan_diagnostic_pools(device_paths) {
+        Ok(by_pool) => by_pool,
         Err(_) => {
             return EvidenceSection {
                 source: EvidenceSource::OfflineDeviceScan,
@@ -129,20 +128,6 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
             };
         }
     };
-
-    let layout_members: BTreeSet<_> = selected
-        .device_layouts()
-        .iter()
-        .map(|layout| layout.path.clone())
-        .collect();
-    let mut by_pool: BTreeMap<[u8; 16], Vec<_>> = BTreeMap::new();
-    for entry in selected.entries {
-        if entry.label_valid {
-            if let Some(pool_guid) = entry.pool_guid {
-                by_pool.entry(pool_guid).or_default().push(entry);
-            }
-        }
-    }
 
     if by_pool.is_empty() {
         return EvidenceSection {
@@ -158,10 +143,13 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
 
     let mut summaries = Vec::new();
     let mut limited = false;
-    for (pool_guid, entries) in by_pool {
-        let has_store_layout = entries
-            .iter()
-            .any(|entry| layout_members.contains(&entry.device_path));
+    for (pool_guid, selected) in by_pool {
+        let has_store_layout = !selected.device_layouts().is_empty();
+        let entries: Vec<_> = selected
+            .entries
+            .into_iter()
+            .filter(|entry| entry.label_valid)
+            .collect();
         let (summary, availability) =
             pool_summary_from_label_group(pool_guid, &entries, has_store_layout);
         limited |= availability != EvidenceAvailability::Available;
