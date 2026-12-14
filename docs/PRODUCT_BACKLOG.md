@@ -3587,6 +3587,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve ordinary offline snapshot rollback on stdout failure.**
+After a successful rollback and export, check delivery of the confirmation.
+If stdout fails, report the confirmed result on stderr. Leave live and
+canonical rollback paths unchanged.
+
 **Live attach reports the confirmed stop when stdout fails.**
 After the selected volume closes, the live `volume attach` and `block attach`
 clients check the owner's confirmation. If stdout fails, the client exits
