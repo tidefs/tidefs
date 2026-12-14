@@ -9891,6 +9891,70 @@ fn path_defrag_reports_no_change_for_existing_unmergeable_files() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn path_defrag_refuses_special_targets_without_waiting() {
+    use rustix::fs::{mknodat, FileType, Mode, CWD};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "path-defrag-target");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "noatime"]);
+    let fifo = pool.mount.join("pipe");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+    let file = pool.mount.join("file");
+    fs::write(&file, b"unchanged").unwrap();
+    let alias = pool.mount.join("alias");
+    symlink("file", &alias).unwrap();
+
+    let check = |paths: &[&Path], recursive: bool, diagnostic: &str| {
+        for &path in paths {
+            let mut command = ctl();
+            command.arg("defrag");
+            if recursive {
+                command.arg("--recursive");
+            }
+            let mut child = command
+                .arg(path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    panic!("defrag waited on {}", path.display());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "{out:?}");
+        }
+    };
+    check(&[&fifo, &alias, &pool.mount], false, "requires a regular file");
+    check(&[&fifo, &alias, &file], true, "requires a directory");
+    let other = pool.mount.join("other");
+    File::create(&other).unwrap();
+    let opened = File::open(&file).unwrap();
+    let error = tidefs_posix_filesystem_adapter_daemon::tidefs_defrag_ioctl(
+        opened.as_raw_fd(),
+        fs::metadata(&other).unwrap().ino(),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+    drop(opened);
+    success(ctl().arg("defrag").arg(&file).output().unwrap());
+    success(ctl().args(["defrag", "--recursive"]).arg(&pool.mount).output().unwrap());
+    assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn recursive_path_defrag_counts_nested_files_once() {
     use rustix::fs::{fallocate, FallocateFlags};
     use std::os::unix::fs::symlink;
