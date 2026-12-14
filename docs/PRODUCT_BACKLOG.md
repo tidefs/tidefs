@@ -3830,9 +3830,11 @@ to produce a generic startup error. The caller now sees both epochs directly
 without an owner or mountpoint being created. Either device order gives the
 same refusal. The child still validates the devices it opens.
 
-**Taken — snajpagent bb61, label feature agreement before fresh background Pool import.**
-Report disagreement between supported feature words before starting an owner.
-Keep the child's retained checks and the separate selected-layout work.
+**Fresh background Pool import reports conflicting label features before launch.**
+On Linux, two mirror labels with supported but different feature flags used
+to produce a generic startup error. The caller now sees both masks in either
+device order, without an owner or mountpoint being created. The child still
+validates the devices it opens.
 
 **Pool import checks the opened member's size before acquiring a claim.**
 On Linux, foreground import used to publish a claim for a shortened member,
