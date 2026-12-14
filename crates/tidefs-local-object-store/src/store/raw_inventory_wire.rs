@@ -130,6 +130,7 @@ impl<'a> Inventory<'a> {
         self.entries.len() / self.layout.row_bytes()
     }
 
+    #[allow(dead_code)] // The native consumer does not need the encoded row.
     pub(crate) fn rows(
         &self,
         limit: u64,
@@ -138,10 +139,24 @@ impl<'a> Inventory<'a> {
         receipt: [u8; 32],
         overhead: u64,
     ) -> impl Iterator<Item = Result<Row, &'static str>> + '_ {
+        self.encoded_rows(limit, metadata, window, receipt, overhead)
+            .map(|entry| entry.map(|(row, _)| row))
+    }
+
+    /// Return the checked row and its exact bytes, without re-encoding it.
+    pub(crate) fn encoded_rows(
+        &self,
+        limit: u64,
+        metadata: Range<u64>,
+        window: Range<u64>,
+        receipt: [u8; 32],
+        overhead: u64,
+    ) -> impl Iterator<Item = Result<(Row, &'a [u8]), &'static str>> + '_ {
         let mut previous: Option<([u8; 32], u64, Kind)> = None;
-        self.entries
-            .chunks_exact(self.layout.row_bytes())
-            .map(move |entry| {
+        let entries = self.entries;
+        entries.chunks_exact(self.layout.row_bytes())
+            .map(move |encoded| {
+                let entry = encoded;
                 let (key, entry) = entry.split_at(32);
                 let key = key.try_into().unwrap();
                 let (offset, entry) = entry.split_at(self.layout.address_bytes);
@@ -175,7 +190,7 @@ impl<'a> Inventory<'a> {
                     return Err("invalid raw checkpoint record");
                 }
                 previous = Some((key, sequence, kind));
-                Ok(Row {
+                let row = Row {
                     key,
                     sequence,
                     start,
@@ -183,7 +198,8 @@ impl<'a> Inventory<'a> {
                     len,
                     checksum: number(checksum),
                     kind,
-                })
+                };
+                Ok((row, encoded))
             })
     }
 }
