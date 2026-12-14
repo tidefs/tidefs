@@ -3057,6 +3057,25 @@ selectors. Ignoring the second readback mismatch made the test fail.
 These are kernel-visible process-cut and injected-error results; they
 do not establish what survives a power cut or permit a mounted reply.
 
+**The offline fold kept the same view across selection.** The fixture
+requires both intent pairs before folding. It reserves three canonical
+grains and the alternate checkpoint bank before staging. The selected
+fold descriptor binds the old authority tag, the two-operation prefix
+and its terminal digest to the new checkpoint. The old bank remains
+untouched. Cold open replays the inline records while the old selector
+wins, and opens the canonical checkpoint with zero inline replays once
+the fold wins. It refuses a damaged canonical successor even if the old
+prefix is intact.
+
+On disposable ext4, six cases cut or failed fold publication. The
+repeat-cut case reopened from the old prefix after the witness wait,
+then reopened from the canonical checkpoint after one normal copy
+moved on retry. Every readable view preserved exact live and retained
+bytes. After a normal wait failed, the converged copies did not prove
+stability: retry owed a fresh sync and readback. Removing that sync made
+the fault test report a false success. The fixture still has no mounted
+inline writer, bank retirement, reuse, or power-loss qualification.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3109,6 +3128,8 @@ do not establish what survives a power cut or permit a mounted reply.
 | Inline cold build, file-image tests, negative control, and ext4 CLI manifest | `7a7efe70ab4f69e0ce293941e58e1df92133a012afe410153add3ae6ee79c4ae` |
 | Offline inline receipt submitter and fault matrix | `3cc8f002814347ca749e60ce1d2655d9a7628784` |
 | Offline receipt build, ext4 cuts, negative control, and regression manifest | `eed06d3eefeb92d50d642fb999566a29a82601cb0cdead23913708548946d410` |
+| Offline inline fold and repeat-cut harness | `f8ced12a7c60fa855db42daed123e14876adb78d` |
+| Offline fold build, ext4 cuts, regression, and Rocq evidence manifest | `5e1bba483ed6e80d40dc6140e4f4e3a63da572b168b0fced0f69f93e6c292cc9` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
