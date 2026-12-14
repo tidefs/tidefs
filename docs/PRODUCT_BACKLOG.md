@@ -15399,10 +15399,14 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, same-size truncate timestamps.**
-Compare explicit same-size `truncate` and `ftruncate`, and empty `O_TRUNC`,
-with ext4 on Linux FUSE. Preserve the existing release of reservations and
-respect timestamps explicitly supplied by the kernel.
+**Same-size truncation updates mtime and ctime.**
+On Linux FUSE, `truncate`, `ftruncate`, and empty `O_TRUNC` previously left
+both times unchanged at the current EOF. They now match the ext4 comparison
+on Linux `6.8.0-147-generic`, with or without a reservation to release.
+The [mounted fixture](../validation/fuse-zero-range-growth/) checked unchanged
+atime, exact bytes and blocks, and exact timestamps after `fsync` and clean
+reopen. The separate owner-loss check verified bytes and allocation, not
+timestamp durability under power loss.
 
 **Explicit same-size truncation releases unwritten reservations past EOF.**
 The Linux FUSE baseline left 64 blocks charged after `ftruncate` at the

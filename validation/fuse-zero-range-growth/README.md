@@ -49,6 +49,11 @@ must survive; a separate growth must leave beyond-EOF reservations in
 place. After `fdatasync`, the fixture kills its FUSE owner and checks the
 exact bytes and blocks after reopen. This is process loss, not power loss.
 
+Use `--same-size-times` to check that same-size `truncate`, `ftruncate`,
+and empty `O_TRUNC` update mtime and ctime without changing atime. The
+fixture checks files with and without reservations and verifies exact
+metadata and bytes after `fsync` and clean reopen.
+
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
 destination keeps its original size, bytes, and reservations. A successful
