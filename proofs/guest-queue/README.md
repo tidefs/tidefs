@@ -341,6 +341,12 @@ Both halves change together. The checker enforces the named volume's
 4 KiB alignment and signed byte-offset range at lock and install.
 Reads return only status and generation inputs. An error returns zero.
 
+The check covers all seven address bits, including unused high addresses.
+The guest mount tag output stays zero until lock, which requires all nine
+words and a nonempty printable ASCII prefix without spaces, followed only
+by zero padding. The tag is immutable until cold reset. The BAR replay
+checks the register offsets and byte order through file owner replacement.
+
 The model takes map validity and attachment decisions as inputs. The
 [card replay](../../gateware/frame/rtl/card_tb.sv) checks the wiring with
 invalid regions and DMA bounds, aborted and mixed grants, attempted key

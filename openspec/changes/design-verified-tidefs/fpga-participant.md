@@ -96,6 +96,27 @@ checks function, not path delays, metastability, place and route or the
 external endpoint, PHYs and memory controller. Keep independent-clock
 and Linux boots on the generated RTL as separate checks.
 
+### Name the filesystem function before Linux discovers it
+
+At `22b39afde` all cards present `tidefs` to Linux, even if they serve
+different exports. The guest needs a distinct mount tag for each function.
+Choose it on the trusted local management bus. Use the existing boot lock,
+not a live rename or an operation on the storage link. The 20-byte file
+protocol field stays fixed. A guest label neither selects nor authorizes
+a dataset. Management must choose distinct names within a guest.
+
+Keep the original word numbers. Add one address bit for nine dedicated
+words at 64–72, after the 30 resource writes and before the lock command.
+Don't reuse grant addresses for a public name. Require a nonempty prefix
+of up to 36 printable non-space ASCII bytes, padded with zeros. Hide the
+whole field until lock. Refuse missing words, gaps, noncanonical padding
+and writes after lock. Do not truncate high addresses onto grant words.
+
+The cost is 36 bytes of registers per card plus boot validation and BAR
+read logic, not per-packet parsing. Check full and partial words, both
+address banks, driver reset and independent owner replacement. Linux must
+reject the old name and mount the selected export on every attachment.
+
 ### Provision the card from a local LiteX bus
 
 The configuration inputs at `tidefs/tidefs@d3c1c3114` require a board to

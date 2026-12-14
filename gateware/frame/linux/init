@@ -13,8 +13,13 @@ $bb insmod /virtiofs.ko
 [ -b /dev/vda ]
 [ "$( $bb cat /sys/bus/pci/devices/0000:00:04.0/device )" = 0x1042 ]
 [ "$( $bb cat /sys/bus/pci/devices/0000:00:04.1/device )" = 0x105a ]
-$bb mount -t virtiofs -o rw tidefs /mnt
-$bb grep '^tidefs /mnt virtiofs rw,' /proc/mounts
+tag=cardfs-parent-home-01-lab-0123456789
+if $bb mount -t virtiofs -o rw tidefs /mnt; then
+    echo 'unexpected mount under the old tag' >&2
+    exit 1
+fi
+$bb mount -t virtiofs -o rw "$tag" /mnt
+$bb grep "^$tag /mnt virtiofs rw," /proc/mounts
 /bin/probe
 $bb umount /mnt
 # Unbind just the virtio driver in this guest, not the PCI transport.
@@ -31,8 +36,8 @@ reprobe() {
 # second block driver attached across the last filesystem handoff.
 for mode in restricted inherited; do
     reprobe 1
-    $bb mount -t virtiofs -o rw tidefs /mnt
-    $bb grep '^tidefs /mnt virtiofs rw,' /proc/mounts
+    $bb mount -t virtiofs -o rw "$tag" /mnt
+    $bb grep "^$tag /mnt virtiofs rw," /proc/mounts
     if [ "$mode" = restricted ]; then reprobe 0; fi
     /bin/probe "$mode"
     $bb umount /mnt

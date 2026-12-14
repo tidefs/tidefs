@@ -142,7 +142,7 @@ in a separate 4 KiB BAR on each function:
 | `0x000` | Common configuration | 56 bytes, including the three 64-bit queue pointers |
 | `0x100` | Notifications | Write the 16-bit queue number at `0x100 + 4 * number` |
 | `0x200` | Interrupt status | Read the low byte to clear this function's pending interrupts |
-| `0x300` | Device configuration | Block capacity in sectors and transfer limits, or the 36-byte padded tag `tidefs` and one request queue |
+| `0x300` | Device configuration | Block capacity in sectors and transfer limits, or the 36-byte mount tag and one request queue |
 
 Drive the [PCIe bridge](rtl/pcie.py) on `pcie_clk`. Select the function
 with `bar_function`. Use a dword-aligned byte offset in `bar_address`,
@@ -348,8 +348,11 @@ Look for `PASSED identical terminal write retries on both MACs`.
   `BLKROGET`, tries a direct write, compares all original bytes and checks
   the 16 new sectors for zeroes. The read-only session must leave the
   generation, member digest and modification time unchanged.
-- Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates
-  `stage/tmp`, writes 128 KiB and overwrites 8,193 bytes at offset 4,093.
+- Filesystem exports `cardfs/parent/home`. The guest first tries `tidefs`.
+  Expect a mount failure: the board selected the full 36-byte tag
+  `cardfs-parent-home-01-lab-0123456789`. All three mounts must use that
+  name. Linux creates `stage/tmp`, writes 128 KiB and overwrites 8,193
+  bytes at offset 4,093.
   It shrinks the file to 122,997 bytes and regrows it. Linux checks the
   surviving prefix and zero-filled suffix before and after each remount.
   The MAC must see a 131,152-byte FUSE write request and a 131,088-byte
@@ -604,21 +607,22 @@ safe physical clock crossings or board operation.
 ### Provision the card from LiteX
 
 Connect one trusted manager to `card.bus` in `sys`. This
-[Wishbone Classic slave](rtl/management.py) occupies 256 bytes. Decode the
+[Wishbone Classic slave](rtl/management.py) occupies 512 bytes. Decode the
 whole window outside the guest BARs. Don't expose the bus to guest DMA.
 Before enabling either driver, lock the resource map and install its grant.
 See [the Linux board model](linux/card.cpp) for a working bus master.
 
 The generated top uses the `mgmt_` prefix. Drive `cyc` and `stb`, the
-6-bit **word** address `adr`, `we` and `dat_w`. Set `sel = 15`, `cti = 0`
+7-bit **word** address `adr`, `we` and `dat_w`. Set `sel = 15`, `cti = 0`
 and `bte = 0`. Keep the request stable through one wait cycle and sample
 `ack` or `err` at the second rising edge. For a successful read, sample
 `dat_r` on that edge. Handle `err` as a termination, not a stall. An error
 returns zero and cancels any incomplete sequence. If you interrupt a
 sequence, write zero to word 31 before restarting it.
 
-Write words 0–29 in order, least significant word first. Then write 1 to
-word 30. Lock rejects further writes to the map until cold reset. Only a
+Write words 0–29, then 64–72, in order, least significant word first.
+Write 1 to word 30 to lock the map. A manager that skips the mount tag
+cannot lock the map. Lock rejects further map writes until cold reset. Only a
 new block grant can increase the sector count. The card reports zero
 capacity before lock and ignores guest writes to unbound functions.
 None of the resource or grant words support readback.
@@ -630,6 +634,14 @@ None of the resource or grant words support readback.
 | 3–7 | Block serial, 20 bytes in wire order |
 | 8–11, 12–15 | Block, file: 64-bit DMA base then exclusive limit. Both must be 4 KiB aligned, with base below limit. |
 | 16–22, 23–29 | Block, file: local MAC, peer MAC and nonzero attachment ID (two words each), then reply timeout in system clocks (at least 512) |
+| 64–72 | Guest virtio-fs mount tag, nine words in byte order, first byte in bits 7:0 of word 64 |
+
+Choose a distinct name per filesystem function visible to the guest.
+Use 1–36 bytes of printable ASCII (`0x21`–`0x7e`) and fill the rest with
+zeros. A full-width tag has no terminator. Until lock the guest reads
+zeros at `0x300`–`0x323` on function 1. After lock, reset of either
+function and replacement of either storage owner leave the tag intact.
+The name does not select a dataset or change the file protocol.
 
 Use distinct nonzero unicast addresses on each link. Place the first
 wire byte in bits 7:0 and set the unused top 16 bits to zero. The card
@@ -803,7 +815,7 @@ Use the block frame format with these changes:
 | 48–55 | Exact request length and writable capacity, 4 bytes each |
 | 56–59 | Length of this transfer rounded up to 512 bytes, at most 264 sectors |
 | 62–63 | Upload 1 or fetch 0. Bit 0 of the flags marks a reply. Bit 1 confirms dispatch on the last upload reply. No other flags. |
-| 96–123 | Export generation and the tag `tidefs` padded to 20 bytes with zeros |
+| 96–123 | Export generation and the fixed protocol field `tidefs` padded to 20 bytes with zeros, not the guest mount tag |
 | 124–127 | Exact FUSE response length on the last upload reply. Zero elsewhere. |
 
 Send request sectors in order, zero-filling the last sector. The peer must

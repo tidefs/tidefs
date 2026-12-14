@@ -10,9 +10,10 @@ class Management(LiteXModule):
     """The next word address encodes both progress and the selected owner."""
 
     def __init__(self):
-        self.bus = bus = wishbone.Interface(data_width=32, adr_width=6, addressing='word')
+        self.bus = bus = wishbone.Interface(data_width=32, adr_width=7, addressing='word')
         self.cold_reset, self.waiting, self.locked, self.valid_map = (Signal() for _ in range(4))
-        self.resources, self.grant, self.cursor = Signal(30*32), Signal(14*32), Signal(6)
+        self.resources, self.grant, self.cursor = Signal(30*32), Signal(14*32), Signal(7)
+        self.tag_words, self.mount_tag = Signal(36*8), Signal(36*8)
         self.status, self.net_generation, self.file_generation = Signal(8), Signal(64), Signal(64)
         self.net_load, self.file_load, self.net_retire, self.file_retire = (Signal() for _ in range(4))
         self.net_read_only = Signal(reset=1)
@@ -27,16 +28,26 @@ class Management(LiteXModule):
         full = fire & (bus.sel == 15) & (bus.cti == 0) & (bus.bte == 0)
         write = full & bus.we
         boot = write & ~locked & (addr == cursor) & (addr < 30)
+        naming = write & ~locked & (addr == cursor) & (addr >= 64) & (addr <= 72)
+        # A nonempty ASCII prefix with no spaces or embedded NUL. Once
+        # a byte is zero its successor must be zero too, across words.
+        tag_ok = self.tag_words[:8] != 0
+        for i in range(36):
+            byte = self.tag_words[8*i:8*(i+1)]
+            tag_ok = tag_ok & ((byte == 0) | ((byte >= 33) & (byte <= 126)))
+            if i:
+                tag_ok = tag_ok & ((byte == 0) | (self.tag_words[8*(i-1):8*i] != 0))
+        self.comb += self.mount_tag.eq(Mux(locked, self.tag_words, 0))
         # linux_block_sectors: one or more complete 4 KiB blocks and an
         # end-of-device byte offset representable by signed 64-bit Linux.
         def size_ok(count):
             return (count != 0) & (count[:3] == 0) & (count[54:] == 0)
 
         sectors, proposed = self.resources[32:96], self.grant[384:448]
-        seal = (write & ~locked & (addr == 30) & (cursor == 30) & (bus.dat_w == 1) &
-                self.valid_map & size_ok(sectors))
+        seal = (write & ~locked & (addr == 30) & (cursor == 73) & (bus.dat_w == 1) &
+                self.valid_map & size_ok(sectors) & tag_ok)
         cancel = write & (addr == 31) & (bus.dat_w == 0)
-        stage = (write & locked & addr[5] & (addr[:4] < Mux(addr[4], 12, 14)) &
+        stage = (write & locked & (addr[5:] == 1) & (addr[:4] < Mux(addr[4], 12, 14)) &
                  Mux(cursor == 0, addr[:4] == 0, addr == cursor))
         # Generation zero marks the initial grant, which must match the
         # boot map exactly. A retired link retains its last accepted root.
@@ -44,14 +55,14 @@ class Management(LiteXModule):
                   (self.grant[64:128] > self.net_generation))
         command = write & locked & (bus.dat_w == 1)
         read_only = write & locked & (bus.dat_w == 2)
-        read = full & ~bus.we & ((addr == 31) | (addr[5] & (addr[:4] >= 14)))
+        read = full & ~bus.we & ((addr == 31) | ((addr[5:] == 1) & (addr[:4] >= 14)))
         self.comb += [
             self.net_load.eq((command | read_only) & (addr == 46) & (cursor == 46) &
                              size_ok(proposed) & ((proposed == sectors) | growth)),
             self.file_load.eq(command & (addr == 60) & (cursor == 60)),
             self.net_retire.eq(command & (addr == 47) & (cursor == 0)),
             self.file_retire.eq(command & (addr == 61) & (cursor == 0)),
-            bus.ack.eq(read | boot | seal | cancel | stage |
+            bus.ack.eq(read | boot | naming | seal | cancel | stage |
                        (self.net_load & self.net_installed) | (self.file_load & self.file_installed) |
                        (self.net_retire & self.net_removed) | (self.file_retire & self.file_removed)),
             bus.err.eq(fire & ~bus.ack),
@@ -66,13 +77,16 @@ class Management(LiteXModule):
             If(self.cold_reset | (self.net_retire & self.net_removed), self.net_read_only.eq(1))
                 .Elif(self.net_load & self.net_installed, self.net_read_only.eq(read_only)),
             If(self.cold_reset, locked.eq(0)).Elif(seal, locked.eq(1)),
-            If(self.cold_reset, cursor.eq(0)).Elif(boot | stage, cursor.eq(addr + 1))
+            If(self.cold_reset, cursor.eq(0))
+                .Elif(boot & (addr == 29), cursor.eq(64))
+                .Elif(boot | naming | stage, cursor.eq(addr + 1))
                 .Elif(fire & ~read, cursor.eq(0)),
         ]
-        # Never multiplex either bank onto the read bus. A rejected
+        # Never multiplex these banks onto the read bus. A rejected
         # command consumes the staged grant just like a successful one.
         for bank, store, index, clear in (
                 (self.resources, boot, addr, self.cold_reset),
+                (self.tag_words, naming, addr[:4], self.cold_reset),
                 (self.grant, stage, addr[:4], self.cold_reset | (fire & ~read & ~stage))):
             for i in range(len(bank)//32):
                 word = bank[32*i:32*i+32]
@@ -88,6 +102,7 @@ class Management(LiteXModule):
         self.comb += [
             region.eq(words(0)[:9]), sectors.eq(Mux(self.locked, words(1, 2), 0)),
             serial.eq(words(3, 5)), blk.read_only.eq(self.net_read_only),
+            fs.mount_tag.eq(self.mount_tag),
             self.status.eq(Cat(net.bound, file.bound, net_fenced, file_fenced,
                                blk.quarantine, fs.quarantine, net.online, file.online)),
         ]

@@ -369,6 +369,14 @@ struct Board {
             program(m+2, 2); program(m+3, 0x200+0x200*f);
             program(m+4, 0x42+f); program(m+5, 0); program(m+6, timeout);
         }
+        // A full-width tag has no trailing NUL in device configuration.
+        constexpr char tag[] = "cardfs-parent-home-01-lab-0123456789";
+        static_assert(sizeof tag == 37);
+        for (unsigned i = 0; i < 9; ++i) {
+            uint32_t word;
+            memcpy(&word, tag+4*i, 4);
+            program(64+i, word);
+        }
         program(30, 1);
         uint32_t unused;
         require(!manage(true, 0, 0, unused) && !manage(true, 8, 0, unused), "unlocked resource");

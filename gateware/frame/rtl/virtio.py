@@ -129,9 +129,10 @@ class VirtioFunction(LiteXModule):
             read.update({0x300: self.sectors[:32], 0x304: self.sectors[32:],
                          0x308: BlockSpan.SIZE_MAX, 0x30c: BlockSpan.SEG_MAX})
         else:
-            # Static tag, zero padded to 36 bytes, followed by one request queue.
-            read.update({0x300: int.from_bytes(b'tide', 'little'),
-                         0x304: int.from_bytes(b'fs', 'little'), 0x324: 1})
+            self.mount_tag = Signal(36*8)
+            for i in range(9):
+                read[0x300 + 4*i] = self.mount_tag[32*i:32*(i+1)]
+            read[0x324] = 1  # One ordinary request queue.
 
         self.storage_fault, self.quarantine = Signal(), Signal()
         configured, drained = ~self.quarantine, ~self.quarantine

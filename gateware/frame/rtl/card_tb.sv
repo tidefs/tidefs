@@ -64,7 +64,7 @@ module card_test;
   wire [47:0] net_mac_local=48'h010000000002, net_mac_peer=48'h020000000002;
   wire [63:0] net_attachment=64'h42;
   reg mgmt_cyc=0, mgmt_stb=0, mgmt_we=0;
-  reg [5:0] mgmt_adr=0;
+  reg [6:0] mgmt_adr=0;
   reg [3:0] mgmt_sel=15;
   reg [2:0] mgmt_cti=0;
   reg [1:0] mgmt_bte=0;
@@ -467,7 +467,7 @@ module card_test;
   // The trusted manager holds the bus for a wait edge and a response
   // edge. Sample before the latter: a successful write changes the map.
   reg [31:0] sampled;
-  task manage(input bit write, input [5:0] address, input [31:0] value, input bit ok);
+  task manage(input bit write, input [6:0] address, input [31:0] value, input bit ok);
     begin
       mgmt_cyc=1; mgmt_stb=1; mgmt_we=write; mgmt_adr=address; mgmt_dat_w=value; #1;
       if({mgmt_ack,mgmt_err,mgmt_dat_r}!==0) $fatal(1,"early management reply");
@@ -517,7 +517,16 @@ module card_test;
       if(files) file_online=1; else net_online=1;
     end
   endtask
-  task write_map(input [31:0] region);
+  // "data-lab9", with a one-byte final word and six words of padding.
+  localparam [287:0] MOUNT_TAG = 72'h3962616c2d61746164;
+  task check_name(input [287:0] expected);
+    integer i;
+    begin
+      for(i=0;i<9;i=i+1) rd(1,'h300+4*i,expected[32*i+:32]);
+      rd(1,'h324,1);
+    end
+  endtask
+  task write_resources(input [31:0] region);
     reg [959:0] config_words;
     integer i;
     begin
@@ -525,6 +534,17 @@ module card_test;
                     32'd4096,net_attachment,16'd0,net_mac_peer,16'd0,net_mac_local,
                     fs_limit,fs_base,blk_limit,blk_base,vol_serial,sectors,region};
       for(i=0;i<30;i=i+1) manage(1,i,config_words[32*i+:32],1);
+    end
+  endtask
+  task write_name(input [287:0] name);
+    integer i;
+    begin
+      for(i=0;i<9;i=i+1) manage(1,64+i,name[32*i+:32],1);
+    end
+  endtask
+  task write_map(input [31:0] region);
+    begin
+      write_resources(region); write_name(MOUNT_TAG);
     end
   endtask
   task cold_start;
@@ -572,10 +592,21 @@ module card_test;
       mgmt_cyc=0; tick; mgmt_stb=0; manage(1,1,0,0); // abandoned first word
       mgmt_sel=7; manage(1,0,0,0); mgmt_sel=15;
       mgmt_cti=2; manage(1,0,0,0); mgmt_cti=0;
+      write_resources(ddr_region); manage(1,30,1,0); // absent tag
+      write_resources(ddr_region); manage(1,64,65,1); manage(1,66,0,0);
+      write_resources(ddr_region); write_name(0); manage(1,30,1,0);
+      write_resources(ddr_region); write_name(40'h4100434241); manage(1,30,1,0);
+      write_resources(ddr_region); write_name(16'h2041); manage(1,30,1,0);
+      write_resources(ddr_region); write_name({8'hff,{35{8'h41}}}); manage(1,30,1,0);
+      check_name(0);
       write_map(512); manage(1,30,1,0); // truncation would select region zero
       blk_limit=blk_base; write_map(ddr_region); manage(1,30,1,0);
       blk_limit=BASE+4096; rd(0,'h300,0); wr(0,20,1,1); rd(0,20,0);
-      write_map(ddr_region); manage(1,30,1,1);
+      write_resources(ddr_region); write_name(65); check_name(0);
+      manage(1,30,1,1); check_name(65);
+      manage(1,64,66,0); manage(1,96,0,0); manage(0,127,0,0);
+      wr(1,'h300,15,66); check_name(65);
+      $display("PASSED mount tag lock, padding, BAR isolation and high address rejection");
       manage(1,32,1,1); manage(1,49,0,0); manage(1,33,0,0);
       stage_grant(0,net_minimum_generation); manage(1,31,0,1); manage(1,46,1,0);
       stage_grant(0,net_minimum_generation); manage(1,60,1,0); manage(1,46,1,0);
@@ -724,7 +755,7 @@ module card_test;
       $display("mount %d",file_session); $fflush();
       if(!$fgets(line,32'h80000000) || $sscanf(line,"mounted %h",file_minimum_generation)!=1)
         $fatal(1,"no file attachment");
-      install(1);
+      install(1); check_name(MOUNT_TAG);
     end
   endtask
   task prepare_file(input integer op, input integer n, input integer capacity);
@@ -849,7 +880,7 @@ module card_test;
       b=resets; f=file_resets; fs_flr=1; blk_flr=1;
       repeat(6) tick;
       repeat(16) begin
-        if(bar_reply_valid!==1 || bar_result!==32'h65646974 || fs_reset_done || bar_ready)
+        if(bar_reply_valid!==1 || bar_result!==MOUNT_TAG[31:0] || fs_reset_done || bar_ready)
           $fatal(1,"lost earlier file BAR");
         tick;
       end
@@ -991,7 +1022,7 @@ module card_test;
     setup(0); setup(1); setup(2); cold_start;
     rd(0,20,0); rd(1,20,0); rd(0,'h300,16); rd(0,'h304,0);
     rd(0,'h308,4096); rd(0,'h30c,32);
-    rd(1,'h300,32'h65646974); rd(1,'h304,32'h7366); rd(1,'h324,1);
+    check_name(MOUNT_TAG);
     wr(0,20,1,1); wr(0,20,1,3); wr(0,12,15,32'h10000206);
     wr(0,8,15,1); wr(0,12,15,19); wr(0,20,1,11); rd(0,20,3);
     wr(0,20,1,0); wr(0,'h100,3,0); rd(0,20,0);

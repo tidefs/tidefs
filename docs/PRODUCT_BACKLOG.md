@@ -50755,12 +50755,22 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: give each virtio-fs export its own mount tag.**
-All cards report `tidefs`. In `gateware/frame`, let trusted management
-set the guest-visible tag before exposing the filesystem function. Keep
-it stable across driver reset and owner replacement. Check the LiteX BAR
-and mount by the selected name from Linux. Keep storage identity separate
-from the guest name and don't change virtio-blk.
+**Taken — FPGA gateware maintainer: mount a Linux filesystem on the card's block volume.**
+The Linux card workload still treats virtio-blk as a small raw disk.
+In `gateware/frame`, mount a filesystem on a named TideFS volume through
+virtio-blk, write and sync files, then replace the owner and driver and
+read them back. Keep virtio-fs live. Check the actual guest requests and
+resolve any refusal in its owning layer. Keep the existing raw-sector
+fault and recovery checks.
+
+The [LiteX card](../gateware/frame/README.md#provision-the-card-from-litex)
+now takes the guest mount tag from trusted management instead of naming
+every filesystem `tidefs`. Linux rejected the old name and mounted a
+36-byte name on all three attachments. The BAR replay checked shorter
+names, bad padding and attempted changes after lock. The storage protocol
+and dataset selection did not change. The 7-series map used an estimated
+44,138 logic cells and 99 block RAMs. This checks synthesis and simulated
+I/O, not physical timing or multiple cards in one machine.
 
 The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 now moves an open regular file between directories, lists both directories
@@ -50850,7 +50860,8 @@ Pools and fresh keys. Durable
 provisioning, product control integration and physical links remain open.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
-reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The
+reduces the configuration and status interface from 1,775 to 85 bits.
+The card locks its resource map until cold reset. The
 [formal check](../proofs/guest-queue/README.md#management-bus) covers
 word order, lock, grant staging and readback. The card replay rejected
 partial grants, mixed owners, key reads and writes to locked resources.
