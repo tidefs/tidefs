@@ -322,6 +322,18 @@ Proof. destruct owner, present, well_formed; cbn; intuition discriminate. Qed.
 
 Print Assumptions missing_or_malformed_key_denies_launch.
 
+(* Foreground startup needs parsed key input before either custody step.
+   A valid encoding is not evidence that the disk root authenticates. *)
+Definition foreground_import_may_take_custody preflight key_present key_well_formed :=
+  preflight && key_present && key_well_formed.
+
+Theorem missing_or_malformed_key_denies_foreground_custody preflight present well_formed :
+  present = false \/ well_formed = false ->
+  foreground_import_may_take_custody preflight present well_formed = false.
+Proof. destruct preflight, present, well_formed; cbn; intuition discriminate. Qed.
+
+Print Assumptions missing_or_malformed_key_denies_foreground_custody.
+
 (* A zero unsupported mask and a supported transform are necessary for
    either route. They do not replace the child's retained-member checks. *)
 Definition selected_filesystem_features_supported unsupported encrypted :=

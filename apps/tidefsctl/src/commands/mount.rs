@@ -988,9 +988,14 @@ fn start_userspace(
         process::exit(1);
     }
 
-    // Complete all CLI preflight before activating labels or acquiring the
-    // import exclusion. The unique import owner is created only immediately
-    // before `run_mount` takes responsibility for it.
+    let (mut runtime, coherency_profile) = build_mount_runtime(&args).unwrap_or_else(|error| {
+        eprintln!("tidefsctl {operation}: {error}");
+        process::exit(1);
+    });
+    // Reject invalid key input before creating runtime state or acquiring a
+    // claim or lease. The adapter authenticates the root with this parsed key.
+    runtime.root_authentication_key = Some(super::root_authentication_key_or_exit(operation));
+
     let backing_dir =
         std::path::PathBuf::from("/run/tidefs/pools").join(hex_uuid(&existing_config.pool_uuid));
     std::fs::create_dir_all(&backing_dir).unwrap_or_else(|e| {
@@ -998,14 +1003,6 @@ fn start_userspace(
         process::exit(1);
     });
     let owner_pool_uuid = Some(existing_config.pool_uuid);
-
-    // Validate every remaining fallible operator option before acquiring a
-    // Pool lease or importing the Pool, so no early-exit path can strand
-    // either authority.
-    let (runtime, coherency_profile) = build_mount_runtime(&args).unwrap_or_else(|error| {
-        eprintln!("tidefsctl {operation}: {error}");
-        process::exit(1);
-    });
 
     // --- FUSE daemon launch ---
     let mut mount_options = Vec::new();
