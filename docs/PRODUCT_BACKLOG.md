@@ -5354,10 +5354,12 @@ refusal only to stderr. Both now return `created: false` without changing
 members or creating an envelope. Text diagnostics and the separate envelope
 and unconfirmed member initialization reports are unchanged.
 
-**Taken — snajpagent bb61, preserve successful ordinary Pool creation when JSON stdout fails.**
-When `pool create --json` creates a Pool but cannot deliver its receipt, report
-the completed Pool identity and state on stderr and exit nonzero. Creation
-refusals, text receipts, and canonical creation are unchanged.
+**Ordinary Pool creation reports the created Pool when JSON delivery fails.**
+On Linux, `pool create --json` redirected to `/dev/full` exited with status 1
+and reported the created Pool's identity and state on stderr. A mounted Pool
+stayed usable, and offline status confirmed the same UUID after export. With
+`--no-mount`, the Pool was already exported. Creation refusals, text receipts,
+and canonical creation are unchanged.
 
 **Ordinary Pool creation checks the media type on the open member.**
 Without `--file-devices`, the formatter admits only held block-device
