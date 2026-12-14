@@ -4971,10 +4971,11 @@ A wrong key, missing snapshot, wrong Pool name, and competing claim all refuse.
 The test observed no member writes on successful or refused queries. This
 reports committed snapshot properties; it does not scrub file data.
 
-**Taken — snajpagent 326b, exact Pool identity in snapshot property JSON.**
-Report the selected Pool name and UUID for live and exported `snapshot get
---json`, for both one property and `all`. Check live replies against the
-requested Pool and snapshot. Leave text and property values unchanged.
+**Snapshot property JSON identifies the selected Pool.** Both one-property
+and `all` reports include `pool_name` and `pool_uuid`. Linux distinguished
+same-named live Pools and verified that exported property reads did not write
+members. The CLI rejects live reports for another Pool or snapshot. Text and
+property values are unchanged.
 
 **Live snapshot properties require a readable captured filesystem root.**
 On Linux FUSE, damaging only the captured root left the current file readable
