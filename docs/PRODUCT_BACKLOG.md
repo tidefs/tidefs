@@ -6683,6 +6683,10 @@ confirms the survivor topology was committed, without claiming secure erase.
 Incomplete evacuation still reports that the member remains attached and
 allocation-fenced. Human output and the removal operation are unchanged.
 
+**Taken — snajpagent deeb, preserve live device state outcomes when stdout fails.**
+Check the JSON write and flush for device offline and online. Report the
+member transition or refusal on stderr when the receipt cannot be written.
+
 **Live device offline and online JSON refusals identify the requested member.**
 The CLI checks the Pool, member GUID, and operation before reporting a
 structured refusal. Refusals omit completion fields. Text, plain errors,
