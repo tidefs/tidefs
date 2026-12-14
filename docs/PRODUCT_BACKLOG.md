@@ -52433,6 +52433,10 @@ missing root sector. In the lost-reply case, the original descriptor
 synced and the repaired pair returned the grant with the old leader
 still down. Earlier failures did not reach root repair.
 
+**Taken — session 6952, verify clustered FUSE reused-frame replay with pre-vote.**
+Cut a compact raw follower while staging reused frames. Verify the prior
+roots read-only, then check exact root repair and grant return.
+
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
 below the previous allocator frontier before the first SIGKILL of the
