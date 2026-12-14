@@ -574,6 +574,15 @@ fn refuse_foreign_imported_backing_dir(
     process::exit(1);
 }
 
+const AMBIGUOUS_OWNER_RECOVERY: &str = "use --devices to select the intended Pool if this command supports it, or retry when only one live Pool has this name";
+
+fn ambiguous_live_owner_message(pool: &str, candidates: &[String]) -> String {
+    format!(
+        "ambiguous live-owner identity for pool '{pool}': distinct reachable Pool UUIDs {}; refusing name-only routing",
+        candidates.join(", "),
+    )
+}
+
 fn exit_ambiguous_live_owner(
     command: &str,
     operation: &str,
@@ -582,11 +591,8 @@ fn exit_ambiguous_live_owner(
     pool_uuids: &[[u8; 16]],
 ) -> ! {
     let candidates: Vec<_> = pool_uuids.iter().map(hex_uuid).collect();
-    let error = format!(
-        "ambiguous live-owner identity for pool '{pool}': distinct reachable Pool UUIDs {}; refusing name-only routing",
-        candidates.join(", "),
-    );
-    let recovery = "use --devices to select the intended Pool if this command supports it, or retry when only one live Pool has this name";
+    let error = ambiguous_live_owner_message(pool, &candidates);
+    let recovery = AMBIGUOUS_OWNER_RECOVERY;
     if json {
         let out = serde_json::json!({
             "ok": false,
@@ -745,14 +751,49 @@ fn send_live_owner_request_at(
     root: &Path,
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
-    let request = live_owner_request(route)?;
+    let response = request_from_live_owner(root, route, live_owner_request(route)?)?;
+    print_live_owner_response(response, route)
+}
+
+fn request_from_live_owner(
+    root: &Path,
+    route: &LivePoolRoute<'_>,
+    request: LivePoolAdminRequest,
+) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
     let manifest = find_live_owner_manifest_at(root, route)?;
     let socket_path = manifest_socket_endpoint(&manifest, route)?;
     let stream = UnixStream::connect(&socket_path).map_err(|err| {
         LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
     })?;
-    let response = exchange_live_owner_request(stream, &request)?;
-    print_live_owner_response(response, route)
+    exchange_live_owner_request(stream, &request)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn request_live_snapshot_spool(pool: &str, args: LivePoolAdminArgs) -> Result<(), String> {
+    let root = pool_runtime_root();
+    let uuid = unique_reachable_owner_uuid_by_pool_at(&root, pool).map_err(|error| match error {
+        NamedOwnerLookupError::Unavailable(message) => message,
+        NamedOwnerLookupError::Ambiguous(uuids) => {
+            let candidates: Vec<_> = uuids.iter().map(hex_uuid).collect();
+            format!("{}; {AMBIGUOUS_OWNER_RECOVERY}", ambiguous_live_owner_message(pool, &candidates))
+        }
+    })?;
+    let route = LivePoolRoute {
+        command: "snapshot",
+        operation: "extract",
+        pool,
+        pool_uuid: Some(uuid),
+        json: false,
+        args,
+    };
+    let mut request = live_owner_request(&route).map_err(request_error_message)?;
+    request.output = LivePoolAdminOutput::SnapshotSpool;
+    let response = request_from_live_owner(&root, &route, request).map_err(request_error_message)?;
+    match response.body {
+        LivePoolAdminResponseBody::Empty => Ok(()),
+        LivePoolAdminResponseBody::Error { message, .. } => Err(message),
+        _ => Err("live owner did not acknowledge a completed stdout spool".into()),
+    }
 }
 
 /// A cached manifest locates a candidate; only its live endpoint answers an inventory query.
@@ -1019,9 +1060,20 @@ fn exchange_live_owner_request(
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|err| {
+    let read = if request.output == LivePoolAdminOutput::SnapshotSpool {
+        // A spool acknowledgement or error never contains file bytes.
+        std::io::Read::take(reader, 64 * 1024).read_line(&mut line)
+    } else {
+        reader.read_line(&mut line)
+    };
+    read.map_err(|err| {
         LiveOwnerRequestError::Unavailable(format!("read live-owner response: {err}"))
     })?;
+    if request.output == LivePoolAdminOutput::SnapshotSpool && !line.ends_with('\n') {
+        return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+            "incomplete or oversized live snapshot spool reply",
+        )));
+    }
     if line.trim().is_empty() {
         return Err(live_admin_error_to_request_error(
             LivePoolAdminError::malformed("empty live-owner response"),

@@ -2002,6 +2002,8 @@ impl LivePoolAdminRequest {
 pub enum LivePoolAdminOutput {
     Human,
     MachineJson,
+    /// Local extraction stages to the requested path and replies without file bytes.
+    SnapshotSpool,
 }
 
 impl LivePoolAdminOutput {
@@ -2238,6 +2240,14 @@ pub struct LivePoolAdminResponse {
 }
 
 impl LivePoolAdminResponse {
+    pub fn ok_empty() -> Self {
+        Self {
+            version: LIVE_POOL_ADMIN_PROTOCOL_VERSION,
+            exit_code: 0,
+            body: LivePoolAdminResponseBody::Empty,
+        }
+    }
+
     pub fn ok_text(text: impl Into<String>) -> Self {
         Self {
             version: LIVE_POOL_ADMIN_PROTOCOL_VERSION,

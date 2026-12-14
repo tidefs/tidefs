@@ -43,10 +43,11 @@ use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopologyStatus};
 use tidefs_vfs_engine::{
     ByteUnits, LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
-    LivePoolAdminRequest, LivePoolAdminResponse, VfsEngineStatFs, LIVE_POOL_ADMIN_PROTOCOL_VERSION,
+    LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse, VfsEngineStatFs,
+    LIVE_POOL_ADMIN_PROTOCOL_VERSION,
 };
 #[cfg(test)]
-use tidefs_vfs_engine::{LivePoolAdminErrorKind, LivePoolAdminOutput, LivePoolAdminResponseBody};
+use tidefs_vfs_engine::{LivePoolAdminErrorKind, LivePoolAdminResponseBody};
 
 #[cfg(target_os = "linux")]
 const FUSE_ADMIN_DRAIN_WAIT: Duration = Duration::from_secs(1);
@@ -1641,6 +1642,11 @@ fn dispatch_request(
     if let Err(err) = request.validate_version() {
         return live_admin_typed_error(err);
     }
+    if request.output == LivePoolAdminOutput::SnapshotSpool
+        && request.command != LivePoolAdminCommand::SnapshotExtract
+    {
+        return live_admin_malformed("stdout spool mode requires snapshot extract");
+    }
     if let Err(response) = validate_request_pool_identity(&request, manifest) {
         return response;
     }
@@ -3023,7 +3029,7 @@ fn validate_request_pool_identity(
             manifest.pool_name, request.pool
         )));
     }
-    if matches!(
+    let requires_uuid = matches!(
         request.command,
         LivePoolAdminCommand::DatasetDefrag
             | LivePoolAdminCommand::SnapshotScrub
@@ -3032,8 +3038,8 @@ fn validate_request_pool_identity(
             | LivePoolAdminCommand::VolumeAttach
             | LivePoolAdminCommand::VolumeDetach
             | LivePoolAdminCommand::VolumeScrub
-    ) && request.pool_uuid.is_none()
-    {
+    ) || request.output == LivePoolAdminOutput::SnapshotSpool;
+    if requires_uuid && request.pool_uuid.is_none() {
         let (command, operation) = request.command.parts();
         return Err(live_admin_malformed(format!(
             "{command} {operation} requires an exact pool UUID"

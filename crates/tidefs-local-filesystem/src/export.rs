@@ -65,6 +65,20 @@ enum SnapshotStage {
 }
 
 impl StagedSnapshotOutput {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_live_stdout(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::Error::other("live snapshot spool path must be absolute"));
+        }
+        let mut output = Self::new(Some(path))?;
+        // Check the actual writer, not a path that may resolve differently.
+        // Writes under the Pool borrow must not call back into FUSE.
+        if rustix::fs::fstatfs(output.file_mut())?.f_type as u32 == 0x6573_5546 {
+            return Err(io::Error::other("live snapshot spool requires a non-FUSE temporary directory"));
+        }
+        Ok(output)
+    }
+
     fn new(path: Option<&Path>) -> io::Result<Self> {
         let Some(path) = path else {
             // Use an unnamed spool: stdout has no target directory and the
@@ -214,9 +228,25 @@ impl LocalFileSystem {
         snapshot_name: impl AsRef<str>,
         file_path: impl AsRef<str>,
     ) -> Result<Vec<u8>> {
-        let snapshot_name = snapshot_name.as_ref();
-        let file_path = Self::normalize_snapshot_extract_path(file_path)?;
-        let (_summary, exported_state) = self.load_snapshot_export_state(snapshot_name)?;
+        self.with_snapshot_extract_state(snapshot_name.as_ref(), file_path.as_ref(), |fs, path| {
+            fs.read_file(path)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stage_snapshot_file_from_open_pool(
+        &mut self, snapshot: &str, path: &str, destination: &Path, output: &mut StagedSnapshotOutput,
+    ) -> Result<()> {
+        self.with_snapshot_extract_state(snapshot, path, |fs, path| {
+            fs.write_selected_snapshot_file(path, Some(destination), output)
+        })
+    }
+
+    fn with_snapshot_extract_state<T>(
+        &mut self, snapshot: &str, path: &str, read: impl FnOnce(&mut Self, &str) -> Result<T>,
+    ) -> Result<T> {
+        let file_path = Self::normalize_snapshot_extract_path(path)?;
+        let (_, exported_state) = self.load_snapshot_export_state(snapshot)?;
 
         // The exclusive Pool owner protects the snapshot until this
         // synchronous read finishes. A durable export hold is unnecessary
@@ -232,7 +262,7 @@ impl LocalFileSystem {
         self.uncommitted_mutation_count = 0;
         self.clear_snapshot_extract_caches();
 
-        let read_result = self.read_file(&file_path);
+        let read_result = read(self, &file_path);
 
         self.auto_commit = live_auto_commit;
         self.recovery_policy = live_recovery_policy;
@@ -264,12 +294,24 @@ impl LocalFileSystem {
         // installing a snapshot in a mounted live owner.
         self.state = state;
         self.clear_snapshot_extract_caches();
-        let inode = self.lookup(&path)?;
+        let mut output = StagedSnapshotOutput::new(destination).map_err(|source| StoreError::Io {
+            operation: "stage snapshot output",
+            path: destination.map_or_else(std::env::temp_dir, Path::to_owned),
+            source,
+        })?;
+        self.write_selected_snapshot_file(&path, destination, &mut output)?;
+        Ok(output)
+    }
+
+    fn write_selected_snapshot_file(
+        &self, path: &str, destination: Option<&Path>, output: &mut StagedSnapshotOutput,
+    ) -> Result<()> {
+        let inode = self.lookup(path)?;
         let record = self.inode(inode)?;
         match record.kind() {
             NodeKind::File => (),
-            NodeKind::Dir => return Err(FileSystemError::IsDirectory { path }),
-            kind => return Err(FileSystemError::NotFile { path, kind }),
+            NodeKind::Dir => return Err(FileSystemError::IsDirectory { path: path.into() }),
+            kind => return Err(FileSystemError::NotFile { path: path.into(), kind }),
         }
         if self.state.corrupted_inodes.contains(&inode) {
             return Err(FileSystemError::CorruptContent { inode_id: inode });
@@ -281,7 +323,6 @@ impl LocalFileSystem {
             path: destination.map_or_else(std::env::temp_dir, Path::to_owned),
             source,
         };
-        let mut output = StagedSnapshotOutput::new(destination).map_err(output_error)?;
         let file = output.file_mut();
         match layout {
             ContentLayout::Inline(content) => file.write_all(&content.bytes).map_err(output_error)?,
@@ -308,7 +349,7 @@ impl LocalFileSystem {
                 }
             }
         }
-        Ok(output)
+        Ok(())
     }
 
     /// Authenticate one retained filesystem transaction without switching the

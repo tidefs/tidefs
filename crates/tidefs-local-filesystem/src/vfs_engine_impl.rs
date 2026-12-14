@@ -39,7 +39,8 @@ use tidefs_vfs_engine::{
     LivePoolAdminRequest, LivePoolAdminResponse, LseekDataRange, VfsEngine, VfsEngineStatFs,
 };
 #[cfg(test)]
-use tidefs_vfs_engine::{LivePoolAdminOutput, LivePoolAdminResponseBody};
+use tidefs_vfs_engine::LivePoolAdminResponseBody;
+use tidefs_vfs_engine::LivePoolAdminOutput;
 
 use crate::content::{reflink_chunked_content, try_seal_mirrored_clone, FilesystemContentWriteStore};
 use crate::encoding::{encode_content_manifest, encode_content_manifest_sparse};
@@ -3421,13 +3422,33 @@ impl SharedPoolDatasetOwner {
         &self,
         request: &LivePoolAdminRequest,
     ) -> std::result::Result<LivePoolAdminResponse, Errno> {
-        let mut fs = self.borrow_mut();
-        fs.ensure_mutation_allowed("administer mounted pool")
-            .map_err(|error| map_errno(&error))?;
         if let Err(error) = request.validate_version() {
             return Ok(live_admin_typed_error(error));
         }
         let args = live_admin_args_to_json(&request.args);
+        let output = live_admin_optional_arg(&args, "output").map(std::path::PathBuf::from);
+        #[cfg(target_os = "linux")]
+        let spool = if request.output == LivePoolAdminOutput::SnapshotSpool {
+            let Some(path) = output.as_deref() else {
+                return Ok(live_admin_error(2, "snapshot extract: stdout spool requires an output path"));
+            };
+            // Opening a path or identifying its filesystem can invoke FUSE.
+            // Check the actual staging file before borrowing the Pool.
+            match crate::StagedSnapshotOutput::new_live_stdout(path) {
+                Ok(stage) => Some((path, stage)),
+                Err(error) => return Ok(live_admin_error(1, format!("snapshot extract: create stdout spool: {error}"))),
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        if request.output == LivePoolAdminOutput::SnapshotSpool {
+            return Ok(live_admin_error(1, "snapshot extract: stdout spooling requires Linux"));
+        }
+
+        let mut fs = self.borrow_mut();
+        fs.ensure_mutation_allowed("administer mounted pool")
+            .map_err(|error| map_errno(&error))?;
         let wants_json = request.output.wants_json();
         let name = match request.args.0.get("target") {
             Some(LivePoolAdminArg::String(target)) => {
@@ -3462,6 +3483,20 @@ impl SharedPoolDatasetOwner {
                 ));
             }
         };
+        #[cfg(target_os = "linux")]
+        if let Some((path, mut stage)) = spool {
+            let result = fs.stage_snapshot_file_from_open_pool(name, &normalized_path, path, &mut stage);
+            drop(fs);
+            if let Err(error) = result {
+                return Ok(live_admin_error(1, format!(
+                    "snapshot extract: failed to stage '{normalized_path}' from snapshot '{name}': {error}"
+                )));
+            }
+            return Ok(match stage.finish(std::io::sink()) {
+                Ok(()) => LivePoolAdminResponse::ok_empty(),
+                Err(error) => live_admin_error(1, format!("snapshot extract: publish stdout spool: {error}")),
+            });
+        }
         let bytes = match fs.extract_snapshot_file_from_open_pool(name, &normalized_path) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -3475,7 +3510,6 @@ impl SharedPoolDatasetOwner {
         };
         drop(fs);
 
-        let output = live_admin_optional_arg(&args, "output").map(std::path::PathBuf::from);
         if let Some(output) = output {
             if let Err(err) = crate::write_new_snapshot_output(&output, &bytes) {
                 return Ok(live_admin_error(

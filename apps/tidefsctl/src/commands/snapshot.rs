@@ -3152,6 +3152,13 @@ fn handle_extract(args: SnapshotExtractArgs) {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    if args.output.is_none() {
+        extract_live_snapshot_stdout(&pool_name, snapshot_arg, file_path)
+            .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
+        return;
+    }
+
     let output = live_snapshot_output_arg(args.output.as_deref())
         .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
     if let Some(path) = args.output.as_deref() {
@@ -3170,6 +3177,36 @@ fn handle_extract(args: SnapshotExtractArgs) {
             ("output", output),
         ]),
     );
+}
+
+#[cfg(target_os = "linux")]
+fn extract_live_snapshot_stdout(
+    pool: &str, snapshot: (&'static str, LivePoolAdminArg), file_path: String,
+) -> Result<(), String> {
+    use std::io::{self, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = std::env::temp_dir();
+    let temp_error = |error| format!("prepare stdout spool in {}: {error}", parent.display());
+    let dir = std::fs::File::open(&parent).map_err(temp_error)?;
+    if rustix::fs::fstatfs(&dir).map_err(io::Error::from).map_err(temp_error)?.f_type as u32 == 0x6573_5546 {
+        return Err("live snapshot spool requires a non-FUSE temporary directory; set TMPDIR to a host directory".into());
+    }
+    let spool = tempfile::Builder::new()
+        .prefix(".tidefs-extract-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parent).map_err(temp_error)?;
+    let path = spool.path().join("file");
+    let args = super::live_owner::live_admin_args([
+        snapshot,
+        ("file_path", LivePoolAdminArg::String(file_path)),
+        ("output", live_snapshot_output_arg(Some(&path))?),
+    ]);
+    super::live_owner::request_live_snapshot_spool(pool, args)?;
+    let mut file = std::fs::File::open(&path).map_err(|error| format!("open completed stdout spool: {error}"))?;
+    let mut stdout = io::stdout().lock();
+    io::copy(&mut file, &mut stdout).and_then(|_| stdout.flush())
+        .map_err(|error| format!("write stdout: {error}"))
 }
 
 fn extract_exported_snapshot_file(args: &SnapshotExtractArgs, members: &[PathBuf]) -> Result<(), String> {

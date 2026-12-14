@@ -32,7 +32,6 @@ cluster = [
     "dep:rustls",
     "dep:toml",
     "dep:rcgen",
-    "dep:tempfile",
     "dep:time",
     "dep:x509-parser",
     "dep:tidefs-pool-log",
@@ -133,7 +132,7 @@ tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "x509-parser"], optional = true }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 time = { version = "0.3", features = ["formatting"], optional = true }
 x509-parser = { version = "0.16", optional = true }
 zeroize = { workspace = true }

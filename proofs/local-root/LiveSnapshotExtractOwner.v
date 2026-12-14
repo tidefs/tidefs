@@ -55,3 +55,16 @@ Proof.
 Qed.
 
 Print Assumptions named_extract_requires_exact_mount.
+
+(* The owner acknowledges only a complete spool after leaving the Pool.
+   A failed stage or an incomplete reply never reaches stdout. *)
+Definition spool_ack (staged released published : bool) :=
+  andb staged (andb released published).
+
+Definition copy_spool (staged released published reply : bool) :=
+  andb (spool_ack staged released published) reply.
+
+Theorem stdout_requires_complete_spool_and_released_owner staged released published reply :
+  copy_spool staged released published reply = true ->
+  staged = true /\ released = true /\ published = true /\ reply = true.
+Proof. destruct staged, released, published, reply; cbn; intuition discriminate. Qed.

@@ -3174,6 +3174,7 @@ dependencies = [
  "proptest",
  "rand 0.8.6",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
