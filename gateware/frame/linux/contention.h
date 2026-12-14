@@ -103,6 +103,57 @@ static void reject_write(Board &b) {
     cerr << "PASSED read-only negotiation and local OUT refusal without DDR or TX" << endl;
 }
 
+static void management_faults(Board &b) {
+    auto map = b.resources(512);
+    auto block = b.fixture(false), file = b.fixture(true);
+    auto offline = [&] {
+        require(!b.c.net_online && !b.c.file_online && !b.enable_calls,
+                "partial boot enabled a link");
+    };
+    auto boot = [&] {
+        b.cold_reset();
+        b.enable_calls = 0;
+        return tidefs_boot(&b.bus, &map, &block, &file);
+    };
+    map.tag[0] = 0;
+    require(boot() == TIDEFS_REFUSED, "invalid map accepted");
+    offline();
+    map = b.resources(512);
+    file.key[0] = 0;
+    require(boot() == TIDEFS_REFUSED, "invalid second grant accepted");
+    offline();
+    file = b.fixture(true);
+    b.lose_reply = 62; // Commit already succeeded; the generation read did not.
+    require(boot() == TIDEFS_UNCERTAIN, "lost generation read ignored");
+    offline();
+    b.lose_reply = -1;
+    require(boot() == TIDEFS_ACK && b.enable_calls == 2, "valid boot refused");
+
+    require(tidefs_retire(&b.bus, false, 1) == TIDEFS_ACK &&
+            !b.c.net_online && b.c.file_online, "not an isolated retirement");
+    auto next = block;
+    next.session[0] = 2;
+    next.generation[4] = 1;
+    next.key[0] = 3;
+    next.serial[0] = 42;
+    require(tidefs_rebind(&b.bus, false, &block, &next) == TIDEFS_BAD_GRANT &&
+            !b.c.net_online && b.c.file_online, "changed serial enabled block");
+    next.serial[0] = 0;
+    b.lose_reply = 46; // Lose the ACK on the write that installs the grant.
+    require(tidefs_rebind(&b.bus, false, &block, &next) == TIDEFS_UNCERTAIN &&
+            !b.c.net_online && b.c.file_online && b.enable_calls == 2,
+            "unconfirmed block install enabled a link");
+    b.lose_reply = -1;
+    uint32_t status;
+    require(b.manage(false, 31, 0, status) == TIDEFS_ACK && (status & 7) == 7,
+            "test did not lose an accepted install");
+    b.lose_reply = 61;
+    require(tidefs_retire(&b.bus, true, 2) == TIDEFS_UNCERTAIN && !b.c.file_online,
+            "unconfirmed retirement reported clean return");
+    b.lose_reply = -1;
+    cerr << "PASSED firmware refuses unsafe boot, replacement and retirement" << endl;
+}
+
 static void contention() {
     Board b;
     for (Endpoint *e : {&b.block, &b.fs}) {
@@ -113,6 +164,7 @@ static void contention() {
         e->put(4, 2, 4); // bus master
     }
     auto &c = b.c;
+    management_faults(b);
     reject_write(b);
     b.power_on(512);
     b.block.put(4, 2, 4);
