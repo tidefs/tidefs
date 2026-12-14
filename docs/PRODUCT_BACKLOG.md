@@ -15399,6 +15399,11 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, mutation times when mounted truncate changes EOF.**
+Compare explicit growth and shrink, including buffered writes and nonempty
+`O_TRUNC`, with ext4. Preserve reservation accounting, explicit timestamp
+values, and the existing content publication and recovery paths.
+
 **Same-size truncation updates mtime and ctime.**
 On Linux FUSE, `truncate`, `ftruncate`, and empty `O_TRUNC` previously left
 both times unchanged at the current EOF. They now match the ext4 comparison
