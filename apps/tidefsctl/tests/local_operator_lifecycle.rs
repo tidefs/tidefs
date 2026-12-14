@@ -102,6 +102,33 @@ impl<'a> Pool<'a> {
         extra_members: &[&Path],
         directory: Option<&Path>,
     ) {
+        let log_path = self.start_mount_dataset(dataset, options, extra_members, directory);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = ctl().args(["pool", "status", &self.name]).output().unwrap();
+            if status.status.success() {
+                return;
+            }
+            assert!(
+                self.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "mount with {options:?} exited: {}",
+                fs::read_to_string(&log_path).unwrap(),
+            );
+            assert!(
+                Instant::now() < deadline,
+                "remount did not become ready: {status:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn start_mount_dataset(
+        &mut self,
+        dataset: Option<&str>,
+        options: &[&str],
+        extra_members: &[&Path],
+        directory: Option<&Path>,
+    ) -> PathBuf {
         let target =
             dataset.map_or_else(|| self.name.clone(), |name| format!("{}/{name}", self.name));
         if let Some(mut child) = self.child.take() {
@@ -131,23 +158,7 @@ impl<'a> Pool<'a> {
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let status = ctl().args(["pool", "status", &self.name]).output().unwrap();
-            if status.status.success() {
-                return;
-            }
-            assert!(
-                self.child.as_mut().unwrap().try_wait().unwrap().is_none(),
-                "mount with {options:?} exited: {}",
-                fs::read_to_string(&log_path).unwrap(),
-            );
-            assert!(
-                Instant::now() < deadline,
-                "remount did not become ready: {status:?}"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
+        log_path
     }
 }
 
@@ -15357,15 +15368,15 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     let second_uuid = prepare(&second, second_bytes);
     assert_ne!(first_uuid, second_uuid);
     let mount = |pool: &mut Pool<'_>, uuid: &str, witness: &[u8]| {
-        pool.mount_again(&[]);
-        // Name-only status may observe the first owner during the second
-        // import. Wait for this owner to publish and serve its own file.
+        let log_path = pool.start_mount_dataset(None, &[], &[], None);
+        // Name-only status can see the first owner or refuse both. Wait for
+        // the intended UUID and its mounted witness instead.
         let manifest = Path::new("/run/tidefs/pools").join(uuid).join("owner.json");
         let deadline = Instant::now() + Duration::from_secs(8);
         while !manifest.exists() || !fs::read(pool.mount.join("file")).is_ok_and(|bytes| bytes == witness) {
             assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
                 "mount {} did not serve its witness: {}", pool.mount.display(),
-                fs::read_to_string(work.path().join("remount.log")).unwrap());
+                fs::read_to_string(&log_path).unwrap());
             thread::sleep(Duration::from_millis(25));
         }
     };
