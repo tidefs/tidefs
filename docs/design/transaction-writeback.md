@@ -315,6 +315,13 @@ transport loss and kernel interruption left the old bytes visible and
 allowed a retry on the same handle. The service kept its worker slot
 until the worker stopped holding the request, even after reply loss.
 
+The [matched write timings](../../validation/mounted-successor-ingress/README.md#measure-shared-write-handoff)
+showed that codec handoff and early materialization lengthened every
+paired run's median `pwrite` without a consistent `pwrite` plus `fsync`
+gain. Keep this route off by default. The next comparison needs to
+amortize transport and let a Pool keep more than one prepared request
+without giving up ordered admission and selection.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

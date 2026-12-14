@@ -877,3 +877,58 @@ outstanding writes, or performance.
 | Non-restarting signal shim | `bfbf6f184d53b18f00ef8c306251272026c946d740f687530de85981b107d103` |
 | Eighteen paired mounted writes and 74 focused checks | `4a70afed62166266333b7aaa6c514f27f22998f19839eb1a4404fbda34bba5a3` |
 | Control without the post-codec abort check | `c63e58775304dd76d8e75eec29205727989f6fa8688f28e6a5582bca94a8ce54` |
+
+## Measure shared write handoff
+
+The shared codec path did not improve a serial, durable overwrite
+consistently enough to enable it. In all twelve pairs, median `pwrite`
+took longer because the shared path also materializes the chunk before
+replying. The existing path can leave that work for `fsync`. The
+comparison therefore uses the full `pwrite` plus `fsync` cycle as its
+primary result. The syscall split does not isolate transport or codec
+cost.
+
+Each arm used the same Linux adapter binary, Zstandard level 3 and a
+fresh 512 MiB regular-file member on the guest's ext4 filesystem. One
+buffered FUSE handle overwrote the first 128 KiB chunk of a two-chunk
+file. Each `pwrite` was followed by `fsync` before the next write. The
+runner alternated arm order across six pairs per input. Each arm ran
+eight warmup cycles and 64 measured cycles. The compressible input
+produced a 22-byte body. The dense input exercised the same encoder,
+but fell back to the full 128 KiB body. Before unmount, a read-only
+import verified the final selected body's exact encoding and plaintext,
+including the unchanged second chunk. A repair-enabled reopen repeated
+those checks after unmount. Imports and payload generation were outside
+the timer.
+
+| Input and path | `pwrite` p50 (ms) | `fsync` p50 (ms) | Cycle p50 / p95 / p99 (ms) | MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| Compressible, existing | 0.588 | 10.499 | 11.080 / 24.470 / 54.514 | 9.911 |
+| Compressible, shared | 4.144 | 10.978 | 15.052 / 25.387 / 29.433 | 7.563 |
+| Dense, existing | 0.618 | 13.568 | 14.225 / 22.727 / 25.221 | 7.661 |
+| Dense, shared | 6.387 | 9.530 | 16.060 / 21.463 / 25.331 | 7.493 |
+
+The table reports the median of each arm's six per-run statistics.
+Cycle percentiles are computed from paired syscall sums, not from sums
+of syscall percentiles. Throughput divides the 8 MiB of measured
+payload by the sum of measured cycle times. Taking ratios within each
+pair gives a median change in cycle p50 of +3.2% for compressible input
+and +14.5% for dense input. Paired throughput changes ranged from
+−32% to +36% and from −68% to +37%, respectively. The guest showed
+large I/O stalls in some runs. An earlier batch stopped during the
+fifth pair, before all rows were available; its results are excluded
+from the table.
+
+This test neither measures concurrent scaling nor compares against
+OpenZFS. It starts each write from a clean owner and includes both
+service handoff and the owner-side verification and materialization.
+A replacement should demonstrate progress with outstanding writes and
+use a lower-cost data path before another matched performance decision.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `f97db75f264e90fb76b83c8263007d16a303af24` |
+| Linux adapter executable with `data-policy` | `3f99a0e74b3d3339f0ff5d94344799cbc27f4e674a662b2296fc4881cae0282c` |
+| Complete 24-arm timing log with raw syscall samples | `ccb4d6c88aaee2fdd69e9b19c51b3c8caeb2018aa0691b5d3e44b9afbde404e2` |
+| Incomplete first batch | `69d656e14eeea6da94829155319502777ef19f9965a3c441517dbe50e1145b7d` |
+| Eighteen paired write regressions and 74 focused checks | `25309906dcb249ac01ff591d40d5216fd0bfd6ff129d5e9ab574490f27793f6b` |

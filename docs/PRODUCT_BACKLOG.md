@@ -18909,6 +18909,13 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+The [shared codec write trial](../validation/mounted-successor-ingress/README.md#measure-shared-write-handoff)
+recovered exact bytes but found no consistent gain for one mounted
+128 KiB overwrite plus `fsync`. Keep the per-request socket and sealed
+image experiment off `master`. Test reusable transport and multiple
+outstanding requests under one Pool's admission and publication rules
+before another promotion decision.
+
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
 unrelated same-mount read, write and sync finished during the hold. In
