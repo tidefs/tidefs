@@ -35120,10 +35120,12 @@ property reads and volume removal on the fresh disposable `tank`.
 Compression values are existing write observations, not current occupancy
 or durable lifetime totals. No counters or persistent fields were added.
 
-**Taken — snajpagent 1c37, exact path defrag target admission.**
-Refuse named pipes and other non-target objects before issuing an ioctl, and
-use one held inode for pathname validation and the Linux defrag request.
-Keep recursive traversal and dataset-wide defrag unchanged.
+**Linux path defrag checks the opened target before issuing the ioctl.**
+The command used to wait for a writer when given a named pipe. It now
+rejects a pipe, a symlink, or the wrong target type without opening it for
+I/O. The FUSE adapter refuses an inode that differs from the descriptor.
+Linux QA verified the refusals and successful file and directory requests.
+The CLI uses `/proc/self/fd` to reopen the same held target on Linux.
 
 **Recursive path defrag reaches nested files on local Linux FUSE.**
 The command previously counted two extents for a tree with three distinct
