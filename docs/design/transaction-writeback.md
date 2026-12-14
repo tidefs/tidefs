@@ -226,6 +226,16 @@ identify the dirty state that a completion may clear. Keep range
 settlement under the owning sync until it has an exact operation identity.
 Do not apply a delayed success or error to a later write by offset.
 
+The [raw witness barrier trial](../../validation/mounted-successor-ingress/README.md#separate-member-sync-from-root-selection)
+separated one member `fdatasync` from staging and verification. While the
+syscall was pending, the normal selector copies still named the predecessor.
+An `EIO` or witness readback failure fenced the owner. The next cut must
+keep the exact staged prefix and its charge under the same Pool owner while
+passing only the member operation to the shared write lane. Match the return
+to the original owner, member and attempt before running tail and witness
+readback. Neither a syscall completion nor a timeout can release custody or
+authorize root selection on its own.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

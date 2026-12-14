@@ -387,3 +387,39 @@ The probe covers normal buffered writes through one adapter. It does not
 establish same-inode kernel dispatch while `fsync` is pending, progress
 through a held storage barrier, or a guard against every inode mutation.
 The ordinary daemon does not enable deferred sync. No performance claim.
+
+## Separate member sync from root selection
+
+The raw receipt-witness path now has an experimental split at its member
+`fdatasync`. The owner stages the append prefix and writes a witness in a
+separate slot. After the syscall returns, the owner rereads the tail and
+witness before allowing either normal selector copy to change. The
+experiment still calls the syscall inline.
+
+A Linux store test exercised both the serial replacement and shared
+checkpoint paths on fresh file-backed singleton Pools. At the exact
+syscall boundary, the two normal selectors still named the predecessor
+in all six cases:
+
+| Result at the boundary | Selection and read-only reopen |
+| --- | --- |
+| Real `fdatasync` succeeds | All three slots agree; reopen returns the exact successor. |
+| Inject `EIO` instead of issuing `fdatasync` | The owner fences mutations; both normal slots stay unchanged and reopen returns the exact predecessor. |
+| Real `fdatasync` succeeds, then the test damages the witness | Readback refuses activation; both normal slots stay unchanged and reopen returns the exact predecessor. |
+
+Fourteen focused store tests passed, including this matrix. All 20 mounted
+FUSE sync smoke tests passed on a build that also includes the upstream
+Pool-import build repair. The mounted run did not inject these witness
+faults or exercise a shared worker. The existing
+[pinned native FUSE control](../performance/hosted-singleton/NATIVE-BODY-WAIT.md)
+remains the evidence for receive-loop blocking during an actual file-body
+barrier. This experiment targets the separate checkpoint preparation barrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Store experiment | `d815e38670ba7dff9e35e949e84949fb962056d8` |
+| Linux store executable | `22a536e532a10296605a50f86e60714dc960a5ab5cb46b4b2e6b9df9813230bf` |
+| Focused Linux store tests | `3405d082fc0780d31b328759a827bd815f84fd919a06323b66b3cf811b8fb9c4` |
+| Mounted smoke experiment (`experiment/receipt-witness-cut`) | `7d6883bd5e647d57fb79a54a40dab880087add77` |
+| Linux mounted smoke executable | `cd27a3fec3a23f0fb2e7e6258aac59ecfe7b42427935c4841576adf312de02a7` |
+| Mounted smoke tests | `b706b3a30ccf30498e49ec29da48770984b642c1cdd82bb7cf6e5a2c12253bf2` |
