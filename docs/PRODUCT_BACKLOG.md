@@ -3938,6 +3938,12 @@ return an `already_owned` receipt. Explicit-device reuse now checks the label
 on the handle it measures. The replacement is refused without disturbing
 the running owner or changing the file. An intact copy still works.
 
+**Taken — snajpagent bb61, reopened member identity for explicit live Pool commands.**
+Apply the live import identity check to the shared gate for explicit Pool
+status, integrity, properties, and export. Refuse a same-size blank replacement
+without sending the operation to the owner. Leave offline and name-only paths
+unchanged.
+
 **Background Pool import keeps the launcher-selected UUID.** In the Linux
 FUSE test, the previous owner mounted a replacement Pool with the same name
 and changed its member before the launcher refused startup. The fixed owner
