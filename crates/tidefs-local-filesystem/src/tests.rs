@@ -7179,7 +7179,8 @@ fn safe_reclamation_preserves_snapshot_roots_for_later_rollback() {
 #[test]
 fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
     let source_root = temp_root("send-receive-source");
-    let target_root = temp_root("send-receive-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let source_key = RootAuthenticationKey::from_bytes32([0x11_u8; ROOT_AUTHENTICATION_KEY_LEN]);
     let target_key = RootAuthenticationKey::from_bytes32([0x22_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
@@ -7380,7 +7381,8 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
 #[test]
 fn changed_record_send_receive_excludes_unlinked_extent_maps() {
     let source_root = temp_root("changed-record-send-receive-unlinked-extent-map-source");
-    let target_root = temp_root("changed-record-send-receive-unlinked-extent-map-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let source_key = RootAuthenticationKey::from_bytes32([0x91_u8; ROOT_AUTHENTICATION_KEY_LEN]);
     let target_key = RootAuthenticationKey::from_bytes32([0x92_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
@@ -7450,7 +7452,8 @@ fn changed_record_send_receive_excludes_unlinked_extent_maps() {
 #[test]
 fn changed_record_import_rejects_corrupt_payload_before_publish() {
     let source_root = temp_root("send-receive-corrupt-source");
-    let target_root = temp_root("send-receive-corrupt-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let key = RootAuthenticationKey::from_bytes32([0x33_u8; ROOT_AUTHENTICATION_KEY_LEN]);
     let mut source =
         LocalFileSystem::open_with_root_authentication_key(&source_root, options(), key)
@@ -12820,7 +12823,8 @@ fn within_session_dedup_shares_canonical_objects() {
 #[test]
 fn incremental_send_receive_skips_unchanged_objects() {
     let source_root = temp_root("incr-send-source");
-    let target_root = temp_root("incr-send-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let source_key = RootAuthenticationKey::from_bytes32([0x33_u8; ROOT_AUTHENTICATION_KEY_LEN]);
     let target_key = RootAuthenticationKey::from_bytes32([0x44_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
@@ -12916,6 +12920,7 @@ fn incremental_send_receive_skips_unchanged_objects() {
 
 #[cfg(feature = "replication-io")]
 struct IncrementalReceiveFixture {
+    _target_dir: tempfile::TempDir,
     source_root: PathBuf,
     target_root: PathBuf,
     target_key: RootAuthenticationKey,
@@ -12932,7 +12937,8 @@ fn make_incremental_receive_fixture(
     placement_epoch: Option<u64>,
 ) -> IncrementalReceiveFixture {
     let source_root = temp_root(&format!("{name}-source"));
-    let target_root = temp_root(&format!("{name}-target"));
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let source_key = RootAuthenticationKey::from_bytes32([0xcc_u8; ROOT_AUTHENTICATION_KEY_LEN]);
     let target_key = RootAuthenticationKey::from_bytes32([0xdd_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
@@ -13005,6 +13011,7 @@ fn make_incremental_receive_fixture(
     drop(source);
 
     IncrementalReceiveFixture {
+        _target_dir: target_dir,
         source_root,
         target_root,
         target_key,
@@ -13173,7 +13180,8 @@ fn incremental_send_receive_end_to_end() {
     // Export the baseline-only state (full export from baseline root).
     let baseline_export = source.export_changed_records().expect("baseline export");
 
-    let target_root = temp_root("incr-e2e-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let target_key = RootAuthenticationKey::from_bytes32([0xdd_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
     // Phase 2: receive baseline into empty target.
@@ -13681,7 +13689,8 @@ fn incremental_receive_rejects_replayed_completed_generation() {
 #[test]
 fn incremental_receive_rejects_target_missing_base_root() {
     let fixture = make_incremental_receive_fixture("incr-missing-base", true, None);
-    let other_root = temp_root("incr-missing-base-other-target");
+    let other_dir = tempfile::tempdir().unwrap();
+    let other_root = other_dir.path().join("received");
     {
         let mut other = LocalFileSystem::open_with_root_authentication_key(
             &other_root,
@@ -13832,7 +13841,8 @@ fn incremental_receive_rejects_missing_unchanged_content() {
 #[test]
 fn full_receive_rejects_incremental_stream_for_empty_target() {
     let fixture = make_incremental_receive_fixture("incr-wrong-full-route", true, None);
-    let empty_target = temp_root("incr-wrong-full-route-empty");
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty_target = empty_dir.path().join("received");
 
     let err =
         LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
@@ -14032,7 +14042,8 @@ fn incremental_send_receive_chained_deltas() {
     }
 
     // Receive the full export into an empty target to verify it still works.
-    let target_root = temp_root("incr-chain-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let target_key = RootAuthenticationKey::from_bytes32([0xff_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
     LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
@@ -14119,7 +14130,8 @@ fn debug_incremental_validate() {
     assert_eq!(decoded.from_root, incr.from_root);
     assert_eq!(decoded.stream_version, incr.stream_version);
 
-    let target_root = temp_root("debug-incr-val-target");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_root = target_dir.path().join("received");
     let target_key = RootAuthenticationKey::from_bytes32([0xff_u8; ROOT_AUTHENTICATION_KEY_LEN]);
 
     // Validate independently: receive baseline, then apply incremental on top.

@@ -3,6 +3,7 @@
 """Verify remote snapshot acknowledgement and the optional local copy."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -104,7 +105,7 @@ def reject_config(case, diagnostic, **trust_fields):
 
 
 def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
-         stream_file=None, json_config=False):
+         stream_file=None, json_config=False, check_custody=False):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
@@ -139,12 +140,34 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
                        "--transport-node-credential", client or sender_credential,
                        "--transport-trusted-peer-identity", pin or receiver_identity,
                        "--devices", member]
+            receive = [node, "client", "--node-id", "1", "--server-node-id", "2",
+                       "--connect", address,
+                       "--transport-node-credential", sender_credential,
+                       "--transport-trusted-peer-identity", pin or receiver_identity,
+                       "receive", "--file", stream_file]
+            if check_custody:
+                assert stream_file is not None
+                staging = directory / ".received.receive-staging"
+                staging.mkdir()
+                witness = staging / "witness"
+                witness.write_bytes(b"incumbent staging")
+                guard = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    for attempt in (lambda: ctl(*request),
+                                    lambda: sp.run(receive, capture_output=True, timeout=30)):
+                        refused = attempt()
+                        assert refused.returncode == 1 and not refused.stdout, refused
+                        assert b"another receive holds the destination parent" in refused.stderr, refused
+                        assert not received.exists() and not local.exists()
+                        assert list(staging.iterdir()) == [witness]
+                        assert witness.read_bytes() == b"incumbent staging"
+                    print(f"{case}: both protocols refused without touching held staging", flush=True)
+                finally:
+                    os.close(guard)
+                witness.unlink()
+                staging.rmdir()
             if stream_file is not None:
-                receive = [node, "client", "--node-id", "1", "--server-node-id", "2",
-                           "--connect", address,
-                           "--transport-node-credential", sender_credential,
-                           "--transport-trusted-peer-identity", pin or receiver_identity,
-                           "receive", "--file", stream_file]
                 if full:
                     with open("/dev/full", "wb") as sink:
                         result = sp.run(receive, stdout=sink, stderr=sp.PIPE, timeout=30)
@@ -248,6 +271,7 @@ reject_config("json-wrong-local-id", b"expected configured storage node 2",
 stream_file = work / "normal" / "copy.vfs2"
 push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
 receive_report = push("file-receive", stream_file=stream_file)
+assert push("receive-custody", stream_file=stream_file, check_custody=True) == receive_report
 assert push("file-receive-full-stdout", full=True, stream_file=stream_file) == receive_report
 assert push("full-stdout", full=True) == normal
 assert push("full-stdout-existing-copy", full=True, overwrite=True) == b"existing local copy"

@@ -31,6 +31,13 @@ or paths relative to the daemon's working directory. Omit both fields to start
 without snapshot trust. The daemon rejects an incomplete pair instead of
 starting without trust. The test checks both launch modes.
 
+Receives into the same local parent directory share a nonblocking lock.
+The test holds that lock from a separate process and checks that both remote
+receive protocols refuse without changing existing staging. Once the lock
+is released, the receiver accepts the transfer and reopens the exact data.
+Use separate parent directories for independent destinations that need to
+receive in parallel.
+
 With stdout redirected to `/dev/full`, the storage-node receive client must
 exit 1 and print the complete receipt on stderr. The receiver must still reopen
 with the exact data. Under the same condition, the snapshot sender
