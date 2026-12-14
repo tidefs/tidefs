@@ -323,9 +323,10 @@ fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
     disk.flush().unwrap();
     assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), body[4096..]);
     let guard = shared.borrow();
-    let turn = guard.pool_runtime().offer_mounted_volume_read().expect("parked plan");
+    let (ready, request) = std::sync::mpsc::sync_channel(0);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
+        ready.send(()).unwrap();
         for _ in 0..2 {
             let bytes = disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap();
             assert_eq!(bytes, body[4096..]);
@@ -333,6 +334,8 @@ fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
         let _ = tx.send(());
         disk
     });
+    request.recv_timeout(Duration::from_secs(5)).unwrap();
+    let turn = guard.pool_runtime().offer_mounted_volume_read().expect("parked plan");
     let progress = rx.recv_timeout(Duration::from_secs(5));
     drop(turn);
     drop(guard);

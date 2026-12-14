@@ -310,6 +310,38 @@ mod tests {
             assert!(matches!(read, Complete(data) if data == [4; BLOCK]));
             assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
         }
+        // A file offer between registration and sleep must not be lost.
+        let registry = &pool.active_volume_exports;
+        let mut turn = None;
+        let read = volume.read_mounted_repeat(1, 1, || {
+            assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), ARMED);
+            turn = Some(pool.offer_mounted_volume_read().unwrap());
+            assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), SIGNALLED);
+            None
+        }, offered_only);
+        assert!(matches!(read, Complete(data) if data == [4; BLOCK]));
+        drop(turn);
+        // A withdrawn offer and an unlock without an offer both need a
+        // fresh owner. A second contender cannot steal either wake.
+        for withdraw in [false, true] {
+            let read = volume.read_mounted_repeat(1, 1, || {
+                if withdraw {
+                    drop(pool.offer_mounted_volume_read().unwrap());
+                } else {
+                    pool.mounted_read_wake().owner_released();
+                }
+                assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), SIGNALLED);
+                let second = volume.read_mounted_repeat(1, 1, || panic!("waiter occupied"), || Owner(&pool));
+                assert!(matches!(second, Complete(data) if data == [4; BLOCK]));
+                assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), SIGNALLED);
+                None
+            }, || {
+                assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), IDLE);
+                Owner(&pool)
+            });
+            assert!(matches!(read, Complete(data) if data == [4; BLOCK]));
+            assert_eq!(registry.repeat_waiter.load(Ordering::Acquire), IDLE);
+        }
         // Both raw member slots must be free between requests.
         let map = volume.root.map_root.unwrap();
         let pin = || pool.pool().prepare_mirror_map_pair([Some((map.object_key, map.digest)), None]).unwrap();
