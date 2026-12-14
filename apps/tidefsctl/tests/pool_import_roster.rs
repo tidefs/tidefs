@@ -1459,6 +1459,74 @@ fn background_import_reports_ambiguous_replay_keys_before_launch() {
 }
 
 #[test]
+#[ignore = "requires Linux FUSE and writable TideFS runtime directories"]
+fn background_writable_import_reports_missing_durable_member_indices() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _) = fixture(work.path(), false);
+    let claim = Path::new("/run/tidefs/import").join("4d".repeat(16));
+    assert!(!claim.exists(), "fixture Pool already claimed");
+    let fingerprint = || members.each_ref().map(|member| {
+        (digest(member), fs::metadata(member).unwrap().modified().unwrap())
+    });
+    let before = fingerprint();
+    let import = |paths: &[PathBuf]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args(["pool", "import", NAME, "--devices"]).args(paths);
+        command
+    };
+    let export = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "export", NAME]).output().unwrap();
+
+    for (index, present) in members.iter().enumerate() {
+        let mount = work.path().join(format!("missing-{}", 1 - index));
+        let machine = index == 0;
+        let output = import(std::slice::from_ref(present)).arg("--mountpoint").arg(&mount)
+            .args(machine.then_some("--json")).output().unwrap();
+        if output.status.success() {
+            let cleanup = export();
+            panic!("a partial roster started a writer: {output:?}; export: {cleanup:?}");
+        }
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic = if machine {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(diagnostic.contains(&format!("required devices unavailable: indices [{}]", 1 - index)), "{diagnostic}");
+        assert!(!mount.exists() && !claim.exists(), "{diagnostic}");
+        assert_eq!(fingerprint(), before);
+    }
+
+    let survivor = &members[..1];
+    let read_only = import(survivor).args(["--no-mount", "--read-only", "--json"])
+        .env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX").output().unwrap();
+    assert_eq!(read_only.status.code(), Some(1), "{read_only:?}");
+    let report: serde_json::Value = serde_json::from_slice(&read_only.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("missing root authentication key"), "{report}");
+    assert!(!claim.exists());
+    assert_eq!(fingerprint(), before);
+
+    let started = import(&members).args(["--no-mount", "--json"]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let reused = import(survivor).args(["--no-mount", "--json"])
+        .env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX").output().unwrap();
+    let cleanup = export();
+    assert!(cleanup.status.success(), "{cleanup:?}");
+    assert!(reused.status.success(), "{reused:?}");
+    let started: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let reused: serde_json::Value = serde_json::from_slice(&reused.stdout).unwrap();
+    assert_eq!(reused["pid"], started["pid"]);
+    assert_eq!(reused["already_owned"], true, "{reused}");
+    assert!(!claim.exists());
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_volume_create_refuses_before_writing_any_member() {
     for colliding in [true, false] {
