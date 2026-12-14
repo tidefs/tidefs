@@ -2623,19 +2623,24 @@ fn route_qualified_snapshot_hold(
     if backing_dir.is_some() || !operand.split_once('@').is_some_and(|(source, _)| source.contains('/')) {
         return;
     }
-    if devices.is_some() {
-        volume_snapshot_exit(operation, "qualified holds require a live mounted filesystem; omit --devices".into(), false);
-    }
     let target = parse_named_snapshot_target(operand)
         .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    let args = super::live_owner::live_admin_args([
+        ("target", LivePoolAdminArg::String(target.target)),
+        // Older owners would list all holds if name were absent. This
+        // qualified name contains a slash and cannot match a bare name.
+        ("name", LivePoolAdminArg::String(operand.clone())),
+    ]);
+    if let Some(devices) = devices {
+        let config = scan_device_pool_config(&target.pool, devices, operation);
+        super::live_owner::route_or_refuse_active_for_uuid_with_args(
+            "snapshot", operation, &target.pool, config.pool_uuid,
+            config.state == tidefs_types_pool_label_core::PoolState::Active, args,
+        );
+        volume_snapshot_exit(operation, "qualified holds require a live mounted filesystem".into(), false);
+    }
     super::live_owner::route_unique_reachable_owner_with_format_and_args(
-        "snapshot", operation, &target.pool, false,
-        super::live_owner::live_admin_args([
-            ("target", LivePoolAdminArg::String(target.target)),
-            // Older owners would list all holds if name were absent. This
-            // qualified name contains a slash and cannot match a bare name.
-            ("name", LivePoolAdminArg::String(operand.clone())),
-        ]),
+        "snapshot", operation, &target.pool, false, args,
     );
 }
 

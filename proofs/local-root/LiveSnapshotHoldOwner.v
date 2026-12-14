@@ -38,3 +38,30 @@ Proof.
 Qed.
 
 Print Assumptions qualified_hold_requires_exact_mount.
+
+(* Explicit members select a UUID independently of name discovery. The live
+   lookup is for that UUID only; it cannot substitute a same-name Pool. *)
+Definition explicit_hold_request {Uuid : Type}
+    (op : HoldOperation) (admitted : option Uuid) (reachable : Uuid -> bool) :=
+  match admitted with
+  | Some uuid => if reachable uuid then Some (uuid, op) else None
+  | None => None
+  end.
+
+Theorem explicit_hold_routes_only_to_admitted_uuid {Uuid : Type}
+    op admitted reachable (uuid : Uuid) :
+  explicit_hold_request op admitted reachable = Some (uuid, op) ->
+  admitted = Some uuid /\ reachable uuid = true.
+Proof.
+  destruct admitted as [selected|]; cbn; [|discriminate].
+  destruct (reachable selected) eqn:live; [|discriminate].
+  intro routed. inversion routed; subst. split; [reflexivity|exact live].
+Qed.
+
+Theorem explicit_hold_refuses_an_unreachable_uuid {Uuid : Type}
+    op reachable (uuid : Uuid) :
+  reachable uuid = false -> explicit_hold_request op (Some uuid) reachable = None.
+Proof. cbn. now intros ->. Qed.
+
+Print Assumptions explicit_hold_routes_only_to_admitted_uuid.
+Print Assumptions explicit_hold_refuses_an_unreachable_uuid.
