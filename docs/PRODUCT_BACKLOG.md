@@ -3579,6 +3579,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve named volume detach confirmation on stdout failure.**
+Check the live reply for the selected volume before writing it. If stdout
+fails, keep the confirmed detach on stderr without changing ublk stop,
+busy refusal, sibling attachments, or Pool ownership.
+
 **Taken — snajpagent 065d, require clean FUSE drain before local startup export.**
 When the ordinary managed-root owner fails to publish after mounting,
 verify that registered FUSE carriers and the mounted filesystem closed
