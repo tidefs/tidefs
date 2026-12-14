@@ -2768,8 +2768,24 @@ body after the worker's success receipt caused `EIO` without changing
 either normal copy. Removing the prepared-body check made that case
 fail. A missing terminal WRITE reply fenced the live owner; a new
 claim recovered the predecessor. These cases do not simulate power
-loss. They do not qualify two-grain mounted writes or mixed writers on
-one Pool.
+loss.
+
+The writable fixture also sends one aligned 256 KiB FUSE request as
+one host WRITE job and one selected edit. It reserves both data births
+before submission and verifies both prepared bodies. The Linux runner
+checked 24 pair writes across three folds. A pair completed with one
+worker free while a narrow write held the other. With a pair held, the
+second Pool could write one grain, but a second pair returned `EAGAIN`:
+four grains exceeded the host's three-grain budget in that run.
+
+Process cuts at the witness and at one normal copy reopened the exact
+old and new pairs, respectively. This held for deltas and for the
+checkpoint that includes the eighth write. A short second write and
+corruption after the worker's receipt both left the old pair selected.
+The corruption test failed when the publisher skipped verification of
+the second grain. Losing the pair's terminal reply fenced the live
+mount. One Pool still admits only one write at a time; the experiment
+does not qualify mixed concurrent writers on the same Pool.
 
 Compare full write, fold, sync, and reopen cycles against the
 immediate-tree control and matched OpenZFS. Require exact retained and
@@ -2812,6 +2828,9 @@ bottleneck, keep it off the runtime path.
 | Aligned compact WRITE and Linux recovery harness | `d6ce0cfcc68871d9920805a53192444b4d2383d8` |
 | Mounted Linux cases, prepared-body check control, and regressions | `afb27d3f93c3aa4afa295a8662396435dc66555a3290a9e8ebe4b0c338c7372d` |
 | Rocq checkpoint and mounted WRITE checks | `b41143a9215b0bec7c9871e15722bf31a8ebc2c6b5434851243ca7d07cc2eb7f` |
+| Compact pair WRITE and Linux recovery harness | `4266fb48ac3fed32aa5f7573a997e5431b6528e7` |
+| Mounted Linux cases, second-grain verification control, and regressions | `ba80c4dc40ca6987e3ff55dd8ddf0077ddd83db9a55986b374cedd1fbeb7ed6b` |
+| Rocq checkpoint and whole-pair checks | `028c8f49fbae48ce3d2157c4fc70e7365ec811a36aa2f6ea05708feed1750ce6` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

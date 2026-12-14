@@ -21490,9 +21490,10 @@ whole write still held the old claim. The read-only Linux mounts shared
 one READ service across Pools and recovered exact bytes after service
 loss. The private writable mount passed aligned single-grain writes,
 three checkpoint folds, selector process cuts, and a lost WRITE
-completion. Two-grain mounted writes and mixed writers on one Pool
-remain unqualified. Compare with the same recovery guarantees and
-include checkpoint costs.
+completion. The private mount also passed whole two-grain WRITE and
+recovery through a checkpoint switch. Mixed concurrent writers on
+one Pool and matched performance remain open. Include checkpoint
+costs in the comparison.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
