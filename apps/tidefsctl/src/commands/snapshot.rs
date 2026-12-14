@@ -1681,14 +1681,15 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
             ),
         },
     ).unwrap_or_else(|error| volume_snapshot_exit("create", error, false));
-    match created {
-        CreatedSnapshot::Volume(summary) => print_volume_snapshot_outcome("created", &summary, false),
-        CreatedSnapshot::Filesystem(summary) => println!(
+    let response = match created {
+        CreatedSnapshot::Volume(summary) => format!("{} created", volume_snapshot_line(&summary)),
+        CreatedSnapshot::Filesystem(summary) => format!(
             "snapshot '{}' (source tx={}, source gen={}, created gen={}) created",
             if source == "root" { &summary.name } else { &target },
             summary.source_transaction_id, summary.source_generation, summary.created_at_generation,
         ),
-    }
+    };
+    print_exported_snapshot_confirmation("create", "creation", &pool, &target, &response);
 }
 
 enum OfflineSnapshotCreate {
@@ -1742,14 +1743,24 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
     };
     let response = rollback_exported_snapshot(&pool, devices, &source, &target, live_args)
         .unwrap_or_else(|error| volume_snapshot_exit("rollback", error, false));
+    print_exported_snapshot_confirmation("rollback", "rollback", &pool, &target, &response);
+}
+
+fn print_exported_snapshot_confirmation(
+    operation: &str,
+    action: &str,
+    pool: &str,
+    target: &str,
+    response: &str,
+) {
     let delivery = {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{response}").and_then(|()| stdout.flush())
     };
     if let Err(error) = delivery {
         let mut stderr = io::stderr().lock();
-        let _ = writeln!(stderr, "tidefsctl snapshot rollback: failed to write rollback confirmation to stdout: {error}");
-        let _ = writeln!(stderr, "tidefsctl snapshot rollback: Pool '{pool}' exported after rollback of '{pool}/{target}': {response}");
+        let _ = writeln!(stderr, "tidefsctl snapshot {operation}: failed to write {action} confirmation to stdout: {error}");
+        let _ = writeln!(stderr, "tidefsctl snapshot {operation}: Pool '{pool}' exported after {action} of '{pool}/{target}': {response}");
         process::exit(1);
     }
 }
@@ -2135,21 +2146,6 @@ fn volume_snapshot_line(summary: &VolumeSnapshotSummary) -> String {
         crate::output::bytes(summary.geometry.capacity_bytes),
         crate::output::bytes(u64::from(summary.geometry.block_size_bytes)),
     )
-}
-
-fn print_volume_snapshot_outcome(outcome: &str, summary: &VolumeSnapshotSummary, json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "ok": true,
-                "outcome": outcome,
-                "snapshot": tidefs_local_filesystem::volume_snapshot_json(summary),
-            })
-        );
-    } else {
-        println!("{} {outcome}", volume_snapshot_line(summary));
-    }
 }
 
 fn volume_clone_line(summary: &VolumeCloneSummary) -> String {

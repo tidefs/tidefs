@@ -190,30 +190,30 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions offline_export_json_output_failure_keeps_partial_outcome.
 
-(* The offline confirmation is available only after both rollback and
-   export complete. A failed delivery retains that confirmation on stderr. *)
-Definition offline_rollback_confirmation {Receipt : Type}
-    (restored : option Receipt) (exported written flushed : bool) :=
-  match restored with
+(* Offline create and rollback confirm only after the operation and export
+   complete. Failed delivery retains that confirmation for stderr. *)
+Definition offline_snapshot_confirmation {Receipt : Type}
+    (committed : option Receipt) (exported written flushed : bool) :=
+  match committed with
   | Some receipt =>
       if exported then live_export_json_delivery receipt 0 written flushed
       else (1, None)
   | None => (1, None)
   end.
 
-Theorem offline_rollback_stdout_failure_preserves_completed_restore {Receipt : Type}
+Theorem offline_snapshot_stdout_failure_preserves_committed_outcome {Receipt : Type}
     (receipt : Receipt) written flushed :
   written = false \/ flushed = false ->
-  offline_rollback_confirmation (Some receipt) true written flushed = (1, Some receipt).
+  offline_snapshot_confirmation (Some receipt) true written flushed = (1, Some receipt).
 Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
-Theorem offline_rollback_cannot_confirm_without_export {Receipt : Type}
-    (restored : option Receipt) written flushed :
-  offline_rollback_confirmation restored false written flushed = (1, None).
-Proof. now destruct restored. Qed.
+Theorem offline_snapshot_cannot_confirm_without_export {Receipt : Type}
+    (committed : option Receipt) written flushed :
+  offline_snapshot_confirmation committed false written flushed = (1, None).
+Proof. now destruct committed. Qed.
 
-Print Assumptions offline_rollback_stdout_failure_preserves_completed_restore.
-Print Assumptions offline_rollback_cannot_confirm_without_export.
+Print Assumptions offline_snapshot_stdout_failure_preserves_committed_outcome.
+Print Assumptions offline_snapshot_cannot_confirm_without_export.
 
 (* The owner has already decided whether to attach or detach. Failure to
    deliver its JSON must report that decision, not invent a carrier failure. *)
