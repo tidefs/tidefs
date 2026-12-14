@@ -735,9 +735,11 @@ fn hash_files_with_pairs(
     let mut rows = inodes.iter().peekable();
     let mut scratch = [0; 2 * FRAME_BYTES];
     while let Some((&inode, placement)) = rows.next() {
-        if pair && let Some(&(&next, other)) = rows.peek()
-            && let Some((first, second)) = reader.read_adjacent_append_frames(placement, other, &mut scratch)
-        {
+        let next_pair = if pair { rows.peek() } else { None }.and_then(|&(&next, other)| {
+            reader.read_adjacent_append_frames(placement, other, &mut scratch)
+                .map(|(first, second)| (next, first, second))
+        });
+        if let Some((next, first, second)) = next_pair {
             visit(inode, first);
             visit(next, second);
             rows.next();

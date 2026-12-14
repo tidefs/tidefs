@@ -64,6 +64,23 @@ Proof.
 Qed.
 End InodeRange.
 
+(* Read spans are only a way of obtaining two fresh, independently verified
+   rows. The caller consumes neither provisionally on a failed span. *)
+Definition pair_rows (first second : option (nat * list nat)) :=
+  match first, second with
+  | Some a, Some b => Some (a, b)
+  | _, _ => None
+  end.
+Definition pair_or_single first second tail :=
+  match pair_rows first second with
+  | Some (a, b) => Some a :: Some b :: tail
+  | None => first :: second :: tail
+  end.
+
+Theorem pair_preserves_inode_order_and_failure first second tail :
+  pair_or_single first second tail = first :: second :: tail.
+Proof. destruct first, second; reflexivity. Qed.
+
 (* Placements include the full frame reference and allocation identity.
    SharedFrame.occupied_exact rejects conflicting uses of one offset.
    Each mark belongs to this request alone. The hash pass authenticates
