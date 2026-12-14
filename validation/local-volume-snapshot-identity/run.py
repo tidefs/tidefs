@@ -24,8 +24,9 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
-case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-large', 'mirror-stream', 'mirror-busy'),
-                  help='spend a reopened file reservation alongside a named ublk volume and snapshot')
+case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-large',
+                                       'mirror-stream', 'mirror-late', 'mirror-busy'),
+                  help='spend a file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
 case.add_argument('--volume-first', choices=('explicit', 'mount'),
@@ -37,8 +38,10 @@ cli = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 original = b'S' * 4096
 modified = b'W' * 4096
-if args.file_grant in ('mirror-wide', 'mirror-large', 'mirror-stream'):
-    size = {'mirror-wide': 128, 'mirror-large': 256, 'mirror-stream': 1280}[args.file_grant]
+stream = args.file_grant in ('mirror-stream', 'mirror-late')
+late_grant = args.file_grant == 'mirror-late'
+if stream or args.file_grant in ('mirror-wide', 'mirror-large'):
+    size = 1280 if stream else {'mirror-wide': 128, 'mirror-large': 256}[args.file_grant]
     original = hashlib.shake_256(b'saved volume').digest(size << 10)
     modified = hashlib.shake_256(b'live volume').digest(len(original))
 
@@ -301,6 +304,21 @@ def history(root):
                 assert count > 0
                 return result
 
+        def reserve_file():
+            nonlocal length
+            with path.open('xb') as f:
+                try:
+                    os.posix_fallocate(f.fileno(), 0, length)
+                except OSError as e:
+                    if e.errno != errno.ENOSPC or args.file_grant != 'uneven':
+                        raise
+                    length = 0
+                os.fsync(f.fileno())
+            check_size()
+            if mirror_grant:
+                assert reserved() == length
+            print('FILE-GRANT', args.file_grant, length, flush=True)
+
         def spend(disk):
             if not mirror_grant:
                 check(original, disk)
@@ -314,13 +332,17 @@ def history(root):
             try:
                 with mmap.mmap(-1, len(modified)) as buf:
                     buf[:] = modified
-                    if args.file_grant == 'mirror-stream':
+                    if stream:
                         unit = 256 << 10
                         for off in range(0, len(buf), unit):
                             assert os.pwrite(fd, memoryview(buf)[off:off+unit], off) == unit, off
+                        buf[:] = original
                         assert os.preadv(fd, [buf], 0) == len(buf) and buf[:] == modified
                     else:
                         assert os.pwrite(fd, buf, 0) == len(buf)
+                if late_grant:
+                    reserve_file()
+                    verify_file(0, 0)
                 if args.file_grant == 'mirror-first':
                     os.fsync(fd)
                 result = convert_with_reads(fd) if args.file_grant == 'mirror-busy' else convert()
@@ -340,27 +362,21 @@ def history(root):
             assert captured['snapshot.source_guid'] == source_id
             ctl('snapshot', 'clone', 'create', clone, snapshot)
             rows = catalog()
-            with path.open('xb') as f:
-                try:
-                    os.posix_fallocate(f.fileno(), 0, length)
-                except OSError as e:
-                    if e.errno != errno.ENOSPC or args.file_grant != 'uneven':
-                        raise
-                    length = 0
-                os.fsync(f.fileno())
-            check_size()
-            if mirror_grant:
-                assert reserved() == length
-            print('FILE-GRANT', args.file_grant, length, flush=True)
+            if not late_grant:
+                reserve_file()
 
         block_error = shutdown_error = None
         try:
             with imported('convert'):
-                check_size()
                 if mirror_grant:
                     assert catalog() == rows and describe(snapshot) == captured
-                    assert reserved() == length
-                    verify_file(0, 0)
+                    if late_grant:
+                        assert not path.exists() and reserved() == 0
+                    else:
+                        assert reserved() == length
+                        verify_file(0, 0)
+                else:
+                    check_size()
                 with attach(source) as disk:
                     (returned, synced, failure), block_error = spend(disk)
                     print('FILE-CONVERSION', returned, synced, failure, flush=True)

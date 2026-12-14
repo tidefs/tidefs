@@ -426,15 +426,19 @@ python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-gra
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-wide
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-large
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-stream
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-late
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-busy
 ```
 
-Each case checks the reopened 20 MiB reservation and reads the whole file
-as zeros. Issue a direct overwrite **before** filling the file. The first
+Each case checks a 20 MiB reservation and reads the whole file as zeros.
+All but `mirror-late` create the reservation before reopening the Pool.
+Issue a direct overwrite **before** filling the file. The first
 two cases and `mirror-busy` write 4 KiB. `mirror-wide` writes 128 KiB
 of distinct data and `mirror-large` writes 256 KiB. `mirror-stream`
 writes five adjacent 256 KiB ranges without a barrier and reads the
-whole prefix back directly before the first file write.
+whole prefix back directly before the first file write. `mirror-late`
+checks that no file or grant exists at import and runs the same burst.
+Only after the live read does it create, allocate, sync and check the file.
 `mirror-first` syncs immediately. The other cases sync after file close,
 even if a file write failed. The same block descriptor
 stays open across the file writes. Every 16 KiB of file data gets its own
@@ -451,7 +455,7 @@ It also checks the snapshot properties, catalog IDs, full source and
 clone, and the unspent reservation when the two counts agree. If the
 delayed flush fails, the test reports whether the old or new image
 survived. Neither outcome changes the failed sync into a pass. Require
-exit zero and `FILE-GRANT-PASS` in all six runs.
+exit zero and `FILE-GRANT-PASS` in all seven runs.
 
 **The volume-first case now finishes.** On `d17472a76` the dev build
 again stopped at 20,135,936 bytes with 835,584 still reserved. After

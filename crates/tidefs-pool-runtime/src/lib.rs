@@ -15797,10 +15797,13 @@ mod tests {
         let mut body = [5; 3 * BLOCK];
         body[..BLOCK].fill(0);
         let write = ClassifiedVolumeWrite::classify_bounded_local(&body);
-        assert!(volume.plan_local_write(start, write).mounted_prefix_for_writeback(&owner).is_none());
-        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
+        // No grant yet: never force an idle drain, but do not buffer
+        // a crossing request that could strand a subsequent reservation.
+        assert!(!owner.mounted_volume_writeback_due());
+        assert!(volume.plan_local_write(start, write).mounted_prefix_for_writeback(&owner).is_some());
         let overlap = ClassifiedVolumeWrite::classify_bounded_local(&first);
         assert!(volume.plan_local_write(0, overlap).mounted_prefix_for_writeback(&owner).is_none());
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
         assert!(volume.plan_bounded_local_zero(start, 1, false).mounted_prefix_for_writeback(&owner).is_none());
         let generation = owner.generation();
         let held = owner.pending_payload.total();
