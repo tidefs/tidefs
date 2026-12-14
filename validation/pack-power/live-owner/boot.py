@@ -78,6 +78,8 @@ try:
                 assert re.search(r'PACK-SUBSET-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-SELF-BACKING-REFUSED' in log
+            if pack_case == 'sibling-backing':
+                assert re.search(r'PACK-SIBLING-BACKING-REFUSED diskseq=\d+', log)
             if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
                 assert 'PACK-EXT4-JOURNAL-OVERRIDE' in log and 'PACK-EXT4-JOURNAL-REFUSED' in log
             if pack_case == 'ext4-loop-journal':
@@ -150,6 +152,8 @@ try:
     rc = vm.wait(90)
     log = file.read_text(errors='replace').splitlines()
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
+    if pack_case == 'sibling-backing':
+        assert log.count('PACK-SIBLING-COLD-OK') == 1
     if pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
     elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
@@ -171,7 +175,7 @@ try:
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
     elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
-                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log', 'f2fs-loop-backing'):
+                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log', 'f2fs-loop-backing', 'sibling-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:

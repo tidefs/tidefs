@@ -115,8 +115,11 @@ write)
         xfs-self-log|xfs-loop-log|f2fs-loop-backing) volume_bytes=134217728;;
     esac
     ctl volume create "$target" --size "$volume_bytes" --devices /dev/vda1
+    if [ "$pack_case" = sibling-backing ]; then
+        ctl volume create "$pool/peer" --size 33554432 --devices /dev/vda1
+    fi
     case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|self-backing|sibling-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -336,6 +339,34 @@ write)
         losetup -d "$f2fs_loop"
         umount /f2fs-host
     fi
+    if [ "$pack_case" = sibling-backing ]; then
+        ctl vol attach "$pool/peer" >/peer.log 2>&1 &
+        for i in $(seq 1 200); do
+            if [ -b /dev/ublkb1 ] && ctl pool status "$pool" | grep -q /dev/ublkb1; then break; fi
+            sleep 0.05
+        done
+        if [ ! -b /dev/ublkb1 ]; then cat /peer.log; exit 72; fi
+        exec 4<>/dev/ublkb1
+        peer_seq=$(cat /sys/block/ublkb1/diskseq)
+        dd if=/self.raw of=/dev/ublkb1 bs=1048576 conv=fsync
+        mkdir /peer /peer-alias
+        mount -t ext4 /dev/ublkb1 /peer
+        mount -o bind /peer/packs /peer-alias
+        echo "PACK-SIBLING-BACKING-TRY diskseq=$peer_seq"
+        for candidate in /peer/packs /peer-alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'pack directory depends on an unverified ublk attachment' /tmp/refused
+        done
+        [ -z "$(ls -A /peer/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo "PACK-SIBLING-BACKING-REFUSED diskseq=$peer_seq"
+        umount /peer-alias
+        umount /peer
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -372,6 +403,13 @@ write)
         fi
         umount /journal-data
     fi
+    if [ "$pack_case" = sibling-backing ]; then
+        [ "$(cat /sys/block/ublkb1/diskseq)" = "$peer_seq" ]
+        head -c 4096 /dev/urandom >/backing/peer.bytes
+        fd-check write 20971520 /backing/peer.bytes 3>&4
+        fd-check read 20971520 /backing/peer.bytes 3>&4
+        dd if=/dev/ublkb1 iflag=direct bs=1048576 | sha256sum | cut -d' ' -f1 >/backing/peer.sha
+    fi
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
     volume_image_digest >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
@@ -381,13 +419,26 @@ write)
 cold)
     attach
     [ "$(volume_image_digest)" = "$(cat /backing/live.sha)" ]
+    if [ "$pack_case" = sibling-backing ]; then
+        ctl vol attach "$pool/peer" >/peer.log 2>&1 &
+        for i in $(seq 1 200); do
+            if [ -b /dev/ublkb1 ] && ctl pool status "$pool" | grep -q /dev/ublkb1; then break; fi
+            sleep 0.05
+        done
+        if [ ! -b /dev/ublkb1 ]; then cat /peer.log; exit 72; fi
+        fd-check read 20971520 /backing/peer.bytes 3</dev/ublkb1
+        hash=$(dd if=/dev/ublkb1 iflag=direct bs=1048576 | sha256sum | cut -d' ' -f1)
+        [ "$hash" = "$(cat /backing/peer.sha)" ]
+        ctl vol detach "$pool/peer"
+        echo PACK-SIBLING-COLD-OK
+    fi
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
-            [ "$pack_case" = f2fs-loop-backing ]; then
+            [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
