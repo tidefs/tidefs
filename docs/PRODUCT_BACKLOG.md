@@ -53306,12 +53306,19 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: provision the reference board from named owners.**
-Wire the private owner-grant and handback transport to the SUME management
-application. Keep keys out of logs and reject partial grants or ambiguous
-bus outcomes. Exercise both exported datasets through the resulting
-management path. Physical validation still requires the external
-endpoint and MAC sources, routed constraints and a board.
+**Taken — FPGA gateware maintainer: replace a named owner on a running reference board.**
+Extend the private management path to install a successor after confirmed
+retirement and clean handback. Require the exact prior attachment and
+preserve the other guest function. Cover a refused replacement and an
+ambiguous reply without clearing the durable owner history.
+
+[SUME provisioning](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
+now carries both named-owner grants to the board management application.
+Linux wrote and reopened both devices in the LiteX carrier. Cutting the
+serial reply after block retirement left both histories unresolved; neither
+owner received a clean handback. The management application cross-compiles
+for SUME. Physical validation still needs the external PCIe and MAC sources,
+routed constraints and a board.
 
 The [NetFPGA-SUME reference design](../gateware/frame/README.md#generate-the-netfpga-sume-reference-design)
 now elaborates with the upstream LiteDRAM Virtex-7 PHY and a compiled
