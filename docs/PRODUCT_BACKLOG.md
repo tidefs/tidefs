@@ -17523,6 +17523,12 @@ identity, and no output or import claim left after a write failure. The
 read-only claim still covers all source I/O; the destination needs space for
 the complete stream. VFSSEND2 and transport do not use the stage.
 
+**Taken — snajpagent a013, remove the encoded buffer from live VFSSEND2 file sends.**
+Write the canonical full and incremental VFSSEND2 plan to a private file
+without allocating a second copy of the encoded stream. Preserve lineage,
+checkpoint bytes, no-clobber publication, and same-mount behavior. Record
+planning still collects payloads; offline VFSSEND2 and transport are out of scope.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
