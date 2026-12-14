@@ -4767,11 +4767,20 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
-**Taken — snajpagent 065d, require completed close for local `--no-mount` reuse.**
-Refuse to report a headless Pool while its owner still holds a finished
-but unclosed FUSE carrier, or after a carrier close failed. Preserve the
-existing clean explicit detach and reuse path. Verify the decision through
-a live Linux owner without changing Pool destroy or ordinary status.
+**Local `pool import --no-mount` reuse requires a clean carrier close.**
+After a child FUSE thread stops, its owner still holds the carrier until it
+joins and closes it. Reuse now refuses before that close and reports any
+recorded close failure afterward. A busy mount registry returns a retryable
+`pool import` refusal rather than a `pool status` diagnostic. Ordinary
+status and Pool destroy behavior are unchanged.
+
+On Linux, the baseline returned `already_owned` with no mountpoint after a
+real child abort. The fixed owner refused both name-only and explicit-member
+requests before and after the failed close. Clean detach still allowed reuse
+of the same PID. A fresh owner recovered the synced child bytes after failed
+export. Four mounted lifecycle tests, a held-registry dispatch test, and
+focused Clippy passed on `f7d263c79` with the fix. Rocq checked
+`OperatorLifecycle.v`. Runtime and proof `13c25eb41`; regression `94d019d56`.
 
 **Foreground Pool import checks mountpoint encoding before discovery.**
 On Linux, foreground import previously attempted to open a member before
