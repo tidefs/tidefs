@@ -663,6 +663,69 @@ fn failed_live_status_cannot_print_status_facts() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_integrity_json_checks_failed_findings_before_printing() {
+    let findings = json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "scope": "filesystem-dataset", "state_source": "live-owner", "pass": false,
+        "verifier": {"issues": [{"reason": "unreadable checked content"}]},
+    });
+    let mut passing = findings.clone();
+    passing["pass"] = json!(true);
+    passing["verifier"]["issues"] = json!([]);
+    let mut wrong_uuid = findings.clone();
+    wrong_uuid["pool_uuid"] = json!(WRONG_UUID);
+    let mut wrong_name = findings.clone();
+    wrong_name["pool"] = json!("other");
+    let mut wrong_scope = findings.clone();
+    wrong_scope["scope"] = json!("whole-pool");
+    let mut wrong_source = findings.clone();
+    wrong_source["state_source"] = json!("offline");
+    let identity = "did not confirm the requested Pool name and UUID";
+    let scope = "did not confirm a live filesystem check";
+    let verdict = "verdict did not match the exit code";
+    for (reply, code, error) in [
+        (&wrong_uuid, 1, Some(identity)),
+        (&wrong_name, 1, Some(identity)),
+        (&wrong_scope, 1, Some(scope)),
+        (&wrong_source, 1, Some(scope)),
+        (&passing, 1, Some(verdict)),
+        (&findings, 0, Some(verdict)),
+        (&findings, 1, None),
+        (&passing, 0, None),
+    ] {
+        let response = LivePoolAdminResponse::command_report_machine_json(code, reply.to_string());
+        let (output, report) = run_integrity_reply(response);
+        assert_eq!(output.status.code(), Some(if error.is_some() { 2 } else { code }), "{output:?}");
+        if let Some(error) = error {
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report["error"].as_str().unwrap().contains(error), "{report}");
+            assert!(report.get("verifier").is_none() && report.get("pass").is_none(), "{report}");
+        } else {
+            assert_eq!(&report, reply);
+        }
+    }
+    let refused = "live integrity check was refused";
+    let response = LivePoolAdminResponse::error_machine_json(1, refused, r#"{"kind":"check_refused"}"#);
+    let (output, report) = run_integrity_reply(response);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], refused, "{report}");
+    assert_eq!(report["kind"], "check_refused", "{report}");
+}
+
+fn run_integrity_reply(response: LivePoolAdminResponse) -> (Output, Value) {
+    let root = tempfile::tempdir().unwrap();
+    let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolIntegrityCheck,
+        LivePoolAdminOutput::MachineJson, response);
+    let output = run_command(root.path(), &["pool", "integrity-check", "exact"], true);
+    server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+    (output, report)
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_status_refuses_a_mismatched_live_reply() {
     check_status_identity("pool", LivePoolAdminCommand::PoolStatus);
 }

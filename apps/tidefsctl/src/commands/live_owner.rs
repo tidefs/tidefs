@@ -3033,7 +3033,7 @@ mod tests {
     }
 
     #[test]
-    fn nonzero_machine_report_preserves_body_and_exit_status() {
+    fn nonzero_integrity_report_preserves_identified_findings_and_exit_status() {
         let dir = tempfile::tempdir().unwrap();
         let socket_path = dir.path().join("owner.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -3041,8 +3041,12 @@ mod tests {
         let response = LivePoolAdminResponse::command_report_machine_json(
             1,
             serde_json::json!({
+                "pool": "tank",
+                "pool_name": "tank",
+                "pool_uuid": hex_uuid(&[0x42; 16]),
                 "pass": false,
                 "state_source": "live-owner",
+                "scope": "filesystem-dataset",
                 "verifier": {"issues": ["corrupt root"]},
             })
             .to_string(),
