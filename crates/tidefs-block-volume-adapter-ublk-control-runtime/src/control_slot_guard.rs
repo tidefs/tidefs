@@ -57,7 +57,7 @@ pub fn allocate_delegated(
     control: File,
     input: UblkControlAddDevInput,
 ) -> io::Result<UblkControlAddDevOutcome> {
-    allocate_tagged(control, input, DELEGATED)
+    allocate_tagged(control, input, DELEGATED).map_err(FreshSlotAllocationError::into_io_error)
 }
 
 /// Tag an ordinary serving slot before setup can start or expose its disk.
@@ -69,7 +69,7 @@ pub fn allocate_local(
     control: File,
     input: UblkControlAddDevInput,
 ) -> io::Result<UblkControlAddDevOutcome> {
-    allocate_tagged(control, input, LOCAL)
+    allocate_tagged(control, input, LOCAL).map_err(FreshSlotAllocationError::into_io_error)
 }
 
 /// The kernel holds this identity from ADD_DEV until slot retirement. The
@@ -87,11 +87,13 @@ impl PendingUblkSlot {
     }
 
     /// Allocate with the previously recorded startup token, not a numeric ID.
+    /// Distinguish a refusal before ADD (or confirmed slot removal) from an
+    /// attempt that may have left a slot behind.
     pub fn allocate(
         self,
         control: File,
         input: UblkControlAddDevInput,
-    ) -> io::Result<UblkControlAddDevOutcome> {
+    ) -> Result<UblkControlAddDevOutcome, FreshSlotAllocationError> {
         allocate_tagged(control, input, self.0)
     }
 
@@ -288,9 +290,9 @@ fn allocate_tagged(
     control: File,
     input: UblkControlAddDevInput,
     tag: u64,
-) -> io::Result<UblkControlAddDevOutcome> {
-    lock(&control, libc::LOCK_SH)?;
-    add_tagged(&control, input, tag).map_err(FreshSlotAllocationError::into_io_error)
+) -> Result<UblkControlAddDevOutcome, FreshSlotAllocationError> {
+    lock(&control, libc::LOCK_SH).map_err(FreshSlotAllocationError::Refused)?;
+    add_tagged(&control, input, tag)
 }
 
 fn add_tagged(

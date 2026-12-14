@@ -949,15 +949,20 @@ fn run_ublk_data_queue_io_loop_impl(
                         };
                         // The allocation lock ends before the device starts serving.
                         let allocation = open_control_device_file(&inputs.control_path);
-                        if owned_fresh_slot {
+                        if owned_fresh_slot || publish_disk.is_some() {
                             allocation.map_err(|error| {
                                 fresh_allocation_refused = true;
                                 format!("open ublk allocation: {}", error.as_str())
                             }).and_then(|allocation| {
-                                allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
-                                    fresh_slot_guard = Some(guard);
-                                    disk
-                                }).map_err(|error| {
+                                let result = if let Some(publication) = &publish_disk {
+                                    publication.slot.allocate(allocation, add_dev_input)
+                                } else {
+                                    allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
+                                        fresh_slot_guard = Some(guard);
+                                        disk
+                                    })
+                                };
+                                result.map_err(|error| {
                                     let cause = match error {
                                         FreshSlotAllocationError::Refused(cause) => {
                                             fresh_allocation_refused = true;
@@ -972,9 +977,7 @@ fn run_ublk_data_queue_io_loop_impl(
                             let allocation = allocation.map_err(|e| AppError::new(format!(
                                 "open ublk allocation: {}", e.as_str()
                             )))?;
-                            let result = if let Some(publication) = &publish_disk {
-                                publication.slot.allocate(allocation, add_dev_input)
-                            } else if require_no_openers {
+                            let result = if require_no_openers {
                                 allocate_delegated(allocation, add_dev_input)
                             } else {
                                 allocate_local(allocation, add_dev_input)
