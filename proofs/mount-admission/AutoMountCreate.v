@@ -183,6 +183,20 @@ Proof. destruct preflight, vacant, file_synced, dir_synced; simpl; intuition dis
 Print Assumptions occupied_envelope_refuses_member_writes.
 Print Assumptions member_writes_require_synced_envelope.
 
+Inductive envelope_report := EnvelopeRefused | EnvelopeUnconfirmed | EnvelopePublished.
+
+Definition report_envelope (created_by_attempt synced : bool) :=
+  if created_by_attempt then
+    if synced then EnvelopePublished else EnvelopeUnconfirmed
+  else EnvelopeRefused.
+
+Theorem unconfirmed_envelope_reports_creation_without_member_writes preflight created synced :
+  report_envelope created synced = EnvelopeUnconfirmed ->
+  created = true /\ encrypted_member_writes preflight created synced true = false.
+Proof. destruct preflight, created, synced; cbn; intuition discriminate. Qed.
+
+Print Assumptions unconfirmed_envelope_reports_creation_without_member_writes.
+
 (* Fresh envelope publication generates a new key. Retained encrypted
    labels cannot authorize that key, so this path must stop before publication. *)
 Definition fresh_envelope_admitted member_preflight retained_encrypted_label :=

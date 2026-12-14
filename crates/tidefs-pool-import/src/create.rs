@@ -199,6 +199,13 @@ pub enum CreateError {
     },
     /// Pool-owned object-store bootstrap rejected the media.
     Store(StoreError),
+    /// Envelope publication failed before any member initialization. An
+    /// exclusively created envelope is left in place for inspection.
+    EnvelopePublication {
+        path: PathBuf,
+        created_by_attempt: bool,
+        source: std::io::Error,
+    },
     /// Member initialization failed after entering the write phase. The
     /// attempted UUID identifies the operation, not a confirmed usable Pool.
     MemberInitializationUnconfirmed {
@@ -285,6 +292,11 @@ impl std::fmt::Display for CreateError {
                 device_path.display()
             ),
             Self::Store(error) => write!(f, "Pool object-store bootstrap failed: {error}"),
+            Self::EnvelopePublication { path, source, .. } => write!(
+                f,
+                "I/O error: publish new encryption envelope {} before writing members: {source}",
+                path.display(),
+            ),
             Self::MemberInitializationUnconfirmed { source, .. } => write!(f, "{source}"),
             Self::InvalidRedundancyPolicy {
                 policy,
@@ -323,7 +335,9 @@ impl From<tidefs_auth::local_only::LocalOnlyError> for CreateError {
 impl std::error::Error for CreateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::DeviceLockFailed { source, .. } => Some(source),
+            Self::DeviceLockFailed { source, .. } | Self::EnvelopePublication { source, .. } => {
+                Some(source)
+            }
             Self::MemberInitializationUnconfirmed { source, .. } => Some(source.as_ref()),
             _ => None,
         }
@@ -912,34 +926,58 @@ fn generate_device_guid(
 /// ```
 pub struct PoolCreator;
 
-fn publish_pool_envelope(path: &Path, key: &StoreKey, wrapping_key: &[u8; 32]) -> std::io::Result<()> {
-    let name = match path.as_os_str().as_bytes().rsplit(|&byte| byte == b'/').next() {
-        Some(leaf) if !leaf.is_empty() && leaf != b"." && leaf != b".." => leaf,
-        _ => return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "expected an envelope file name",
-        )),
+fn publish_pool_envelope(
+    path: &Path,
+    key: &StoreKey,
+    wrapping_key: &[u8; 32],
+) -> Result<(), CreateError> {
+    let failure = |created_by_attempt, source| CreateError::EnvelopePublication {
+        path: path.to_path_buf(),
+        created_by_attempt,
+        source,
     };
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let directory = File::from(open(
-        parent,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    let mut file = File::from(openat(
-        &directory,
-        std::ffi::OsStr::from_bytes(name),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    let key = PoolEncryptionKey::from_bytes(key.as_bytes()).expect("fixed-length Store key");
-    file.write_all(&key.seal(wrapping_key).to_bytes())?;
-    file.sync_all()?;
-    directory.sync_all()
+    let (directory, mut file) = (|| -> std::io::Result<_> {
+        let name = match path
+            .as_os_str()
+            .as_bytes()
+            .rsplit(|&byte| byte == b'/')
+            .next()
+        {
+            Some(leaf) if !leaf.is_empty() && leaf != b"." && leaf != b".." => leaf,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected an envelope file name",
+                ))
+            }
+        };
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let directory = File::from(open(
+            parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let file = File::from(openat(
+            &directory,
+            std::ffi::OsStr::from_bytes(name),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        Ok((directory, file))
+    })()
+    .map_err(|source| failure(false, source))?;
+
+    (|| {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let key = PoolEncryptionKey::from_bytes(key.as_bytes()).expect("fixed-length Store key");
+        file.write_all(&key.seal(wrapping_key).to_bytes())?;
+        file.sync_all()?;
+        directory.sync_all()
+    })()
+    .map_err(|source| failure(true, source))
 }
 
 impl PoolCreator {
@@ -1183,13 +1221,7 @@ impl PoolCreator {
                 device_path: None,
                 msg: "cannot publish an envelope without a Pool encryption key".into(),
             })?;
-            publish_pool_envelope(path, key, wrapping_key).map_err(|error| CreateError::Io {
-                device_path: None,
-                msg: format!(
-                    "publish new encryption envelope {} before writing members: {error}",
-                    path.display()
-                ),
-            })?;
+            publish_pool_envelope(path, key, wrapping_key)?;
         }
         // A failed write or sync can leave a discoverable but incomplete Pool.
         let (root_pointer, commitment_hash) = (|| -> Result<_, CreateError> {

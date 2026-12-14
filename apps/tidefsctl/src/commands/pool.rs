@@ -883,6 +883,32 @@ fn handle_pool_create(
         Ok(outcome) => outcome,
         Err(err) => {
             drop(automatic_mount);
+            if let CreateError::EnvelopePublication { path, created_by_attempt, .. } = &err {
+                let recovery = "a new envelope file was created but publication could not be confirmed; inspect it before retrying";
+                if json {
+                    let mut report = serde_json::json!({
+                        "ok": false,
+                        "created": false,
+                        "pool_name": pool_name,
+                        "kind": if *created_by_attempt { "envelope_publication_unconfirmed" } else { "envelope_publication_refused" },
+                        "envelope_created_by_attempt": created_by_attempt,
+                        "error": err.to_string(),
+                    });
+                    if let Some(path) = path.to_str() {
+                        report["envelope_path"] = serde_json::json!(path);
+                    }
+                    if *created_by_attempt {
+                        report["recovery"] = serde_json::json!(recovery);
+                    }
+                    println!("{report}");
+                } else {
+                    eprintln!("tidefsctl: pool create failed: {err}");
+                    if *created_by_attempt {
+                        eprintln!("Pool member initialization did not start; {recovery}");
+                    }
+                }
+                process::exit(1);
+            }
             if let CreateError::MemberInitializationUnconfirmed { pool_guid, source } = &err {
                 let pool_guid = hex_guid(pool_guid);
                 let recovery = if encrypt_pool {
