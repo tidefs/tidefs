@@ -781,15 +781,22 @@ fn handle_pool_create(
     automatic_mount: Option<Option<&std::path::Path>>,
 ) {
     let refuse = |prefix: Option<&str>, error: &str| -> ! {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({"ok": false, "created": false, "pool_name": pool_name, "error": error})
-            );
-        } else if let Some(prefix) = prefix {
-            eprintln!("{prefix}: {error}");
+        let output_error = if json {
+            let report = serde_json::json!({"ok": false, "created": false, "pool_name": pool_name, "error": error});
+            try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")).err()
         } else {
-            eprintln!("{error}");
+            None
+        };
+        if !json || output_error.is_some() {
+            let mut stderr = io::stderr().lock();
+            if let Some(prefix) = prefix {
+                let _ = writeln!(stderr, "{prefix}: {error}");
+            } else {
+                let _ = writeln!(stderr, "{error}");
+            }
+            if let Some(output_error) = output_error {
+                let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON refusal to stdout: {output_error}");
+            }
         }
         process::exit(1)
     };
