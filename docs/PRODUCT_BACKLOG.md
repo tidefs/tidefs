@@ -3716,10 +3716,6 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve complete offline snapshot scrub JSON on stdout failure.**
-Keep the full verification report on stderr, including known identity and
-findings, without changing scrub, claim release, or normal output.
-
 **Live owner routing preserves JSON refusals when stdout fails.**
 Linux verified that an unavailable or ambiguous owner still yields exit
 status 1 and the full refusal on stderr, including both Pool IDs when a name
@@ -12475,10 +12471,11 @@ checks reported no verified counters; a missing snapshot reported no scope.
 Successful checks still reported verification evidence. Neither test detected
 member writes. Live scrub and the underlying verification rules are unchanged.
 
-**Offline snapshot scrub reports JSON output failures without panicking.**
-On Linux, a full stdout destination used to cause a panic. The command now
-returns status 1 and reports the output failure on stderr. If verification
-also fails, stderr keeps that diagnostic. Live scrub is unchanged.
+**Offline snapshot scrub preserves the full JSON report when stdout fails.**
+The command exits with status 1 and writes the original report on stderr after
+the delivery error. Linux verified identical reports for a successful scan,
+a verification refusal, and a refusal that also failed to release its import
+claim. Member data, claim handling, live scrub, and text output are unchanged.
 
 **Offline snapshot scrub preserves the verified text report when stdout fails.**
 On Linux, filesystem and volume snapshot scrubs return status 1 with the
