@@ -1358,6 +1358,25 @@ records must match across voters. The original FUSE descriptor and the
 replacement holder verify the final synced bytes. These are VM cuts,
 not physical media power-loss tests.
 
+#### Reused-frame replay with pre-vote
+
+Three `--reuse-cut --replay-voter 2` attempts with OpenRaft `0.10.2`
+stopped before the FUSE holder started. In the first KVM run, all three
+holder listeners started. The saved journals showed votes for voter 2
+in term 8, but the committed position remained term 1, index 1. In a
+software-emulation control, voter 3 produced no serial output. With
+early console logging enabled in the final KVM run, voter 3 printed
+kernel initialization messages but did not reach the fixture's init
+marker. None of these runs reached the reused-frame cut. They do not
+qualify reused-frame replay on this build or identify what stalled boot
+or the first election.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| KVM quorum timeout log | `f59a69a81d2422466079ebe10ee9d0752988bb27513ee4fdc8b6de018bce474e` |
+| Software-emulation control log | `a8677d7be6e6e17b7debcea0793df167bc67eb3280b6ebba1ec398936fd8fa54` |
+| KVM early-console run log | `16ffe71ea42113e7eb1ce11e32141d6f132c681e7438aa9aaf5911e09d7fef0d` |
+
 ### Cost of an offline voter
 
 Compare the same last 24 writes with voter 2 missing 0, 24 or 96 writes.
