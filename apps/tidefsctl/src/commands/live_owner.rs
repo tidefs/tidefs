@@ -740,6 +740,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "dataset destroy", Some(&outcome));
         } else if is_dataset_create_or_resize_route(&route) {
             write_live_report_json_or_exit(&route, &out, "dataset", Some(message));
+        } else if is_dataset_set_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "property update", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1635,11 +1637,17 @@ fn print_live_owner_response(
             )));
         }
     }
-    let dataset_set_json = route.json && (route.command, route.operation) == ("dataset", "set");
+    let dataset_set_json = route.json && is_dataset_set_route(route);
     if dataset_set_json {
         if exit_code == 0 {
             let receipt = parse_live_dataset_property_receipt(&response.body, route)?;
-            println!("{receipt:#}");
+            let kind = receipt["type"].as_str().expect("validated dataset type");
+            let name = receipt["name"].as_str().expect("validated dataset name");
+            let property = &receipt["property"];
+            let target = tidefs_dataset_lifecycle::qualified_dataset_name(route.pool, name);
+            let action = if receipt["clear"] == true { "cleared" } else { "set" };
+            let outcome = format!("property {property} {action} on {kind} {target:?}");
+            write_live_report_json_or_exit(route, &receipt, "property update", Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2097,6 +2105,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_dataset_set_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("dataset", "set"))
 }
 
 fn is_dataset_create_or_resize_route(route: &LivePoolRoute<'_>) -> bool {
