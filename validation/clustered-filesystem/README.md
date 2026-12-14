@@ -1555,6 +1555,22 @@ reply controls passed. Shared captures passed with both builds; each
 build also had a trial fail while opening additional handles, before
 the retained listing check. These trials do not establish a timing bound.
 
+### Check rename operands during a leader election
+
+Run `--mounted --rename-election majority`. The test holder pauses
+after the kernel sends `RENAME` and before the mount checks the two
+names. Stop the current leader and release the request. The first
+rename must succeed, and the surviving pair must report the original
+inode and bytes under the new name. After rejoin and grant return, all
+three journals must contain exactly one committed rename and no extra
+submission. `--rename-election minority` requires `EIO`, unchanged
+names and bytes, and no edit.
+
+With OpenRaft `0.9.26` on both builds, the baseline returned `EIO` in
+77 and 109 ms. With the [bounded operand check](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-rename-operands-after-leader-loss),
+all three first calls succeeded in 1.943–2.102 seconds. A lone voter
+still refused. These trials on one Linux VM are not a timing bound.
+
 ### Open a new directory handle during a leader election
 
 Run `--mounted --opendir-election majority`. The test holder pauses on

@@ -211,6 +211,8 @@ def main():
                           help='stop voters after the kernel sends a non-truncating OPEN')
     election.add_argument('--opendir-election', choices=('majority', 'minority'),
                           help='stop voters after the kernel sends OPENDIR')
+    election.add_argument('--rename-election', choices=('majority', 'minority'),
+                          help='stop voters after the kernel sends a plain RENAME')
     election.add_argument('--lookup-election', choices=('present', 'absent'),
                           help='look up a name immediately after leader loss')
     election.add_argument('--directory-election', action='store_true',
@@ -352,12 +354,12 @@ def main():
                 or args.mount_refused or interruptions > 1):
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
-    open_cut = args.open_election or args.opendir_election
-    if open_cut and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+    request_cut = args.open_election or args.opendir_election or args.rename_election
+    if request_cut and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                      or args.cold_takeover or args.reclaim_follower or args.exhaust_overwrite
                      or args.reply_cut or args.observe_stream or args.shared_directories
                      or args.mount_refused or waiter):
-        p.error('--open-election and --opendir-election each need their own --mounted scenario')
+        p.error('a gated kernel request needs its own --mounted scenario')
     if args.stat_election and not (args.mounted and args.resize):
         p.error('--stat-election requires --mounted --resize')
     size_election = resize_election or args.stat_election
@@ -1457,7 +1459,7 @@ def main():
                   lost, recall if args.virtiofs_recall else None, retry)
             return
         env = None
-        if open_cut:
+        if request_cut:
             arm = args.work / 'open-arm'
             held = args.work / 'open-held'
             resume = args.work / 'open-resume'
@@ -1468,6 +1470,8 @@ def main():
                        TIDEFS_TEST_FUSE_OPEN_HELD=str(held), TIDEFS_TEST_FUSE_OPEN_RESUME=str(resume))
             if args.opendir_election:
                 env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
+            elif args.rename_election:
+                env['TIDEFS_TEST_FUSE_RENAME'] = '1'
         mount, client, log = start_mount(1, env=env)
         mounted.append((mount, client, log))
         def mirrored_generation(slot):
@@ -1475,64 +1479,89 @@ def main():
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
                         if s == copy), default=0)
 
-        if open_cut:
-            is_dir = args.opendir_election is not None
-            opcode = 'OPENDIR' if is_dir else 'OPEN'
-            path = mount if is_dir else mount / 'source'
-            flags = os.O_RDONLY | (os.O_DIRECTORY if is_dir else 0)
-            before = path.stat()
+        if request_cut:
+            with ExitStack() as files:
+                is_dir = args.opendir_election is not None
+                is_rename = args.rename_election is not None
+                opcode = 'RENAME' if is_rename else 'OPENDIR' if is_dir else 'OPEN'
+                path = mount if is_dir else mount / 'source'
+                flags = os.O_RDONLY | (os.O_DIRECTORY if is_dir else 0)
+                before = path.stat()
+                node = mount.stat().st_ino if is_rename else before.st_ino
+                destination = mount / 'renamed'
+                retained = None
+                if is_rename:
+                    retained = os.open(path, os.O_RDONLY)
+                    files.callback(os.close, retained)
 
-            def check_contents(fd):
-                if is_dir:
-                    require(retained_names(fd) == ['source'], 'OPENDIR captured the wrong names')
-                else:
-                    require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'OPEN returned the wrong bytes')
+                def perform():
+                    if is_rename:
+                        os.rename(path, destination)
+                        return retained
+                    return os.open(path, flags)
 
-            arm.touch()
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                opening = pool.submit(os.open, path, flags)
-                try:
-                    wait_for(lambda: held.exists() and held.stat().st_size != 0,
-                             f'kernel {opcode} did not reach the gate', seconds=5, interval=.005)
-                    require(int(held.read_text()) == before.st_ino, 'gate captured the wrong inode')
-                    leader, term = current_leader()
-                    with trace_election(leader, term) as (pair, _):
-                        if open_cut == 'minority':
-                            kill(pair[1])
-                        started = time.monotonic()
-                        resume.touch()
-                        if open_cut == 'minority':
-                            fail_with(errno.EIO, opening.result, f'single voter confirmed {opcode}')
-                            print(f'minority {opcode} refused after {time.monotonic() - started:.3f}s', flush=True)
-                        else:
-                            try:
-                                fd = opening.result()
-                            except OSError as exc:
-                                print(f'first {opcode} failed after {time.monotonic() - started:.3f}s: {exc}', flush=True)
-                                raise
-                            print(f'first {opcode} succeeded after {time.monotonic() - started:.3f}s', flush=True)
-                            stack.callback(os.close, fd)
-                            wait_for(lambda: ready(term, pair), 'surviving voters did not commit a new term')
-                            check_contents(fd)
-                finally:
-                    if held.exists():
-                        resume.touch(exist_ok=True)
-            for slot in SLOTS:
-                if slot not in running:
-                    start('open-rejoin', slot)
-            wait_for(lambda: ready(0) and common_leader([boundary(s) for s in SLOTS]) is not None,
-                     f'voters did not recover after {opcode}')
-            if open_cut == 'minority':
-                fd = os.open(path, flags)
-                stack.callback(os.close, fd)
-            require(os.fstat(fd).st_ino == before.st_ino, f'{opcode} returned the wrong inode')
-            check_contents(fd)
-            os.fsync(fd)
-            stack.close()
+                def check_contents(fd):
+                    if is_dir:
+                        require(retained_names(fd) == ['source'], 'OPENDIR captured the wrong names')
+                    else:
+                        require(os.pread(fd, len(DATA) + 1, 0) == DATA, f'{opcode} returned the wrong bytes')
+                    if is_rename:
+                        moved = request_cut == 'majority'
+                        current, absent = (destination, path) if moved else (path, destination)
+                        require(current.stat().st_ino == before.st_ino, 'rename changed the retained inode')
+                        fail_with(errno.ENOENT, absent.stat, 'rename left the wrong name bound')
+
+                arm.touch()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    operation = pool.submit(perform)
+                    try:
+                        wait_for(lambda: held.exists() and held.stat().st_size != 0,
+                                 f'kernel {opcode} did not reach the gate', seconds=5, interval=.005)
+                        require(int(held.read_text()) == node, 'gate captured the wrong inode')
+                        leader, term = current_leader()
+                        with trace_election(leader, term) as (pair, _):
+                            if request_cut == 'minority':
+                                kill(pair[1])
+                            started = time.monotonic()
+                            resume.touch()
+                            if request_cut == 'minority':
+                                fail_with(errno.EIO, operation.result, f'single voter confirmed {opcode}')
+                                print(f'minority {opcode} refused after {time.monotonic() - started:.3f}s', flush=True)
+                            else:
+                                try:
+                                    fd = operation.result()
+                                except OSError as exc:
+                                    print(f'first {opcode} failed after {time.monotonic() - started:.3f}s: {exc}', flush=True)
+                                    raise
+                                print(f'first {opcode} succeeded after {time.monotonic() - started:.3f}s', flush=True)
+                                if not is_rename:
+                                    files.callback(os.close, fd)
+                                wait_for(lambda: ready(term, pair), 'surviving voters did not commit a new term')
+                                check_contents(fd)
+                    finally:
+                        if held.exists():
+                            resume.touch(exist_ok=True)
+                for slot in SLOTS:
+                    if slot not in running:
+                        start('open-rejoin', slot)
+                wait_for(lambda: ready(0) and common_leader([boundary(s) for s in SLOTS]) is not None,
+                         f'voters did not recover after {opcode}')
+                if request_cut == 'minority':
+                    fd = retained if is_rename else os.open(path, flags)
+                    if not is_rename:
+                        files.callback(os.close, fd)
+                require(os.fstat(fd).st_ino == before.st_ino, f'{opcode} returned the wrong inode')
+                check_contents(fd)
+                os.fsync(fd)
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'writer did not return after {opcode}: {log.read_text()}')
-            require(all(not filesystem_decisions(journal(s), committed_only=True) for s in SLOTS),
-                    f'{opcode} changed the edit history')
+            histories = [filesystem_decisions(journal(s), committed_only=False) for s in SLOTS]
+            if is_rename and request_cut == 'majority':
+                edits = committed_edits(journal(SLOTS[0]), 1)
+                require(edits[0][1].startswith(b'TFSRENA1') and all(h == edits for h in histories),
+                        'expected exactly one committed rename and no extra submissions')
+            else:
+                require(not any(histories), f'{opcode} changed the edit history')
             return
 
         if args.cold_takeover:
@@ -2782,7 +2811,7 @@ def main():
             # Detach the known test mount without another observation and
             # let the holder report its first EIO before killing it.
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
-                      or args.observe_stream or interruptions)
+                      or args.observe_stream or interruptions or request_cut)
             if (report and client.poll() is None) or mount.is_mount():
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:
