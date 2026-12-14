@@ -1506,6 +1506,43 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_status_reports_only_the_visible_direct_primary_mount() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "direct-primary-status");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("direct");
+    json(pool.create().arg("--no-mount"));
+    let named = format!("{}/named", pool.name);
+    json(ctl().args(["filesystem", "create", &named, "--devices"]).arg(&pool.member));
+    pool.mount_dataset_again(Some("named"), &[], &[]);
+    let file = pool.mount.join("file");
+    fs::write(&file, b"named primary data").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    let before = ready_pool_status(&pool.name);
+    assert_eq!(before["pid"], pool.child.as_ref().unwrap().id());
+    assert_eq!(before["mountpoint"], serde_json::json!(&pool.mount), "{before}");
+    assert!(before["carrier_statfs"].is_object(), "{before}");
+
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!file.exists(), "parent cover did not hide the primary mount");
+    let covered = ready_pool_status(&pool.name);
+    assert_eq!(covered["pid"], before["pid"], "{covered}");
+    assert_eq!(covered["pool_uuid"], before["pool_uuid"], "{covered}");
+    assert!(covered["physical_capacity"].is_object(), "{covered}");
+    assert!(covered["mountpoint"].is_null(), "status reported a hidden direct primary mount: {covered}");
+    assert!(covered["carrier_statfs"].is_null(), "{covered}");
+
+    drop(cover);
+    let restored = ready_pool_status(&pool.name);
+    assert_eq!(restored["pid"], before["pid"], "{restored}");
+    assert_eq!(restored["mountpoint"], before["mountpoint"], "{restored}");
+    assert!(restored["carrier_statfs"].is_object(), "{restored}");
+    assert_eq!(fs::read(file).unwrap(), b"named primary data");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_pool_status_reports_only_the_visible_root_mount() {
     struct Cover<'a>(Option<&'a Path>);
     impl Drop for Cover<'_> {
