@@ -1488,6 +1488,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let device_get_json = route.json && (route.command, route.operation) == ("device", "get");
+    if device_get_json {
+        if exit_code == 0 {
+            let value = parse_live_device_property_report(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live device get must carry an error, not property values",
+            )));
+        }
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1497,11 +1510,6 @@ fn print_live_owner_response(
             }
             ("pool", "get") if route.json => {
                 let value = parse_live_pool_property_report(&response.body, route)?;
-                println!("{value:#}");
-                return Ok(exit_code);
-            }
-            ("device", "get") if route.json => {
-                let value = parse_live_device_property_report(&response.body, route)?;
                 println!("{value:#}");
                 return Ok(exit_code);
             }
@@ -1662,6 +1670,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset get must carry an error, not property values",
+                )));
+            }
+            if device_get_json && detail.as_ref().is_some_and(|value| {
+                value.get("items").is_some() || value.get("value").is_some()
+                    || value["ok"].as_bool() == Some(true)
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live device get must carry an error, not property values",
                 )));
             }
             if dataset_set_json && detail.as_ref().is_some_and(|value| {
@@ -2401,12 +2417,38 @@ fn parse_live_device_property_report(
     if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
         return Err(malformed("live device property report did not confirm the requested Pool name and UUID"));
     }
+    let Some(guid) = value["name"].as_str().and_then(parse_hex_uuid) else {
+        return Err(malformed("live device property report is missing a resolved member GUID"));
+    };
+    let (Some(LivePoolAdminArg::String(member)), Some(LivePoolAdminArg::String(property))) = (
+        route.args.0.get("member"), route.args.0.get("property"),
+    ) else {
+        return Err(malformed("missing requested member or device property"));
+    };
+    let member_path = value["member_path"].as_str();
+    if parse_hex_uuid(member) != Some(guid) && member_path.map(Path::new) != Some(Path::new(member)) {
+        return Err(malformed("live device property report did not confirm the requested member"));
+    }
+    let valid_row = |row: &serde_json::Value| {
+        let Some(name) = row["property"].as_str().filter(|name| !name.is_empty()) else { return false };
+        row.get("value").is_some() && match name {
+            "identity.guid" => row["value"].as_str().and_then(parse_hex_uuid) == Some(guid),
+            "identity.path" if member_path.is_some() => row["value"].as_str() == member_path,
+            _ => true,
+        }
+    };
+    let selection_matches = if property == "all" {
+        value["items"].as_array().is_some_and(|rows| !rows.is_empty() && rows.iter().all(valid_row))
+            && value.get("property").is_none() && value.get("value").is_none()
+    } else {
+        value["property"].as_str() == Some(property.as_str()) && value.get("items").is_none() && valid_row(&value)
+    };
     if value["ok"].as_bool() != Some(true)
         || value["type"].as_str() != Some("device")
         || value["operation"].as_str() != Some("get")
-        || value["name"].as_str().and_then(parse_hex_uuid).is_none()
+        || !selection_matches
     {
-        return Err(malformed("live device property report is missing a resolved member GUID or has the wrong operation"));
+        return Err(malformed("live device property report did not confirm the requested property selection"));
     }
     Ok(value)
 }
@@ -3898,19 +3940,23 @@ mod tests {
 
     #[test]
     fn device_property_report_requires_exact_pool_and_valid_member() {
+        let member = hex_uuid(&[0x81; 16]);
         let route = LivePoolRoute {
             command: "device",
             operation: "get",
             pool: "tank",
             pool_uuid: Some([0x42; 16]),
             json: true,
-            args: LivePoolAdminArgs::default(),
+            args: live_admin_args([
+                ("member", LivePoolAdminArg::String(member.clone())),
+                ("property", LivePoolAdminArg::String("all".into())),
+            ]),
         };
         let uuid = hex_uuid(&[0x42; 16]);
-        let member = hex_uuid(&[0x81; 16]);
         let report = serde_json::json!({
             "ok": true, "operation": "get", "type": "device", "name": member,
-            "pool": "tank", "pool_name": "tank", "pool_uuid": uuid, "items": [],
+            "pool": "tank", "pool_name": "tank", "pool_uuid": uuid,
+            "items": [{"property": "identity.guid", "value": member}],
         });
         for (field, wrong, diagnostic) in [
             ("pool_uuid", serde_json::json!(hex_uuid(&[0x43; 16])), "requested Pool name and UUID"),

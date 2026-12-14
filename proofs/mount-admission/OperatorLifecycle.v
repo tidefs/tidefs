@@ -1252,18 +1252,23 @@ Qed.
 
 Print Assumptions live_dataset_set_requires_exact_property_value_and_clear_mode.
 
-(* The owner resolves the member selector as a GUID or a runtime path. The
-   CLI publishes a report only with the selected Pool and a valid member ID. *)
-Definition live_device_property_report expected reply legacy_name member_guid_valid :=
-  live_pool_scrub_report expected reply legacy_name && member_guid_valid.
+(* The owner resolves the selector as a GUID or an exact runtime path. The
+   CLI requires a valid reported GUID and one matching selector. *)
+Definition live_device_property_report expected reply legacy_name member_guid_valid
+    guid_matches path_matches property_matches :=
+  live_pool_scrub_report expected reply legacy_name && member_guid_valid &&
+  (guid_matches || path_matches) && property_matches.
 
 Theorem live_device_property_report_requires_selected_pool_and_member
-    expected reply legacy_name member_guid_valid :
-  live_device_property_report expected reply legacy_name member_guid_valid = true ->
-  reply = Some expected /\ legacy_name = fst expected /\ member_guid_valid = true.
+    expected reply legacy_name member_guid_valid guid_matches path_matches property_matches :
+  live_device_property_report expected reply legacy_name member_guid_valid
+    guid_matches path_matches property_matches = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ member_guid_valid = true /\
+  (guid_matches = true \/ path_matches = true) /\ property_matches = true.
 Proof.
-  unfold live_device_property_report. rewrite andb_true_iff.
-  intros [Pool Member]. apply live_scrub_findings_require_matching_identity in Pool. tauto.
+  unfold live_device_property_report. rewrite !andb_true_iff, orb_true_iff.
+  intros [[[Pool Member] Selector] Property].
+  apply live_scrub_findings_require_matching_identity in Pool. tauto.
 Qed.
 
 Print Assumptions live_device_property_report_requires_selected_pool_and_member.

@@ -152,7 +152,14 @@ impl PropertyRows {
         }
     }
 
-    fn render_json(mut self, pool: &str, object: &str, kind: &str, selector: &str, pool_uuid: Option<[u8; 16]>) -> LivePoolAdminResponse {
+    fn render_json(self, pool: &str, object: &str, kind: &str, selector: &str, pool_uuid: Option<[u8; 16]>) -> LivePoolAdminResponse {
+        self.render_json_with_fields(pool, object, kind, selector, pool_uuid, [])
+    }
+
+    fn render_json_with_fields(
+        mut self, pool: &str, object: &str, kind: &str, selector: &str, pool_uuid: Option<[u8; 16]>,
+        extra: impl IntoIterator<Item = (String, Value)>,
+    ) -> LivePoolAdminResponse {
         let mut value = if selector == "all" {
             self.0.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             json!({"items": self.0.iter().map(PropertyRow::json).collect::<Vec<_>>()})
@@ -170,6 +177,7 @@ impl PropertyRows {
             fields.insert("pool_name".into(), json!(pool));
             fields.insert("pool_uuid".into(), json!(crate::vfs_engine_impl::live_admin_hex_encode(&pool_uuid)));
         }
+        fields.extend(extra);
         LivePoolAdminResponse::ok_machine_json(value.to_string())
     }
 }
@@ -436,7 +444,9 @@ pub fn device_report(
     add_compression(&mut rows, property, measured.and_then(|v| v.compression_io_bytes));
     let pool_name = &pool.config().name;
     if request.output.wants_json() {
-        rows.render_json(pool_name, &member_guid, "device", property, Some(pool.pool_guid()))
+        let member_path = member.runtime_locator.as_deref().and_then(std::path::Path::to_str);
+        rows.render_json_with_fields(pool_name, &member_guid, "device", property, Some(pool.pool_guid()),
+            [("member_path".into(), json!(member_path))])
     } else {
         rows.render(pool_name, &member_guid, "device", property, false, request.byte_units)
     }
