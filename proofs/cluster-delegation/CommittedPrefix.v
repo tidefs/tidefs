@@ -70,3 +70,66 @@ Theorem filesystem_next_batch_bounded window matched advertised seen applied bat
   reply_floor window matched advertised <= seen -> batch <= window ->
   matched + batch <= applied + 2 * window.
 Proof. unfold reply_floor. lia. Qed.
+
+Module AcknowledgedCut.
+(* One stable roster, one failure scenario, one exact log prefix. A seat
+   qualifies if an append there would leave a complete path to the bytes
+   after this cut. This is not a test of the seat's local commit cursor. *)
+Section Roster.
+Variable survives : nat -> bool.
+Definition broken := filter (fun i => negb (survives i)).
+Definition intact := filter survives.
+
+Lemma counts xs : length (broken xs) + length (intact xs) = length xs.
+Proof.
+  unfold broken, intact. induction xs as [|i xs IH]; simpl; auto.
+  destruct (survives i); simpl; lia.
+Qed.
+
+Lemma take n (xs : list nat) : NoDup xs -> n <= length xs ->
+  exists ys, NoDup ys /\ incl ys xs /\ length ys = n.
+Proof.
+  intros D. revert n. induction D as [|i xs N D IH]; intros n L.
+  - exists []. simpl in *. repeat split; auto using incl_refl, NoDup_nil; lia.
+  - destruct n as [|n].
+    + exists []. repeat split; auto using incl_nil_l, NoDup_nil.
+    + simpl in L. destruct (IH n ltac:(lia)) as (ys & U & I & E).
+      exists (i :: ys). split; [constructor; [intro B; exact (N (I i B))|auto]|].
+      split; [apply incl_cons; [now left|now apply incl_tl]|simpl; lia].
+Qed.
+
+Lemma none xs : intact (broken xs) = [].
+Proof.
+  unfold intact, broken. induction xs as [|i xs IH]; simpl; auto.
+  destruct (survives i) eqn:B; simpl; auto. rewrite B. exact IH.
+Qed.
+
+(* Any q distinct seats might have supplied the append replies. The
+   worst set takes all possible broken paths first. *)
+Theorem every_set seats q needed : NoDup seats -> q <= length seats ->
+  ((forall replies, NoDup replies -> incl replies seats -> q <= length replies ->
+      needed <= length (intact replies)) <->
+   needed <= q - length (broken seats)).
+Proof.
+  intros D Q. split.
+  - intro All. pose proof (counts seats).
+    destruct (take (q - length (broken seats)) (intact seats)
+      (NoDup_filter _ D) ltac:(lia)) as (ys & U & I & L).
+    assert (S : incl (broken seats ++ ys) seats).
+    { apply incl_app; [apply incl_filter|]. eapply incl_tran; [exact I|apply incl_filter]. }
+    assert (F : NoDup (broken seats ++ ys)).
+    { apply NoDup_app; [apply NoDup_filter, D|exact U|].
+      intros i B E. apply filter_In in B as [_ N]. specialize (I i E).
+      apply filter_In in I as [_ P]. rewrite P in N. discriminate. }
+    specialize (All _ F S). rewrite length_app in All.
+    pose proof (none seats) as Z. pose proof (counts ys).
+    unfold intact in *. rewrite filter_app, Z in All. simpl in All. lia.
+  - intros N replies R I Q'.
+    assert (B : length (broken replies) <= length (broken seats)).
+    { apply NoDup_incl_length; [apply NoDup_filter, R|].
+      intros i H. apply filter_In in H as [M E]. apply filter_In. auto. }
+    pose proof (counts replies). lia.
+Qed.
+End Roster.
+Print Assumptions every_set.
+End AcknowledgedCut.

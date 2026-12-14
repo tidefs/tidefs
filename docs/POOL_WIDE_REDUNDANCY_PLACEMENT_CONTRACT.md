@@ -648,6 +648,75 @@ matched all 12,288 groups of four cuts. With all voters eligible, 144 of 768
 assignments passed every cut, 72 with C and D together. This exercises the
 Rust membership projection, not real sites, elections or acknowledged I/O.
 
+#### Which journals protect an acknowledged write?
+
+**Mirroring a Pool member cannot protect a write that hasn't reached it.**
+Put voters A, B and C at different sites. A leads. C misses a write. B
+persists it and replies, but misses the next message announcing commit.
+A commits, applies and returns success. Lose A. B and C can recover the
+write together even though neither member has it. But if B's only journal
+disk fails with A, neither surviving member nor C's journal has the bytes.
+This second loss exceeds the [reference one-voter guarantee](../openspec/changes/design-verified-tidefs/cluster-protocol.md#replication-client-coherence-and-fencing).
+
+The [block record](../crates/tidefs-pool-log/src/volume.rs) includes the data.
+[Journal append](../crates/tidefs-pool-log/src/disk.rs) syncs the entries and
+publishes their end separately from the local commit index. On restart,
+[replay](../crates/tidefs-pool-log/src/voter.rs) stops at that index. Keep
+the later entries for consensus to reconcile. Never promote a surviving
+tail to committed data on its own. A [member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk)
+needs the original journal and verified seed. The member cannot rebuild
+its journal. A journal ID proves neither freshness nor commitment.
+
+**Proposed admission rule.** For a stable group of `n` distinct seats where
+any `q` can supply the durable appends, check every failure case required
+by the dataset. Count `b` seats whose append would **not** leave a complete
+path to this prefix's bytes in that case. Count a seat once even if two
+failures hit it. Include the journal, its binding and all required base
+content. A missing proof earns no credit. If `1 <= q <= n`, the minimum
+number of surviving paths over all possible reply sets is
+`max(0, q - b)`. The worst set uses broken paths first. Require at least
+one. This counts seats, not independent failure domains or erasure shards.
+For shared dependencies, apply the same failure to every path that uses
+them. If a path depends on which other seats replied, check the permitted
+sets and [complete recovery routes](#check-one-recovery-route-end-to-end)
+directly. The count proves neither a majority nor permission to serve.
+
+With one self-contained voter per site and a majority of two out of three,
+one site loss removes at most one append. To cover **one site plus one
+other disk** with the same reply rule, every seat outside the failed site
+must keep its path through that disk loss. Protect the journals as well
+as the bases. Alternatively, three
+durable appends on independent paths would leave one after two losses,
+but success would wait for the slowest site and stall if any site were
+missing. That still wouldn't restore two votes. Don't change the election
+threshold, infer a third append from the roster or wait for a follower to
+apply the very entry its reply must commit.
+
+Pool placement must qualify the group **before** accepting the policy.
+For a shared log, cover the union of the retained datasets' failure cases,
+including while an edit is unapplied. Use the same rule for files and
+volumes. Keep local-only placement free of Raft work. Scan a small roster.
+For repeated checks on larger groups, cache a seat mask per relevant loss
+domain and combine losses with bitwise OR and a population count. This
+shortcut requires that each broken path already fails under at least one
+constituent loss. If two losses together can exhaust a mirror, evaluate
+the combined cut instead. For `d` cached domains and `k` losses this costs
+`d * ceil(n/64)` words and `O(k * ceil(n/64))` word operations per cut.
+Fall back to the walk when masks exceed the budget or change too often.
+Recheck on membership, topology, binding or protection changes. Before
+retiring any old path, prove the replacement covers **already acknowledged**
+prefixes. Today's full log refuses prefix purge.
+
+[AcknowledgedCut.every_set](../proofs/cluster-delegation/CommittedPrefix.v)
+proves the count for a fixed survival predicate, not physical placement or
+Raft. The Linux [quorum test](../crates/tidefs-pool-log/tests/quorum.rs)
+`surviving_journal_recovers_a_write_neither_follower_applied` exercises
+the A/B/C sequence. Only A's member recorded the write. B refused to open
+without its journal. With their original journals, B and C elected a leader
+and returned the acknowledged root and all 4,096 bytes without resubmission.
+This uses regular files and an in-process transport, not independent sites,
+a power cut or a mounted volume.
+
 ## Turn intent into a durable placement
 
 1. **Inventory.** Nodes provide stable device identities and incarnations,

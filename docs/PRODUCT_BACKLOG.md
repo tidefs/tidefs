@@ -1641,9 +1641,18 @@ evidence that it used combined file preparation.
      first successor write after confirmed replacement and resume. Time
      the slowest required reply and recovery. Virtual cuts alone do not
      qualify independent sites.
-   - **Taken — session six:** specify which clustered acknowledgments can
-     protect a dataset through site and disk loss. Trace the block voter
-     journal and Pool member paths; separate replay evidence from a vote.
+   - **[Qualify the journals behind each acknowledgment](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-journals-protect-an-acknowledged-write).**
+     Pool placement and the replicated log: bind journal and base paths to
+     verified devices and sites. Refuse a site-plus-disk guarantee on three
+     single-journal voters even with mirrored members. Repeat the
+     [delayed commit notice](../crates/tidefs-pool-log/tests/quorum.rs)
+     through mounted FUSE sync and ublk FLUSH. Rotate the isolated follower,
+     stop the leader and reopen the other two. Check exact bytes, result
+     and successor write. Withhold the remaining up-to-date journal and
+     require refusal. Repeat on protected journals with one disk missing.
+     Compare sync p99, durable replies, cross-site bytes and time to resume
+     at equal protection. Check the full failure walk against cached results
+     after a disk move and before releasing any old path.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
      The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      checks admission before commit at exact fit and one frame short. Fresh

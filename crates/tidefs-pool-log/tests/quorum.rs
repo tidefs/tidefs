@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Three independently persisted Raft nodes, with a controllable in-process
 //! message transport. This test never chooses a term, log index or commit cut.
-use tidefs_pool_log::LogNode;
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
@@ -20,7 +19,7 @@ use tidefs_delegation_rpc::{
     authority::{Decision, EnrolledHolder},
     Access, Scope,
 };
-use tidefs_pool_log::{Domain, Types, Voter};
+use tidefs_pool_log::{Domain, LogNode, Types, Voter};
 use tokio::time::{sleep, timeout};
 
 #[path = "support/volume.rs"]
@@ -31,6 +30,7 @@ type Engine = Voter;
 struct Bus {
     nodes: BTreeMap<u64, Engine>,
     cut: Option<u64>,
+    last_commit_notice: Option<u64>,
     refuse_next_probes: BTreeMap<(u64, u64), usize>,
     refused_probes: BTreeMap<(u64, u64), usize>,
 }
@@ -84,8 +84,14 @@ impl RaftNetwork<Types> for Link {
         msg: AppendEntriesRequest<Types>,
         _: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
+        // Drop the whole message, never modify the leader's commit index.
+        let limit = self.f.bus.lock().unwrap().last_commit_notice;
+        if matches!((limit, msg.leader_commit), (Some(n), Some(id)) if id.index > n) {
+            return Err(Unreachable::new(&io::Error::other("commit notice lost")).into());
+        }
         if self.refuse_probe && msg.entries.is_empty() {
-            *self.f
+            *self
+                .f
                 .bus
                 .lock()
                 .unwrap()
@@ -120,6 +126,23 @@ impl RaftNetwork<Types> for Link {
         Err(Unreachable::new(&io::Error::other("no snapshot profile")).into())
     }
 }
+// A stopped core may still have a log reader releasing the store.
+// Never start the replacement until it acquires the owner lock.
+async fn reopen(mut attempt: impl AsyncFnMut() -> io::Result<Engine>) -> Engine {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match attempt().await {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                result => break result.unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("stopped voter did not release its store")
+}
+
 async fn start(id: u64, b: &Arc<Mutex<Bus>>, d: &Domain, path: &Path, recover: bool) -> Engine {
     let dir = path.join(id.to_string());
     let factory = Factory {
@@ -127,24 +150,10 @@ async fn start(id: u64, b: &Arc<Mutex<Bus>>, d: &Domain, path: &Path, recover: b
         bus: b.clone(),
     };
     let r = if recover {
-        // A stopped core may still have a log reader releasing the store.
-        // Never start the replacement until it acquires the owner lock.
-        timeout(Duration::from_secs(3), async {
-            loop {
-                match Voter::reopen(&dir, d.clone(), id, factory.clone()).await {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        sleep(Duration::from_millis(10)).await;
-                    }
-                    result => return result,
-                }
-            }
-        })
-        .await
-        .expect("stopped voter did not release its store")
+        reopen(|| Voter::reopen(&dir, d.clone(), id, factory.clone())).await
     } else {
-        Voter::create(&dir, d.clone(), id, factory).await
-    }
-    .unwrap();
+        Voter::create(&dir, d.clone(), id, factory).await.unwrap()
+    };
     b.lock().unwrap().nodes.insert(id, r.clone());
     r
 }
@@ -221,35 +230,54 @@ async fn recheck_needs_a_new_quorum_on_the_same_voter() {
         r.stop().await.unwrap();
     }
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn canonical_read_check_recovers_after_two_complete_failures() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let bus = Arc::new(Mutex::new(Bus::default()));
+
+async fn open_volume(
+    dir: &Path,
+    domain: &Domain,
+    bus: &Arc<Mutex<Bus>>,
+    id: u64,
+    journal: &Path,
+    create: bool,
+) -> io::Result<Engine> {
+    let member = dir.join(format!("member-{id}"));
+    let node = Voter::open_canonical(
+        journal,
+        domain.clone(),
+        id,
+        Factory {
+            me: id,
+            bus: bus.clone(),
+        },
+        |read_only| volume::open_member(dir, &member, read_only),
+        "vol".to_owned(),
+        create,
+        None,
+    )
+    .await?;
+    bus.lock().unwrap().nodes.insert(id, node.clone());
+    Ok(node)
+}
+
+async fn volume_trio(dir: &Path, bus: &Arc<Mutex<Bus>>) -> (Domain, BTreeMap<u64, Engine>) {
     let (domain, seed) = volume::seed(dir, [72; 16]);
     let mut nodes = BTreeMap::new();
     for id in 1..=3 {
-        let member = dir.join(format!("member-{id}"));
-        volume::copy_member(&seed, &member);
-        let node = Voter::open_canonical(
-            &dir.join(format!("log-{id}")),
-            domain.clone(),
-            id,
-            Factory {
-                me: id,
-                bus: bus.clone(),
-            },
-            |read_only| volume::open_member(dir, &member, read_only),
-            "vol".to_owned(),
-            true,
-            None,
-        )
-        .await
-        .unwrap();
-        bus.lock().unwrap().nodes.insert(id, node.clone());
+        volume::copy_member(&seed, &dir.join(format!("member-{id}")));
+        let journal = dir.join(format!("log-{id}"));
+        let node = open_volume(dir, &domain, bus, id, &journal, true)
+            .await
+            .unwrap();
         nodes.insert(id, node);
     }
     nodes[&1].bootstrap().await.unwrap();
+    (domain, nodes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn canonical_read_check_recovers_after_two_complete_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let (_, nodes) = volume_trio(tmp.path(), &bus).await;
     let leader = live_leader(&nodes, None).await;
     let node = &nodes[&leader];
     let term = node.metrics().current_term;
@@ -270,6 +298,125 @@ async fn canonical_read_check_recovers_after_two_complete_failures() {
     );
     bus.lock().unwrap().nodes.clear();
     for (_, node) in nodes {
+        node.stop().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn surviving_journal_recovers_a_write_neither_follower_applied() {
+    use tidefs_delegation_rpc::{authority::WriteStatus, Holder};
+    use tokio_rustls::rustls::{pki_types::PrivateKeyDer, RootCertStore};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let (domain, nodes) = volume_trio(dir, &bus).await;
+    let leader = live_leader(&nodes, None).await;
+    let current = &nodes[&leader];
+    let follower = leader % 3 + 1;
+    let behind = follower % 3 + 1;
+
+    // Local holder admission, not a test of the TLS transport.
+    let key = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let client = EnrolledHolder {
+        scope: Scope {
+            pool: domain.pool,
+            dataset: domain.dataset,
+            holder: [4; 16],
+            incarnation: Nz::MIN,
+        },
+        leaf: key.cert.into(),
+    };
+    let holder = Holder::start(
+        dir,
+        client.scope,
+        RootCertStore::empty(),
+        vec![client.leaf.clone()],
+        PrivateKeyDer::Pkcs8(key.key_pair.serialize_der().into()),
+    )
+    .unwrap();
+    let wait = current.inspect(|t| t.acquire(client, Access::Write).unwrap());
+    let Decision::Waiting(ticket) = current.propose(&wait).await.unwrap().1 else {
+        panic!("writer not queued")
+    };
+    let activate = current.inspect(|t| t.activate_writer(ticket));
+    let (before, Decision::Offered(offer)) = current.propose(&activate).await.unwrap() else {
+        panic!("writer not granted")
+    };
+    holder.offer(offer).unwrap();
+    timeout(Duration::from_secs(8), async {
+        while !nodes
+            .values()
+            .all(|n| n.metrics().last_applied.is_some_and(|i| i.index >= before))
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Only one follower can receive the write. It must reply to the
+    // append before the leader can announce that the write committed.
+    {
+        let mut b = bus.lock().unwrap();
+        b.cut = Some(behind);
+        b.last_commit_notice = Some(before);
+    }
+    let data = [0x73; 4096];
+    let mut op = domain
+        .prepare_write(&holder, offer.serial, Nz::MIN, domain.root, 0, &data)
+        .unwrap();
+    let reply = timeout(Duration::from_secs(5), current.write(op.request()))
+        .await
+        .unwrap()
+        .unwrap();
+    let written = op.resolve(&reply).unwrap();
+    assert_eq!(written.status, WriteStatus::Written);
+    assert_eq!(written.count, 4096);
+    assert!(written.index.get() > before);
+    bus.lock().unwrap().nodes.clear();
+    for (_, node) in nodes {
+        node.stop().await.unwrap();
+    }
+    for id in [leader, follower, behind] {
+        let member = dir.join(format!("member-{id}"));
+        let pool = volume::open_member(dir, &member, true).unwrap();
+        let history = pool.replicated_volume_history().unwrap();
+        if id == leader {
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].write.index, written.index.get());
+            assert_eq!(history[0].after, written.root);
+        } else {
+            assert!(history.is_empty());
+        }
+    }
+
+    // Neither intact member is sufficient without the original journal.
+    // Restore only the two followers. Never retry the write.
+    let cold = Arc::new(Mutex::new(Bus::default()));
+    let missing = dir.join("missing");
+    let err = open_volume(dir, &domain, &cold, follower, &missing, false)
+        .await
+        .err()
+        .expect("bound member opened without a journal");
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    assert!(!missing.exists());
+    let mut survivors = BTreeMap::new();
+    for id in [follower, behind] {
+        let journal = dir.join(format!("log-{id}"));
+        let node = reopen(|| open_volume(dir, &domain, &cold, id, &journal, false)).await;
+        survivors.insert(id, node);
+    }
+    let next = live_leader(&survivors, None).await;
+    let mut dst = [0; 4096];
+    let root = survivors[&next]
+        .read_volume(&holder, offer.serial, 0, &mut dst)
+        .await
+        .unwrap();
+    assert_eq!(root, written.root);
+    assert_eq!(dst, data);
+    cold.lock().unwrap().nodes.clear();
+    for (_, node) in survivors {
         node.stop().await.unwrap();
     }
 }
