@@ -244,7 +244,7 @@ livedamagedread)
     path=/native/subdir/ordinary
     if [ "$shape" = sparse ]; then
         path=/native/subdir/sparse
-        /bin/check-sparse check "$path" /native/sparse-alias
+        /bin/check-sparse prime "$path" /native/sparse-alias
     else
         [ "$($bb cat "$path")" = 'ordinary named filesystem' ]
     fi
@@ -252,10 +252,19 @@ livedamagedread)
     read -r go
     [ "$go" = damaged ]
     # The host changed the disposable backing member after this file was read.
+    if [ "$shape" = sparse ]; then
+        /bin/check-sparse cached "$path" "$f"
+        echo M3:ordinary-native-verified-window-reused
+    fi
     echo 3 >/proc/sys/vm/drop_caches
-    if $bb dd if="$path" of=/read-result bs=4096 count=1 2>/read-error; then exit 31; fi
-    $bb grep -F 'Structure needs cleaning' /read-error
-    [ ! -s /read-result ]
+    if [ "$shape" = sparse ]; then
+        /bin/check-sparse damaged "$path" /native/sparse-alias
+        echo M3:ordinary-native-damaged-extent-neighbors-unpublished
+    else
+        if $bb dd if="$path" of=/read-result bs=4096 count=1 2>/read-error; then exit 31; fi
+        $bb grep -F 'Structure needs cleaning' /read-error
+        [ ! -s /read-result ]
+    fi
     $bb umount /native
     $bb rmmod tidefs_posix_vfs
     echo M3:ordinary-named-livedamagedread-verified;;

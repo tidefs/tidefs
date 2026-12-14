@@ -1490,7 +1490,10 @@ def damage_mounted_chunk(disk, component="body", shape="inline"):
             damaged = hashlib.sha256(image).digest()
 
         try:
-            boot(disk, shape, 'livedamagedread', f'live-damaged-{component}', intervene=damage)
+            console = boot(disk, shape, 'livedamagedread', f'live-damaged-{component}', intervene=damage)
+            if shape == 'sparse':
+                assert 'M3:ordinary-native-verified-window-reused' in console
+                assert 'M3:ordinary-native-damaged-extent-neighbors-unpublished' in console
             assert damaged is not None and hashlib.sha256(image).digest() == damaged
         finally:
             image[offset] = saved

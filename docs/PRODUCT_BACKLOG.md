@@ -13636,17 +13636,41 @@ acceptance. The measured cold path now has one full scalar digest per
 miss; do not remove it. Exact bench and fault logs SHA-256:
 `41bdf7ac38b4eee0f84b4197d8d6ddb2e8d79340842047ed19d98a45a00659ad`.
 
-**Taken — session three, cache an already-verified native read extent.**
-On the matched 42 MiB file and Linux `7.0.0-44-generic`, a fresh guest
-reading one random 4 KiB page per 128 KiB extent favored TideFS (50 versus
-20 MiB/s). Reading every page in shuffled order favored OpenZFS (178 versus
-52 MiB/s). A native cache miss already verifies the full record, but Linux
-may retain only the requested page. Try filling more locked pages of the
-same selected extent with that one verification. Bound the addition to the
-existing clean fill batch and stop at holes and other extents; retain
-Linux-managed allocation, exact fault behavior, and the original fallback.
-This owns clean native readahead only, not mounted FUSE retention, BLAKE3
-or raw admission, and does not qualify writes or timed xfstests.
+**Cache a bounded part of an already-verified native read extent.**
+Clean native readahead may add Linux-locked pages from the selected
+extent to the original request, in one aligned window of eight pages.
+It does not expand into a hole, the next extent or the padded EOF page.
+Linux can stop expansion early. The existing fill still verifies the
+entire record and publishes nothing from a failed batch; demand reads,
+active intent and writable mounts keep their existing paths.
+`NativeReadonlyExtentWindow.v` checks the interval constraints assuming
+Linux supplies a contiguous locked range. It does not prove Linux I/O.
+
+| Matched VM104 read on Linux `7.0.0-44-generic` | Prior TideFS MiB/s | Bounded window MiB/s | OpenZFS MiB/s |
+| --- | ---: | ---: | ---: |
+| Shuffled every 4 KiB page | 51.592 | 324.959 | 183.570 |
+| One random page per 128 KiB stratum | 50.515 | 45.493 | 17.228 |
+| Sequential 4 KiB | 556.112 | 565.543 | 592.957 |
+
+Each arm used three alternating fresh-guest boots, QD1, the exact 42 MiB
+file and a read-only raw VirtIO member. Both random patterns used the
+same advised-random permutation per arm. OpenZFS 2.4.1 used BLAKE3,
+128 KiB records and compression off. File and whole-member hashes matched.
+Shuffled p95/p99 in microseconds were 104/109 before, 79/110 with the
+window, and 43/239 for OpenZFS. A full 32-page trial reached 792 MiB/s
+shuffled but fell to 35 MiB/s on isolated requests; the eight-page bound
+reduces that amplification. This qualifies neither representative mixed
+I/O nor memory-pressure behavior, sustained writes or timed xfstests.
+
+On pinned Linux 7.3.8, after reading one page and damaging the selected
+body, a different page in the window still returned exact cached bytes.
+After dropping the raw device cache, an uncached page in the next window
+returned `EUCLEAN`. Evicting file pages made both the original and the
+other page fail without publishing damaged data. An unmodified module
+failed the new neighbor-hit assertion. Sparse holes and the separate EOF
+extent stayed readable, the restored file and hard link matched, and
+mounted sync-growth recovered after the existing cuts. Evidence SHA-256:
+`6d18280840a1cb2381c2e63541cd94c08b1d3518303061bb354cf9130e9b3428`.
 
 **Native raw checkpoint digest stack.**
 The Ubuntu `7.0.0-44-generic` comparator hit its worker stack guard in
