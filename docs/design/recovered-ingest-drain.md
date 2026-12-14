@@ -494,6 +494,41 @@ alone does not establish exclusion against the native carrier's block
 claim. Verify both custody boundaries before enabling this operation;
 do not expose it through ordinary import, export, or repair.
 
+Keep the exact local import record for the entire operation, including
+member acquisition and release. On Linux, use the existing native
+ordinary member claim as the candidate for lower-device exclusion. It
+checks the actual block device, restricted writer accounting, and absence
+of partition aliases. The offline operation must run on that claimed
+member and revalidate the Pool and label bytes there. Do not pass an
+unrestricted writable descriptor back to the CLI or reopen by path to
+write. Release the member after the I/O and final readback are terminal;
+only then release the import record. Neither claim alone proves both
+forms of custody. A regular file remains useful for label-cut tests but
+does not qualify this native block custody path.
+
+`RecoveredIngestDrain.GuardCustody` checks the acquisition and release
+order. In the model, a verified member claim follows the import record,
+and neither claim can be released while label I/O is outstanding. It
+assumes the native claim actually excludes writes; it does not prove
+that the installer holds it.
+
+Do not substitute userspace `O_EXCL` for verified write exclusion. On a
+disposable 64 MiB Linux loop member, an ordinary writable open and a
+writable `O_EXCL` open coexisted in either order; a second `O_EXCL` open
+failed with `EBUSY`. The probe did not change any member bytes or run
+the native module. Linux log SHA-256:
+`773a35c01c6b59388e130601ddb2730f10774d7f04fc1c60fb25110076ae5034`.
+
+Extend the [native block custody trial](../../validation/ublk-to-native/README.md)
+to test the installer on the retained member. A live ordinary writer
+must make installation refuse before the first label write. While the
+installer holds both claims, test that a competing import and native
+attach cannot obtain write custody. When write exclusion is ineffective
+or the device identity differs, refuse without changing the image.
+Reacquire after release and test interruption between the label writes.
+This is a one-time operation: do not add a kernel round trip or an
+import lock to the steady-state ingest path.
+
 Use the existing label encoder to derive a marked image that changes
 only the incompatibility flag and the checksum that covers it. Keep the
 same Pool, member, topology, layout, roster, and exported state. Write

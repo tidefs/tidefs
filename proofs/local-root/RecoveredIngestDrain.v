@@ -408,6 +408,41 @@ Print Assumptions mate_without_exact_authority_is_not_repaired.
 Print Assumptions readback_requires_both_marked_images.
 End InstallGuard.
 
+Module GuardCustody.
+(* Member admission includes effective write exclusion and the identity
+   check on the claimed handle. An import record alone is not admission. *)
+Inductive owner := Unclaimed | ImportHeld | MemberHeld | LabelIoInFlight.
+Inductive event := TakeImport | TakeMember (verified : bool) | IssueLabelIo
+  | JoinLabelIo | ReleaseMember | ReleaseImport.
+
+Definition step state operation : option owner :=
+  match state, operation with
+  | Unclaimed, TakeImport => Some ImportHeld
+  | ImportHeld, TakeMember true => Some MemberHeld
+  | MemberHeld, IssueLabelIo => Some LabelIoInFlight
+  | LabelIoInFlight, JoinLabelIo => Some MemberHeld
+  | MemberHeld, ReleaseMember => Some ImportHeld
+  | ImportHeld, ReleaseImport => Some Unclaimed
+  | _, _ => None
+  end.
+
+Theorem label_io_requires_both_claims state next :
+  step state IssueLabelIo = Some next -> state = MemberHeld /\ next = LabelIoInFlight.
+Proof. destruct state; simpl; try discriminate; intros [= <-]; auto. Qed.
+
+Theorem import_release_requires_member_release state next :
+  step state ReleaseImport = Some next -> state = ImportHeld /\ next = Unclaimed.
+Proof. destruct state; simpl; try discriminate; intros [= <-]; auto. Qed.
+
+Theorem no_claim_release_while_label_io_is_in_flight :
+  step LabelIoInFlight ReleaseMember = None /\ step LabelIoInFlight ReleaseImport = None.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions label_io_requires_both_claims.
+Print Assumptions import_release_requires_member_release.
+Print Assumptions no_claim_release_while_label_io_is_in_flight.
+End GuardCustody.
+
 (* Exact identities stand for authenticated references, not generations
    taken alone. The protected projection binds the dataset root, coverage,
    roster and policy that an unrelated edit must leave unchanged. *)

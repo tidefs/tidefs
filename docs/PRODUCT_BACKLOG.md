@@ -19826,9 +19826,10 @@ mixed pair writes only the old primary. Linux verified ordinary writer
 refusal after a complete backup write and after loss of either marked
 copy. No format bit or installer landed.
 
-**Taken — snajpagent: bind the ingest installer to both custody checks.**
-Choose the retained member and import claim needed for the offline
-installer. Check whether a Linux exclusive open is enough on its own.
+**Design and Linux probe — require both custody checks for the ingest guard.**
+On a loop block member, `O_EXCL` did not exclude ordinary writable opens.
+The installer candidate retains the exact import record and uses checked
+native block write exclusion. The installer and its combined test are open.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
