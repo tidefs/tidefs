@@ -5141,10 +5141,13 @@ writes for either a missing volume or a filesystem target after the fix.
 The same test grew a valid volume from 8 to 16 MiB and read the committed
 capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
-**Taken — session e384, validate the ordinary volume map root before growth.**
-Reject an unreadable map entry node before offline activation and again
-before resizing the recovered volume. Preserve sparse growth and shrink
-tail checks.
+**Ordinary volume growth verifies the map entry node before publishing.**
+On Linux, the old offline CLI reported success at 8 MiB while retaining an
+unreadable map. The fixed command refuses growth without member writes,
+both at the same map depth and when adding a level. After repair, growth to
+260 MiB preserved the original block and exposed zeroes in the new space.
+The writer rechecks the recovered map entry node. Shrink is unchanged, and
+the growth check is not a full scrub.
 
 **Volume resize reports size conversion refusals as JSON when requested.**
 On Linux, a short size suffix with `--units raw` previously produced only
