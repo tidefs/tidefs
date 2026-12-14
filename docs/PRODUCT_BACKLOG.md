@@ -42121,6 +42121,17 @@ native modules built; that is not runtime verification. Do not select this
 format. Linux log SHA-256:
 `2160d8ec60ac3799ead2f44a8f2be48105bac33cbd6fd1506650faad9b311fb0`.
 
+**Taken — session three, one complete content object per eligible mapped
+file.** On the private mapped singleton, compare the already supported
+checksummed content object against chunk-plus-manifest publication, for
+contiguous complete writes from an empty base. Change neither the stock
+writer nor the native namespace. Keep the existing chunked path for
+sparse, transformed and incremental data. Require the exact full first
+fill, five mixed refills with named progress, cold reads and unchanged
+barriers; also measure the cost of the next 4 KiB edit. Reject a design
+that shifts an unbounded recopy to that edit or loses integrity and
+retirement evidence. See [the trial](design/foreground-storage-redesign.md#one-complete-file-as-one-placement).
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

@@ -152,6 +152,36 @@ receipt write did not remove the need for the old and new placement trees
 to coexist until selection. Do not carry the new leaf layout into the
 replacement design or claim native recovery from the successful build.
 
+#### One complete file as one placement
+
+The complete-file checkpoint already owns a bounded contiguous image of a
+file with an authenticated empty predecessor. Today it encodes that image
+as many placements and receipts plus a content manifest; each logical
+chunk also appears in the signed transaction. For this trial, store a
+single checksummed content object using the format the two readers already
+decode. Its receipt and signed content entry must identify the same
+inode, data version, size and checked bytes. No new layout, selector,
+receipt policy or relaxed staging/recovery budget. Only the complete-file
+transaction chooses this representation, and only for plain data with no
+retained predecessor, incompatible owner or competing writer buffer.
+
+This targets the amount of live and staged work, not the order of its
+allocation. The bounded body may still need several runs and simultaneous
+custody of the predecessor and successor stays mandatory. A later patch
+cannot publish a whole-file object on this path from a nonempty base.
+The ordinary patch path may still need to read and convert the old image
+once. Measure that conversion, sparse extension, and the next 4 KiB
+sync separately: the trial is not a fix if it trades better refill for
+unacceptable rewrite work. A production replacement must keep surviving
+ranges without repeatedly materializing the same prefix.
+
+Compare the unchanged six-pass 256 MiB Strict and Writeback FUSE-plus-ublk
+fixture, cold reads with exact bytes and metadata, and cuts on both sides
+of selection. Independently damage the object's bytes and its binding;
+no fallback is allowed. Check that the native reader accepts the same
+bounded record on a fixture within its resident limit. The current native
+resident limit and compared OpenZFS durability and drain costs still apply.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
