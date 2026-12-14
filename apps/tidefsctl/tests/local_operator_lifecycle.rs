@@ -10746,6 +10746,67 @@ fn live_snapshot_stdout_stages_sparse_file_before_copying() {
 
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_extract_to_file_preserves_sparse_holes() {
+    use std::os::unix::fs::FileExt;
+
+    const SIZE: u64 = 128 << 20;
+    const TAIL: u64 = SIZE - (1 << 20);
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-live-sparse-file");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let source = pool.mount.join("file");
+    let file = File::create(&source).unwrap();
+    file.write_all_at(b"head", 0).unwrap();
+    file.write_all_at(b"tail", TAIL).unwrap();
+    file.set_len(SIZE).unwrap();
+    file.sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    file.write_all_at(b"live", 0).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let host = work.path().join("output");
+    fs::create_dir(&host).unwrap();
+    let _mount = TestTmpfs::mount(&host, "8m");
+    let expected = tempfile::tempfile_in(work.path()).unwrap();
+    expected.write_all_at(b"head", 0).unwrap();
+    expected.write_all_at(b"tail", TAIL).unwrap();
+    expected.set_len(SIZE).unwrap();
+    let digest = |file: File| blake3::Hasher::new().update_reader(file).unwrap().finalize();
+    let expected = digest(expected);
+    let extract = |output: &Path| bounded_mount_ctl(
+        &pool.mount,
+        &["snapshot", "extract", &target, "file", "-o", output.to_str().unwrap()],
+    );
+    let output = host.join("recovered");
+    success(extract(&output));
+    assert_eq!(fs::read_dir(&host).unwrap().count(), 1);
+    assert_eq!(fs::metadata(&output).unwrap().len(), SIZE);
+    assert_eq!(digest(File::open(&output).unwrap()), expected);
+
+    let output = pool.mount.join("recovered");
+    success(extract(&output));
+    let copy = File::open(&output).unwrap();
+    assert_eq!(copy.metadata().unwrap().len(), SIZE);
+    assert_eq!(rustix::fs::seek(&copy, rustix::fs::SeekFrom::Data(1 << 20)).unwrap(), TAIL);
+    drop(copy);
+    assert_eq!(digest(File::open(&output).unwrap()), expected);
+    let occupied = extract(&output);
+    assert_eq!(occupied.status.code(), Some(1), "{occupied:?}");
+    assert!(String::from_utf8_lossy(&occupied.stderr).contains("requires a new output file"));
+    let mut live = [0; 4];
+    File::open(&source).unwrap().read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(&live, b"live");
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(digest(File::open(&output).unwrap()), expected);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_selects_the_named_filesystem() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "extract-child");
