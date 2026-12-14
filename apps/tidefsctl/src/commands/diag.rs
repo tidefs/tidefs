@@ -245,6 +245,9 @@ fn pool_summary_from_label_group(
             Ok(_) if has_store_layout && labels.conflicting_lifecycle().is_some() => {
                 Some("exported-label-only-conflicting-lifecycle")
             }
+            Ok(_) if has_store_layout && tidefs_pool_import::verify_selected_device_layouts(labels).is_err() => {
+                Some("exported-label-only-invalid-device-layout")
+            }
             Ok(_) if has_store_layout && encrypted => {
                 Some("exported-label-only-encryption-key-required")
             }
