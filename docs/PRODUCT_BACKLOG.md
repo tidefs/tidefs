@@ -5308,6 +5308,10 @@ snapshot, a held child snapshot, and a bookmark. Held, missing, bookmark,
 and read-only requests left the member unchanged. Child and root deletions
 survived reopen with the Pool still exported. Volume deletion is unchanged.
 
+**Taken — session e384, refuse offline filesystem snapshot deletion before writes when its retained manifest is unreadable.**
+Exercise the exported singleton, preserve the snapshot during refusal, and
+verify deletion after restoring the manifest. Not a change to mounted prune.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
