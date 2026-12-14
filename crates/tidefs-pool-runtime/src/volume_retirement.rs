@@ -233,6 +233,45 @@ pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, dem
     }
 }
 
+pub(super) fn verify_omissions_unreachable(
+    runtime: &PoolRuntime,
+    entries: &[(ObjectKey, &[u8])],
+) -> Result<()> {
+    let scan = || -> RetirementScanResult<bool> {
+        let mut protected = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
+        protected.add_roots(&runtime.pool, &runtime.root, false)?;
+        let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pins.roots.len() > MOUNTED_RELEASE_SCAN_LIMIT {
+            return Err(VolumeRetirementScanError::Deferred);
+        }
+        // This publisher owns new read pins. A concurrent drop is harmless.
+        for pin in pins.roots.values().copied() {
+            protected.add_volume(&runtime.pool, pin, false)?;
+        }
+        drop(pins);
+        let mut remaining = MAX_GRAPH_KEYS as u64;
+        for cursor in &runtime.root.volume_reclaim_cursors {
+            if cursor.next_index < cursor.candidate_count {
+                remaining = remaining.checked_sub(cursor.candidate_count)
+                    .ok_or(VolumeRetirementScanError::Deferred)?;
+                let keys = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
+                if keys.len() as u64 != cursor.candidate_count {
+                    return Err(PoolRuntimeError::CorruptRoot("volume-reclaim plan count differs from its cursor").into());
+                }
+                for key in keys { protected.nominate(key)?; }
+            }
+            protected.nominate(cursor.plan.object_key)?;
+        }
+        Ok(entries.iter().all(|(key, _)| !protected.keys.contains(key)))
+    };
+    match scan() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(PoolRuntimeError::CorruptRoot("selected root still needs the omitted reclaim page")),
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+        Err(VolumeRetirementScanError::Deferred) => Err(StoreError::NoSpace.into()),
+    }
+}
+
 fn select(
     runtime: &mut PoolRuntime,
     can_drain_selected_cursor: bool,

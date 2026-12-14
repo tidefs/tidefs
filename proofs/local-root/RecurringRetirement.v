@@ -130,3 +130,44 @@ Proof. destruct side; cbn [finish_split split_peer step state generation live]; 
 Print Assumptions completion_requires_exact_authority.
 Print Assumptions split_cannot_append_even_if_its_peer_is_readable.
 Print Assumptions exact_funded_peer_completes_in_either_order.
+
+(* Candidate stop: first repair the already selected mate, with no change
+   to the member inventory choice. The peer's *prepared* plan never owns
+   a write; an abandoned plan is recomputed from the same semantic state.
+   'fits' compares the verified successor capacity against all obligations
+   in that member's ledger. The other member does not contribute space. *)
+Definition recover_omission v expected repaired witness unheld fresh free_on_peer held_on_peer :=
+  finish_split v expected (repaired && witness) unheld fresh (held_on_peer <=? free_on_peer).
+
+Theorem no_peer_completion_with_short_successor v g repaired exact unheld fresh free held :
+  free < held -> recover_omission v g repaired exact unheld fresh free held = v.
+Proof.
+  intro H. assert (held <=? free = false) as No by (apply Nat.leb_gt; lia).
+  unfold recover_omission, finish_split. rewrite No.
+  destruct (split_peer v); now rewrite ?Bool.andb_false_r.
+Qed.
+
+Theorem cold_selector_cut_and_lease_loser v g exact fresh free held :
+  recover_omission v g false exact true fresh free held = v /\
+  recover_omission v g true exact false fresh free held = v.
+Proof.
+  unfold recover_omission, finish_split; destruct (split_peer v);
+    cbn; now rewrite ?Bool.andb_false_r.
+Qed.
+
+Theorem second_stop_is_unpublished_and_idempotent g (left : bool) free held :
+  held <= free ->
+  let v := View (if left then LeftOmitted else RightOmitted) g false in
+  let after := recover_omission v g true true true true free held in
+  after = View Gone g false /\ step after (Publish g) = after /\
+  recover_omission after g true true true true free held = after.
+Proof.
+  intro H. cbn zeta. unfold recover_omission.
+  assert (held <=? free = true) as Y by now apply Nat.leb_le.
+  rewrite Y. cbn [andb].
+  rewrite exact_funded_peer_completes_in_either_order. now repeat split.
+Qed.
+
+Print Assumptions no_peer_completion_with_short_successor.
+Print Assumptions cold_selector_cut_and_lease_loser.
+Print Assumptions second_stop_is_unpublished_and_idempotent.

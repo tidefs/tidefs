@@ -10732,6 +10732,16 @@ impl LocalObjectStore {
         &self.raw_mirror_omissions
     }
 
+    pub(crate) fn settle_raw_omission_authority(&mut self) -> Result<bool> {
+        self.ensure_writable("settle raw mirror omission authority")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        if !self.raw_checkpoint_authority_settled() || self.raw_read_pins_active() {
+            return Ok(false);
+        }
+        self.repair_raw_selectors()?;
+        Ok(self.raw_checkpoint_authority_ready())
+    }
+
     pub(crate) fn verify_selected_raw_mirror_omissions(&self) -> Result<()> {
         if self.raw_mirror_omissions.is_empty() {
             return Ok(());

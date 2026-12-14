@@ -19506,29 +19506,122 @@ impl Pool {
         self.get_with_current_receipt(class, key)
     }
 
-    // An indexed omission is a refusal hint, never permission to erase a
-    // pair. Only the retirement owner can authenticate it against the peer,
-    // check reachability and pins, and finish the exact old birth.
+    // This is a refusal hint, never permission to erase a pair.
     fn refuse_unfinished_raw_mirror_retirement(&self, key: ObjectKey) -> Result<()> {
-        let [left, right] = self.devices.as_slice() else {
-            return Ok(());
-        };
+        if self.raw_mirror_split_omission(key).is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw mirror retirement must finish before reusing this key",
+            });
+        }
+        Ok(())
+    }
+
+    fn raw_mirror_split_omission(&self, key: ObjectKey) -> Option<(usize, [u8; 32])> {
+        let [left, right] = self.devices.as_slice() else { return None; };
         if self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 2 }) {
+            return None;
+        }
+        let stores = [left.store(), right.store()];
+        for (idx, omitted) in stores.into_iter().enumerate() {
+            let Some(&digest) = omitted.raw_mirror_omissions().get(&key) else { continue; };
+            let receipt = placement_receipt_object_key(key);
+            let empty = |store: &LocalObjectStore| store.version_locations(key).is_empty()
+                && store.version_locations(receipt).is_empty();
+            if empty(omitted) && !empty(stores[1 - idx]) {
+                return Some((idx, digest));
+            }
+        }
+        None
+    }
+
+    /// Select only keys to inspect with the current semantic owner. This
+    /// cheap index observation does not authenticate absence or a receipt.
+    pub fn raw_mirror_reuse_needs_retirement(&self, key: ObjectKey) -> bool {
+        self.raw_mirror_split_omission(key).is_some()
+    }
+
+    /// Complete already selected omissions for exact, immutable, unreachable
+    /// keys. The caller must hold the semantic publisher throughout and must
+    /// have excluded current roots and detached references. No new split,
+    /// root publication, or grant conversion takes place here.
+    pub fn finish_raw_mirror_omissions(
+        &mut self,
+        current_digest: [u8; 32],
+        entries: &[(ObjectKey, &[u8])],
+        held: u64,
+    ) -> Result<()> {
+        const MAX_KEYS: usize = 64;
+        if entries.is_empty() {
             return Ok(());
         }
-        for (omitted, peer) in [(left.store(), right.store()), (right.store(), left.store())] {
-            if !omitted.raw_mirror_omissions().contains_key(&key) {
-                continue;
+        let invalid = || StoreError::InvalidOptions {
+            reason: "raw mirror retirement lost its exact omission or peer receipt",
+        };
+        self.ensure_writable("complete raw mirror retirement")?;
+        if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.replacement_evidence.is_some() || self.missing_member_rebuild_active
+            || entries.len() > MAX_KEYS
+        {
+            return Err(invalid());
+        }
+        let mut candidates = [Vec::new(), Vec::new()];
+        for &(key, bytes) in entries {
+            if key == Self::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+            {
+                return Err(invalid());
             }
+            let receipt_key = placement_receipt_object_key(key);
+            if self.devices.iter().any(|member| [key, receipt_key].into_iter()
+                .any(|slot| member.store().raw_named_birth_held(slot)))
+            {
+                return Err(StoreError::NoSpace);
+            }
+            let (omitted, witness) = self.raw_mirror_split_omission(key).ok_or_else(invalid)?;
+            let peer = 1 - omitted;
+            let (receipt, stored) = self.read_raw_mirror_pair(peer, key)?.ok_or_else(invalid)?;
+            if stored != bytes || digest32(&receipt.encode()?) != witness {
+                return Err(invalid());
+            }
+            candidates[peer].push((key, receipt_key));
+        }
+        // A cold open can find only one exact copy of a member's adopted
+        // selector. Repair that mate without changing the selected window.
+        for member in &mut self.devices {
+            let store = member.store_mut();
+            if !store.settle_raw_omission_authority()? {
+                return Err(StoreError::NoSpace);
+            }
+            store.verify_selected_raw_mirror_omissions()?;
+        }
+        self.check_raw_mirror_named_projection(current_digest)?.ok_or_else(invalid)?;
+        let mut plans = Vec::new();
+        for (idx, keys) in candidates.iter().enumerate() {
+            if keys.is_empty() { continue; }
+            let store = self.devices[idx].store();
+            // Preserve all canonical nomination history and every unrelated
+            // witness. Completing a split does not own those retirements.
+            let Some(plan) = store.plan_raw_checkpoint_with_omissions(
+                &[], true, &[], keys, None, false, store.raw_mirror_omissions().clone(),
+                &BTreeMap::new(), Some(held),
+            )? else { return Err(StoreError::NoSpace); };
+            if !keys.iter().all(|(key, _)| plan.omitted_keys().contains(key)) {
+                return Err(invalid());
+            }
+            plans.push((idx, plan));
+        }
+        for (idx, plan) in plans {
+            if self.devices[idx].store_mut().install_raw_checkpoint(plan, &mut Vec::new(), None)?.0 == 0 {
+                return Err(StoreError::NoSpace);
+            }
+        }
+        for &(key, _) in entries {
             let receipt = placement_receipt_object_key(key);
-            let empty = |store: &LocalObjectStore| {
-                store.version_locations(key).is_empty()
-                    && store.version_locations(receipt).is_empty()
-            };
-            if empty(omitted) && !empty(peer) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "raw mirror retirement must finish before reusing this key",
-                });
+            if self.devices.iter().any(|member| !member.store().version_locations(key).is_empty()
+                || !member.store().version_locations(receipt).is_empty())
+            {
+                return Err(invalid());
             }
         }
         Ok(())
@@ -29126,6 +29219,67 @@ mod tests {
             assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
             assert_eq!(pool.read_raw_mirror_pair(1 - omitted, page).unwrap(), Some((old, payload.to_vec())));
             assert!(pool.read_raw_mirror_pair(omitted, page).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn raw_mirror_finishes_funded_split_before_recreating_key() {
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let page = ObjectKey::from_name(b"recurring page through peer completion");
+        let payload = &[7; 42];
+        let entries = [(page, &payload[..])];
+        let digest = digest32(b"current");
+        for omitted in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            for member in &config.devices {
+                std::fs::OpenOptions::new().write(true).open(&member.path).unwrap()
+                    .set_len(64 << 20).unwrap();
+            }
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, old) = pool.put_with_receipt(IoClass::Data, page, payload).unwrap();
+            pool.put(IoClass::Data, root, b"current").unwrap();
+            let scratch = vec![0x72; 3 << 20];
+            let peer = &mut pool.devices[1 - omitted];
+            for i in 0..4 {
+                let key = ObjectKey::from_name([0xe5, i]);
+                peer.put(key, &scratch).unwrap();
+                peer.retire_deleted_raw_current(key).unwrap().unwrap();
+            }
+            pool.sync_all().unwrap();
+            let receipt = placement_receipt_object_key(page);
+            let witness = BTreeMap::from([(page, digest32(&old.encode().unwrap()))]);
+            let member = pool.devices[omitted].store_mut();
+            let plan = member.plan_raw_checkpoint_with_omissions(
+                &[], false, &[], &[(page, receipt)], None, false, witness, &BTreeMap::new(), None,
+            ).unwrap().unwrap();
+            assert_ne!(member.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0, 0);
+            drop(pool);
+
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            let frontiers = pool.raw_member_next_records();
+            let too_large = pool.finish_raw_mirror_omissions(digest, &entries, 64 << 20);
+            assert!(matches!(too_large, Err(StoreError::NoSpace)), "{too_large:?}");
+            assert!(pool.finish_raw_mirror_omissions(digest, &[(page, b"wrong")], 0).is_err());
+            assert_eq!(pool.raw_member_next_records(), frontiers);
+            assert_eq!(pool.read_raw_mirror_pair(1 - omitted, page).unwrap(), Some((old.clone(), payload.to_vec())));
+            pool.finish_raw_mirror_omissions(digest, &entries, 8 << 20).unwrap();
+            drop(pool);
+
+            let mut cold = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), None);
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
+            let new = cold.ensure_prepublication_data_object_with_receipt(page, payload).unwrap();
+            assert!(new.generation > old.generation);
+            assert!(cold.finish_raw_mirror_omissions(digest, &entries, 0).is_err());
+            drop(cold);
+            let cold = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), Some((payload.to_vec(), new)));
         }
     }
 

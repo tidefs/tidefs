@@ -2018,6 +2018,9 @@ impl PoolRuntime {
         if protected_transaction.is_some() && !self.can_protect_coupled_raw_root() {
             return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
         }
+        if let Some(queue) = reclaim {
+            self.finish_reclaim_queue_omissions(queue, &next)?;
+        }
         if protected_transaction.is_some() || (growing_grant && self.can_protect_coupled_raw_root()) {
             // Selecting a larger grant costs append space itself. Protect the
             // successor floor alongside the dependencies and selector on each copy.
@@ -2208,10 +2211,55 @@ impl PoolRuntime {
         next.generation = next_generation(next.generation)?;
         let mut entries = Vec::with_capacity(update.pages.len() + 1);
         append_reclaim_update(&mut next, update, &mut entries)?;
+        self.finish_reclaim_queue_omissions(update, &next)?;
         if let Some(held) = self.protected_coupled_raw_root_bytes()? {
             self.publish_root_with_required_dependencies(next, &entries, Some(held))
         } else {
             self.publish_with_dependencies(next, &entries, true)
+        }
+    }
+
+    fn finish_reclaim_queue_omissions(
+        &mut self,
+        update: FilesystemReclaimQueueUpdate<'_>,
+        next: &CanonicalPoolRoot,
+    ) -> Result<()> {
+        if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
+            || !self.pool.has_complete_raw_protection_mirror()
+        {
+            return Ok(());
+        }
+        let mut candidates: Vec<_> = update.pages.iter().filter(|(key, _)|
+            self.pool.raw_mirror_reuse_needs_retirement(*key)).collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        self.validate_root_publication(next)?;
+        candidates.sort_unstable_by_key(|(key, _)| *key);
+        let mut named = vec![false; candidates.len()];
+        for (_, digest) in filesystem_reclaim_index::rows(update.index)? {
+            let key = filesystem_reclaim_index::page_key(update.dataset_id, digest);
+            if let Ok(index) = candidates.binary_search_by_key(&key, |(key, _)| *key) {
+                named[index] = true;
+            }
+        }
+        let invalid = || PoolRuntimeError::CorruptRoot("reclaim page omitted from its exact update");
+        if named.contains(&false) || candidates.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(invalid());
+        }
+        for (key, bytes) in &candidates {
+            if filesystem_reclaim_index::page_key(update.dataset_id, blake3::hash(bytes).as_bytes()) != *key {
+                return Err(invalid());
+            }
+        }
+        let entries: Vec<_> = candidates.into_iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+        volume_retirement::verify_omissions_unreachable(self, &entries)?;
+        let floor = next.file_reservations.total.max(self.root.file_reservations.total);
+        let held = self.held_payload_with_grants(floor)?;
+        let digest = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
+        match self.pool.finish_raw_mirror_omissions(digest, &entries, held) {
+            Err(error) if self.publication_requires_reopen() => Err(PoolRuntimeError::PublicationOutcomeUncertain(error)),
+            result => result.map_err(Into::into),
         }
     }
 
