@@ -16941,11 +16941,12 @@ not change the write path or qualify the OpenZFS or power-loss gate.
 Paired log SHA-256:
 `24f1fce508e2d5721edbd5532165877fcf1136486528c819a1e1a3c5a201cde3`.
 
-**Taken — snajpagent (archive), keep one engine turn for explicit file sync.**
-Try removing the adapter engine handoff between materialization and the
-final barrier on ordinary Linux FUSE file `fsync` and `fdatasync`. Keep
-both stages, error identity, dirty ownership, and close behavior. See the
-[design and gate](design/locking-audit.md#test-one-engine-turn-for-file-sync).
+**Not shipped — keep one engine turn for explicit file sync.** Both
+builds preserved the mounted failure and recovery behavior. In six matched
+8,192-file runs, the median paired file-sync gain was 1.17%, while work
+through the last acknowledgement was 1.46% slower. No case demonstrated a
+spurious interruption on stock. Keep the existing path. See the
+[matched result](design/locking-audit.md#test-one-engine-turn-for-file-sync).
 
 **Not shipped — retire worker dirty ranges in place.** All six default
 writable Linux FUSE runs recovered the same 32,768-file source-tree slice.

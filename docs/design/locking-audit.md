@@ -186,6 +186,43 @@ interruption or materially improves the explicit file-sync pass without
 regressing the durable workload or unrelated progress. This experiment
 cannot replace the per-close member barrier or qualify OpenZFS parity.
 
+**Result: keep the current path.** On Linux FUSE, both builds returned
+`EIO` on the dirty `fdatasync` that hit an injected member barrier failure.
+After killing the owner, both fresh writable reads returned the exact
+previously acknowledged guard file. This exercised the failure while the
+file was still open, not via a later close. It did not reproduce an
+interruption from the second engine acquisition. A separate adapter
+suite had the same 68 passes and the same optional block-volume fixture
+failure (`EINVAL`) on both builds.
+
+Six serial runs, in control/trial/trial/control/control/trial order,
+extracted the same 8,192-file Linux source prefix with GNU tar. Both arms
+used a fresh raw 12 GiB virtual member, the same Linux 6.8.0-147/QEMU guest
+and unchanged FUSE defaults. Every run acknowledged all 8,192 file and
+405 directory syncs, then lost the owner and guest. Both fresh writable
+passes matched 8,597 paths, the one symlink target, all 31,239,519 file
+bytes, and archive modification times. All extractions issued exactly
+8,244 guest flushes. Timing is in seconds; negative gain is slower.
+
+| Phase | Control median | Trial median | Median paired gain |
+| --- | ---: | ---: | ---: |
+| Explicit file sync pass | 5.741 | 5.651 | 1.17% |
+| Extraction through final directory sync | 39.759 | 40.421 | -1.46% |
+| First list, stat and read after reopen | 10.305 | 10.737 | -6.05% |
+| Warm list, stat and read | 9.766 | 9.981 | -2.40% |
+
+The quietest pair took 39.622 vs. 40.200 s through final sync; its
+file-sync pass was 5.460 vs. 5.564 s. Do not treat the faster extraction in
+the first pair as evidence for an explicit-sync change. The trial does
+not change ordinary close materialization or its member barrier.
+
+| Evidence | Pin |
+| --- | --- |
+| Control source | `tidefs/tidefs@02e9626aec117e3a5921adf80fc8f2651ab94201` |
+| Private trial source | `tidefs/tidefs@4b2d35217009bd925dcabc83a859f3ac9cea8d99` |
+| Mounted failure comparison SHA-256 | `fb2648b28d2ba4b3e4315260a5466b1318af88439241e9fc780e83e3dc4ab937` |
+| Verified six-run timing summary SHA-256 | `0bad941d7a6f1e4fed3038d598536850387fd2425ab1cef8aae09ee8c57855dd` |
+
 ## Clustered POSIX: Pool custody, synchronous RPC, and local advisory locks
 
 The `cluster` build separates the two
