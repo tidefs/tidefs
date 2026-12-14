@@ -3722,9 +3722,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve live dataset destroy text confirmations when stdout fails.**
-Keep the owner's confirmation on stderr after a live filesystem or volume
-is destroyed. Leave owner admission, JSON responses, and offline paths unchanged.
+**Live dataset destroy preserves text confirmations when stdout fails.**
+Linux verified that the CLI exits 1 and reports the confirmed deletion on
+stderr, including the volume reclaim report. Both deletions remained visible
+after export. A mounted filesystem still refused deletion, and the sibling
+volume was unchanged.
 
 **Cached-owner and ACTIVE-label refusals survive JSON stdout failure.**
 Linux verified that both refusals still exit 1 and write the original JSON to
