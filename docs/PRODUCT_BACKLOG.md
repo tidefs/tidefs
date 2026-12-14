@@ -54525,6 +54525,10 @@ the old client reused a retired connection and returned `EIO` after
 exact range in 0.041 seconds. Existing partial-reply, idle-expiry and
 delayed-edit controls passed without extending the route deadline.
 
+**Taken — session 6952, verify a clustered FUSE resize that never reaches send.**
+Refuse all edit connections after the inode check, then verify that sync
+does not submit the rejected resize.
+
 **Clustered FUSE edits that never reach send.** The queue now saves
 an edit just before its first send. If every connection fails before
 then, `fsync` no longer submits the failed write. In the [mounted
