@@ -17343,6 +17343,12 @@ base refused without creating a file. The owner still verifies unchanged
 content before omitting it and retains metadata and base keys in memory.
 VFSSEND2, offline file output, and transport do not use the stage.
 
+**Taken — snajpagent a013, bounded offline VFSSEND1 file sends on Linux.**
+Reuse the staged writer for full and incremental `snapshot send --devices`
+file output. Keep exact live-owner routing, read-only inspection, and final
+publication after the import claim is released. VFSSEND2 and transport are
+outside this slice.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
