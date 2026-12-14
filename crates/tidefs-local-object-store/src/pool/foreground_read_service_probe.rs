@@ -127,6 +127,14 @@ impl ReadInFlight {
         if reply != self.request[..RESPONSE] {
             return Err(io(invalid("foreign read result")));
         }
+        // A terminal result must agree with the independent custody pipe.
+        // Treat an early packet as a source loss rather than blocking FUSE.
+        let flags = rustix::fs::fcntl_getfl(&self.custody).map_err(|error| io(error.into()))?;
+        rustix::fs::fcntl_setfl(&self.custody, flags | OFlags::NONBLOCK)
+            .map_err(|error| io(error.into()))?;
+        let released = self.wait_terminal();
+        rustix::fs::fcntl_setfl(&self.custody, flags).map_err(|error| io(error.into()))?;
+        released.map_err(io)?;
         let data = File::from(fds.pop().unwrap());
         if !fcntl_get_seals(&data)
             .map_err(|err| io(err.into()))?

@@ -16,7 +16,25 @@ use tidefs_pool_runtime::{
 
 pub use tidefs_local_object_store::pool::{SharedCheckpointSync, SharedCheckpointSyncResult};
 
-pub use crate::content::RemoteFileRead;
+/// Keep the open view and its accounting alive beside the raw lease.
+pub struct RemoteFileRead {
+    read: crate::content::RemoteFileRead,
+    _view: std::sync::Arc<crate::OpenFileRead>,
+}
+
+impl RemoteFileRead {
+    pub fn completion_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.read.completion_fd()
+    }
+
+    pub fn collect(&mut self) -> Result<Option<Vec<u8>>> {
+        self.read.collect()
+    }
+
+    pub fn wait_terminal(&mut self) -> std::io::Result<()> {
+        self.read.wait_terminal()
+    }
+}
 use crate::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{
     checkpoint_service_probe::Reservation, foreground_read_service_probe::ReadProbe,
@@ -56,9 +74,9 @@ impl SharedPoolDatasetOwner {
         else {
             return Ok(None);
         };
-        let read = plan.submit_read_probe(reservation, mode)?;
-        drop(view);
-        Ok(read)
+        Ok(plan
+            .submit_read_probe(reservation, mode)?
+            .map(|read| RemoteFileRead { read, _view: view }))
     }
 }
 
