@@ -40436,10 +40436,15 @@ and after the named rollback queue fix, matched in every arm. Both witnesses
 and the child snapshot verified. The [Linux fixture and results](../validation/filesystem-rollback-refill/README.md#named-filesystem-on-a-singleton)
 separate durable queue selection from observed physical reuse.
 
-**Taken — session e384, trace named rollback's original payload receipts through reclaim.**
-On a raw singleton, compare the selected child queue and exact payload
-receipts across cold reopen and an idle worker attempt. Separate retiring
-a logical receipt from making its physical capacity reusable.
+**The named rollback queue drains when its worker runs.** In a raw singleton
+test, the discarded layout and chunk had their original receipts after cold
+reopen. Explicitly running the child's idle worker removed both selected
+queue entries, both receipts and their live raw slots. The later retained
+snapshot still verified. In a separate Linux FUSE cut, the child attached
+under the parent kept its selected queue index and the exact discarded
+layout receipt through a three-second idle window and clean export. The
+secondary mount does not register idle reclaim. Neither check measures
+allocatable capacity or guarantees a reclaim deadline.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
