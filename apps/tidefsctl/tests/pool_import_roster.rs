@@ -1370,7 +1370,7 @@ fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires /dev/full, cc, and an isolated writable /run/tidefs"]
 fn offline_snapshot_list_reports_both_errors_without_inventory() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -1410,11 +1410,11 @@ fn offline_snapshot_list_reports_both_errors_without_inventory() {
         if fail_release {
             command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
-        command.output().unwrap()
+        command
     };
     for machine in [false, true] {
         for (wrong_key, fail_release) in [(true, false), (true, true), (false, true)] {
-            let output = list(machine, wrong_key, fail_release);
+            let output = list(machine, wrong_key, fail_release).output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             if fail_release {
                 assert!(fs::symlink_metadata(&claim).unwrap().is_file());
@@ -1436,12 +1436,36 @@ fn offline_snapshot_list_reports_both_errors_without_inventory() {
             assert_eq!(error.contains("release import lock"), fail_release, "{error}");
         }
     }
-    let output = list(true, false, false);
+    let output = list(true, false, false).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["pool_uuid"], uuid, "{report}");
     assert_eq!(report["snapshots"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["snapshots"][0]["name"], "saved", "{report}");
+    let text = list(false, false, false).output().unwrap();
+    assert!(text.status.success(), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("snapshot entry 'saved'"), "{text:?}");
+
+    let list_to_full = |machine, wrong_key, fail_release| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = list(machine, wrong_key, fail_release)
+            .stdout(Stdio::from(full)).output().unwrap();
+        if fail_release {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        }
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("tidefsctl snapshot list: failed to write stdout:"), "{stderr}");
+        assert!(stderr.contains("No space left on device") && !stderr.contains("panicked"), "{stderr}");
+        assert!(!claim.exists(), "{}", claim.display());
+        assert_eq!(digest(&member), before);
+        stderr
+    };
+    list_to_full(true, false, false);
+    list_to_full(false, false, false);
+    let both = list_to_full(true, true, true);
+    assert!(both.contains("root authentication") && both.contains("release import lock"), "{both}");
     assert!(!claim.exists());
     assert_eq!(digest(&member), before);
 }
