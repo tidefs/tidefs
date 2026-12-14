@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![cfg(feature = "diagnostics")]
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::Command;
@@ -41,10 +41,10 @@ fn write_member(path: &Path, index: u8, state: PoolState, txg: Option<u64>) {
     file.sync_all().unwrap();
 }
 
-fn diag(first: &Path, second: &Path) -> Value {
+fn diag(members: &[&Path]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["diag", "--json", "--devices"])
-        .args([first, second])
+        .args(members)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -60,7 +60,7 @@ fn offline_pool_evidence_requires_agreeing_exported_labels_and_located_root() {
     let b = temp.path().join("member-b");
     write_member(&a, 0, PoolState::Exported, Some(41));
     write_member(&b, 1, PoolState::Exported, Some(42));
-    let control = diag(&a, &b);
+    let control = diag(&[&a, &b]);
     assert_eq!(control["availability"], "available");
     assert_eq!(
         control["entries"][0]["fact_set"],
@@ -71,7 +71,7 @@ fn offline_pool_evidence_requires_agreeing_exported_labels_and_located_root() {
 
     write_member(&b, 1, PoolState::Active, Some(42));
     for (first, second) in [(&a, &b), (&b, &a)] {
-        let report = diag(first, second);
+        let report = diag(&[first, second]);
         let entry = &report["entries"][0];
         assert_eq!(report["availability"], "limited");
         assert_eq!(entry["fact_set"], "conflicting-label-state");
@@ -83,11 +83,59 @@ fn offline_pool_evidence_requires_agreeing_exported_labels_and_located_root() {
 
     write_member(&a, 0, PoolState::Exported, None);
     write_member(&b, 1, PoolState::Exported, None);
-    let report = diag(&a, &b);
+    let report = diag(&[&a, &b]);
     let entry = &report["entries"][0];
     assert_eq!(report["availability"], "limited");
     assert_eq!(entry["fact_set"], "exported-label-only-no-committed-root");
     assert_eq!(entry["state"], "EXPORTED");
     assert_eq!(entry["committed_root_count"], 0);
     assert!(entry["latest_txg"].is_null());
+}
+
+#[test]
+fn offline_pool_evidence_does_not_count_a_cloned_member_twice() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member-a");
+    let clone = temp.path().join("cloned-member");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+    fs::copy(&member, &clone).unwrap();
+    let before = fs::read(&member).unwrap();
+
+    for members in [
+        [member.as_path(), clone.as_path()],
+        [clone.as_path(), member.as_path()],
+    ] {
+        let report = diag(&members);
+        let entry = &report["entries"][0];
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(entry["fact_set"], "exported-label-only-roster-rejected");
+        assert_eq!(entry["committed_root_count"], 0);
+        assert!(entry["latest_txg"].is_null());
+        assert!(!report.to_string().contains("cloned-member"));
+    }
+    let degraded = diag(&[&member]);
+    assert_eq!(degraded["availability"], "available", "{degraded}");
+    assert_eq!(degraded["entries"][0]["latest_txg"], 41);
+    assert_eq!(fs::read(&member).unwrap(), before);
+    assert_eq!(fs::read(&clone).unwrap(), before);
+}
+
+#[test]
+fn offline_pool_evidence_rejects_an_index_outside_the_roster() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member-a");
+    let invalid = temp.path().join("out-of-range-member");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+    write_member(&invalid, 2, PoolState::Exported, Some(42));
+    let before = fs::read(&invalid).unwrap();
+
+    let report = diag(&[&member, &invalid]);
+    let entry = &report["entries"][0];
+    assert_eq!(report["availability"], "limited", "{report}");
+    assert_eq!(entry["fact_set"], "exported-label-only-roster-rejected");
+    assert_eq!(entry["state"], "EXPORTED");
+    assert_eq!(entry["committed_root_count"], 0);
+    assert!(entry["latest_txg"].is_null());
+    assert!(!report.to_string().contains("out-of-range-member"));
+    assert_eq!(fs::read(&invalid).unwrap(), before);
 }

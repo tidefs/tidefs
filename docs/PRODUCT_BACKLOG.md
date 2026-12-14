@@ -3466,10 +3466,12 @@ refuses that input, reports both paths, and leaves media and claims unchanged.
 The genuine pair still reports `ONLINE`, and one genuine member reports
 `DEGRADED`. This does not change label-only inventory or backing range checks.
 
-**Taken — snajpagent ba0690, validate offline diagnostic Pool rosters.**
-Do not report located committed-root evidence from a roster that ordinary Pool
-assembly would reject. Keep the redacted support bundle and the state-only
-diagnostic for active Pools.
+**Offline Pool diagnostics validate the roster before reporting a root.**
+On Linux, `diag --devices` reported transaction group 42 from a member whose
+checksummed label used index 2 in a two-member roster. Diagnostics now report
+limited label-only evidence when Pool assembly rejects the roster. A copied
+member gets the same redacted classification. Genuine complete and degraded
+inputs still report located roots; this does not certify Store integrity.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

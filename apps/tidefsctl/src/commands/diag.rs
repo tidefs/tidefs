@@ -174,7 +174,7 @@ fn pool_summary_from_label_group(
     pool_guid: [u8; 16],
     entries: &[tidefs_pool_scan::DeviceScanEntry],
 ) -> (PoolSummary, EvidenceAvailability) {
-    use tidefs_pool_scan::{PoolScanConfig, PoolScanner};
+    use tidefs_pool_scan::{PoolAssembler, PoolScanConfig, PoolScanner};
 
     let name = entries.first().and_then(|entry| entry.pool_name.as_deref());
     let state = entries.first().and_then(|entry| entry.pool_state);
@@ -209,6 +209,11 @@ fn pool_summary_from_label_group(
     let fact_set = match state {
         _ if !states_agree => "conflicting-label-state",
         Some(PoolState::Active) => "imported-active-label-only",
+        Some(PoolState::Exported) if PoolAssembler::assemble(entries, Some(pool_guid)).is_err() => {
+            // Keep the label facts, but don't treat a rejected roster as
+            // committed-root evidence or expose raw paths in the bundle.
+            "exported-label-only-roster-rejected"
+        }
         Some(PoolState::Exported) => {
             let config = PoolScanConfig::new(
                 entries

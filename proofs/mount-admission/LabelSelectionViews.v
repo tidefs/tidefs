@@ -240,6 +240,15 @@ Section AssemblyIdentity.
     rewrite (repeated_backing_refuses_selection same_guid guid_reflexive _ _ _ H).
     now destruct (distinct_backings same_index (map index_of (first ++ m :: rest))).
   Qed.
+
+  (* Even a locatable root is not diagnostic evidence for a rejected
+     roster. The CLI separately requires agreeing Exported labels. *)
+  Definition reports_offline_root (assembled located : bool) :=
+    andb assembled located.
+
+  Theorem reported_offline_root_needs_accepted_roster assembled located :
+    reports_offline_root assembled located = true -> assembled = true.
+  Proof. unfold reports_offline_root. now rewrite Bool.andb_true_iff; intros []. Qed.
 End AssemblyIdentity.
 
 Section AssemblyBounds.
