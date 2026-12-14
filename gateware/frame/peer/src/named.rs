@@ -59,6 +59,13 @@ impl Volume for Disk {
     fn generation(&self) -> u64 {
         self.runtime.generation()
     }
+    fn discard(&mut self, first: u64, blocks: u64) -> io::Result<()> {
+        self.volume
+            .plan_bounded_local_zero(first, blocks, false)
+            .stage_under_owner(&self.runtime)
+            .map_err(io::Error::other)?;
+        self.flush()
+    }
 }
 impl StableIo for Disk {
     fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>> {

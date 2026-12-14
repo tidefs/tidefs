@@ -4,7 +4,7 @@
 from litex.gen import LiteXModule
 from migen import C, Case, Cat, ClockDomainsRenamer, If, Mux, Signal
 
-from block import BlockService, StagedVolume
+from block import BlockService, DISCARD_ALIGN, DISCARD_MAX_SECTORS, StagedVolume
 from files import FileService
 from file_link import FileLink
 from link import Attachment, StorageLink
@@ -90,7 +90,7 @@ class VirtioFunction(LiteXModule):
         if block:
             self.read_only = Signal()
             required = Mux(self.read_only, C(0x26, 32), C(6, 32))
-            offered = required | 0x200
+            offered = required | 0x200 | Mux(self.read_only, 0, 1 << 13)
         else:
             required = offered = C(0, 32)
         address, data = self.address, self.data
@@ -125,9 +125,12 @@ class VirtioFunction(LiteXModule):
         if block:
             self.sectors = Signal(64)
             self.flush_negotiated = Signal()
-            self.comb += self.flush_negotiated.eq(features[9] & ctrl.run)
+            self.discard_negotiated = Signal()
+            self.comb += [self.flush_negotiated.eq(features[9] & ctrl.run),
+                          self.discard_negotiated.eq(features[13] & ctrl.run & ~self.read_only)]
             read.update({0x300: self.sectors[:32], 0x304: self.sectors[32:],
-                         0x308: BlockSpan.SIZE_MAX, 0x30c: BlockSpan.SEG_MAX})
+                         0x308: BlockSpan.SIZE_MAX, 0x30c: BlockSpan.SEG_MAX,
+                         0x324: DISCARD_MAX_SECTORS, 0x328: 1, 0x32c: DISCARD_ALIGN})
         else:
             self.mount_tag = Signal(36*8)
             for i in range(9):
@@ -225,7 +228,7 @@ class VirtioCard(LiteXModule):
         self.file_link = files = FileLink(self.cold_reset | file.install, *services)
         self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
         self.volume = volume = BlockService(
-            blk.queues[0], blk.sectors, blk.read_only, self.flush_negotiated, net.install)
+            blk.queues[0], blk.sectors, blk.read_only, self.flush_negotiated, blk.discard_negotiated, net.install)
         self.staging = staging = StagedVolume(volume)
         self.link = link = StorageLink(b'TIDEBLK1')
         link.connect_volume(volume, staging, self.flush_negotiated)

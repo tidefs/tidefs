@@ -4,7 +4,7 @@
 from litex.gen import LiteXModule
 from migen import Array, C, Cat, If, Memory, Mux, Signal
 
-from block import READ, WRITE, FLUSH
+from block import DISCARD, READ, WRITE, FLUSH
 from frame import IV, one_round
 
 
@@ -52,8 +52,9 @@ class LinkControl(LiteXModule):
         run = ~self.cold_reset & ~self.cancel
         live = run & self.online & ~self.fenced
         active = (phase != idle) & (phase != good) & (phase != bad)
+        discard = (self.op == DISCARD) & ~self.file_frame
         valid = Mux(self.op == FLUSH, self.count == 0,
-                    (self.op < FLUSH) & (self.count != 0) &
+                    ((self.op < FLUSH) | discard) & (self.count != 0) &
                     (self.count <= Mux(self.file_frame, 264, 256)))
         writing = self.kind == WRITE
         ack = self.listen & self.accepted & ~self.expired
@@ -77,7 +78,7 @@ class LinkControl(LiteXModule):
         ).Elif(active & ~self.online,
             phase.eq(bad), self.fenced.eq(1), self.beat.eq(0)
         ).Elif(self.first,
-            self.kind.eq(self.op), self.total.eq(Mux(self.op == FLUSH, 1, self.count)),
+            self.kind.eq(self.op), self.total.eq(Mux((self.op == FLUSH) | discard, 1, self.count)),
             self.ordinal.eq(0), self.retry.eq(0),
             If(~valid | ~self.configured | self.fenced | ~self.online,
                 phase.eq(bad), self.fenced.eq(1)

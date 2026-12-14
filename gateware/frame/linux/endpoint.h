@@ -60,7 +60,7 @@ struct Endpoint {
         capability(0x50, 0x64, 2, 0x100, file ? 8 : 4);
         put(0x60, 4, 4); // notify multiplier
         capability(0x64, 0x74, 3, 0x200, 1);
-        capability(0x74, 0x84, 4, 0x300, file ? 40 : 16);
+        capability(0x74, 0x84, 4, 0x300, file ? 40 : 48);
         capability(0x84, 0, 5, 0, 0);
     }
     ~Endpoint() {

@@ -21,11 +21,12 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
     wire ack = listen && accepted && !expired;
     wire advance = live && !terminal && ((phase==WAITING && ack && kind==1) ||
                         (phase==DATA && take && final_word));
-    wire valid_op = op==2 ? count==0 : op<2 && count!=0 && count<=(file_frame ? 264 : 256);
+    wire single = op==2 || (op==6 && !file_frame);
+    wire valid_op = op==2 ? count==0 : (op<2 || single) && count!=0 && count<=(file_frame ? 264 : 256);
     assign invariant = idle==(phase==IDLE && packet_idle) && admit==(idle && run) &&
         first==(admit && request) && terminal==(ordinal+1==total) &&
-        (!(active || phase==GOOD) || (kind<=2 && ordinal<total && total<=264 && !fenced &&
-            (kind!=2 || total==1))) && (phase!=BAD || fenced) &&
+        (!(active || phase==GOOD) || ((kind<=2 || kind==6) && ordinal<total && total<=264 && !fenced &&
+            ((kind!=2 && kind!=6) || total==1))) && (phase!=BAD || fenced) &&
         (phase!=FILL || kind==1) && (phase!=DATA || kind==0) &&
         (phase!=GOOD || terminal) && (phase==DATA || phase==FILL || beat==0) &&
         sink_ready==(live && phase==FILL) && source_valid==(live && phase==DATA) &&
@@ -49,7 +50,7 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
             state<=kind==1 ? FILL : LAUNCH; word_no<=0; index<=ordinal+1; repeated<=0;
         end else case(phase)
             IDLE: if (first) begin
-                operation<=op; index<=0; limit<=op==2 ? 1 : count; repeated<=0;
+                operation<=op; index<=0; limit<=single ? 1 : count; repeated<=0;
                 if (!configured || !online || fenced || !valid_op) begin state<=BAD; lock_out<=1; end
                 else state<=op==1 ? FILL : LAUNCH;
             end

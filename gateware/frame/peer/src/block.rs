@@ -3,11 +3,19 @@ use super::{io, wide, word, Cache, Frame, Grant, Response, HEADER, SECTOR, TAG};
 use tidefs_guest_ring::{Reply, Request};
 use tidefs_guest_volume::{mediated_request, StableIo};
 
+/// Authenticated header-only discard request.
+pub const DISCARD: u8 = 6;
+const DISCARD_ALIGNMENT: u64 = 8;
+
 /// Exclusive pin. `write_at` includes publication, even without FLUSH.
 pub trait Volume: StableIo {
     fn read_only(&self) -> bool;
     fn capacity(&self) -> u64;
     fn generation(&self) -> u64;
+    /// Remove canonical 4 KiB mappings and verify stable publication.
+    fn discard(&mut self, _first: u64, _blocks: u64) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 }
 
 pub struct Block {
@@ -88,7 +96,7 @@ impl Block {
         let op = body[62];
         let flush = body[63] == 4;
         let read_only = disk.read_only();
-        if read_only && op == 1 {
+        if read_only && matches!(op, 1 | DISCARD) {
             // Fail before buffering or acknowledging even the first sector.
             return Err(io::Error::other("write on a read-only attachment"));
         }
@@ -103,6 +111,16 @@ impl Block {
                         .is_some_and(|end| end <= disk.capacity() / 512)
             }
             2 => flush && sector == 0 && length == 0 && part == 0,
+            DISCARD => {
+                (8..=256).contains(&count)
+                    && length == count * SECTOR
+                    && count % DISCARD_ALIGNMENT as usize == 0
+                    && sector % DISCARD_ALIGNMENT == 0
+                    && part == 0
+                    && sector
+                        .checked_add(count as u64)
+                        .is_some_and(|end| end <= disk.capacity() / 512)
+            }
             _ => false,
         };
         if !valid
@@ -133,24 +151,30 @@ impl Block {
         if op == 1 {
             self.data.extend_from_slice(&body[HEADER..]);
         }
-        let terminal = part + 1 >= count;
+        let terminal = op == DISCARD || part + 1 >= count;
         let mut operation = None;
         if (op == 0 && part == 0) || (op != 0 && terminal) {
-            let request = Request {
-                kind: if op == 2 { 4 } else { op as u32 },
-                sector,
-                input: std::mem::take(&mut self.data),
-                output_len: if op == 0 { length } else { 0 },
-            };
-            let Reply::Ok(data) = mediated_request(
-                request,
-                disk.capacity(),
-                self.serial,
-                flush,
-                !read_only,
-                disk,
-            ) else {
-                return Err(io::Error::other("volume operation failed"));
+            let data = if op == DISCARD {
+                disk.discard(sector / DISCARD_ALIGNMENT, count as u64 / DISCARD_ALIGNMENT)?;
+                Vec::new()
+            } else {
+                let request = Request {
+                    kind: if op == 2 { 4 } else { op as u32 },
+                    sector,
+                    input: std::mem::take(&mut self.data),
+                    output_len: if op == 0 { length } else { 0 },
+                };
+                let Reply::Ok(data) = mediated_request(
+                    request,
+                    disk.capacity(),
+                    self.serial,
+                    flush,
+                    !read_only,
+                    disk,
+                ) else {
+                    return Err(io::Error::other("volume operation failed"));
+                };
+                data
             };
             if disk.generation() < self.grant.generation
                 || ((read_only || op == 0) && disk.generation() != self.grant.generation)
@@ -233,5 +257,69 @@ mod tests {
         assert!(block.exchange(&mut ReadOnly, &packet).is_err());
         assert!(block.data.is_empty() && !block.drained());
         assert!(block.exchange(&mut ReadOnly, &packet).is_err());
+    }
+
+    #[test]
+    fn discard_retry_reuses_the_stable_receipt() {
+        #[derive(Default)]
+        struct Disk(u64);
+        impl StableIo for Disk {
+            fn read_at(&mut self, _: u64, _: usize) -> io::Result<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_at(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+                unreachable!()
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                unreachable!()
+            }
+        }
+        impl Volume for Disk {
+            fn read_only(&self) -> bool {
+                false
+            }
+            fn capacity(&self) -> u64 {
+                8192
+            }
+            fn generation(&self) -> u64 {
+                self.0 + 1
+            }
+            fn discard(&mut self, first: u64, blocks: u64) -> io::Result<()> {
+                assert_eq!((first, blocks), (1, 1));
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let card = [2, 0, 0, 0, 0, 1];
+        let owner = [2, 0, 0, 0, 0, 2];
+        let key = [7; 32];
+        let serial = [9; 20];
+        let mut block = Block::new(Grant::new(card, owner, 1, 1, 1, key).unwrap(), serial);
+        let mut disk = Disk::default();
+        let mut packet = [0; HEADER + TAG];
+        packet[..6].copy_from_slice(&owner);
+        packet[6..12].copy_from_slice(&card);
+        packet[12..16].copy_from_slice(&[0x88, 0xb5, 1, 1]);
+        packet[16..24].copy_from_slice(b"TIDEBLK1");
+        for offset in [24, 32, 40, 96] {
+            packet[offset] = 1;
+        }
+        packet[48] = 8;
+        packet[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        packet[62] = DISCARD;
+        packet[104..124].copy_from_slice(&serial);
+        let tag = blake3::keyed_hash(&key, &packet[..HEADER]);
+        packet[HEADER..].copy_from_slice(tag.as_bytes());
+        let first = block.exchange(&mut disk, &packet).unwrap().unwrap();
+        assert_eq!(first.operation, Some((DISCARD, 8, 4096)));
+        assert_eq!(first.bytes.len(), packet.len());
+        assert_eq!(first.bytes[63], 3);
+        let answer = first.bytes.to_vec();
+        let retry = block.exchange(&mut disk, &packet).unwrap().unwrap();
+        assert!(retry.repeated);
+        assert_eq!(retry.operation, None);
+        assert_eq!(retry.bytes, answer);
+        assert_eq!(disk.0, 1);
+        assert!(block.drained());
     }
 }

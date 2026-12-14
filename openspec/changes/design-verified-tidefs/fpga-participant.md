@@ -975,6 +975,16 @@ reads and stale completions. Measure logic cost against the three-queue
 front end. Single-flight DMA and synchronous storage limit progress;
 this test does not measure storage throughput on the eventual card.
 
+The named writable attachment also offers bounded discard. The card must
+collect the whole 16-byte guest record, even when it spans descriptors,
+and reject nonzero flags, unaligned ranges, zero length and ranges beyond
+the pinned capacity before issuing storage work. A discard is one sealed
+block frame, not a sector upload; the owner checks the same bounds and
+returns a stable receipt only after canonical range publication. A
+read-only grant does not offer discard. Verify release with a subsequent
+offline shrink, not just a read of zeros. The operation does not guarantee
+physical erasure.
+
 ### Drive two modern virtio functions
 
 At `057038626` the split-ring owner still takes a trusted setup pulse.

@@ -9,7 +9,7 @@ mod file;
 pub mod link;
 #[cfg(all(target_os = "linux", feature = "named-pool"))]
 pub mod named;
-pub use block::{Block, Volume};
+pub use block::{Block, Volume, DISCARD};
 pub use file::Filesystem;
 use std::io;
 
