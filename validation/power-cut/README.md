@@ -632,6 +632,26 @@ space was reserved from the first omission through both cuts.
 | Peer completion and reopen | `68b0bd02253361c282828f52917840375fe93157b840c093292db3addab65b1c` |
 | PoolRuntime publication and cold reopen | `3ec889c77b3ca03e2b0295d5bbf55c46d33f2f57207b7e5f84b0ad44efcec1e3` |
 
+On `tidefs/tidefs@f40062b6d`, a diagnostic stopped the real PoolRuntime
+queue publisher in a separate process on writable copies of the same
+disks. At each stop it synced and read back the named prefix, exited
+without cleanup, and retained both member images before a separate
+cold open. Every open verified the exact old canonical root and queue
+index at generation 896. Retry left the filesystem root unchanged.
+
+| Second stop | Cold retry with the same page |
+| --- | --- |
+| First peer selector, no new page bytes | Published and cold-verified receipt 12,295 and the new index |
+| Complete recreated payload on A, no receipt | Refused: receiptless raw payload |
+| Recreated payload and receipt on A only | Refused: missing target receipt copy |
+| Entire first member's dependency append, B not written | Refused: missing target receipt copy |
+
+This was a process stop on raw regular-file members, not another
+mounted VM power cut. The latter three stops reproduce an availability
+failure without a wrong acknowledgment or a change to the selected root.
+The diagnostic log SHA-256 is
+`7c1c4a5e98a24dab7a71e2106e8ec35471d0f0a27cd4e9a61ee57a55fd32923a`.
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
