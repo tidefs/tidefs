@@ -2709,6 +2709,57 @@ fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery(
 }
 
 #[test]
+#[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn fresh_import_preserves_ready_owner_when_json_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    for (mounted, read_only) in [(false, true), (true, false)] {
+        let suffix = if mounted { "import-stdout-mounted" } else { "import-stdout-headless" };
+        let pool = Pool::new(work.path(), suffix);
+        let created = json(pool.create().arg("--no-mount"));
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        json(ctl().args(["filesystem", "create", &pool.name, "--devices"]).arg(&pool.member));
+        if read_only {
+            success(ctl().args(["filesystem", "set", &pool.name, "access.readonly=on", "--devices"])
+                .arg(&pool.member).output().unwrap());
+        }
+        let mut import = ctl();
+        import.args(["pool", "import", &pool.name, "--json", "--devices"]).arg(&pool.member);
+        if mounted {
+            import.arg("--mountpoint").arg(&pool.mount);
+        } else {
+            import.arg("--no-mount");
+        }
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = import.stdout(Stdio::from(full)).output().unwrap();
+        let owner = ready_pool_status(&pool.name);
+        assert_eq!(owner["pool_uuid"], uuid, "{owner}");
+        assert_eq!(owner["state"], "Active", "{owner}");
+        assert_eq!(owner["access"], if read_only { "ReadOnly" } else { "ReadWrite" }, "{owner}");
+        let pid = owner["pid"].as_u64().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write JSON receipt to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(stderr.contains(&format!("Pool '{}' ({uuid}) was imported", pool.name)), "{stderr}");
+        let mode = if read_only { "read-only" } else { "read-write" };
+        assert!(stderr.contains(&format!("owner PID: {pid}; import mode: {mode}")), "{stderr}");
+        if mounted {
+            assert_eq!(owner["mountpoint"], pool.mount.to_str().unwrap(), "{owner}");
+            assert!(stderr.contains(pool.mount.to_str().unwrap()), "{stderr}");
+            fs::write(pool.mount.join("still-available"), b"ok").unwrap();
+        } else {
+            assert!(owner["mountpoint"].is_null(), "{owner}");
+            assert!(stderr.contains("not mounted"), "{stderr}");
+        }
+        pool.export();
+        assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+        let offline = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(offline["state"], "EXPORTED", "{offline}");
+        assert_eq!(offline["pool_uuid"], created["pool_guid"], "{offline}");
+    }
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn background_import_reports_persisted_read_only_access() {
     let work = tempfile::tempdir().unwrap();
