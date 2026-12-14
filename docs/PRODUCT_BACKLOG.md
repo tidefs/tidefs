@@ -4561,6 +4561,11 @@ visible inventory. Ambiguous names and unused members returned JSON errors
 without inventory rows; exported members were unchanged. Human output and
 the canonical-member inventory passed their existing checks.
 
+**Taken — snajpagent 326b, exact Pool identity in ordinary snapshot inventory JSON.**
+Bind live and exported `snapshot list --json`, including an empty inventory,
+to the selected Pool name and UUID. Keep rows, text, and canonical-member
+inventory unchanged.
+
 **Live snapshot inventory reports catalog entry kinds.** Linux FUSE listing
 showed the bookmark's origin and the held snapshot's count without changing
 row prefixes or which mounted filesystems were listed. Both name-only and
