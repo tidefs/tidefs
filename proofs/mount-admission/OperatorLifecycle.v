@@ -804,6 +804,29 @@ Proof. reflexivity. Qed.
 
 Print Assumptions busy_name_only_lookup_never_selects_sibling.
 
+(* An exact busy owner stops the command rather than entering the absent
+   path. Dispatch must check again because the queue may fill after preflight. *)
+Inductive exact_owner_route := ExactOwnerRefuse | ExactOwnerSend | ExactOwnerCheckOffline.
+
+Definition exact_owner_queue_route preflight after_preflight :=
+  match preflight, after_preflight with
+  | InventoryBusy, _ => ExactOwnerRefuse
+  | InventoryAbsent, _ => ExactOwnerCheckOffline
+  | InventoryConnected, InventoryConnected => ExactOwnerSend
+  | InventoryConnected, _ => ExactOwnerRefuse
+  end.
+
+Theorem busy_exact_owner_preflight_never_falls_back dispatch :
+  exact_owner_queue_route InventoryBusy dispatch = ExactOwnerRefuse.
+Proof. reflexivity. Qed.
+
+Theorem busy_exact_owner_dispatch_never_sends :
+  exact_owner_queue_route InventoryConnected InventoryBusy = ExactOwnerRefuse.
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_exact_owner_preflight_never_falls_back.
+Print Assumptions busy_exact_owner_dispatch_never_sends.
+
 (* A connected owner's exchange has one deadline. Completion at or after
    the deadline records an error without adding a row. *)
 Definition inventory_reply_step (now deadline rows errors : nat) :=

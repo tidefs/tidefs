@@ -268,7 +268,7 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_lazy_args(
     args: impl FnOnce() -> LivePoolAdminArgs,
 ) {
     let root = pool_runtime_root();
-    if owner_interface_reachable_for_uuid_at(&root, pool, &pool_uuid) {
+    if owner_reachable_or_exit(command, operation, pool, pool_uuid, json) {
         route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args());
     }
     if owner_record_cached_for_uuid_at(&root, pool, &pool_uuid) {
@@ -279,7 +279,7 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_lazy_args(
     }
 }
 
-/// Route an explicit owner-creating request only when a live owner is reachable.
+/// Route to a reachable owner, and refuse a busy matching owner without importing.
 ///
 /// A cached owner record or `ACTIVE` device label is not import ownership.
 /// When no endpoint is reachable, the caller must proceed to `pool_import` so
@@ -293,13 +293,34 @@ pub(crate) fn route_reachable_owner_for_uuid_with_format_and_args(
     json: bool,
     args: LivePoolAdminArgs,
 ) {
-    if reachable_owner_for_uuid(pool, pool_uuid) {
+    if owner_reachable_or_exit(command, operation, pool, pool_uuid, json) {
         route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args);
     }
 }
 
-pub(crate) fn reachable_owner_for_uuid(pool: &str, pool_uuid: [u8; 16]) -> bool {
-    owner_interface_reachable_for_uuid_at(&pool_runtime_root(), pool, &pool_uuid)
+/// Return false only on the ordinary unreachable path, never on a full queue.
+pub(crate) fn owner_reachable_or_exit(
+    command: &str,
+    operation: &str,
+    pool: &str,
+    pool_uuid: [u8; 16],
+    json: bool,
+) -> bool {
+    owner_interface_reachable_for_uuid_at(&pool_runtime_root(), pool, &pool_uuid).unwrap_or_else(
+        |error| {
+            exit_unavailable(
+                LivePoolRoute {
+                    command,
+                    operation,
+                    pool,
+                    pool_uuid: Some(pool_uuid),
+                    json,
+                    args: LivePoolAdminArgs::default(),
+                },
+                &request_error_message(error),
+            )
+        },
+    )
 }
 
 pub(crate) fn route_imported_with_format_and_args(
@@ -764,8 +785,18 @@ fn request_from_live_owner(
 ) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
     let manifest = find_live_owner_manifest_at(root, route)?;
     let socket_path = manifest_socket_endpoint(&manifest, route)?;
-    let stream = UnixStream::connect(&socket_path).map_err(|err| {
-        LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
+    let exact = route.pool_uuid.is_some();
+    let stream = if exact {
+        try_connect_owner_socket(&socket_path)
+    } else {
+        UnixStream::connect(&socket_path)
+    }
+    .map_err(|err| {
+        if exact && err.kind() == io::ErrorKind::WouldBlock {
+            owner_queue_full(&socket_path)
+        } else {
+            LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
+        }
     })?;
     exchange_live_owner_request(stream, &request)
 }
@@ -1880,12 +1911,19 @@ fn find_live_owner_manifest_at(
 ) -> Result<serde_json::Value, LiveOwnerRequestError> {
     let mut cached_match: Option<serde_json::Value> = None;
     let mut exact_mismatch: Option<String> = None;
+    let reachable = |manifest: &serde_json::Value| {
+        if route.pool_uuid.is_some() {
+            probe_exact_owner_interface(manifest)
+        } else {
+            Ok(manifest_has_reachable_interface(manifest))
+        }
+    };
 
     if let Some(pool_uuid) = route.pool_uuid {
         let manifest_path = owner_manifest_path(root, &pool_uuid);
         if let Some(manifest) = read_manifest_if_exists(&manifest_path)? {
             if manifest_matches_route(&manifest, route) {
-                if manifest_has_reachable_interface(&manifest) {
+                if reachable(&manifest)? {
                     return Ok(manifest);
                 }
                 cached_match = Some(manifest);
@@ -1924,7 +1962,7 @@ fn find_live_owner_manifest_at(
             continue;
         };
         if manifest_matches_route(&manifest, route) {
-            if manifest_has_reachable_interface(&manifest) {
+            if reachable(&manifest)? {
                 return Ok(manifest);
             }
             if cached_match.is_none() {
@@ -2059,20 +2097,29 @@ fn manifest_matches_route(manifest: &serde_json::Value, route: &LivePoolRoute<'_
         .is_some_and(|uuid| uuid.eq_ignore_ascii_case(&expected))
 }
 
-fn owner_interface_reachable_by_uuid_at(root: &Path, uuid: &[u8; 16]) -> bool {
+fn owner_interface_reachable_by_uuid_at(
+    root: &Path,
+    uuid: &[u8; 16],
+) -> Result<bool, LiveOwnerRequestError> {
     let manifest_path = owner_manifest_path(root, uuid);
     let Ok(Some(manifest)) = read_manifest_if_exists(&manifest_path) else {
-        return false;
+        return Ok(false);
     };
-    manifest_uuid_matches(&manifest, uuid) && manifest_has_reachable_interface(&manifest)
+    if !manifest_uuid_matches(&manifest, uuid) {
+        return Ok(false);
+    }
+    probe_exact_owner_interface(&manifest)
 }
 
-fn owner_interface_reachable_by_pool_uuid_at(root: &Path, pool: &str, uuid: &[u8; 16]) -> bool {
+fn owner_interface_reachable_by_pool_uuid_at(
+    root: &Path,
+    pool: &str,
+    uuid: &[u8; 16],
+) -> Result<bool, LiveOwnerRequestError> {
     let expected_uuid = hex_uuid(uuid);
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return false,
+        Err(_) => return Ok(false),
     };
     for entry in entries {
         let entry = match entry {
@@ -2096,16 +2143,22 @@ fn owner_interface_reachable_by_pool_uuid_at(root: &Path, pool: &str, uuid: &[u8
             .get("pool_uuid")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|manifest_uuid| manifest_uuid.eq_ignore_ascii_case(&expected_uuid));
-        if name_matches && uuid_matches && manifest_has_reachable_interface(&manifest) {
-            return true;
+        if name_matches && uuid_matches && probe_exact_owner_interface(&manifest)? {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
-fn owner_interface_reachable_for_uuid_at(root: &Path, pool: &str, uuid: &[u8; 16]) -> bool {
-    owner_interface_reachable_by_uuid_at(root, uuid)
-        || owner_interface_reachable_by_pool_uuid_at(root, pool, uuid)
+fn owner_interface_reachable_for_uuid_at(
+    root: &Path,
+    pool: &str,
+    uuid: &[u8; 16],
+) -> Result<bool, LiveOwnerRequestError> {
+    if owner_interface_reachable_by_uuid_at(root, uuid)? {
+        return Ok(true);
+    }
+    owner_interface_reachable_by_pool_uuid_at(root, pool, uuid)
 }
 
 fn owner_record_cached_by_pool_at(root: &Path, pool: &str) -> bool {
@@ -2415,6 +2468,27 @@ fn manifest_socket_endpoint(
             "unsupported live owner kind '{other}' for imported pool '{}'",
             route.pool
         ))),
+    }
+}
+
+fn owner_queue_full(socket: &Path) -> LiveOwnerRequestError {
+    LiveOwnerRequestError::Unavailable(format!(
+        "connect {}: live owner connection queue is full; retry the command",
+        socket.display()
+    ))
+}
+
+fn probe_exact_owner_interface(manifest: &serde_json::Value) -> Result<bool, LiveOwnerRequestError> {
+    if manifest_owner_kind(manifest) == Some("kernel") {
+        return Ok(manifest_has_reachable_interface(manifest));
+    }
+    let Ok(socket) = manifest_socket_path(manifest) else {
+        return Ok(false);
+    };
+    match try_connect_owner_socket(&socket) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => Err(owner_queue_full(&socket)),
+        Err(_) => Ok(false),
     }
 }
 
@@ -2749,7 +2823,7 @@ mod tests {
         std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
         std::fs::write(&manifest_path, b"not json").unwrap();
 
-        assert!(!owner_interface_reachable_by_uuid_at(dir.path(), &uuid));
+        assert!(!owner_interface_reachable_by_uuid_at(dir.path(), &uuid).unwrap());
 
         std::fs::write(
             &manifest_path,
@@ -2762,7 +2836,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!owner_interface_reachable_by_uuid_at(dir.path(), &uuid));
+        assert!(!owner_interface_reachable_by_uuid_at(dir.path(), &uuid).unwrap());
     }
 
     #[test]
@@ -3943,7 +4017,7 @@ mod tests {
             dir.path(),
             "tank",
             &uuid
-        ));
+        ).unwrap());
     }
 
     #[test]
@@ -3968,7 +4042,7 @@ mod tests {
             dir.path(),
             "tank",
             &uuid
-        ));
+        ).unwrap());
     }
 
     #[test]
@@ -3996,12 +4070,12 @@ mod tests {
             dir.path(),
             "tank",
             &[0x24; 16]
-        ));
+        ).unwrap());
         assert!(!owner_interface_reachable_by_pool_uuid_at(
             dir.path(),
             "tank",
             &[0x42; 16]
-        ));
+        ).unwrap());
     }
 
     #[test]
@@ -4105,12 +4179,12 @@ mod tests {
             dir.path(),
             "tank",
             &matching_uuid
-        ));
+        ).unwrap());
         assert!(!owner_interface_reachable_for_uuid_at(
             dir.path(),
             "tank",
             &other_uuid
-        ));
+        ).unwrap());
     }
 
     #[test]
@@ -4119,7 +4193,7 @@ mod tests {
         let missing = dir.path().join("missing");
 
         assert!(!owner_interface_reachable_by_pool_at(&missing, "tank"));
-        assert!(!owner_interface_reachable_by_uuid_at(&missing, &[0x11; 16]));
+        assert!(!owner_interface_reachable_by_uuid_at(&missing, &[0x11; 16]).unwrap());
         assert_eq!(
             owner_interface_reachable_by_pool_backing_dir_at(
                 &missing,

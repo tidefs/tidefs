@@ -1285,7 +1285,7 @@ fn handle_pool_import(
         .unwrap_or_else(|error| refuse(&error.to_string()));
     tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
         .unwrap_or_else(|error| refuse(&error.to_string()));
-    if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
+    if super::live_owner::owner_reachable_or_exit("pool", "import", &pool_name, config.pool_uuid, json) {
         // The live owner does not open the requester's paths. Check the
         // reopened roster before returning a receipt.
         tidefs_pool_import::verify_live_filesystem_members(&config, &selected)
