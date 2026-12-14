@@ -3657,18 +3657,41 @@ impl SharedPoolDatasetOwner {
                 summary.bytes, summary.roots, summary.total_records, summary.payload_bytes,
             ));
         }
-        let stream = match live_snapshot_send_export(&mut fs, &plan) {
-            Ok(stream) => stream,
+        let export = match &plan.mode {
+            LiveSnapshotSendMode::Full => fs.export_changed_records(),
+            LiveSnapshotSendMode::Incremental { from_root } => fs.export_incremental_changed_records(from_root),
+        };
+        let export = match export {
+            Ok(export) => export,
             Err(err) => return Ok(export_error(err)),
         };
-
         drop(fs);
-        if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
-            return Ok(output_error(err));
-        }
+        let (roots, records, payload_bytes) = (export.roots.len(), export.total_records, export.payload_bytes);
+        let written = match plan.format {
+            LiveSnapshotSendFormat::Vfssend1 => {
+                let bytes = export.encode();
+                crate::write_new_snapshot_output(output, &bytes).map(|()| bytes.len() as u64)
+            }
+            LiveSnapshotSendFormat::Vfssend2 => {
+                let builder = match crate::vfssend2_bridge::build_vfssend2_file_plan(
+                    &export, plan.pool_id, plan.dataset_id,
+                ) {
+                    Ok(builder) => builder,
+                    Err(err) => return Ok(export_error(err)),
+                };
+                drop(export);
+                // The verified capture is owned; writing on FUSE cannot
+                // reenter a borrowed Pool and needs no separate host spool.
+                write_live_vfssend2_file(output, &builder)
+            }
+        };
+        let bytes = match written {
+            Ok(bytes) => bytes,
+            Err(err) => return Ok(output_error(err)),
+        };
 
         Ok(live_snapshot_send_report(request, &plan, output,
-            stream.encoded.len() as u64, stream.roots_len, stream.total_records, stream.payload_bytes,
+            bytes, roots, records, payload_bytes,
         ))
     }
 
@@ -6413,15 +6436,6 @@ struct LiveSnapshotSendPlan {
     dataset_id: [u8; 16],
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(feature = "replication-io")]
-struct LiveSnapshotEncodedStream {
-    encoded: Vec<u8>,
-    total_records: u64,
-    payload_bytes: u64,
-    roots_len: usize,
-}
-
 #[cfg(feature = "replication-io")]
 fn live_snapshot_send_report(
     request: &LivePoolAdminRequest, plan: &LiveSnapshotSendPlan, output: &std::path::Path,
@@ -6547,40 +6561,21 @@ fn live_admin_hex_to_bytes(value: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(feature = "replication-io")]
-fn live_snapshot_send_export(
-    fs: &mut PoolDatasetOwner,
-    plan: &LiveSnapshotSendPlan,
-) -> crate::Result<LiveSnapshotEncodedStream> {
-    let export = match &plan.mode {
-        LiveSnapshotSendMode::Full => fs.export_changed_records()?,
-        LiveSnapshotSendMode::Incremental { from_root } => {
-            fs.export_incremental_changed_records(from_root)?
-        }
-    };
-    let encoded = match plan.format {
-        LiveSnapshotSendFormat::Vfssend1 => export.encode(),
-        LiveSnapshotSendFormat::Vfssend2 if plan.mode.is_incremental() => {
-            crate::vfssend2_bridge::export_incremental_vfssend2_from_changed_records(
-                &export,
-                plan.pool_id,
-                plan.dataset_id,
-            )?
-        }
-        LiveSnapshotSendFormat::Vfssend2 => {
-            crate::vfssend2_bridge::export_vfssend2_from_changed_records(
-                &export,
-                plan.pool_id,
-                plan.dataset_id,
-            )?
-        }
-    };
+fn write_live_vfssend2_file(
+    output: &std::path::Path,
+    builder: &tidefs_send_stream::SendBuilder,
+) -> std::io::Result<u64> {
+    use std::io::{BufWriter, Write};
 
-    Ok(LiveSnapshotEncodedStream {
-        encoded,
-        total_records: export.total_records,
-        payload_bytes: export.payload_bytes,
-        roots_len: export.roots.len(),
-    })
+    let mut stage = crate::StagedSnapshotOutput::new(Some(output))?;
+    let bytes = {
+        let mut writer = BufWriter::with_capacity(64 * 1024, stage.file_mut());
+        let bytes = builder.write_to(&mut writer)?;
+        writer.flush()?;
+        bytes
+    };
+    stage.finish(std::io::sink())?;
+    Ok(bytes)
 }
 
 fn live_admin_ok_text(text: impl Into<String>) -> LivePoolAdminResponse {

@@ -99,19 +99,21 @@ fn encode_full_changed_records_as_vfssend2(
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
 ) -> crate::Result<Vec<u8>> {
+    encode_vfssend2_plan(build_full_plan(export, pool_id, dataset_id, sender_authority)?)
+}
+
+fn build_full_plan(
+    export: &ChangedRecordExport,
+    pool_id: Id128,
+    dataset_id: Id128,
+    sender_authority: Option<SenderAuthority>,
+) -> crate::Result<SendBuilder> {
     let (header, snapshots) =
         build_header_and_snapshots(export, pool_id, dataset_id, sender_authority)?;
 
-    let builder =
-        SendBuilder::full(header, snapshots).map_err(|e| FileSystemError::LifecycleError {
-            reason: format!("VFSSEND2 SendBuilder::full: {e}"),
-        })?;
-
-    builder
-        .encode()
-        .map_err(|e| FileSystemError::LifecycleError {
-            reason: format!("VFSSEND2 SendBuilder::encode: {e}"),
-        })
+    SendBuilder::full(header, snapshots).map_err(|e| FileSystemError::LifecycleError {
+        reason: format!("VFSSEND2 SendBuilder::full: {e}"),
+    })
 }
 
 /// Convert a VFSSEND1 incremental [`ChangedRecordExport`] into a VFSSEND2
@@ -156,6 +158,15 @@ fn encode_incremental_changed_records_as_vfssend2(
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
 ) -> crate::Result<Vec<u8>> {
+    encode_vfssend2_plan(build_incremental_plan(export, pool_id, dataset_id, sender_authority)?)
+}
+
+fn build_incremental_plan(
+    export: &ChangedRecordExport,
+    pool_id: Id128,
+    dataset_id: Id128,
+    sender_authority: Option<SenderAuthority>,
+) -> crate::Result<SendBuilder> {
     if !export.incremental {
         return Err(FileSystemError::LifecycleError {
             reason: "export_incremental_vfssend2: export is not incremental".into(),
@@ -175,13 +186,24 @@ fn encode_incremental_changed_records_as_vfssend2(
     let header = header.incremental_from(from_snapshot_id);
 
     let base_root = pinned_base_root_from_summary(dataset_id, from_snapshot_id, from_root);
-    let builder =
-        SendBuilder::incremental_from_base(header, snapshots, base_root).map_err(|e| {
-            FileSystemError::LifecycleError {
-                reason: format!("VFSSEND2 SendBuilder::incremental: {e}"),
-            }
-        })?;
+    SendBuilder::incremental_from_base(header, snapshots, base_root).map_err(|e| {
+        FileSystemError::LifecycleError {
+            reason: format!("VFSSEND2 SendBuilder::incremental: {e}"),
+        }
+    })
+}
 
+pub(crate) fn build_vfssend2_file_plan(
+    export: &ChangedRecordExport, pool_id: Id128, dataset_id: Id128,
+) -> crate::Result<SendBuilder> {
+    if export.incremental {
+        build_incremental_plan(export, pool_id, dataset_id, None)
+    } else {
+        build_full_plan(export, pool_id, dataset_id, None)
+    }
+}
+
+fn encode_vfssend2_plan(builder: SendBuilder) -> crate::Result<Vec<u8>> {
     builder
         .encode()
         .map_err(|e| FileSystemError::LifecycleError {

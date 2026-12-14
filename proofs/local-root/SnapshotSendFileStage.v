@@ -22,3 +22,26 @@ Theorem publish_requires_completed_stage complete released synced vacant :
   may_publish complete released synced vacant = true ->
   complete = true /\ released = true /\ synced = true /\ vacant = true.
 Proof. destruct complete, released, synced, vacant; cbn; intuition discriminate. Qed.
+
+(* VFSSEND2 uses the same canonical frame sequence for its file and vector
+   sinks, including the header and StreamEnd. A failed write is not a stage
+   that can be synced and published. *)
+Fixpoint write_frames {Byte : Type} (write_ok : list Byte -> bool)
+    (frames : list (list Byte)) : option (list Byte) :=
+  match frames with
+  | [] => Some []
+  | frame :: tail =>
+      if write_ok frame then option_map (app frame) (write_frames write_ok tail)
+      else None
+  end.
+
+Theorem completed_file_matches_collected_frames {Byte : Type} write_ok
+    (frames : list (list Byte)) bytes :
+  write_frames write_ok frames = Some bytes -> bytes = concat frames.
+Proof.
+  revert bytes. induction frames as [|frame tail IH]; intros bytes H; simpl in *.
+  - now injection H.
+  - destruct (write_ok frame); try discriminate.
+    destruct (write_frames write_ok tail) as [suffix|]; try discriminate.
+    injection H as <-. now rewrite (IH suffix eq_refl).
+Qed.

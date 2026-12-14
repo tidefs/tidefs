@@ -129,7 +129,7 @@ to the number of records, not the size of their payloads.
 For offline file export, inspect the exact selected member roster read-only
 and release its import claim before syncing and publishing the stage. An
 imported Pool still routes to its live owner. VFSSEND2 and transport do not
-use this stage.
+use this VFSSEND1 stage.
 
 ### Local record payloads
 
@@ -149,6 +149,14 @@ record authority. VFSSEND2 lineage, sender identity, dataset identity, and
 feature negotiation fields may decide whether a stream can be accepted; they
 must not reinterpret local POSIX timestamp, `data_version`, or
 `metadata_version` payload fields.
+
+Live VFSSEND2 file output captures the verified changed records under the
+Pool borrow. After releasing it, the canonical builder plans the stream and
+writes its frames to a private file. The file and vector encoders share the
+same frame sequence, including checkpoints and StreamEnd. The file writer
+does not allocate an encoded stream buffer, but record planning still
+collects payloads in memory. Offline VFSSEND2 and transport retain their
+existing output paths.
 
 ## Import reconciliation rule
 

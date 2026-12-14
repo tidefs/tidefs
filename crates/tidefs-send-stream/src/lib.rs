@@ -1910,12 +1910,34 @@ impl SendBuilder {
 
     /// Encode the full stream, including header and final stream-end record.
     pub fn encode(&self) -> Result<Vec<u8>, SendStreamError> {
-        let mut out = self.header.encode()?;
+        let mut out = Vec::new();
+        self.emit_encoded(|frame| {
+            out.extend_from_slice(frame);
+            Ok(())
+        }, std::convert::identity)?;
+        Ok(out)
+    }
+
+    /// Write the canonical stream frame by frame without collecting the
+    /// encoded stream. The caller owns the destination and publication.
+    pub fn write_to(&self, mut out: impl std::io::Write) -> std::io::Result<u64> {
+        self.emit_encoded(|frame| out.write_all(frame), |error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+        })
+    }
+
+    fn emit_encoded<E>(
+        &self, mut emit: impl FnMut(&[u8]) -> Result<(), E>, codec: impl Fn(SendStreamError) -> E,
+    ) -> Result<u64, E> {
+        let header = self.header.encode().map_err(&codec)?;
+        emit(&header)?;
+        let mut bytes = header.len() as u64;
         let mut digest = StreamDigest::new();
         for (index, record) in self.records.iter().enumerate() {
-            let encoded = encode_record(record, index as u64)?;
+            let encoded = encode_record(record, index as u64).map_err(&codec)?;
+            emit(&encoded)?;
             digest.update(&encoded);
-            out.extend_from_slice(&encoded);
+            bytes += encoded.len() as u64;
         }
         let stream_end = SendRecord::new(SendRecordPayload::StreamEnd(StreamEnd {
             total_records: self.stats.records_sent,
@@ -1924,8 +1946,9 @@ impl SendBuilder {
             snapshot_count: self.stats.snapshots_sent,
             stream_digest: digest.finalize(),
         }));
-        out.extend_from_slice(&encode_record(&stream_end, self.records.len() as u64)?);
-        Ok(out)
+        let end = encode_record(&stream_end, self.records.len() as u64).map_err(codec)?;
+        emit(&end)?;
+        Ok(bytes + end.len() as u64)
     }
 
     /// Return records from `cursor.record_index` after validating cursor digest.
