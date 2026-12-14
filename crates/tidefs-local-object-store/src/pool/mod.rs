@@ -26567,8 +26567,14 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let member = &config.devices[0];
-            let label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            let admitted = read_pool_label_copies(member).unwrap().remove(0);
+            let label = &admitted.bytes;
             let disk = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let backup = (64 << 20) - pool_label::POOL_LABEL_SIZE as u64;
+            // These bytes are beyond the discovery records. In particular
+            // the primary's envelope overlaps the independent commit area.
+            disk.write_all_at(b"independent bytes", 8192).unwrap();
+            disk.sync_all().unwrap();
             let snapshot = || fs::read(&member.path).unwrap();
             let startup = || Pool::open_admitted(
                 config.clone(), properties.clone(), &options, AdmittedPoolOpen::IngestStartupInspection,
@@ -26594,7 +26600,7 @@ mod tests {
 
             for (offset, good, reason) in [
                 (span_offset, span.as_slice(), "exact settled canonical root"),
-                ((64 << 20) - pool_label::POOL_LABEL_SIZE as u64, label.as_slice(), "both exact admitted labels"),
+                (backup, label.as_slice(), "both exact admitted labels"),
             ] {
                 disk.write_all_at(&[0], offset).unwrap();
                 disk.sync_all().unwrap();
@@ -26604,6 +26610,23 @@ mod tests {
                 disk.write_all_at(good, offset).unwrap();
                 disk.sync_all().unwrap();
             }
+
+            // A well-formed alternate witness must not pass merely because
+            // it decodes to the same member identity.
+            let mut other = admitted.label;
+            other.features_incompat |= 1 << 62;
+            let layout = pool_label::decode_device_layout_v1_bytes(label).unwrap().unwrap();
+            let layout = decode_device_layout_v1(&layout).unwrap();
+            let other = encode_pool_label_with_lifecycle(
+                other, Some(&layout), admitted.topology_roster.as_deref().unwrap(), None,
+            ).unwrap();
+            disk.write_all_at(&other, backup).unwrap();
+            disk.sync_all().unwrap();
+            let split = snapshot();
+            assert_invalid_options_reason_contains(startup(), "both exact admitted labels");
+            assert!(snapshot() == split);
+            disk.write_all_at(&label[..other.len()], backup).unwrap();
+            disk.sync_all().unwrap();
         }
 
         let pool = open();

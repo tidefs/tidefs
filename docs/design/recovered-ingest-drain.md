@@ -145,6 +145,20 @@ clean stop, and the exact canonical root birth. A newer unselected
 root cannot hide that birth. No mount selects this view, and it has
 no transition to a writer.
 
+For this one-member roster without a lifecycle extension, the exact
+label comparison ends at the roster checksum. The surrounding label
+regions also contain space for independent records; those bytes do not
+have to match. Do not copy one region over the other to install a future
+guard. Read back both encoded authorities on the retained handle before
+selecting any ingest debt. The closed inspection does not write a guard
+or let the ordinary import path recognize one.
+
+On a 64 MiB Linux file-backed singleton, closed startup accepted exact
+labels with different bytes in their surrounding regions. A valid
+backup label marked with an incompatible feature still caused refusal
+without changing the image. The test does not validate the independent
+commit-record region or install a compatibility guard.
+
 In separate Linux file-backed fixtures, Pool inspection replayed
 once and kept a committed deletion hidden without completing its
 handoff. A missing label or span selector copy caused refusal with
