@@ -54274,10 +54274,18 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: reopen guest storage after mirrored member replacement.**
-Use the supported TideFS rebuild path to replace a lost member, rather
-than returning the old one. Verify the repaired roster and guest data
-through the configured owner path, without treating rebuild as admission.
+**Taken — FPGA gateware maintainer: expose offline volume shrink on a cold card.**
+Use the canonical volume resize path on a cleanly returned attachment.
+Check the new capacity and preserved bytes through Linux, and refuse a
+shrink over mapped data without changing the existing attachment. Do not
+advertise live shrink or release an old DMA mapping on a failed grant.
+
+[Mirrored member rebuild checks](../gateware/frame/README.md#recover-a-busy-attachment)
+installed a blank replacement in each Pool using the read-only rebuild
+owner. They verified the exact new members and rebuild receipts before
+booting the configured card. Linux read the previously synced data on
+both devices and both owners handed back cleanly. The original missing
+members and attachment histories stayed unchanged during rebuild.
 
 [Mirrored Pool checks](../gateware/frame/README.md#recover-a-busy-attachment)
 serve both devices from independent two-member Pools. Both owners refused
