@@ -181,6 +181,13 @@ pub enum ImportError {
         /// Failure that prevented confirmation of the terminal state.
         source: Box<ImportError>,
     },
+    /// Offline destroy and the subsequent attempt to release its claim both failed.
+    DestroyClaimRelease {
+        /// The original destroy failure.
+        destroy: Box<ImportError>,
+        /// The failure releasing the exact local claim.
+        release: Box<ImportError>,
+    },
     /// Offline destroy verified the terminal labels, but did not release its claim.
     DestroyedLabelsClaimRelease {
         /// Identity admitted under the offline Pool claim.
@@ -307,6 +314,9 @@ impl std::fmt::Display for ImportError {
             }
             Self::DestroyLabelPublicationUnconfirmed { source, .. } => {
                 write!(f, "{source}; Pool destroy label publication is unconfirmed")
+            }
+            Self::DestroyClaimRelease { destroy, release } => {
+                write!(f, "{destroy}; release import claim for recovery: {release}")
             }
             Self::DestroyedLabelsClaimRelease { zeroed, release, .. } => {
                 let labels = if *zeroed { "zeroed" } else { "Destroyed" };
@@ -1974,7 +1984,10 @@ pub fn pool_destroy(
             zeroed: zero_superblock,
             release: Box::new(release),
         },
-        |destroy, _| destroy,
+        |destroy, release| ImportError::DestroyClaimRelease {
+            destroy: Box::new(destroy),
+            release: Box::new(release),
+        },
     )
 }
 

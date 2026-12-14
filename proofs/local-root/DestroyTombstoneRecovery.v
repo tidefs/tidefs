@@ -112,3 +112,17 @@ Theorem unconfirmed_destroy_means_admitted_but_not_verified admitted verified :
 Proof. destruct admitted, verified; cbn; intuition discriminate. Qed.
 
 Print Assumptions unconfirmed_destroy_means_admitted_but_not_verified.
+
+(* Claim cleanup is independent of label publication. Preserve the observed
+   publication verdict, but issue a terminal receipt only after both pass. *)
+Definition finish_destroy {failure : Type} admitted verified (release_error : option failure) :=
+  let publication := report_destroy_publication admitted verified in
+  (publication, release_error,
+   match publication, release_error with PublicationVerified, None => true | _, _ => false end).
+
+Theorem unconfirmed_destroy_retains_release_error_without_receipt
+    {failure : Type} (release : failure) :
+  finish_destroy true false (Some release) = (PublicationUnconfirmed, Some release, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions unconfirmed_destroy_retains_release_error_without_receipt.

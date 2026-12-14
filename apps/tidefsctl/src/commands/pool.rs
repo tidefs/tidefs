@@ -2410,31 +2410,6 @@ fn handle_pool_destroy(
                 );
             }
         }
-        Err(tidefs_pool_import::ImportError::DestroyLabelPublicationUnconfirmed {
-            pool_uuid,
-            source,
-        }) => {
-            let attempted_pool_uuid = hex_guid(&pool_uuid);
-            let recovery = "inspect the supplied members before retrying with the same Pool UUID, complete roster, and zeroing option";
-            if json {
-                let out = serde_json::json!({
-                    "ok": false,
-                    "operation": "destroy",
-                    "pool_name": pool_name,
-                    "kind": "destroy_label_publication_unconfirmed",
-                    "attempted_pool_uuid": attempted_pool_uuid,
-                    "zero_superblock": zero_superblock,
-                    "members_may_have_changed": true,
-                    "error": source.to_string(),
-                    "recovery": recovery,
-                });
-                println!("{out:#}");
-            } else {
-                eprintln!("tidefsctl: pool destroy failed: {source}");
-                eprintln!("Pool '{pool_name}' ({attempted_pool_uuid}) destroy label publication is unconfirmed; members may have changed; {recovery}");
-            }
-            process::exit(1);
-        }
         Err(tidefs_pool_import::ImportError::DestroyedLabelsClaimRelease {
             pool_uuid,
             zeroed,
@@ -2463,17 +2438,54 @@ fn handle_pool_destroy(
             process::exit(1);
         }
         Err(err) => {
+            use tidefs_pool_import::ImportError;
+
+            let (destroy, release) = match &err {
+                ImportError::DestroyClaimRelease { destroy, release } => (destroy.as_ref(), Some(release)),
+                error => (error, None),
+            };
+            let (error, unconfirmed) = match destroy {
+                ImportError::DestroyLabelPublicationUnconfirmed { pool_uuid, source } => {
+                    (source.as_ref(), Some(hex_guid(pool_uuid)))
+                }
+                error => (error, None),
+            };
+            let recovery = match (unconfirmed.is_some(), release.is_some()) {
+                (true, true) => Some("inspect the local import claim and supplied members before retrying with the same Pool UUID, complete roster, and zeroing option"),
+                (true, false) => Some("inspect the supplied members before retrying with the same Pool UUID, complete roster, and zeroing option"),
+                (false, true) => Some("inspect the local import claim before retrying"),
+                (false, false) => None,
+            };
             if json {
-                let out = serde_json::json!({
+                let mut out = serde_json::json!({
                     "ok": false,
                     "operation": "destroy",
                     "pool_name": pool_name,
                     "zero_superblock": zero_superblock,
-                    "error": err.to_string(),
+                    "error": error.to_string(),
                 });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                if let Some(uuid) = unconfirmed {
+                    out["kind"] = "destroy_label_publication_unconfirmed".into();
+                    out["attempted_pool_uuid"] = uuid.into();
+                    out["members_may_have_changed"] = true.into();
+                }
+                if let Some(release) = release {
+                    out["claim_release_error"] = release.to_string().into();
+                }
+                if let Some(advice) = recovery {
+                    out["recovery"] = advice.into();
+                }
+                println!("{out:#}");
             } else {
-                eprintln!("tidefsctl: pool destroy failed: {err}");
+                eprintln!("tidefsctl: pool destroy failed: {error}");
+                if let Some(release) = release {
+                    eprintln!("release import claim for recovery: {release}");
+                }
+                if let Some((uuid, advice)) = unconfirmed.zip(recovery) {
+                    eprintln!("Pool '{pool_name}' ({uuid}) destroy label publication is unconfirmed; members may have changed; {advice}");
+                } else if let Some(advice) = recovery {
+                    eprintln!("{advice}");
+                }
             }
             process::exit(1);
         }
