@@ -66,7 +66,7 @@ if phase == 'seed':
     want[2097152:2101248] = b'\x33' * 4096
 with open(path, 'rb', buffering=0) as f:
     actual = f.read(len(want))
-    if phase != 'seed':
+    if phase in ('shrink', 'regrow'):
         assert f.read(4096) == b'', 'read returned data beyond device capacity'
 assert actual == want, (phase, len(actual), hashlib.sha256(actual).hexdigest())
 print('EXACT', phase, len(actual), hashlib.sha256(actual).hexdigest())
@@ -100,6 +100,24 @@ PYREFUSAL
 owned; test "$(blockdev --getsize64 "$dev")" = 67108864; test "$(cat "/sys/block/$name/diskseq")" = "$previous_seq"; check_bytes 4194304 seed
 exec {held}<&-; unset held
 close_owner seed
+
+# Only an explicit discard can make this mapped tail eligible for shrink.
+before=$(sha256sum -- "$img")
+rc=0; "$B" volume resize "$pool/vol" --devices "$L" --size 1052672 --json >resize-mapped-tail.json || rc=$?
+test "$rc" = 1
+python3 -I - <<'PYREFUSAL'
+import json
+with open('resize-mapped-tail.json') as f:
+    j = json.load(f)
+assert j['ok'] is False and j['operation'] == 'resize', j
+assert 'shrink would remove mapped tail blocks' in j['error'], j
+print('OFFLINE-MAPPED-TAIL-REFUSED')
+PYREFUSAL
+test "$(sha256sum -- "$img")" = "$before"
+attach discard 67108864; check_bytes 4194304 seed
+timeout --kill-after=4 15 blkdiscard --offset 1052672 --length $((4194304 - 1052672)) "$dev"
+check_bytes 4194304 discard; close_owner discard
+
 resize shrink 1052672; attach shrink 1052672; check_bytes 1052672 shrink; close_owner shrink
 resize regrow 4194304; attach regrow 4194304; check_bytes 4194304 regrow; close_owner regrow
 echo NAMED-UBLK-OFFLINE-GEOMETRY-PASS
