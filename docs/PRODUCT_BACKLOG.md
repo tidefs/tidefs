@@ -27,6 +27,10 @@ cluster RPC dataset field only when cluster support is enabled. The Linux
 non-cluster release build and mounted overlap/reopen check passed, as did
 the cluster-enabled adapter compile check.
 
+**Taken — session 1550, restore the FUSE binding check for guest frame fields.**
+Remove two denied unwraps in `guest_session.rs`. Keep the request and
+reply lengths, order and error handling unchanged.
+
 **M4: ordinary local named virtiofs works in the installed test.**
 The default Nix package from `tidefs/tidefs@ed68a42d38c4ba5e98aaaa554e3c5ff609009bda`
 passed the [ordinary named filesystem handback](../validation/guest-virtiofs/README.md#ordinary-named-pool-filesystem-handback)
