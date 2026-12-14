@@ -23399,6 +23399,10 @@ The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-
 keeps ordinary userspace and native open out of reclaim and orders guarded
 mate repair before allowing any trial append. No runtime change.
 
+**Taken — snajpagent: refuse selected ingest reclaim descriptors in ordinary raw open.**
+Use the shared span decoder for both ordinary carriers; exercise refusal
+on split and settled raw members before adding any guarded decoder or writer.
+
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
 keeps mixed span choices guarded and requires a separately funded no-copy
