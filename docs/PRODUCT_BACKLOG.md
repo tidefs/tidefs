@@ -4080,6 +4080,10 @@ unchanged. Normal background and supervised foreground imports passed.
 Default and virtiofs builds passed; the cluster build requires RDMA headers
 not present in this guest.
 
+**Taken — snajpagent bb61, retain the requested Pool name in foreground import.**
+Bind the selected UUID and requested name to the retained member labels before
+starting the userspace owner. Cover a member whose name changes after discovery.
+
 **Failed automatic startup preserves explicit mountpoints.** On Linux,
 the old launcher removed an empty replacement directory after the child
 refused a different Pool with the same name. The fixed launcher leaves the
