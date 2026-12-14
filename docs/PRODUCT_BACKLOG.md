@@ -28861,6 +28861,11 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
+**Taken — Pool cache delivery: order a distinct cluster disk credit.**
+Bind disk credit to the authenticated dataset and exact read grant. Keep RAM
+and disk charges independent, and verify replay across reader and voter loss.
+Keep runtime experimental.
+
 **Experimental — share node disk pages between local packs and peer readers.**
 In the [Linux ublk trial](../validation/clustered-ublk-cut/README.md#share-node-disk-pages-with-a-local-pack),
 a local pack and a clustered reader used separate ext4 filesystems and one
