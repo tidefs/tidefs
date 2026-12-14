@@ -262,9 +262,12 @@ The [split singleton trial](../../validation/mounted-successor-ingress/README.md
 puts that submit and collect boundary in the Store. The Pool keeps the
 staged prefix, its debit, and the authority to select; the worker runs
 only the member sync. The private FUSE fixture admitted one disjoint
-write during the wait. The native adapter still needs to retain the turn
-and reply, collect via its completion descriptor, and leave the same
-Pool fenced on transport loss until the job is terminal.
+write during the wait. In the [native adapter trial](../../validation/mounted-successor-ingress/README.md#dispatch-a-native-read-during-the-member-wait),
+a peer file read completed before member sync began. The adapter kept
+the original reply and collected it from its completion descriptor.
+That trial used a test-only provider and excluded concurrent mutation.
+The ordinary mount still needs the shared service and an admission
+contract for writes, close, and maintenance.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before

@@ -548,3 +548,33 @@ issued syscall. It establishes no performance result.
 | Focused store tests | `7ab89f716d3598439c39cf75097d66cd1661bb15a89875df51503e950d272c78` |
 | Mounted fixture executable | `2bd74263c6bb934726b34f3889d23d860c3e2b58e166ad145310f255648d928e` |
 | Nine mounted runs | `5c272bb4e205a6b19f2aa2a37bd3f46711dab102370d67b148c1eb6fd3bf5018` |
+
+## Dispatch a native read during the member wait
+
+The test mounts the real `FuseVfsAdapter` through the native Linux
+receiver. An ordinary kernel `FSYNC` reaches a test-only branch that
+stages the singleton checkpoint and retains its reply. A test worker
+holds the admitted member descriptor before `fdatasync`. With direct
+I/O and atime updates disabled, a normal `READ` on another open inode
+returns the expected bytes before the worker is released. The test
+keeps the file handles open so `FLUSH` and `RELEASE` cannot wake the
+receiver while it collects the `FSYNC` result.
+
+| Ending | Observed reply and recovery |
+| --- | --- |
+| Member sync succeeds | Completion readiness wakes the receiver without another FUSE request. `FSYNC` succeeds and reopen reads the new file bytes. |
+| Pre-syscall `EIO` | `FSYNC` and teardown report `EIO`. Reopen reads the predecessor. |
+| Completion stream closes while the worker still holds the member | `FSYNC` returns `EIO` before the worker is released. Another peer read succeeds and the adapter refuses a write with `EBUSY`. The owner retains the staged turn until the job ends. Teardown reports `EIO` and reopen reads the predecessor, even though the worker eventually syncs the prefix. |
+
+Each ending passed three times with fresh regular-file members on Linux
+`7.0.0-44-generic`. Read-only reopen during the first wait confirmed the
+predecessor in every run. The adapter still owns selection. This test
+does not enable the path by default, exercise loss of an issued syscall,
+or demonstrate host-wide worker capacity or matched performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `14ea5c211e1969ad31e5c9eb76dc386a589a544f` |
+| Adapter test executable | `997721df2ada88e79cb05703c096bc0a93fdb8ddc876abc7cb0256527671f76b` |
+| Nine mounted runs | `699644e3faa7c90e902fa5adc0f7eb4fb82b1e82d5e77e633273675e112db881` |
+| Twenty-one focused adapter regression checks | `1ae261ec85db49702973b75ad3ef7fdde823d93620ca74dc10dd13c4967d89b6` |
