@@ -920,7 +920,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     tier_device=/dev/vdb
     if [ -n "${peer_disk:-}" ]; then
         if [ "${nvme_cache_loss:-0}" = 1 ]; then
-            for module in nvme-auth nvme-keyring nvme-core nvme; do
+            for module in hkdf nvme-auth nvme-keyring nvme-core nvme; do
                 insmod "/$module.ko" || fail "load $module"
             done
             tier_device=/dev/nvme0n1

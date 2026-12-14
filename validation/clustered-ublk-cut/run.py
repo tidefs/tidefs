@@ -147,7 +147,7 @@ def stage(opts, report, tmp):
         files.append((opts.ublk, 'ublk.ko'))
     if opts.nvme_loss_modules:
         files.extend((opts.nvme_loss_modules / name, name) for name in
-                     ('nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko'))
+                     ('hkdf.ko', 'nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko'))
     for source, dest in files:
         p = base / dest
         shutil.copyfile(source, p)
@@ -4450,7 +4450,7 @@ def main():
         opts.guests = 7
     if opts.nvme_loss_modules:
         require(opts.off_node_disk_credit == 1 and all((opts.nvme_loss_modules / name).is_file() for name in
-                ('nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),
+                ('hkdf.ko', 'nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),
                 '--nvme-loss-modules needs --off-node-disk-credit 1 and matching modules')
     if opts.off_node_disk_credit:
         require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk and not opts.cluster_disk_credit
