@@ -583,6 +583,69 @@ fn rollback_preserves_the_attached_child_mount() {
 }
 
 #[test]
+#[ignore = "requires isolated Linux FUSE, strace, and writable Pool runtime directories"]
+fn offline_rollback_refuses_impossible_file_grants_before_writes() {
+    const GRANT: u64 = 76 << 20;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "rollback-ceiling");
+    File::options().write(true).open(&pool.member).unwrap().set_len(128 << 20).unwrap();
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "mk", &child]));
+    let reserve = |path: &Path| {
+        let file = File::create(path).unwrap();
+        rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, GRANT).unwrap();
+        file.sync_all().unwrap();
+        File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
+        file
+    };
+    let root_path = pool.mount.join("root-grant");
+    let root = reserve(&root_path);
+    let target = format!("{}@reserved", pool.name);
+    super::success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    root.set_len(0).unwrap();
+    root.sync_all().unwrap();
+    drop(root);
+    let peer_path = pool.mount.join("child/peer-grant");
+    drop(reserve(&peer_path));
+    pool.export();
+
+    let trace = work.path().join("member-writes");
+    let rollback = |member: &Path| {
+        let mut command = Command::new("strace");
+        command.args(["-f", "-qq", "-P"]).arg(member)
+            .args(["-e", "trace=write,writev,pwrite64,pwritev,pwritev2,ftruncate,fallocate", "-o"])
+            .arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .env(super::KEY, "42".repeat(32))
+            .args(["snapshot", "rollback", &target, "--devices"]).arg(member);
+        command.output().unwrap()
+    };
+    let refused = rollback(&pool.member);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no space"), "{refused:?}");
+    let writes = fs::read_to_string(&trace).unwrap();
+    assert!(writes.is_empty(), "refused rollback wrote the member: {writes}");
+
+    pool.mount_again(&[]);
+    assert_eq!(fs::metadata(&root_path).unwrap().len(), 0);
+    let peer = File::options().write(true).open(&peer_path).unwrap();
+    assert_eq!(peer.metadata().unwrap().blocks() * 512, GRANT);
+    peer.set_len(0).unwrap();
+    peer.sync_all().unwrap();
+    drop(peer);
+    pool.export();
+    super::success(rollback(&pool.member));
+    assert!(!fs::read_to_string(&trace).unwrap().is_empty(), "trace missed successful rollback writes");
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::metadata(&root_path).unwrap().blocks() * 512, GRANT);
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn available_space_excludes_file_grants_across_mounts_and_reopen() {
     const CAP: u64 = 128 << 20;
