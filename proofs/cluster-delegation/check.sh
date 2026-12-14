@@ -65,7 +65,7 @@ set -- "$@" joint_refuses_old_or_new_minority old_quorum_can_be_disjoint_from_ne
   resumed_cannot_cross_prepared_or_joint joint_cut_preserves_hold exact_resume_after_finalization \
   retired_voter_cannot_serve candidate_requires_service_key_and_exact_closure \
   candidate_cannot_nominate_in_joint old_two_including_retired_cannot_confirm
-set -- "$@" full_cache_still_issues_reader cache_recall_keeps_charge cache_history_bounded tier_history_bounded
+set -- "$@" full_cache_still_issues_reader cache_recall_keeps_charge cache_history_bounded tier_history_bounded tier_media_loss_keeps_charge non_virtio_flash_requires_pcie_controller
 set -- "$@" unattempted_reader_can_return_after_cache_disposal \
   attempted_reader_without_quiescence_cannot_return managed_reader_cannot_return_before_cache_disposal
 set -- "$@" verified_expiry_preserves_holder_pin expiry_does_not_enroll_or_authenticate \

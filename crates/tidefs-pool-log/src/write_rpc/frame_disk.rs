@@ -18,6 +18,21 @@ pub(super) struct DiskFrames {
     fills: u64,
 }
 
+fn local_disk(namespace: &Path) -> bool {
+    let link_names = |path, name: &str| {
+        std::fs::read_link(path).is_ok_and(|target| target.file_name().is_some_and(|n| n == name))
+    };
+    if link_names(namespace.join("device/driver"), "virtio_blk") {
+        return true;
+    }
+    // An NVMe namespace points to its controller, not to the PCI
+    // device that owns the driver. Do not follow a fabric transport.
+    let controller = namespace.join("device");
+    std::fs::read_to_string(controller.join("transport")).is_ok_and(|t| t.trim() == "pcie")
+        && link_names(controller.join("device/subsystem"), "pci")
+        && link_names(controller.join("device/driver"), "nvme")
+}
+
 impl DiskFrames {
     pub(super) fn open(path: &Path, scope: tidefs_delegation_rpc::Scope, identity: PackQuotaIdentity,
         ceilings: PackQuotaCeilings) -> io::Result<Self> {
@@ -33,8 +48,7 @@ impl DiskFrames {
         let mut dev = std::fs::canonicalize(format!("/sys/dev/block/{}:{}",
             rustix::fs::major(stat.dev()), rustix::fs::minor(stat.dev())))?;
         if dev.join("partition").try_exists()? { dev.pop(); }
-        let driver = std::fs::read_link(dev.join("device/driver"))?;
-        if !matches!(driver.file_name().and_then(|n| n.to_str()), Some("virtio_blk" | "nvme")) {
+        if !local_disk(&dev) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let extent = PackDirectory::reserve_disposable_frames(dir, scope.pool, scope.dataset,

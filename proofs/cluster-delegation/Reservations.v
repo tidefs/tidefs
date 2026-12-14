@@ -89,6 +89,19 @@ Definition tier_step ram_cap disk_cap (rs : list tier_row) e := match e with
   | TierReturn who g => filter (fun '(r, _) => negb (exact who g r && closing r)) rs
   | TierLoss => rs
 end.
+(* Losing optional cache media changes neither tier's ordered claim. *)
+Theorem tier_media_loss_keeps_charge ram disk rs :
+  tier_step ram disk rs TierLoss = rs.
+Proof. reflexivity. Qed.
+
+(* The NVMe route requires the controller's local transport and PCI
+   backing in addition to the NVMe driver on the backing device. *)
+Definition flash_backing virtio pcie pci nvme := virtio || (pcie && pci && nvme).
+Theorem non_virtio_flash_requires_pcie_controller virtio pcie pci nvme :
+  virtio = false -> flash_backing virtio pcie pci nvme = true ->
+  pcie = true /\ pci = true /\ nvme = true.
+Proof. intros ->. simpl. repeat rewrite andb_true_iff. tauto. Qed.
+
 Lemma tier_step_projects ram disk rs e tier :
   tier_project tier (tier_step ram disk rs e) =
   cache_step (if tier then disk else ram) (tier_project tier rs) (tier_project_event tier e).
