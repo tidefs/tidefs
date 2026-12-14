@@ -487,10 +487,6 @@ impl FuseExportUnmount {
         Ok(Self { path, identity })
     }
 
-    fn is_visible(&self) -> bool {
-        Self::visible_mount(&self.path).is_ok_and(|identity| identity == self.identity)
-    }
-
     fn is_visible_for_report(&self) -> bool {
         let Ok(table) = fs::read("/proc/self/mountinfo") else { return false; };
         self.is_visible_in_inventory(&mountinfo_rows(&table).collect::<Vec<_>>())
@@ -2605,7 +2601,7 @@ fn snapshot_mutation(
             // Hold the registry lock across the mutation; checked carriers cannot
             // be detached and replaced by another filesystem engine underneath it.
             if let Some(mount) = mounts.mounts.iter().find(|m| m.dataset_id == *source_id.as_bytes()) {
-                if mount.session.guard.is_finished() || !mount.unmount.is_visible() {
+                if mount.session.guard.is_finished() || !mount.unmount.is_visible_for_report() {
                     return filesystem_snapshot_unmounted(source);
                 }
                 return if request.command == LivePoolAdminCommand::SnapshotRollback {
@@ -2615,7 +2611,7 @@ fn snapshot_mutation(
                 };
             }
             if primary_id == *source_id.as_bytes() {
-                if !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible) {
+                if !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report) {
                     return filesystem_snapshot_unmounted(source);
                 }
                 return primary_snapshot_mutation(request, admin);
