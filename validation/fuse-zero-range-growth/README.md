@@ -62,6 +62,8 @@ fault check also confirms that an injected read error preserves mtime and ctime.
 Use `--chmod-times` to verify that setting the existing mode through a path or
 descriptor advances only ctime on files and directories. The test checks exact
 mode, timestamps, and file bytes after clean reopen.
+`--chown-times` checks the same invariants when setting the existing UID, GID,
+or both, and checks that an omitted ID is unchanged.
 
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the

@@ -15994,10 +15994,13 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, ctime on explicit unchanged-owner mounted `chown`.**
-Compare explicit current UID/GID with ext4, including path and descriptor
-forms. Distinguish an explicit ID from the omitted `-1` sentinel. Preserve
-authorization, set-ID handling, explicit ctime, and file content.
+**Mounted `chown` advances ctime when an explicit UID or GID stays the same.**
+On Linux `6.8.0-147-generic`, the [FUSE regression](../validation/fuse-zero-range-growth/)
+matched ext4 for path and descriptor calls on files and directories. Setting
+either or both current IDs advanced only ctime; an omitted ID was not assigned.
+The resulting metadata and exact file bytes survived clean reopen. Permission
+and set-ID rules were not changed. This does not cover `chown(-1, -1)`,
+interrupted publication, or physical power loss.
 
 **Same-mode mounted `chmod` advances ctime.**
 The [Linux FUSE regression](../validation/fuse-zero-range-growth/)
