@@ -1651,14 +1651,21 @@ fn write_pool_stdout(
     outcome: Option<std::fmt::Arguments<'_>>,
     write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
 ) {
-    let mut out = io::stdout().lock();
-    if let Err(error) = write(&mut out).and_then(|()| out.flush()) {
+    if let Err(error) = try_write_pool_stdout(write) {
         if let Some(outcome) = outcome {
             eprintln!("{outcome}");
         }
         eprintln!("tidefsctl pool {operation}: failed to write stdout: {error}");
         process::exit(1);
     }
+}
+
+fn try_write_pool_stdout(
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    write(&mut out)?;
+    out.flush()
 }
 
 // ---------------------------------------------------------------------------
@@ -2005,12 +2012,35 @@ fn handle_pool_integrity_check(
         ),
     };
     let report = completed.value;
-    let claim_release_error = completed.claim_release.err();
+    let claim_release_error = completed.claim_release.as_ref().err();
     let passed = report.passed() && claim_release_error.is_none();
-    if json {
-        print_offline_integrity_json(device_paths.len(), &report, claim_release_error.as_ref());
-    } else {
-        print_offline_integrity_text(device_paths.len(), &report, claim_release_error.as_ref());
+    let device_count = device_paths.len();
+    if let Err(error) = try_write_pool_stdout(|out| {
+        if json {
+            let report = offline_integrity_json(device_count, &report, claim_release_error);
+            serde_json::to_writer_pretty(&mut *out, &report)?;
+            writeln!(out)
+        } else {
+            write_offline_integrity_text(out, device_count, &report, claim_release_error.is_some())
+        }
+    }) {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(
+            stderr,
+            "tidefsctl pool integrity-check: failed to write stdout: {error}"
+        );
+        let _ = write_offline_integrity_text(
+            &mut stderr,
+            device_count,
+            &report,
+            claim_release_error.is_some(),
+        );
+        let _ = write_offline_integrity_notes(&mut stderr, &report, claim_release_error);
+        process::exit(1);
+    }
+    if !json {
+        let _ =
+            write_offline_integrity_notes(&mut io::stderr().lock(), &report, claim_release_error);
     }
     if !passed {
         process::exit(1);
@@ -2027,99 +2057,143 @@ fn exit_offline_integrity_error(pool: &str, device_count: usize, json: bool, err
             "device_count": device_count,
             "error": error,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_pool_stdout(
+            "integrity-check",
+            Some(format_args!("tidefsctl pool integrity-check: {error}")),
+            |stdout| {
+                serde_json::to_writer_pretty(&mut *stdout, &out)?;
+                writeln!(stdout)
+            },
+        );
     } else {
         eprintln!("tidefsctl pool integrity-check: {error}");
     }
     process::exit(1)
 }
 
-fn print_offline_integrity_text(
+fn write_offline_integrity_text(
+    out: &mut impl io::Write,
     device_count: usize,
     report: &OfflinePoolIntegrityReport,
-    claim_release_error: Option<&tidefs_pool_import::ImportError>,
-) {
+    release_failed: bool,
+) -> io::Result<()> {
     let verifier = &report.verifier;
-    println!("pool integrity-check: {}", report.pool_name);
-    println!("  pool uuid:     {}", hex_guid(&report.pool_uuid));
-    println!("  source:        offline explicit devices (read-only Pool authority)");
-    println!(
+    writeln!(out, "pool integrity-check: {}", report.pool_name)?;
+    writeln!(out, "  pool uuid:     {}", hex_guid(&report.pool_uuid))?;
+    writeln!(
+        out,
+        "  source:        offline explicit devices (read-only Pool authority)"
+    )?;
+    writeln!(
+        out,
         "  scope:         filesystem dataset '{}' (not the whole Pool)",
         report.dataset_path,
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  pass:          {}",
-        if report.passed() && claim_release_error.is_none() { "yes" } else { "no" }
-    );
-    if let Some(error) = claim_release_error {
-        println!("  integrity:     {} (completed)", if report.passed() { "pass" } else { "fail" });
-        eprintln!("tidefsctl pool integrity-check: {error}");
+        if report.passed() && !release_failed {
+            "yes"
+        } else {
+            "no"
+        }
+    )?;
+    if release_failed {
+        writeln!(
+            out,
+            "  integrity:     {} (completed)",
+            if report.passed() { "pass" } else { "fail" }
+        )?;
     }
-    println!("  devices:       {device_count}");
-    println!("  verifier:      {}", verifier.outcome.human_name());
-    println!(
+    writeln!(out, "  devices:       {device_count}")?;
+    writeln!(out, "  verifier:      {}", verifier.outcome.human_name())?;
+    writeln!(
+        out,
         "  roots:         verified={} candidates={} invalid={}",
         verifier.verified_committed_roots.len(),
         verifier.root_candidates_seen,
         verifier.invalid_root_candidates,
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  objects:       checked={} chunks={}",
         verifier.checked_content_objects, verifier.checked_content_chunks,
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  suspect-log:   unresolved={} total={}",
         report.suspect_log.unresolved, report.suspect_log.total_entries,
-    );
-    println!("  intent-log:    pending={}", report.intent_log_pending);
+    )?;
+    writeln!(
+        out,
+        "  intent-log:    pending={}",
+        report.intent_log_pending
+    )?;
     match &report.statfs {
-        Ok(statfs) => println!(
+        Ok(statfs) => writeln!(
+            out,
             "  statfs:        blocks={} free={} avail={}",
             statfs.blocks, statfs.bfree, statfs.bavail,
         ),
-        Err(error) => println!("  statfs:        unavailable ({error})"),
-    }
-    println!(
+        Err(error) => writeln!(out, "  statfs:        unavailable ({error})"),
+    }?;
+    writeln!(
+        out,
         "  inodes:        count={} next={}",
         report.filesystem.inode_count, report.filesystem.next_inode_id,
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  object-store:  live_objects={} live_bytes={} segments={}",
         report.filesystem.object_store.live_objects,
         crate::output::bytes(report.filesystem.object_store.live_bytes),
         report.filesystem.object_store.segment_count,
-    );
+    )?;
     for issue in &verifier.issues {
-        println!(
+        writeln!(
+            out,
             "    - severity={} slot={:?} tx={:?} {}",
             issue.severity.human_name(),
             issue.slot,
             issue.transaction_id,
             issue.reason,
-        );
+        )?;
     }
-    if !report.passed() {
-        eprintln!("tidefsctl: pool integrity-check FAILED");
-        if verifier.production_fsck_required {
-            eprintln!("  - production fsck/operator repair is required");
-        }
-        if report.suspect_log.unresolved > 0 {
-            eprintln!(
-                "  - {} unresolved suspect-log entry or entries",
-                report.suspect_log.unresolved,
-            );
-        }
-        if let Err(error) = &report.statfs {
-            eprintln!("  - filesystem accounting is unavailable: {error}");
-        }
-    }
+    Ok(())
 }
 
-fn print_offline_integrity_json(
+fn write_offline_integrity_notes(
+    out: &mut impl io::Write,
+    report: &OfflinePoolIntegrityReport,
+    claim_release_error: Option<&tidefs_pool_import::ImportError>,
+) -> io::Result<()> {
+    if let Some(error) = claim_release_error {
+        writeln!(out, "tidefsctl pool integrity-check: {error}")?;
+    }
+    if !report.passed() {
+        writeln!(out, "tidefsctl: pool integrity-check FAILED")?;
+        if report.verifier.production_fsck_required {
+            writeln!(out, "  - production fsck/operator repair is required")?;
+        }
+        if report.suspect_log.unresolved > 0 {
+            writeln!(
+                out,
+                "  - {} unresolved suspect-log entry or entries",
+                report.suspect_log.unresolved,
+            )?;
+        }
+        if let Err(error) = &report.statfs {
+            writeln!(out, "  - filesystem accounting is unavailable: {error}")?;
+        }
+    }
+    Ok(())
+}
+
+fn offline_integrity_json(
     device_count: usize,
     report: &OfflinePoolIntegrityReport,
     claim_release_error: Option<&tidefs_pool_import::ImportError>,
-) {
+) -> serde_json::Value {
     let verifier = &report.verifier;
     let selected_root = verifier.selected_root.as_ref().map(|root| {
         serde_json::json!({
@@ -2238,7 +2312,7 @@ fn print_offline_integrity_json(
         out["integrity_pass"] = report.passed().into();
         out["claim_release_error"] = error.to_string().into();
     }
-    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    out
 }
 
 // ---------------------------------------------------------------------------

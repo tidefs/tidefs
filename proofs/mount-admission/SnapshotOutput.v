@@ -75,6 +75,32 @@ Proof. unfold local_prune_stdout. now intros ->. Qed.
 
 Print Assumptions local_prune_stdout_failure_keeps_committed_count.
 
+(* An offline integrity check finishes before its result is written. A
+   failed stream must not turn its verdict into a refusal or hide custody. *)
+Inductive integrity_outcome := InspectionRefused | VerifiedPass | VerifiedFail.
+
+Definition integrity_exit_ok outcome released delivered :=
+  match outcome with
+  | VerifiedPass => released && delivered
+  | InspectionRefused | VerifiedFail => false
+  end.
+
+Definition integrity_output_fallback (outcome : integrity_outcome) (released delivered : bool) :=
+  if delivered then None else Some (outcome, released).
+
+Theorem offline_integrity_success_requires_verdict_release_and_delivery
+    outcome released delivered :
+  integrity_exit_ok outcome released delivered = true <->
+  outcome = VerifiedPass /\ released = true /\ delivered = true.
+Proof. destruct outcome, released, delivered; cbn; intuition discriminate. Qed.
+
+Theorem offline_integrity_output_failure_preserves_verdict_and_release outcome released :
+  integrity_output_fallback outcome released false = Some (outcome, released).
+Proof. reflexivity. Qed.
+
+Print Assumptions offline_integrity_success_requires_verdict_release_and_delivery.
+Print Assumptions offline_integrity_output_failure_preserves_verdict_and_release.
+
 (* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
    publishing them needs neither that borrow nor the FUSE engine lock. *)
 Definition may_write_on_mount captured pool_borrowed engine_locked :=
