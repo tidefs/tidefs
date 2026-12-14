@@ -5860,6 +5860,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact device offline and online JSON receipts.**
+Bind each completed operation to the serving Pool and exact member. Refuse
+contradictory replies without changing the state transitions or human output.
+
 **Live repair JSON identifies the exact Pool and checks the outcome.**
 The serving owner reports its Pool name and UUID. The CLI rejects reports
 for another Pool or with a verdict that contradicts the exit code. Valid
