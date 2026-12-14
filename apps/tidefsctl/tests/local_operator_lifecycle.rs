@@ -10850,6 +10850,52 @@ fn automatic_child_mount_refuses_a_covered_parent_before_create() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_pool_export_preserves_the_outcome_when_json_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-output");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let owner = ready_pool_status(&pool.name);
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let before = fs::read(&claim).unwrap();
+    let file = pool.mount.join("file");
+    fs::write(&file, b"synced before export").unwrap();
+    let held = File::open(&file).unwrap();
+    held.sync_all().unwrap();
+    let export = || ctl().args(["pool", "export", &pool.name, "--json"]).stdout(Stdio::from(
+        File::options().write(true).open("/dev/full").unwrap(),
+    )).output().unwrap();
+
+    let refused = export();
+    let completed = {
+        drop(held);
+        assert_eq!(fs::read(&claim).unwrap(), before);
+        assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+        export()
+    };
+    let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(status["state"], "EXPORTED", "{status}");
+    assert!(!claim.exists());
+    assert!(!file.exists());
+
+    for (out, outcome) in [(refused, "export refused"), (completed, "export completed")] {
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "live Pool export stdout failure: {error}");
+        assert!(error.contains("failed to write live Pool export JSON to stdout"), "{error}");
+        assert!(error.contains(&pool.name) && error.contains(uuid) && error.contains(outcome), "{error}");
+        assert!(!error.contains("panicked"), "{error}");
+        if outcome == "export refused" {
+            assert!(error.contains("Device or resource busy"), "{error}");
+        }
+    }
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(file).unwrap(), b"synced before export");
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_pool_export_reports_mounts_drained_before_a_busy_sibling() {
     let work = tempfile::tempdir().unwrap();
