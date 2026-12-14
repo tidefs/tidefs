@@ -5842,6 +5842,8 @@ fn offline_snapshot_scrub_identifies_same_name_pools() {
     second.name = first.name.clone();
     let target = format!("{}@saved", first.name);
     let absent = format!("{}@absent", first.name);
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
     let mut previous_uuid = None;
     for pool in [&mut first, &mut second] {
         let created = json(pool.create().arg("--no-mount"));
@@ -5856,13 +5858,58 @@ fn offline_snapshot_scrub_identifies_same_name_pools() {
         pool.export();
         assert!(pool.child.take().unwrap().wait().unwrap().success());
 
+        let inspect = |operation: &str, target: &str| {
+            let mut command = ctl();
+            command.env("TMPDIR", work.path()).args(["snapshot", operation, target]);
+            if operation == "get" {
+                command.arg("snapshot.source_type");
+            }
+            command.arg("--devices").arg(&pool.member);
+            command
+        };
         let scrub = |target: &str| {
-            ctl().args(["snapshot", "scrub", target, "--json", "--devices"])
-                .arg(&pool.member).output().unwrap()
+            inspect("scrub", target).arg("--json").output().unwrap()
         };
         let digest = || blake3::Hasher::new()
             .update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
         let before = digest();
+        let uuid_hex = uuid.replace('-', "");
+        let claim = Path::new("/run/tidefs/import").join(&uuid_hex);
+        let expected_path = blocked.join("tidefs-offline-pools").join(&uuid_hex);
+        for operation in ["get", "scrub"] {
+            for machine in [true, false] {
+                let output = inspect(operation, &target).env("TMPDIR", &blocked)
+                    .args(machine.then_some("--json")).output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                let error = if machine {
+                    assert!(output.stderr.is_empty(), "{output:?}");
+                    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                    if operation == "get" {
+                        assert_eq!(report["ok"], false, "{report}");
+                        assert_eq!(report["operation"], "get", "{report}");
+                        assert!(report.get("value").is_none() && report.get("items").is_none(), "{report}");
+                        report["error"].as_str().unwrap().to_owned()
+                    } else {
+                        assert_eq!(report["pass"], false, "{report}");
+                        assert_eq!(report["snapshot"], target, "{report}");
+                        assert_eq!(report["repair_attempted"], false, "{report}");
+                        for field in ["pool_uuid", "scope", "source_generation", "snapshot_generation"] {
+                            assert!(report.get(field).is_none(), "{report}");
+                        }
+                        report["scan_error"].as_str().unwrap().to_owned()
+                    }
+                } else {
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    String::from_utf8(output.stderr).unwrap()
+                };
+                assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+                assert!(error.contains(expected_path.to_str().unwrap()), "{error}");
+                assert!(!claim.exists(), "{error}");
+            }
+        }
+        assert_eq!(digest(), before);
+        let property = json(&mut inspect("get", &target));
+        assert_eq!(property["value"], "filesystem", "{property}");
         let result: Value = serde_json::from_slice(&success(scrub(&target))).unwrap();
         assert_eq!(result["pass"], true);
         assert_eq!(result["snapshot"], target);
