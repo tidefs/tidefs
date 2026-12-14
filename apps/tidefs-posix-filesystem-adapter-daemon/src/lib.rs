@@ -2166,7 +2166,7 @@ fn prepare_mount(
         .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
     if !config.mount_authority.is_cluster_authorized() {
-        adapter = adapter.with_local_write_flags();
+        adapter = adapter.with_local_linux_request_flags();
     }
 
     if !effective_mode.read_only {

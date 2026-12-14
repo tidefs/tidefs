@@ -3295,7 +3295,7 @@ pub struct FuseVfsAdapter {
         Option<Arc<Mutex<tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker>>>,
     // The guest owner runs fallible close after the worker drops RAM.
     guest_transport: bool,
-    local_write_flags: bool,
+    local_linux_request_flags: bool,
     read_only: bool,
     /// When true, every write waits for the full fsync durability path before
     /// replying to the kernel, matching the FUSE `sync` mount option.
@@ -3407,7 +3407,7 @@ impl FuseVfsAdapter {
             background_scheduler: Arc::new(Mutex::new(None)),
             request_demand: None,
             guest_transport: false,
-            local_write_flags: false,
+            local_linux_request_flags: false,
             read_only: false,
             writeback_cache_enabled: false,
             writeback_cache_timeout: 60,
@@ -3733,9 +3733,9 @@ impl FuseVfsAdapter {
         self
     }
 
-    /// The local engine accepts a per-request append decision on a live handle.
-    pub(crate) fn with_local_write_flags(mut self) -> Self {
-        self.local_write_flags = cfg!(target_os = "linux");
+    /// Local Linux FUSE I/O reports current descriptor status flags.
+    pub(crate) fn with_local_linux_request_flags(mut self) -> Self {
+        self.local_linux_request_flags = cfg!(target_os = "linux");
         self
     }
 
@@ -6000,7 +6000,7 @@ impl FuseVfsAdapter {
         size: u32,
         lock_owner: Option<u64>,
     ) -> Result<Vec<u8>, Errno> {
-        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, 0, lock_owner, <[u8]>::to_vec)
+        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, None, lock_owner, <[u8]>::to_vec)
     }
 
     // Non-root group resolution reads the caller's process status. Keep it
@@ -6013,7 +6013,7 @@ impl FuseVfsAdapter {
         fh: u64,
         offset: i64,
         size: u32,
-        _request_flags: i32,
+        request_flags: Option<i32>,
         lock_owner: Option<u64>,
         copy_hit: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Errno> {
@@ -6045,11 +6045,15 @@ impl FuseVfsAdapter {
         // ── direct-I/O bypass ───────────────────────────────────────────
         //
         // When FOPEN_DIRECT_IO is set on the handle, bypass the page
-        // cache entirely. POSIX O_DIRECT is stricter than FUSE direct_io,
-        // so alignment is enforced only when the original Linux open flags
-        // requested O_DIRECT.
+        // cache entirely. Alignment instead follows POSIX O_DIRECT, which
+        // F_SETFL can change without altering the negotiated FUSE open flags.
         let fuse_direct_io = (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) != 0;
-        let posix_direct_io = (resolved_engine_fh.open_flags & libc::O_DIRECT as u32) != 0;
+        let direct_open_flags = if self.local_linux_request_flags && !self.guest_transport && resolved_allows_read {
+            request_flags.map_or(resolved_engine_fh.open_flags, |flags| flags as u32)
+        } else {
+            resolved_engine_fh.open_flags
+        };
+        let posix_direct_io = direct_open_flags & libc::O_DIRECT as u32 != 0;
 
         // ── direct-I/O alignment validation ──────────────────────────────
         if posix_direct_io {
@@ -6063,7 +6067,7 @@ impl FuseVfsAdapter {
         // F_SETFL can change O_NOATIME after open. Use the current request
         // flag for the timestamp only, never for handle authority.
         #[cfg(target_os = "linux")]
-        let suppress_atime = !self.guest_transport && _request_flags & libc::O_NOATIME != 0;
+        let suppress_atime = !self.guest_transport && request_flags.unwrap_or_default() & libc::O_NOATIME != 0;
         #[cfg(not(target_os = "linux"))]
         let suppress_atime = false;
 
@@ -6336,7 +6340,7 @@ impl FuseVfsAdapter {
         // the maximum end offset from the dirty-state ranges and using
         // the larger of the engine size and the dirty-tracked bound.
         let saved_append = resolved_open_flags & libc::O_APPEND as u32 != 0;
-        let use_current_open_flags = self.local_write_flags
+        let use_current_open_flags = self.local_linux_request_flags
             && !self.guest_transport
             && handle_allows_write
             && request_open_flags_present
@@ -10408,7 +10412,7 @@ impl Filesystem for FuseVfsAdapter {
             }
         }
         match self.dispatch_read_with_context(
-            || Self::ctx_from_req(req), ino, fh, offset, size, flags, lock_owner,
+            || Self::ctx_from_req(req), ino, fh, offset, size, Some(flags), lock_owner,
             |bytes| req.copy_for_reply(bytes),
         ) {
             Ok(data) => reply.data(&data),
@@ -12884,7 +12888,7 @@ mod tests {
         let tickets: Vec<_> = std::iter::from_fn(|| FillTicket::reserve(&adapter.page_cache, ino)).collect();
         let hit = adapter.dispatch_read_with_context(
             || -> RequestCtx { panic!("a warm noatime hit should not require a caller") },
-            ino, fh, 0, data.len() as u32, 0, None, <[u8]>::to_vec,
+            ino, fh, 0, data.len() as u32, None, None, <[u8]>::to_vec,
         );
         assert_eq!(hit.unwrap(), data);
         drop(tickets);
@@ -12907,19 +12911,19 @@ mod tests {
             root_ctx()
         };
         let adapter = &mut fixture.adapter;
-        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, 0, None, <[u8]>::to_vec), Err(Errno::EBADF));
+        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, None, None, <[u8]>::to_vec), Err(Errno::EBADF));
         assert_eq!(calls.get(), 0);
         // A miss consumes one context. A noatime hit consumes none.
         for _ in 0..2 {
-            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, 0, None, <[u8]>::to_vec).unwrap();
+            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, None, <[u8]>::to_vec).unwrap();
             assert_eq!(data, b"data");
             assert_eq!(calls.get(), 1);
         }
         adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, 0, None, <[u8]>::to_vec).unwrap();
+        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, None, None, <[u8]>::to_vec).unwrap();
         assert!(empty.is_empty());
         assert_eq!(calls.get(), 1);
-        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, 0, None, <[u8]>::to_vec).unwrap();
+        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, None, <[u8]>::to_vec).unwrap();
         assert_eq!(data, b"data");
         assert_eq!(calls.get(), 2);
     }
