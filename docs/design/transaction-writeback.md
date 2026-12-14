@@ -271,6 +271,14 @@ debit stayed outside the closing checkpoint. The ordinary mount still
 needs a host-wide service and admission rules for the other requests,
 close, and maintenance.
 
+The [shared member-sync trial](../../validation/mounted-successor-ingress/README.md#share-member-sync-capacity-across-pool-processes)
+put two Pool processes through one bounded service. Each owner kept its
+own selection and completion reply. The service refused a third
+reservation while both slots were held. Closing the result stream did
+not release the Pool with the held member. This qualifies the member
+barrier in the test carrier. It does not route ordinary reads and writes
+through separate host-wide foreground pools.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

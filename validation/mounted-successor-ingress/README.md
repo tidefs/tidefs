@@ -607,3 +607,39 @@ OpenZFS performance.
 | Experiment (`experiment/pool-close-cohort`) | `85d6f8bbc47f1702144a51e945ef67bb18a862e5` |
 | Adapter test executable | `c8eec92b8784856e09f5657ca66f216fb5892a16653be55d7d0839038e704897` |
 | Fifteen mounted runs and 76 focused adapter checks | `5abca3b10ecc70b9a57277a17cc3270a0174a84cffbe60705052307a04f85552` |
+
+## Share member sync capacity across Pool processes
+
+Two independently owned native FUSE mounts used the same Linux
+member-sync service with two workers. Before entering FUSE dispatch,
+each test owner reserved a slot. The service received a read-only
+member descriptor, not a path or a Pool handle. The owner matched the
+result to its attempt and kept the authority to verify and select the
+checkpoint.
+
+With the first member held before `fdatasync`, its mount served a peer
+read and a read-only import still saw the old root. A third reservation
+was refused while both slots were held. The other Pool then completed
+`fsync` and reopened with its new bytes before the first member was
+released. The freed slot accepted another reservation while the first
+member was still held.
+
+Three runs completed both syncs. In three more, the service closed the
+first reply stream while its worker still held the descriptor. That
+mount returned `EIO` and refused a write. Its teardown waited on a
+separate custody pipe until the worker dropped the member, even though
+its reply stream had already reached EOF. After the worker finished,
+reopen still found the first Pool's predecessor. The other Pool
+recovered its new bytes in all six runs.
+
+The trial uses a private socket, trusted workers, and disposable regular
+members. It reserves capacity outside the callback. It does not qualify
+production admission, owner process death, a worker lost during an
+issued syscall, foreground worker routing, or OpenZFS performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `91bf0e2c0b645b0bb4161af89d98cabe17c8a106` |
+| Linux adapter executable | `b9417c3349fa140c45d0796223f8ab951584378a401ea5e90c20e789f4b43204` |
+| Six paired runs and 74 adapter checks | `cb5fb7e5bff3f7e4391907d06e7ccab34a3c1a2a9114197e5be331cd8d05ef33` |
+| Five mounted local-provider regressions | `413e4e7b7eea5e629266bb8bf7530b7f678043fa0ed785dddd87b151a0cf4e4b` |
