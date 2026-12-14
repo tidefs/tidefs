@@ -131,3 +131,12 @@ three checkpoint folds, disjoint and cross-Pool progress, staged-body
 readback, and process cuts at the selector. It also kills the WRITE
 service while a live mount awaits a terminal reply. The tests do not
 simulate power loss or benchmark the format.
+
+Add `--pair` to exercise one aligned 256 KiB FUSE WRITE to `alpha`.
+The runner checks the actual FUSE request, one commit for both grains,
+and exact recovery after cuts in a delta and in the eighth-write
+checkpoint. It also checks a short second body, damage after the
+worker's receipt, and a lost terminal reply. With two WRITE workers,
+a held narrow write leaves enough credit for a pair on the other
+Pool. A held pair leaves credit for a narrow write, but not another
+pair. The test does not increase the host grain budget.

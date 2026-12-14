@@ -21,7 +21,10 @@ WRITE = """
 import mmap, os, sys
 try:
     with open(sys.argv[1], 'r+b', buffering=0) as f, mmap.mmap(-1, int(sys.argv[3])) as buf:
-        buf[:] = bytes([int(sys.argv[2])]) * len(buf)
+        split = len(buf) // 2 if sys.argv[5] != "None" else len(buf)
+        buf[:split] = bytes([int(sys.argv[2])]) * split
+        if split < len(buf):
+            buf[split:] = bytes([int(sys.argv[5])]) * (len(buf) - split)
         assert os.pwrite(f.fileno(), buf, int(sys.argv[4])) == len(buf)
         os.fsync(f.fileno())
 except OSError as e:
@@ -31,8 +34,8 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim):
-        self.path, self.bins, self.shim = path, bins, shim
+    def __init__(self, path, bins, shim, wire, pair):
+        self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
@@ -56,23 +59,31 @@ class Case:
             proc.stdin = None
         return proc
 
-    def lane(self, lane, hold=False):
+    def lane(self, lane, hold=False, stage=None):
         # The first writable epoch leaves grain 3 as the first free row.
         gate = (*self.ids[0][:2], 3, self.path) if hold else ()
-        worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, 2, *gate)
+        cap = 1 if self.pair and lane == "write" else 2
+        env = self.cut_env(0, stage) if stage else None
+        worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
 
+    def cut_env(self, idx, stage):
+        return dict(os.environ, LD_PRELOAD=str(self.shim), TIDEFS_ARENA_QA_STAGE=stage,
+                    TIDEFS_ARENA_QA_ARM=str(self.path / "arm"),
+                    TIDEFS_ARENA_QA_MEMBER=str(self.members[idx]),
+                    TIDEFS_ARENA_QA_READY=str(self.path / "cut-ready"),
+                    TIDEFS_ARENA_QA_RELEASE=str(self.path / "cut-release"),
+                    TIDEFS_ARENA_QA_FAIL=str(self.path / "cut-fail"))
+
     def mount(self, idx, writable=True, cut=None):
         target = self.targets[idx]
-        env = None
-        if cut:
-            env = dict(os.environ, LD_PRELOAD=str(self.shim), TIDEFS_ARENA_QA_STAGE=cut,
-                       TIDEFS_ARENA_QA_ARM=str(self.path / "arm"),
-                       TIDEFS_ARENA_QA_MEMBER=str(self.members[idx]),
-                       TIDEFS_ARENA_QA_READY=str(self.path / "cut-ready"),
-                       TIDEFS_ARENA_QA_RELEASE=str(self.path / "cut-release"),
-                       TIDEFS_ARENA_QA_FAIL=str(self.path / "cut-fail"))
+        env = self.cut_env(idx, cut) if cut else None
+        if writable and self.pair:
+            env = dict(os.environ) if env is None else env
+            preload = env.get("LD_PRELOAD")
+            env["LD_PRELOAD"] = f"{preload}:{self.wire}" if preload else str(self.wire)
+            env["TIDEFS_ARENA_QA_WRITE_FLAGS"] = str(self.path / f"wire-{idx}")
         flags = ("--write",) if writable else ()
         proc = self.launch("tidefs-compact-qa-mount", self.members[idx], target,
                            self.locks, self.sockets, f"compact-qa-{idx}", *self.ids[idx],
@@ -86,8 +97,25 @@ class Case:
         self.procs.append(proc)
         return proc
 
-    def write(self, idx, name, byte, size=GRAIN, offset=0):
-        return self.child(WRITE, self.targets[idx] / name, byte, size, offset)
+    def write(self, idx, name, byte, size=GRAIN, offset=0, right=None):
+        return self.child(WRITE, self.targets[idx] / name, byte, size, offset, right)
+
+    def alpha(self, idx, byte):
+        return self.write(idx, "alpha", byte, 2 * GRAIN if self.pair else GRAIN,
+                          right=byte + 32 if self.pair else None)
+
+    def check_alpha(self, idx, byte, selected=True):
+        exact(self.read(idx, "alpha"), bytes([byte]) * GRAIN)
+        right = byte + 32 if self.pair and selected else ord("B")
+        exact(self.read(idx, "alpha", GRAIN), bytes([right]) * GRAIN)
+
+    def check_wire(self, idx, expected):
+        rows = [line.split() for line in (self.path / f"wire-{idx}").read_text().splitlines()]
+        init, = [tuple(map(int, row[1:])) for row in rows if row[0] == "INIT"]
+        minor, cap, size, pages = init
+        assert minor >= 28 and cap and size == GRAIN * 2 and pages == size // os.sysconf("SC_PAGESIZE"), init
+        writes = [tuple(map(int, row[4:])) for row in rows if row[0] == "W"]
+        assert writes == [(0, length) for length in expected], writes
 
     def read(self, idx, name, offset=0, size=GRAIN):
         return self.child(helpers["READ"], self.targets[idx] / name, offset, size)
@@ -133,52 +161,94 @@ def progress(case):
     a, b = [case.mount(idx) for idx in (0, 1)]
     assert case.head(0) == (3, 11, 2, 0)
     fails(case.write(0, "alpha", ord("X"), 4096), errno.EOPNOTSUPP)
-    held = case.write(0, "alpha", ord("X"))
+    held = case.alpha(0, ord("X"))
     until(lambda: (case.path / "started").exists(), "WRITE did not reach shared worker")
     assert held.poll() is None
     assert case.head(0) == (3, 11, 2, 0)
     case.grain(0, 3, 0)
+    if case.pair:
+        case.grain(0, 4, 0)
+        case.check_wire(0, [4096, 2 * GRAIN])
     exact(case.read(0, "beta"), b"C" * GRAIN)
+    if case.pair:
+        # Two workers and three charged grains: a second pair does not fit.
+        old = case.head(1)
+        fails(case.alpha(1, ord("Z")), errno.EAGAIN)
+        assert case.head(1) == old
+        case.grain(1, 3, 0)
+        case.grain(1, 4, 0)
+        case.check_wire(1, [2 * GRAIN])
     exact(case.write(1, "beta", ord("Z")), b"")
     exact(case.read(1, "beta"), b"Z" * GRAIN)
     assert held.poll() is None
     (case.path / "release").touch(exist_ok=False)
     exact(held, b"")
-    assert case.head(0) == (4, 15, 2, 2)
-    exact(case.read(0, "alpha"), b"X" * GRAIN)
+    turn = 3 if case.pair else 2
+    assert case.head(0) == (4, 15, 2, turn)
+    case.check_alpha(0, ord("X"))
     for i in range(2, 25):
         value = 64 + i
-        exact(case.write(0, "alpha", value), b"")
+        exact(case.alpha(0, value), b"")
         g, slot, epoch, seq = case.head(0)
         n = i % 8
         bank = 11 if (i // 8) % 2 == 0 else 0
-        assert (g, slot, epoch, seq) == (3 + i, bank + (n + 3 if n else 0), 2, 2 * i)
+        assert (g, slot, epoch, seq) == (3 + i, bank + (n + 3 if n else 0), 2, turn * i)
     for i, orig in enumerate(b"ABC"):
         case.grain(0, i, orig)
-    for i in range(6, 64):
+    for i in range(9 if case.pair else 6, 64):
         case.grain(0, i, 0)
     case.stop(0, a)
     case.stop(1, b)
     a, b = [case.mount(i, writable=False) for i in (0, 1)]
-    exact(case.read(0, "alpha"), bytes([88]) * GRAIN)
-    exact(case.read(0, "alpha", GRAIN), b"B" * GRAIN)
+    case.check_alpha(0, 88)
     exact(case.read(1, "beta"), b"Z" * GRAIN)
     case.stop(0, a)
     case.stop(1, b)
-    print("PASS held shared WRITE allows disjoint READ and cross-Pool WRITE; 24 exact writes cross three folds", flush=True)
+    if case.pair:
+        print("PASS 24 pair writes cross three folds; held pair leaves credit for a narrow WRITE but not another pair", flush=True)
+    else:
+        print("PASS held shared WRITE allows disjoint READ and cross-Pool WRITE; 24 exact writes cross three folds", flush=True)
 
 
-def cut(case, stage, damage=False):
+def last_worker(case):
+    case.lane("read")
+    case.lane("write", hold=True)
+    a, b = [case.mount(idx) for idx in (0, 1)]
+    held = case.write(0, "beta", ord("Y"))
+    until(lambda: (case.path / "started").exists(), "narrow WRITE did not reach worker")
+    assert held.poll() is None
+    case.grain(0, 3, 0)
+    exact(case.alpha(1, ord("Z")), b"")
+    case.check_wire(1, [2 * GRAIN])
+    assert case.head(1) == (4, 15, 2, 3)
+    case.check_alpha(1, ord("Z"))
+    assert held.poll() is None
+    (case.path / "release").touch(exist_ok=False)
+    exact(held, b"")
+    case.stop(0, a)
+    case.stop(1, b)
+    print("PASS one 256 KiB FUSE WRITE selects both grains with only one free WRITE worker", flush=True)
+
+
+def cut(case, stage, damage=False, fold=False):
     case.lane("read")
     case.lane("write")
     owner = case.mount(0, cut=stage)
+    if fold:
+        for i in range(1, 8):
+            exact(case.alpha(0, 64 + i), b"")
+        assert case.head(0) == (10, 21, 2, 21)
     old = case.head(0)
+    destination = 5 if fold else 3
     (case.path / "arm").touch()
-    writer = case.write(0, "alpha", ord("X"))
+    writer = case.alpha(0, ord("X"))
     until(lambda: (case.path / "cut-ready").exists(), f"missing {stage} publisher cut")
     assert writer.poll() is None
     exact(case.read(0, "beta"), b"C" * GRAIN)
-    case.grain(0, 3, ord("X"))
+    case.grain(0, destination, ord("X"))
+    if case.pair:
+        case.grain(0, destination + 1, ord("X") + 32)
+        case.check_wire(0, [2 * GRAIN] * (8 if fold else 1))
     frames = case.choices(0)
     assert (frames[0] != frames[1]) == (stage == "one-normal")
     if stage == "before-witness":
@@ -186,7 +256,7 @@ def cut(case, stage, damage=False):
         if damage:
             # The worker already returned Done. Damage the exact prepared
             # grain while the publisher is held before the witness barrier.
-            helpers["mutate"](case.members[0], DATA + 3 * GRAIN)
+            helpers["mutate"](case.members[0], DATA + (destination + int(case.pair)) * GRAIN)
         else:
             (case.path / "cut-fail").touch()
         (case.path / "cut-release").touch()
@@ -204,22 +274,45 @@ def cut(case, stage, damage=False):
         writer.communicate(timeout=4)
         assert writer.returncode != 0
     owner = case.mount(0, writable=False)
-    exact(case.read(0, "alpha"), (b"X" if stage == "one-normal" else b"A") * GRAIN)
-    exact(case.read(0, "alpha", GRAIN), b"B" * GRAIN)
-    case.grain(0, 0, ord("A"))
+    successor = stage == "one-normal"
+    recovered = ord("X") if successor else 71 if fold else ord("A")
+    case.check_alpha(0, recovered, selected=successor or fold)
+    for i, orig in enumerate(b"ABC"):
+        case.grain(0, i, orig)
     case.stop(0, owner)
     if damage:
-        print("PASS post-receipt body damage refuses selection before moving either normal", flush=True)
+        body = "second body" if case.pair else "body"
+        print(f"PASS post-receipt {body} damage refuses selection before moving either normal", flush=True)
     else:
-        print(f"PASS {stage} publication cut: exact {'successor' if stage == 'one-normal' else 'predecessor'} on open", flush=True)
+        kind = "checkpoint" if fold else "delta"
+        print(f"PASS {stage} {kind} cut: exact {'successor' if successor else 'predecessor'} on open", flush=True)
 
+
+
+def short_second(case):
+    case.lane("read")
+    case.lane("write", stage="short-second")
+    owner = case.mount(0)
+    before = case.choices(0)
+    (case.path / "arm").touch()
+    fails(case.write(0, "alpha", 0xc1, 2 * GRAIN, right=0xc2), errno.EIO)
+    case.check_wire(0, [2 * GRAIN])
+    case.grain(0, 3, 0xc1)
+    with case.members[0].open("rb", buffering=0) as f:
+        assert os.pread(f.fileno(), GRAIN, DATA + 4 * GRAIN) == b"\xc2" * (GRAIN // 2) + bytes(GRAIN // 2)
+    assert case.choices(0) == before
+    case.stop(0, owner, clean=False)
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("A"), selected=False)
+    case.stop(0, owner)
+    print("PASS short second body then EIO leaves both old alpha grains selected", flush=True)
 
 def lost_terminal(case):
     case.lane("read")
     worker = case.lane("write", hold=True)
     owner = case.mount(0)
     old = case.head(0)
-    writer = case.write(0, "alpha", ord("X"))
+    writer = case.alpha(0, ord("X"))
     until(lambda: (case.path / "started").exists(), "WRITE not admitted before service death")
     worker.kill()
     assert worker.wait(timeout=4) != 0
@@ -229,30 +322,47 @@ def lost_terminal(case):
     fails(case.write(0, "beta", ord("Y")), errno.EIO)
     assert case.head(0) == old
     case.grain(0, 3, 0)
+    if case.pair:
+        case.grain(0, 4, 0)
+        case.check_wire(0, [2 * GRAIN, GRAIN])
     case.stop(0, owner, clean=False)
     owner = case.mount(0, writable=False)
-    exact(case.read(0, "alpha"), b"A" * GRAIN)
+    case.check_alpha(0, ord("A"), selected=False)
     case.stop(0, owner)
-    print("PASS admitted WRITE socket EOF fences live owner; reopen keeps old selection", flush=True)
+    print(f"PASS admitted {'pair ' if case.pair else ''}WRITE socket EOF fences live owner; reopen keeps old selection", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
     parser.add_argument("--disposable-host", required=True)
+    parser.add_argument("--pair", action="store_true", help="exercise one two-grain host job per WRITE")
     args = parser.parse_args()
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
         directory = pathlib.Path(temp)
         shim = directory / "cut.so"
+        wire = directory / "wire.so"
+        if args.pair:
+            sp.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", wire,
+                    pathlib.Path(__file__).with_name("write-flags.c"), "-ldl"], check=True, timeout=15)
         sp.run(["cc", "-shared", "-fPIC", "-o", shim, pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=15)
-        for entry in ("progress", "before-witness", "witness", "one-normal", "staged-damage", "lost-terminal"):
+        entries = ["progress", "before-witness", "witness", "one-normal", "staged-damage", "lost-terminal"]
+        if args.pair:
+            entries.extend(("last-worker", "short-second", "fold-witness", "fold-one-normal"))
+        for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
-            case = Case(scratch, args.bin_dir.resolve(), shim)
+            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair)
             try:
                 if entry == "progress":
                     progress(case)
+                elif entry == "last-worker":
+                    last_worker(case)
+                elif entry == "short-second":
+                    short_second(case)
+                elif entry.startswith("fold-"):
+                    cut(case, entry[5:], fold=True)
                 elif entry == "lost-terminal":
                     lost_terminal(case)
                 elif entry == "staged-damage":
