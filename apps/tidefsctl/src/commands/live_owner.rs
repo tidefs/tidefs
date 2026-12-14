@@ -719,6 +719,10 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
         } else if (command, operation) == ("pool", "export") {
             write_live_export_json_or_exit(&route, &out, message);
+        } else if is_filesystem_carrier_route(&route) {
+            let target = filesystem_carrier_target(&route);
+            let outcome = format!("filesystem '{target}': {message}");
+            write_live_report_json_or_exit(&route, &out, &format!("filesystem {operation}"), Some(&outcome));
         } else if is_scrub_route(&route) {
             write_live_report_json_or_exit(&route, &out, "scrub", Some(message));
         } else if is_pool_check_route(&route) {
@@ -1489,12 +1493,21 @@ fn print_live_owner_response(
             )));
         }
     }
-    let filesystem_carrier_json = route.json
-        && matches!((route.command, route.operation), ("filesystem", "mount" | "unmount"));
+    let filesystem_carrier_json = route.json && is_filesystem_carrier_route(route);
     if filesystem_carrier_json {
         if exit_code == 0 {
             let value = parse_live_filesystem_carrier_receipt(&response.body, route)?;
-            println!("{value:#}");
+            let target = filesystem_carrier_target(route);
+            let operation = route.operation;
+            let outcome = if operation == "mount" {
+                let path = value["mountpoint"].as_str().expect("validated mountpoint");
+                let read_only = value["read_only"].as_bool().expect("validated access mode");
+                let access = if read_only { "read-only" } else { "read-write" };
+                format!("filesystem '{target}' mounted at {path} ({access})")
+            } else {
+                format!("filesystem '{target}' unmounted")
+            };
+            write_live_report_json_or_exit(route, &value, &format!("filesystem {operation}"), Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2073,6 +2086,17 @@ fn is_scoped_inventory_route(route: &LivePoolRoute<'_>) -> bool {
 
 fn is_property_read_route(route: &LivePoolRoute<'_>) -> bool {
     matches!((route.command, route.operation), ("pool" | "device" | "dataset" | "snapshot", "get"))
+}
+
+fn is_filesystem_carrier_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("filesystem", "mount" | "unmount"))
+}
+
+fn filesystem_carrier_target(route: &LivePoolRoute<'_>) -> String {
+    match route.args.0.get("dataset") {
+        Some(LivePoolAdminArg::String(path)) => tidefs_dataset_lifecycle::qualified_dataset_name(route.pool, path),
+        _ => route.pool.into(),
+    }
 }
 
 fn is_direct_status_route(route: &LivePoolRoute<'_>) -> bool {

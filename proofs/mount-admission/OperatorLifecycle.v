@@ -148,6 +148,18 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions offline_export_json_output_failure_keeps_partial_outcome.
 
+(* The owner has already decided whether to attach or detach. Failure to
+   deliver its JSON must report that decision, not invent a carrier failure. *)
+Inductive FilesystemCarrierOutcome := MountCompleted | UnmountCompleted | CarrierRefused.
+
+Theorem filesystem_carrier_json_output_failure_preserves_outcome
+    (outcome : FilesystemCarrierOutcome) owner_exit written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery outcome owner_exit written flushed = (1, Some outcome).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions filesystem_carrier_json_output_failure_preserves_outcome.
+
 (* The root belongs to the pool even when there is no root carrier. Mounting
    and unmounting it don't close the pool or the logical root engine. *)
 Inductive RootSession := Detached | Attached.
