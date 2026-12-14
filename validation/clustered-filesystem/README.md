@@ -838,6 +838,28 @@ the holder. The retained file handle and a fresh open must see the exact
 bytes and inode. After grant return and replacement readback, verify each
 cold member and journal contains only the acknowledged edit.
 
+#### Retain handles through a full voter restart with pre-vote
+
+With OpenRaft `0.10.2`, `--raw-members --overwrite --minority` passed
+on separate Linux `6.8.0-147-generic` guests using QEMU KVM `8.2.2`.
+Only voter 1 remained during the refusal check. Read, write, file
+sync, and directory sync returned `EIO`. The test then stopped voter 1
+and restarted all three voters on their original raw members without
+rebooting the FUSE holder. The retained descriptor and a fresh open read
+the exact bytes and inode. The original and replacement holders both
+confirmed grant return. Every cold member and journal verified exactly
+one overwrite, at index 3.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from `tidefs/tidefs@c5a796096` | `b8fc4aa8a4f5bc9e26432fa59f08c4cf1339e9ce4e59df6613716c65f311a825` |
+| Successful raw minority and restart log | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
+
+This source-build trial used VM stops on one physical host. It does not
+qualify a signed package, physical power loss, or a time to recover.
+
+#### Interrupt follower replay
+
 Use `--raw-members --replay-cut` for a second crash during recovery. The
 first cut stops one follower before the catalog-changing backup descriptor
 write. Its original journal already contains the committed edit, while the
