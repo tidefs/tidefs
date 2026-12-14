@@ -5,13 +5,11 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — snajpagent 926a2f2b, volatile local pack backing.** The named
-Linux backing graph must refuse a filesystem on a known RAM-backed block
-node before committing pack placement, including when a stacked device
-hides that leaf. Keep the same check for cold open. Test on a live ublk
-attachment and cut the guest, preserving the original handle and exact
-cold live and snapshot data with persistent backing. No new tier or
-mirror publisher change.
+**Local packs refuse RAM-backed block devices.** Both live configuration
+and cold ublk attach reject a known RAM-backed leaf, even behind a stacked
+disk. Before the fix, Linux accepted a pack on an ext4 RAM disk and cold
+attach could not recover it after a guest cut. The [Linux test](../validation/pack-power/README.md#refuse-volatile-local-pack-backing)
+checks the refusal and exact recovery with persistent storage.
 
 **Cold ublk attach checks the local pack backing graph.** The Pool now
 applies the same bounded check at import and live configuration. The

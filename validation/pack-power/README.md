@@ -1239,3 +1239,40 @@ recovered exact live and snapshot bytes with the same build.
 | Integration CLI | `99f8a4d432dfdadd689333996cc5792f1132309802676e384e67b5173c186266` |
 | Fixed write console | `76d806f101f0d10558d76ee1fd8244a12f52d0e8a695fe6982f8649c001c2646` |
 | Fixed cold console | `3f06f115c9b6b1ea43b5e2cc6a7fcf6888a9254585aa18dba4c667d3e8808b00` |
+
+
+### Refuse volatile local pack backing
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL volatile-backing` on
+Linux/KVM with `brd` and device-mapper. Stock `tidefs/tidefs@945b41c90`
+selected a pack on ext4 over a device-mapper mapping of `/dev/ram0`.
+The original ublk descriptor could read the moved extent. After the
+runner killed QEMU, recreating the same RAM-backed mount and directory
+could not restore the sealed pack. Cold attach refused with missing bytes.
+
+The shared backing check in `tidefs/tidefs@a0200e4d6` rejects known
+volatile Linux block devices (`brd` and `zram`) wherever they appear in
+the observed dependency graph. This does not certify durability of other
+storage. The test refuses both direct and stacked `brd`, then moves a
+pack to persistent storage and syncs new bytes on the same ublk descriptor
+at disk sequence 12. After a guest cut, the test copies the entire backing
+filesystem to RAM. Attach refuses even though the sealed pack is present
+and the whole Pool member hash stays unchanged. After restoring persistent
+backing, a fresh attach verifies the complete 64 MiB live and 64 MiB
+snapshot images and rejects the previous attachment instance.
+
+The release build from `tidefs/tidefs@b9df2f3e6` passed on Linux
+`7.0.0-44-generic`. Cold NBD refusal and three live coalescing and reuse
+cycles also passed with exact images after their guest cuts. The checked
+`VolumeHandleRetirement.admitted_pack_roster_excludes_disallowed_nodes`
+rule requires a complete, stable graph and faithful node classification.
+This run exercised `brd`, not `zram`, physical power loss or throughput.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock CLI | `96fcee55e6173a312b3ac62d9d17acb4d83aeabe2c7e44dfec4d575aad501b25` |
+| Stock write console | `ccfeb9d6344cfe2336760b334d2885997aa7ee6bf9ca93bc841253db7b977648` |
+| Stock cold console | `074334103eb3a620630329e28d198dc883b9491861b944029829f1b321075a5f` |
+| Fixed CLI | `60a83864dea7262df65f9b3754006c6fe28fac3208f1f993d39b6f75a54eb681` |
+| Fixed write console | `18b2df153daf14b113769ece62555963eb6442e96dffffec9481cf02e64a3c04` |
+| Fixed cold console | `5d9e761b6f890c679e2567c87d7ea39f67b0167779483b9edcbd30dcb08f16f9` |
