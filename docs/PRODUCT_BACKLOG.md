@@ -4708,6 +4708,10 @@ reported the original refusal and the output error on stderr and exited with
 status 1. Conflicting options and a regular-file member left the exported
 Pool unchanged. A refusal against a mounted Pool left its userspace owner in place.
 
+**Taken — snajpagent ba0690, preserve explicit kernel filesystem mount JSON refusals when stdout fails.**
+Cover local option validation and mountpoint refusal. Keep the kernel refusal
+schema, live owner responses, and successful mount output unchanged.
+
 **Fresh userspace Pool import reports the ready owner when JSON delivery fails.**
 On Linux, `pool import --json` redirected to `/dev/full` exited with status 1
 and reported the Pool UUID, owner PID, and effective access on stderr. The
