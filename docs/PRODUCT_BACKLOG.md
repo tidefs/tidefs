@@ -13554,6 +13554,12 @@ bytes, and regrowth returned zeros beyond the cut. Only the admission
 manifest read moved outside the Pool owner; live repricing and publication
 remain guarded. A flush-only change did not reach this mounted path.
 
+**Taken — verify clean mirrored FUSE EOF-gap admission off-lock (snajpagent).**
+Hold the exact peer manifest for a 4–128 KiB positioned write starting
+in the existing short EOF chunk and ending by the next chunk. Require
+an unrelated root writer to sync; keep later starts guarded and check
+exact gap zeros and data after reopen.
+
 **Bounded positioned FUSE write crossing clean EOF:** on Linux, an
 unrelated writer synced while a 32 KiB positioned write's manifest read
 was held, on both the primary and attached mounts. The `900d1f0ae`
