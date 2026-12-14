@@ -125,22 +125,6 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         }
     };
 
-    let unlabeled = scan.devices_without_valid_labels;
-    let no_valid_label_note = match unlabeled {
-        0 => None,
-        1 => Some("1 supplied device had no valid TideFS label".to_string()),
-        count => Some(format!("{count} supplied devices had no valid TideFS labels")),
-    };
-    if scan.pools.is_empty() {
-        return EvidenceSection {
-            source: EvidenceSource::OfflineDeviceScan,
-            availability: EvidenceAvailability::Unavailable,
-            source_count: 1,
-            entries: Vec::new(),
-            note: no_valid_label_note,
-        };
-    }
-
     let mut summaries = Vec::new();
     let mut limited = false;
     let mut selection_failed = false;
@@ -158,8 +142,15 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
     if selection_failed {
         notes.push("one or more Pools were omitted after label selection failed".to_string());
     }
-    if let Some(note) = no_valid_label_note {
-        notes.push(note);
+    match scan.devices_without_valid_labels {
+        0 => (),
+        1 => notes.push("1 supplied device had no valid TideFS label".into()),
+        count => notes.push(format!("{count} supplied devices had no valid TideFS labels")),
+    }
+    match scan.unreadable_devices {
+        0 => (),
+        1 => notes.push("1 supplied device could not be opened or read".into()),
+        count => notes.push(format!("{count} supplied devices could not be opened or read")),
     }
     if limited {
         notes.push("see each entry's fact_set for limits on reported Pool evidence".to_string());

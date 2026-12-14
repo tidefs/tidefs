@@ -1409,13 +1409,13 @@ enum ScanBackingIdentity {
 /// topology and lifecycle selection. Callers must still validate opened
 /// members before writing; this path scan does not grant custody.
 pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabels, ScanError> {
-    select_scanned_labels(read_member_labels(device_paths, |_, _| {})?)
+    select_scanned_labels(read_member_labels(device_paths, |_, _| {}, Err)?)
 }
 
 /// Inventory explicit paths in argument order, selecting each Pool separately.
 /// This reads labels only and does not establish a roster for import.
 pub fn scan_inventory_labels(device_paths: &[PathBuf]) -> Result<Vec<DeviceScanEntry>, ScanError> {
-    let grouped = group_member_labels(read_member_labels(device_paths, |_, _| {})?)?;
+    let grouped = group_member_labels(read_member_labels(device_paths, |_, _| {}, Err)?)?;
     let mut entries = BTreeMap::new();
     for members in grouped.pools.into_values().chain(std::iter::once(grouped.unassigned)) {
         for entry in select_scanned_labels(members)?.entries {
@@ -1472,25 +1472,33 @@ impl DiagnosticPoolSelection {
     }
 }
 
-/// Diagnostic selections and the count of inputs without a verified label.
+/// Diagnostic selections and counts of inputs that did not supply a label.
 pub struct DiagnosticLabelScan {
     /// Outcomes keyed by the verified Pool UUID.
     pub pools: DiagnosticPoolSelections,
     /// Readable device inputs that could not be assigned to any Pool.
     pub devices_without_valid_labels: usize,
+    /// Device inputs that could not be opened or read for label discovery.
+    pub unreadable_devices: usize,
 }
 
 /// Select evidence independently for each Pool in explicit diagnostic inputs.
 /// Check backing identity across the whole input, and refuse a member whose
 /// verified copies disagree on Pool identity rather than assigning it twice.
-/// Blank paths do not belong to any Pool. This grants no import custody.
+/// Unreadable and blank inputs do not belong to any Pool. This grants no custody.
 pub fn scan_diagnostic_pools(
     device_paths: &[PathBuf],
 ) -> Result<DiagnosticLabelScan, ScanError> {
     let mut files = BTreeMap::new();
-    let scanned = read_member_labels(device_paths, |path, file| {
-        files.insert(path.to_path_buf(), file);
-    })?;
+    let mut unreadable_devices = 0;
+    let scanned = read_member_labels(
+        device_paths,
+        |path, file| { files.insert(path.to_path_buf(), file); },
+        |_| {
+            unreadable_devices += 1;
+            Ok(())
+        },
+    )?;
     let grouped = group_member_labels(scanned)?;
     Ok(DiagnosticLabelScan {
         pools: grouped.pools
@@ -1508,6 +1516,7 @@ pub fn scan_diagnostic_pools(
             })
             .collect(),
         devices_without_valid_labels: grouped.unassigned.len(),
+        unreadable_devices,
     })
 }
 
@@ -1541,15 +1550,22 @@ fn group_member_labels(scanned: MemberLabelReads) -> Result<GroupedMemberLabels,
 fn read_member_labels(
     device_paths: &[PathBuf],
     mut retain: impl FnMut(&Path, fs::File),
+    mut on_io_error: impl FnMut(ScanError) -> Result<(), ScanError>,
 ) -> Result<Vec<(DeviceInfo, ScannedMemberLabels)>, ScanError> {
     let mut scanned = Vec::with_capacity(device_paths.len());
     let mut seen = BTreeMap::new();
     for p in device_paths {
         let mut info = DeviceInfo::new(p.clone());
-        let (mut file, meta, backing) = open_member_read_only(p).map_err(|e| ScanError::Io {
-            path: p.clone(),
-            msg: format!("open: {e}"),
-        })?;
+        let (mut file, meta, backing) = match open_member_read_only(p) {
+            Ok(opened) => opened,
+            Err(error) => {
+                on_io_error(ScanError::Io {
+                    path: p.clone(),
+                    msg: format!("open: {error}"),
+                })?;
+                continue;
+            }
+        };
         let identity = match backing {
             PoolDeviceBacking::RegularFileDev => ScanBackingIdentity::RegularFile {
                 filesystem: meta.dev(),
@@ -1566,7 +1582,13 @@ fn read_member_labels(
         info.size_bytes = opened_device_capacity(&file, &meta, backing);
         info.device_backing = Some(backing);
         info.discard_capability = discard_capability_for_backing(p, backing);
-        let copies = PoolLabelReader::read_open_label_copies(&mut file, p)?;
+        let copies = match PoolLabelReader::read_open_label_copies(&mut file, p) {
+            Err(error @ ScanError::Io { .. }) => {
+                on_io_error(error)?;
+                continue;
+            }
+            other => other?,
+        };
         if !copies.verified.is_empty() {
             retain(p, file);
         }
