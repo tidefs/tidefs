@@ -54314,11 +54314,17 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: expose offline volume shrink on a cold card.**
-Use the canonical volume resize path on a cleanly returned attachment.
-Check the new capacity and preserved bytes through Linux, and refuse a
-shrink over mapped data without changing the existing attachment. Do not
-advertise live shrink or release an old DMA mapping on a failed grant.
+**Taken — FPGA gateware maintainer: add bounded virtio-blk discard.**
+Use the canonical volume range mutation to release a mapped range through
+Linux. Negotiate the feature only for a writable attachment; unsupported
+flags or ranges must not mutate storage. Check released capacity can be
+shrunk after handback and neighboring data survives.
+
+[Offline shrink](../gateware/frame/README.md#install-or-replace-a-storage-session)
+was checked through a cold SUME grant. TideFS rejected an attempt to cut
+off the last mapped block without changing media or history. Linux saw
+128 KiB become 64 KiB, verified the retained blocks and the new end of
+the disk, and read the unchanged virtio-fs data.
 
 [Mirrored member rebuild checks](../gateware/frame/README.md#recover-a-busy-attachment)
 installed a blank replacement in each Pool using the read-only rebuild
