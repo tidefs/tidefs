@@ -14567,6 +14567,50 @@ fn live_dataset_destroy_preserves_outcomes_when_json_stdout_fails() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_dataset_destroy_preserves_confirmation_when_text_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-text-output");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let target = |name| format!("{}/{name}", pool.name);
+    let (filesystem, volume, sibling) = (target("fs"), target("vol"), target("sibling"));
+    json(ctl().args(["filesystem", "create", &filesystem]));
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    let intact = json(ctl().args(["volume", "create", &sibling, "--size", "4MiB"]));
+    let owner = ready_pool_status(&pool.name);
+    let destroy_to_full = |kind, target| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        ctl().args([kind, "destroy", target]).stdout(full).output().unwrap()
+    };
+
+    let refused = destroy_to_full("filesystem", &filesystem);
+    let witness = pool.mount.join("fs").join("witness");
+    fs::write(&witness, b"mount still writable after refusal").unwrap();
+    json(ctl().args(["filesystem", "umount", &filesystem]));
+    let deleted = [destroy_to_full("filesystem", &filesystem), destroy_to_full("volume", &volume)];
+
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    pool.export();
+    let inventory = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    let rows = inventory["items"].as_array().unwrap();
+    assert!(!rows.iter().any(|row| row["name"] == filesystem || row["name"] == volume), "{inventory}");
+    let remaining = json(ctl().args(["volume", "get", &sibling, "identity.guid", "--devices"]).arg(&pool.member));
+    assert_eq!(remaining["value"], intact["id"], "{remaining}");
+
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{reason}");
+    assert!(reason.contains("unmount") && !reason.contains("failed to write"), "{reason}");
+    for (out, expected) in deleted.iter().zip(["filesystem 'fs' destroyed", "volume 'vol' logically destroyed"]) {
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "live dataset destroy text stdout failure: {error}");
+        assert!(error.contains("failed to write live destroy receipt to stdout"), "{error}");
+        assert!(error.contains(expected) && !error.contains("panicked"), "{error}");
+    }
+    let reclaim = String::from_utf8_lossy(&deleted[1].stderr);
+    assert!(reclaim.contains("reclaim authority=pool-delete") && reclaim.contains("secure_erasure=false"), "{reclaim}");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn ordinary_volume_resize_respects_readonly_source() {
     let work = tempfile::tempdir().unwrap();
