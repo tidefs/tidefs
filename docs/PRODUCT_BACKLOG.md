@@ -18247,6 +18247,10 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
+**Taken — snajpagent a013, raw directory replies after local mounted removal.**
+Compare `getdents64` on a retained directory with ext4 after name reuse.
+Keep this separate from fixed read-only listing caches.
+
 **Local FUSE reopens a detached directory by inode.**
 After `rmdir` and name reuse, `openat(dirfd, ".", O_DIRECTORY)` now opens
 the held zero-link inode, not the replacement. The
