@@ -421,5 +421,21 @@ Section MountedPruneGroup.
   Proof. reflexivity. Qed.
 End MountedPruneGroup.
 
+(* An ungrouped prune selects one name at a time. Stop if that deletion
+   was not confirmed or if its handoff failed, even when it is reportable. *)
+Definition prune_may_continue outcome handoff_ok : bool :=
+  match outcome with
+  | PruneGroupSelected => handoff_ok
+  | _ => false
+  end.
+
+Theorem confirmed_single_prune_with_failed_handoff_reports_and_stops
+    (name : Type) (earlier : list name) (selected : name) :
+  reported_prune_deletions name earlier [selected] PruneGroupSelected =
+    earlier ++ [selected] /\
+  prune_may_continue PruneGroupSelected false = false.
+Proof. split; reflexivity. Qed.
+
 Print Assumptions unconfirmed_prune_group_has_no_new_report_or_handoff.
 Print Assumptions confirmed_prune_group_is_reported_despite_handoff_failure.
+Print Assumptions confirmed_single_prune_with_failed_handoff_reports_and_stops.

@@ -88,7 +88,11 @@ claim that the underlying space was freed.
 Each group uses the existing checkpoint's admission and reclaim queue. The
 cap bounds how many released roots can add work to one checkpoint; each root
 still has the ordinary manifest-walk cost. No new on-disk format or replay
-path is needed. Pruning on other carriers remains per-snapshot.
+path is needed. Pruning on other carriers remains per-snapshot. Each
+ungrouped deletion enters the report as soon as its root is confirmed,
+before handing off reclaim. If that handoff fails, stop and require reopen;
+do not treat the selected deletion as pending or claim that its space was
+freed. This does not change standalone snapshot deletion.
 
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 

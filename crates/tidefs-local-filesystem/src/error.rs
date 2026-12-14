@@ -132,6 +132,12 @@ pub enum FileSystemError {
         failed: String,
         source: Box<FileSystemError>,
     },
+    /// The deletion is selected, but the owner could not finish reclaim handoff.
+    SnapshotPruneHandoffFailed {
+        completed: Vec<String>,
+        selected: String,
+        source: Box<FileSystemError>,
+    },
     /// A mounted prune stopped at a group; only confirmed deletions are reported.
     SnapshotPruneGroupInterrupted {
         completed: Vec<String>,
@@ -354,7 +360,7 @@ impl fmt::Display for FileSystemError {
             ),
             Self::MutationRequiresReopen { operation } => write!(
                 f,
-                "cannot perform {operation} after an uncertain committed-root publication; reopen the filesystem first"
+                "cannot perform {operation} while filesystem recovery is required; reopen the filesystem first"
             ),
             Self::AdvisoryLockConflict { conflict } => {
                 write!(f, "advisory lock conflicts with {conflict:?}")
@@ -390,6 +396,10 @@ impl fmt::Display for FileSystemError {
             Self::DirectoryNotEmpty { path } => write!(f, "directory is not empty: {path}"),
             Self::SnapshotPruneInterrupted { completed, failed, source } => {
                 write!(f, "stopped at snapshot '{failed}': {source}")?;
+                format_prune_completion(f, completed)
+            }
+            Self::SnapshotPruneHandoffFailed { completed, selected, source } => {
+                write!(f, "reclaim handoff failed after deleting snapshot '{selected}': {source}; reopen the filesystem")?;
                 format_prune_completion(f, completed)
             }
             Self::SnapshotPruneGroupInterrupted { completed, first, last, source } => {
@@ -548,6 +558,7 @@ impl std::error::Error for FileSystemError {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
             Self::PoolRuntime(err) => Some(err),
             Self::SnapshotPruneInterrupted { source, .. }
+            | Self::SnapshotPruneHandoffFailed { source, .. }
             | Self::SnapshotPruneGroupInterrupted { source, .. } => Some(source.as_ref()),
             _ => None,
         }

@@ -1854,13 +1854,22 @@ impl LocalFileSystem {
         mut report: SnapshotRetentionReport,
     ) -> Result<SnapshotRetentionReport> {
         for name in names {
-            match self.delete_snapshot(&name) {
-                Ok(snapshot) => report.pruned_snapshots.push(snapshot),
+            let (summary, record) = match self.delete_snapshot_without_deadlist(&name, Err) {
+                Ok(selected) => selected,
                 Err(source) => return Err(FileSystemError::SnapshotPruneInterrupted {
                     completed: report.pruned_snapshots.into_iter().map(|snapshot| snapshot.name).collect(),
                     failed: name,
                     source: Box::new(source),
                 }),
+            };
+            report.pruned_snapshots.push(summary);
+            if let Err(source) = self.enqueue_released_snapshot_deadlist(&record) {
+                self.arm_mutation_reopen_fence();
+                return Err(FileSystemError::SnapshotPruneHandoffFailed {
+                    completed: report.pruned_snapshots.into_iter().map(|snapshot| snapshot.name).collect(),
+                    selected: name,
+                    source: Box::new(source),
+                });
             }
         }
         Ok(self.finish_snapshot_prune_report(report))
