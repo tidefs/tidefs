@@ -600,15 +600,16 @@ impl PoolImportOwner {
     }
 
     fn open_current_record(&self, path: &Path) -> Result<File, ImportError> {
-        let current = File::open(path)
-            .map_err(|error| import_lock_error(path, "open current import record", error))?;
-        let identity = |file: &File| {
-            file.metadata().map(|metadata| (metadata.dev(), metadata.ino()))
-                .map_err(|error| import_lock_error(path, "inspect exact import record", error))
-        };
-        if identity(&current)? != identity(&self.import_record)? {
-            return Err(import_lock_error(path, "verify import record", "claim was replaced"));
-        }
+        use rustix::fs::{open, Mode, OFlags};
+
+        let current = open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(|error| import_lock_error(path, "open current import record", error))?;
+        verify_import_record(path, &self.import_record, current.metadata())?;
         Ok(current)
     }
 
@@ -616,7 +617,7 @@ impl PoolImportOwner {
         let pool_uuid = self.imported.config.pool_uuid;
         let _admission = lock_import_directory(&self.lock_dir)?;
         let path = self.lock_dir.join(hex_uuid(&pool_uuid));
-        self.open_current_record(&path)?;
+        verify_import_record(&path, &self.import_record, fs::symlink_metadata(&path))?;
         // Keep this exclusive lock until after label updates and unlink.
         lock_import_record(&self.import_record, &path, pool_uuid, FlockOperation::NonBlockingLockExclusive)
     }
@@ -655,7 +656,7 @@ impl PoolImportOwner {
             // labels before writing. Do not assemble the paths twice.
             export_pool_labels(current_device_paths, pool_uuid, false)?;
         }
-        release_import_lock(&self.lock_dir, &pool_uuid)
+        release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record)
     }
 
     /// Relinquish this exact local claim without changing member labels.
@@ -668,7 +669,7 @@ impl PoolImportOwner {
             return Err(ImportError::CarrierRecoveryRequired { pool_uuid });
         }
         self.lock_for_export()?;
-        release_import_lock(&self.lock_dir, &pool_uuid)
+        release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record)
     }
 
     /// Export this owner's pool and release its import exclusion.
@@ -714,8 +715,8 @@ impl PoolImportOwner {
             OwnedLabels::Unchanged { .. } | OwnedLabels::PendingActivation { .. } => Ok(()),
         })();
         match exported {
-            Ok(()) => release_import_lock(&self.lock_dir, &pool_uuid),
-            Err(export) if release_on_label_error => match release_import_lock(&self.lock_dir, &pool_uuid) {
+            Ok(()) => release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record),
+            Err(export) if release_on_label_error => match release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record) {
                 Ok(()) => Err(export),
                 Err(release) => Err(ImportError::ExportClaimRelease {
                     export: Box::new(export),
@@ -1234,9 +1235,25 @@ fn acquire_import_lock(
         .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))
 }
 
-fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), ImportError> {
+fn verify_import_record(
+    path: &Path,
+    record: &File,
+    current: std::io::Result<fs::Metadata>,
+) -> Result<(), ImportError> {
+    let inspect = |error| import_lock_error(path, "inspect exact import record", error);
+    let current = current.map_err(inspect)?;
+    let held = record.metadata().map_err(inspect)?;
+    if (current.dev(), current.ino()) != (held.dev(), held.ino()) {
+        return Err(import_lock_error(path, "verify import record", "claim was replaced"));
+    }
+    Ok(())
+}
+
+fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16], record: &File) -> Result<(), ImportError> {
     let _admission = lock_import_directory(lock_dir)?;
     let lock_path = lock_dir.join(hex_uuid(pool_uuid));
+    verify_import_record(&lock_path, record, fs::symlink_metadata(&lock_path))?;
+    lock_import_record(record, &lock_path, *pool_uuid, FlockOperation::NonBlockingLockExclusive)?;
     fs::remove_file(&lock_path)
         .map_err(|error| import_lock_error(&lock_path, "release import lock", error))
 }
@@ -1482,13 +1499,13 @@ fn with_scoped_import_claim<T>(
     claim: ImportClaim,
     operation: impl FnOnce() -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    let _record = acquire_import_lock(
+    let record = acquire_import_lock(
         &lock_dir.join(hex_uuid(&pool_uuid)),
         pool_uuid,
         claim,
     )?;
     let result = operation();
-    let release = release_import_lock(lock_dir, &pool_uuid);
+    let release = release_import_lock(lock_dir, &pool_uuid, &record);
     result.and_then(|value| release.map(|()| value))
 }
 
@@ -3355,7 +3372,7 @@ impl PoolImport {
                     .lock_path
                     .parent()
                     .expect("import lock path has a parent");
-                if let Err(release) = release_import_lock(directory, &self.pool_config.pool_uuid) {
+                if let Err(release) = release_import_lock(directory, &self.pool_config.pool_uuid, &record) {
                     return Err(ImportError::Assembly {
                         msg: format!("{error}; release refused import claim: {release}"),
                     });
@@ -4859,7 +4876,7 @@ mod tests {
                 fs::read_to_string(&import.lock_path).unwrap(),
                 format!("carrier {}\n", ImportProcess::current().unwrap()),
             );
-            release_import_lock(&lock_dir, &pool_uuid).unwrap();
+            fs::remove_file(&import.lock_path).unwrap();
         }
     }
 
@@ -4907,7 +4924,7 @@ mod tests {
             fs::read_to_string(&successor.lock_path).unwrap(),
             format!("carrier {}\n", ImportProcess::current().unwrap()),
         );
-        release_import_lock(&lock_dir, &uuid).unwrap();
+        fs::remove_file(&successor.lock_path).unwrap();
     }
 
     #[test]
@@ -6485,7 +6502,7 @@ mod tests {
                 pool_export(std::slice::from_ref(&owned_path), &lock_dir, owned_pool_guid, "owned-pool", false),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
             ));
-            release_import_lock(&lock_dir, &owned_pool_guid).unwrap();
+            fs::remove_file(lock_dir.join(hex_uuid(&owned_pool_guid))).unwrap();
         }
     }
 
@@ -6901,7 +6918,7 @@ mod tests {
         assert_eq!(fs::read(&member).unwrap(), before);
         drop(retained);
         // Clear this test's still-live claim to test the separate refusal.
-        release_import_lock(&lock_dir, &uuid).unwrap();
+        fs::remove_file(&lock).unwrap();
         let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "terminal_exclusion", None).unwrap();
         assert!(matches!(
             carrier.release_for_recovery(),
