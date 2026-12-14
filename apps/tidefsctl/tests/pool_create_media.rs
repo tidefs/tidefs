@@ -604,7 +604,7 @@ fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
         );
     }
     assert_eq!(new_envelope.metadata().unwrap().len(), 16);
-    assert_eq!(std::fs::read(existing).unwrap(), b"existing envelope");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"existing envelope");
     assert_eq!(digest(&path), before);
     assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
 
@@ -626,6 +626,34 @@ fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
     );
     assert_eq!(text_path.metadata().unwrap().len(), 16);
     assert_eq!(digest(&path), before);
+
+    let full_path = dir.path().join("full.envelope");
+    for (envelope, interrupted) in [(&full_path, true), (&existing, false)] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let mut command = create(envelope);
+        command.arg(&path).arg("--json").stdout(std::process::Stdio::from(full));
+        if interrupted {
+            limit_child_file_size(&mut command, 16);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(envelope.to_str().unwrap()), "{error}");
+        assert!(error.contains("failed to write JSON report to stdout:") && error.contains("No space left on device"), "{error}");
+        assert!(error.contains("member initialization did not start"), "{error}");
+        if interrupted {
+            assert!(error.contains("File too large"), "{error}");
+            assert!(error.contains("publication could not be confirmed") && error.contains("inspect it before retrying"), "{error}");
+            assert_eq!(envelope.metadata().unwrap().len(), 16);
+        } else {
+            assert!(error.contains("File exists"), "{error}");
+            assert!(error.contains("Envelope publication was refused"), "{error}");
+            assert!(!error.contains("a new envelope file was created"), "{error}");
+            assert_eq!(std::fs::read(envelope).unwrap(), b"existing envelope");
+        }
+        assert_eq!(digest(&path), before);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    }
 }
 
 #[cfg(target_os = "linux")]
