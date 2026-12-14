@@ -2415,6 +2415,7 @@ fn live_mount_inventory_hides_stopped_child_before_teardown_finishes() {
     let child = pool.mount.join("child");
     let target = format!("{}/child", pool.name);
     let snapshot = format!("{target}@saved");
+    let stopped_snapshot = format!("{target}@after-stop");
     let marker = work.path().join("teardown.waiting");
     let release = work.path().join("teardown.release");
     let resumed = work.path().join("teardown.resumed");
@@ -2493,19 +2494,19 @@ fn live_mount_inventory_hides_stopped_child_before_teardown_finishes() {
             .expect("catalog row")["mountpoint"]
             .clone()
     };
-    let snapshots = || json(ctl().args(["snapshot", "list", &pool.name]));
-    let child_snapshot = |report: &Value| {
+    let snapshots = |pool_name: &str| json(ctl().args(["snapshot", "list", pool_name]));
+    let child_snapshot = |report: &Value, name: &str| {
         report["snapshots"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["name"] == "child@saved")
+            .any(|row| row["name"] == name)
     };
     assert_eq!(
         mountpoint(&filesystems(), &target),
         serde_json::json!(&child)
     );
-    assert!(child_snapshot(&snapshots()));
+    assert!(child_snapshot(&snapshots(&pool.name), "child@saved"));
 
     let fuse_identity = || {
         success(
@@ -2542,7 +2543,11 @@ fn live_mount_inventory_hides_stopped_child_before_teardown_finishes() {
         "{log}"
     );
     let inventory = filesystems();
-    let snapshot_inventory = snapshots();
+    let snapshot_inventory = snapshots(&pool.name);
+    let stopped_create = ctl()
+        .args(["snapshot", "create", &stopped_snapshot])
+        .output()
+        .unwrap();
     assert_eq!(
         fuse_identity(),
         identity,
@@ -2566,11 +2571,17 @@ fn live_mount_inventory_hides_stopped_child_before_teardown_finishes() {
         mountpoint(&inventory, &target).is_null(),
         "inventory reported a stopped child mount: {inventory}"
     );
-    assert!(!child_snapshot(&snapshot_inventory), "{snapshot_inventory}");
+    assert!(!child_snapshot(&snapshot_inventory, "child@saved"), "{snapshot_inventory}");
 
     pool.mount_again(&[]);
     assert_eq!(fs::read(payload).unwrap(), b"child contents");
+    let recovered = snapshots(&pool.name);
     pool.export();
+    assert_eq!(stopped_create.status.code(), Some(1), "snapshot create after the loop stopped: {stopped_create:?}");
+    assert!(String::from_utf8_lossy(&stopped_create.stderr)
+        .contains("filesystem snapshot source 'child' is not mounted by this live owner"), "{stopped_create:?}");
+    assert!(child_snapshot(&recovered, "child@saved"), "{recovered}");
+    assert!(!child_snapshot(&recovered, "child@after-stop"), "{recovered}");
 }
 
 #[test]
