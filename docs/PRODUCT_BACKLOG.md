@@ -55448,6 +55448,13 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
+**Taken — session nine, inspect clustered filesystem reservations without acquiring.**
+The installed blocked-mount probe recorded `Busy` and could not reuse that
+attempt after the old grant returned. Allow an enrolled writer to inspect
+quorum-confirmed reservations without activating, allocating, or recalling
+anything. Verify that the same identity can mount after handback and that a
+minority reports unknown, not empty.
+
 **Fixed — recover a drained clustered filesystem writer return.**
 The old CLI lost its return authority if the holder died after unmount but
 before submitting the return. The holder now saves the authenticated drain
