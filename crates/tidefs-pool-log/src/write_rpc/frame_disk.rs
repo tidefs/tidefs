@@ -53,6 +53,14 @@ fn local_disk(namespace: &Path) -> bool {
         && link_names(controller.join("device/driver"), "nvme")
 }
 
+// Only failures which make the backing unusable retire the extent. A
+// short read, failed authentication or transient error just misses this slot.
+fn terminal(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    [Errno::IO, Errno::NODEV, Errno::NXIO].into_iter()
+        .any(|err| error.raw_os_error() == Some(err.raw_os_error()))
+}
+
 impl DiskFrames {
     pub(super) fn open(path: &Path, scope: tidefs_delegation_rpc::Scope, identity: PackQuotaIdentity,
         ceilings: PackQuotaCeilings) -> io::Result<Self> {
@@ -84,32 +92,42 @@ impl DiskFrames {
         (1 << slot, (slot * FRAME_BYTES) as u64)
     }
 
-    pub(super) fn read(&mut self, reference: FrameRef, dst: &mut [u8]) -> bool {
+    pub(super) fn read(&mut self, reference: FrameRef, dst: &mut [u8]) -> io::Result<bool> {
         let (bit, offset) = Self::location(reference);
-        if self.populated & bit == 0 { return false; }
+        if self.populated & bit == 0 { return Ok(false); }
         let mut sector = Sector([0; FRAME_BYTES]);
-        if self.extent.file().read_at(&mut sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
+        let read = self.extent.file().read_at(&mut sector.0, offset);
+        if matches!(read, Ok(FRAME_BYTES)) {
             if let Ok(bytes) = verify(&reference, &sector.0) {
                 dst.copy_from_slice(bytes);
                 self.hits = self.hits.saturating_add(1);
-                return true;
+                return Ok(true);
             }
         }
         self.populated &= !bit;
         self.rejected = self.rejected.saturating_add(1);
-        false
-    }
-
-    pub(super) fn fill(&mut self, reference: FrameRef, bytes: &[u8]) {
-        let (bit, offset) = Self::location(reference);
-        let mut sector = Sector([0; FRAME_BYTES]);
-        if encode_into(reference.key, bytes, &mut sector.0) != Ok(reference) { return; }
-        self.populated &= !bit;
-        if self.extent.file().write_at(&sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
-            self.populated |= bit;
-            self.fills = self.fills.saturating_add(1);
+        match read {
+            Err(e) if terminal(&e) => Err(e),
+            _ => Ok(false),
         }
     }
+
+    pub(super) fn fill(&mut self, reference: FrameRef, bytes: &[u8]) -> io::Result<()> {
+        let (bit, offset) = Self::location(reference);
+        let mut sector = Sector([0; FRAME_BYTES]);
+        if encode_into(reference.key, bytes, &mut sector.0) != Ok(reference) { return Ok(()); }
+        self.populated &= !bit;
+        match self.extent.file().write_at(&sector.0, offset) {
+            Ok(FRAME_BYTES) => {
+                self.populated |= bit;
+                self.fills = self.fills.saturating_add(1);
+            }
+            Err(e) if terminal(&e) => return Err(e),
+            _ => (),
+        }
+        Ok(())
+    }
+
 }
 
 impl Drop for DiskFrames {

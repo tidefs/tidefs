@@ -98,6 +98,15 @@ impl<'a> FrameSink<'a> {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn discard_failed_disk(&mut self, cause: io::Error) {
+        // Disk operations are synchronous and serialized by this sink. No
+        // private payload borrows the extent; closing it releases node pages
+        // without changing the sink's grant or the ordered cluster charge.
+        drop(self.disk.take());
+        eprintln!("cluster frame disk: local custody released: {cause}");
+    }
+
     pub fn preferred(&self) -> u64 {
         self.slot
     }
@@ -130,8 +139,12 @@ impl<'a> FrameSink<'a> {
         match self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
                 #[cfg(target_os = "linux")]
-                if self.disk.as_mut().is_some_and(|disk| disk.read(reference, dst)) {
-                    return Ok(());
+                if let Some(disk) = &mut self.disk {
+                    match disk.read(reference, dst) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => (),
+                        Err(cause) => self.discard_failed_disk(cause),
+                    }
                 }
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
@@ -168,7 +181,9 @@ impl<'a> FrameSink<'a> {
                 if received {
                     #[cfg(target_os = "linux")]
                     if let Some(disk) = &mut self.disk {
-                        disk.fill(reference, dst);
+                        if let Err(cause) = disk.fill(reference, dst) {
+                            self.discard_failed_disk(cause);
+                        }
                     }
                     Ok(())
                 } else {

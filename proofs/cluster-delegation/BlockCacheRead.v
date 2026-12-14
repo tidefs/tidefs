@@ -336,3 +336,21 @@ Proof.
 Qed.
 
 Print Assumptions resident_fill_stays_within_cell.
+
+(* Local synchronous I/O can retire the disposable extent without touching
+   the ordered charge. Only the separate grant return releases that charge. *)
+Definition fail_disk (local ordered terminal : bool) := (local && negb terminal, ordered).
+Theorem disk_failure_preserves_ordered_credit local ordered terminal :
+  snd (fail_disk local ordered terminal) = ordered.
+Proof. reflexivity. Qed.
+Theorem terminal_disk_failure_releases_local_credit local ordered :
+  fst (fail_disk local ordered true) = false.
+Proof. destruct local; reflexivity. Qed.
+Theorem failed_disk_reply_still_checks_publication h g selected staged need present :
+  complete_block h g selected staged need present <> None ->
+  publishable h g selected staged = true.
+Proof.
+  destruct need as [refs|]; [|now intros []].
+  unfold complete_block. destruct (publishable h g selected staged); [reflexivity|].
+  now rewrite andb_false_r; intros [].
+Qed.
