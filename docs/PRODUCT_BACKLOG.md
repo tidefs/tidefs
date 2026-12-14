@@ -7239,6 +7239,11 @@ Pool, volume, and snapshot scrub check the JSON write and flush for findings
 and refusals. If stdout fails, the CLI exits 1 and reports the failure and
 any refusal message on stderr. Offline scrub, repair, and text output are unchanged.
 
+**Taken — snajpagent deeb, check Pool-scoped live inventory text delivery.**
+Check the write and flush for live filesystem, volume, and snapshot lists
+scoped to one Pool. Do not copy inventory rows to stderr. Leave JSON,
+refusals, aggregate inventory, and offline routes unchanged.
+
 **Pool-scoped live inventory JSON reports stdout errors without panicking.**
 Filesystem, volume, and snapshot listings against a specific live Pool check
 the JSON write and flush. If stdout fails, the CLI exits 1 and reports the
