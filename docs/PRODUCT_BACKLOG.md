@@ -3508,6 +3508,10 @@ a success receipt. For mount, it also checks the returned path and access
 mode. The mounted lifecycle test verified both receipts with the same owner.
 Text output and the kernel-owner path are unchanged.
 
+**Taken — snajpagent 1c37, duplicate live create before Linux mount preparation.**
+Check the exact catalog path before preparing automatic mount directories for
+an object that already exists. Keep the writer's validation at publication.
+
 **Linux automatic child mounts require a visible parent.**
 An ancestor mount previously let `filesystem create` mount a child on the
 covering filesystem. Linux QA verified refusal before directory or catalog
