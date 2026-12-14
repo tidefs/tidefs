@@ -40645,6 +40645,11 @@ without the child idle worker. Both witnesses and the retained snapshot
 verified. The refill test did not inspect that file's receipts, so the
 separate targeted retirement test does not explain the capacity result.
 
+**Taken — session e384, trace receipts for the 16 MiB named refill fixture.**
+Inspect the same file before rollback, at cold reopen, and after the idle
+window. Count authenticated original chunk receipts and selected queue
+entries to separate worker progress from the allocator's reuse behavior.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
