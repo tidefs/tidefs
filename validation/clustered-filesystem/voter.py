@@ -1569,12 +1569,22 @@ def main():
 
         if args.reclaim_follower:
             base = mirrored_generation(2)
-            leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
-            large_peer = 4 - leader
 
             def mirrored_small(minimum):
                 reported(2, 'holder service on')
                 return mirrored_generation(2) >= minimum
+
+            def cut_reclaim_leader(seconds):
+                # The first readiness line can predate the suffix replay.
+                leader, term = current_leader()
+                require(leader != 2, 'caught-up voter 2 leads; cannot leave it in the surviving pair')
+                print(f'cutting current leader {leader} in term {term} after voter 2 caught up', flush=True)
+                kill(leader)
+                stopped = boundary(leader)['vote']
+                require(stopped['committed'] and stopped['leader_id']['term'] == term
+                        and stopped['leader_id']['voted_for'] == leader, 'leader changed during reclaim cut')
+                wait_for(lambda: ready(term, (2, 4 - leader)),
+                         'caught-up pair did not elect a new leader', seconds=seconds)
 
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 held = os.fstat(opened.fileno()).st_ino
@@ -1595,9 +1605,7 @@ def main():
                     os.fsync(fd)
                     start('peak-catchup', 2)
                     wait_for(lambda: ready(0) and mirrored_small(base + 3), 'exact rename failed to replay')
-                    term = boundary(large_peer)['committed']['leader_id']
-                    kill(leader)
-                    wait_for(lambda: ready(term, (2, large_peer)), 'small member could not restore quorum')
+                    cut_reclaim_leader(12)
                     require(os.pread(fd, 6, 0) == b'first' and (mount / 'renamed').read_bytes() == b'first',
                             'short peak lost the first write or the rename')
                 else:
@@ -1612,10 +1620,7 @@ def main():
                             start('reclaim-catchup', 2)
                             wait_for(lambda: ready(0) and mirrored_small(base + i + 1),
                                      'small voter did not replay the committed suffix', seconds=22)
-                            term = boundary(large_peer)['committed']['leader_id']
-                            kill(leader)
-                            wait_for(lambda: ready(term, (2, large_peer)),
-                                     'returned small follower did not form a new majority', seconds=22)
+                            cut_reclaim_leader(22)
                             require(os.pread(opened.fileno(), len(expected)+1, 0) == expected,
                                     'majority lost fsynced bytes after leader cut')
                             print('remaining pair recovered the fsynced bytes after the leader cut', flush=True)

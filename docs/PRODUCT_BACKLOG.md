@@ -49373,10 +49373,12 @@ a new offer from the limiting voter could fund at most one extra edit
 and only after catch-up. Losing 27 frames before the offer rules out any
 increase above the original limit. No renewal protocol was added.
 
-**Taken — session 6952, clustered FUSE reclaimable replay peak.**
-Recheck the 18-frame refusal and 19-frame replay on the combined mounted
-path. Keep the fixed enrollment limit and distinguish the flat profile
-from any future edit that grows the live graph.
+**Clustered FUSE reclaimable replay peak.** The current flat profile
+passed the [18-frame refusal and 19-frame replay checks](../validation/clustered-filesystem/README.md#follower-replay-capacity).
+The fixture now stops the leader named in the current journals rather
+than the first voter to report readiness. No capacity rules changed.
+Before allowing edits that grow the live graph or renew enrollment
+limits, check both retained views and outstanding edits across crashes.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

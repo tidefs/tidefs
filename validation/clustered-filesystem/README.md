@@ -1062,6 +1062,16 @@ member and journal. The test stops the large leader and checks that the
 remaining pair can read the last fsynced bytes and continue writing. This
 case does not migrate an append-only member or admit an oversized live set.
 
+The leader cut uses the current committed vote in all three journals,
+not the first readiness line. One 19-frame run stopped voter 1 after
+voter 3 had taken over. The surviving pair already agreed on term 4,
+so the test timed out waiting for another term. With the cut corrected,
+two 18-frame runs refused the excess overwrite without changing member
+bytes, and two 19-frame runs completed 96 synced writes. A 64-frame
+follower also caught up and served through leader loss. These runs used
+the combined clustered FUSE build through `tidefs/tidefs@78f7abaa3` on
+one Linux VM. They do not change the replay or election rules.
+
 Add `--reuse-cut` to `machine.py --raw-members --replay-cut --overwrite`
 to test slot reuse on a compact reclaimable member. Seven fsynced writes
 leave too little append space for the eighth, which stages six frames below the
