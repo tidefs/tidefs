@@ -319,13 +319,26 @@ impl FilesystemQueue<'_> {
     /// Check the inode before an overwrite or resize. No operation ID or
     /// pending edit is created while waiting for a verified inode.
     pub async fn inode_before_edit(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
+        self.observe_inode(inode, false).await
+    }
+
+    /// Fetch file attributes without fetching file bytes or replaying an edit.
+    pub async fn file_attributes(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
+        self.observe_inode(inode, true).await
+    }
+
+    async fn observe_inode(
+        &mut self,
+        inode: Nz,
+        require_refused: bool,
+    ) -> io::Result<Option<NamedFile>> {
         let request = FilesystemObservation::Inode {
             inode,
             offset: 0,
             size: 0,
         };
         match self
-            .observe_through_election(Instant::now(), request, false)
+            .observe_through_election(Instant::now(), request, require_refused)
             .await?
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),

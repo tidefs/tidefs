@@ -202,7 +202,14 @@ impl Filesystem for Adapter<'_, '_> {
                 PosixAttrs::canonical_root(self.owner, true),
             ))
         } else {
-            self.read_file(node, 0, 0).map(|(f, _)| self.file_attr(f))
+            let Some(inode) = file_inode(node) else {
+                return reply.error(libc::ENOENT);
+            };
+            match self.runtime.block_on(self.queue.file_attributes(inode)) {
+                Ok(Some(file)) => Ok(self.file_attr(file)),
+                Ok(None) => Err(libc::ENOENT),
+                Err(_) => Err(libc::EIO),
+            }
         };
         match attr {
             Ok(a) => reply.attr(&TTL, &a),

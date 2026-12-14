@@ -379,8 +379,8 @@ attributes remain available for recovery sync when an edit is pending.
 Do not retry an edit.
 
 A healthy lookup uses one observation as before, and a broken stream
-alone does not qualify for the wait. Directory captures, zero-length inode
-observations and guest lookups are unchanged. Check both name results
+alone does not qualify for the wait. Directory captures and guest lookups
+are unchanged. Check both name results
 against the new term and require `EIO` for both on a lone voter.
 
 ### List a retained directory after leader loss
@@ -392,6 +392,18 @@ can qualify a failed sweep. The final sweep still needs a fresh majority.
 Do not rebuild the capture or substitute the current namespace after a
 rename. A sync-only handle or unresolved edit cannot serve names. Leave
 new captures, sync and edit retries unchanged.
+
+### Report file attributes after leader loss
+
+If the formerly serving voter refuses a connection and both other routes
+close, `GETATTR` for a file can use the bounded election wait. Retry only
+the same zero-length inode observation. The final quorum must verify the
+inode and its attributes; neither a transport failure nor a pending edit
+can supply a size. Ordinary `OPEN` and resize admission keep their waits.
+
+After a committed resize, stop the leader immediately before `fstat`.
+Require the original descriptor to report the new size on the first call
+after a new term commits. A lone voter must return `EIO`.
 
 ### Read an inode from the verified filesystem
 

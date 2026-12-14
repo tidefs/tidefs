@@ -370,25 +370,45 @@ Qed.
 (* The overwrite uses a zero-length inode observation before submission.
    A failed sweep consumes no edit. Only the final checked inode can
    supply the size used by the kernel-size fence. *)
-Definition overwrite_preflight s live wanted trace (reply : option (nat * nat)) :=
-  if may_start s && live && barrier_ok 3 trace then
+Definition checked_inode_size s live wanted fuel trace (reply : option (nat * nat)) :=
+  if may_observe s && live && barrier_ok fuel trace then
     match reply with
     | Some (inode, size) => if Nat.eqb inode wanted then Some size else None
     | None => None
     end
   else None.
-Theorem overwrite_requires_fresh_inode s live wanted trace reply size :
-  overwrite_preflight s live wanted trace reply = Some size ->
-  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 4 /\
+Lemma checked_inode_size_exact s live wanted fuel trace reply size :
+  checked_inode_size s live wanted fuel trace reply = Some size ->
+  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= S fuel /\
   reply = Some (wanted, size).
 Proof.
-  unfold overwrite_preflight. destruct s, live; cbn [may_start may_observe andb];
+  unfold checked_inode_size. destruct s, live; cbn [may_observe andb];
     try discriminate.
-  destruct (barrier_ok 3 trace) eqn:B; try discriminate.
+  destruct (barrier_ok fuel trace) eqn:B; try discriminate.
   destruct reply as [[inode n]|]; try discriminate.
   destruct (Nat.eqb inode wanted) eqn:E; try discriminate.
   apply Nat.eqb_eq in E. apply sync_recheck_bounded in B.
   intros [= <-]. subst inode. intuition.
+Qed.
+
+Definition overwrite_preflight s live wanted trace reply :=
+  checked_inode_size s live wanted 3 trace reply.
+Theorem overwrite_requires_fresh_inode s live wanted trace reply size :
+  overwrite_preflight s live wanted trace reply = Some size ->
+  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  reply = Some (wanted, size).
+Proof. apply checked_inode_size_exact. Qed.
+
+Definition mounted_inode_size s live wanted (refused : bool) trace reply :=
+  checked_inode_size s live wanted (if refused then 3 else 0) trace reply.
+Theorem mounted_inode_size_needs_fresh_inode s live wanted refused trace reply size :
+  mounted_inode_size s live wanted refused trace reply = Some size ->
+  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  (refused = false -> sweeps trace = 1) /\ reply = Some (wanted, size).
+Proof.
+  unfold mounted_inode_size. intro H.
+  apply checked_inode_size_exact in H as (I & L & F & B & E).
+  destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
 (* Resize shares the overwrite observation, not the edit. Only the last
@@ -414,7 +434,7 @@ Theorem resize_skip_exact s live fenced wanted trace reply target :
   s = Idle /\ live = true /\ fenced = false /\ barrier_ok 3 trace = true /\
   reply = Some (wanted, target).
 Proof.
-  unfold resize_preflight, overwrite_preflight. split.
+  unfold resize_preflight, overwrite_preflight, checked_inode_size. split.
   - destruct s, live, fenced; cbn [may_start may_observe andb negb]; try discriminate.
     destruct (barrier_ok 3 trace) eqn:B; try discriminate.
     destruct reply as [[inode n]|]; try discriminate.
@@ -429,7 +449,7 @@ Theorem changed_length_needs_resize wanted current target trace :
   current <> target -> barrier_ok 3 trace = true ->
   resize_preflight Idle true false wanted trace (Some (wanted, current)) target = Some true.
 Proof.
-  intros H B. apply Nat.eqb_neq in H. unfold resize_preflight, overwrite_preflight.
+  intros H B. apply Nat.eqb_neq in H. unfold resize_preflight, overwrite_preflight, checked_inode_size.
   rewrite B. simpl. now rewrite Nat.eqb_refl; simpl; rewrite H.
 Qed.
 
