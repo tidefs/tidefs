@@ -3732,20 +3732,30 @@ fn check_canonical_integrity(
     let pass = view.missing_root_copies == Some(0);
     let digest = blake3::Hash::from_bytes(view.stamp.digest).to_hex();
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "pool": pool.to_ascii_lowercase(),
-                "member_id": member.to_ascii_lowercase(),
-                "pass": pass,
-                "state_source": "offline-explicit-devices",
-                "inspection_state": "read-only",
-                "device_count": 1,
-                "generation": view.stamp.generation.get(),
-                "root_digest": digest.as_str(),
-                "root_copies_match": pass,
-                "missing_root_copies": view.missing_root_copies,
-            })
+        let pool = pool.to_ascii_lowercase();
+        let member = member.to_ascii_lowercase();
+        let generation = view.stamp.generation.get();
+        let report = serde_json::json!({
+            "pool": pool,
+            "member_id": member,
+            "pass": pass,
+            "state_source": "offline-explicit-devices",
+            "inspection_state": "read-only",
+            "device_count": 1,
+            "generation": generation,
+            "root_digest": digest.as_str(),
+            "root_copies_match": pass,
+            "missing_root_copies": view.missing_root_copies,
+        });
+        let copies = match view.missing_root_copies {
+            Some(0) => "root descriptor copies agree".to_owned(),
+            Some(n) => format!("root descriptor copies missing: {n}"),
+            None => "root descriptor rotation incomplete".to_owned(),
+        };
+        write_pool_stdout(
+            "integrity-check",
+            Some(format_args!("Canonical Pool {pool} member {member} verified at generation {generation} ({digest}); {copies}")),
+            |stdout| writeln!(stdout, "{report}"),
         );
     } else {
         println!(
