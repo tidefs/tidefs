@@ -5163,15 +5163,24 @@ fn offline_pool_set_honors_the_import_claim_before_any_publication() {
 fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "dataset-rename-claim");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
     let qualified = |name| format!("{}/{name}", pool.name);
     success(ctl().args(["volume", "create", &qualified("volume"), "--size", "1MiB", "--devices"])
         .arg(&pool.member).output().unwrap());
     success(ctl().args(["filesystem", "create", &qualified("file"), "--devices"])
         .arg(&pool.member).output().unwrap());
-    let rename = |kind, before, after| {
-        ctl().args([kind, "rename", &qualified(before), &qualified(after), "--devices"])
-            .arg(&pool.member).output().unwrap()
+    let rename = |kind, before, after, full| {
+        let mut command = ctl();
+        command.args([kind, "rename", &qualified(before), &qualified(after), "--devices"])
+            .arg(&pool.member);
+        if full {
+            let sink = File::options().write(true).open("/dev/full").unwrap();
+            command.stdout(Stdio::from(sink));
+        }
+        command.output().unwrap()
     };
     let digest = || {
         blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
@@ -5182,9 +5191,10 @@ fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
         ("volume", "file", "not a volume"),
         ("filesystem", "volume", "not a filesystem"),
     ] {
-        let output = rename(kind, source, "refused");
+        let output = rename(kind, source, "refused", true);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("renamed to"), "{output:?}");
         assert_eq!(digest(), before);
     }
     let members = std::slice::from_ref(&pool.member);
@@ -5193,20 +5203,30 @@ fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
     tidefs_pool_import::with_exported_pool_inspection(
         members, Path::new("/run/tidefs/import"), config.pool_uuid,
         |_| {
-            let output = rename("volume", "volume", "refused");
+            let output = rename("volume", "volume", "refused", false);
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert_eq!(digest(), before);
         },
     ).unwrap();
-    success(rename("volume", "volume", "renamed-volume"));
-    success(rename("filesystem", "file", "renamed-file"));
-    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
-    let rows = catalog["items"].as_array().unwrap();
-    for name in ["renamed-volume", "renamed-file"] {
-        assert!(rows.iter().any(|row| row["name"] == qualified(name)), "{catalog}");
+    let list = || json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    for (kind, old, new) in [("volume", "volume", "renamed-volume"), ("filesystem", "file", "renamed-file")] {
+        let output = rename(kind, old, new, true);
+        assert!(!claim.exists(), "{}", claim.display());
+        let catalog = list();
+        let rows = catalog["items"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["name"] == qualified(new)), "{catalog}");
+        assert!(!rows.iter().any(|row| row["name"] == qualified(old)), "{catalog}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        let receipt = format!("{kind} '{old}' renamed to '{new}' in pool '{}'", pool.name);
+        assert!(stderr.contains(&receipt), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+        let normal = rename(kind, new, old, false);
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        assert!(String::from_utf8(success(normal)).unwrap().contains(&format!("'{new}' renamed to '{old}'")));
     }
-    assert!(!rows.iter().any(|row| ["volume", "file", "refused"].iter()
-        .any(|name| row["name"] == qualified(*name))), "{catalog}");
+    let catalog = list();
+    assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == qualified("refused")), "{catalog}");
 }
 
 #[test]
