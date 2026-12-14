@@ -6699,9 +6699,11 @@ volume and confirms one logical deletion, not secure erasure. The Linux
 mount and reopen test verified that the other volume kept its original ID.
 Reclamation, filesystem destroy, and offline behavior are unchanged.
 
-**Taken — snajpagent deeb, preserve live dataset create and resize outcomes when stdout fails.**
-Check the JSON write and flush for live filesystem create, volume create,
-and volume resize. Report the confirmed result or owner refusal on stderr.
+**Live dataset creation and resize report outcomes when JSON stdout fails.**
+If writing or flushing a filesystem creation, volume creation, or volume
+resize receipt fails, the CLI exits 1 and reports the confirmed change or
+owner refusal on stderr. A delivery failure does not undo a completed change.
+Normal JSON receipts, offline commands, and text output are unchanged.
 
 **Live volume resize JSON confirms the Pool, volume, and geometry.**
 Both owner paths report the opened Pool UUID. The CLI checks the requested
