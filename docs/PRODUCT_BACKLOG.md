@@ -3764,6 +3764,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, require provisioned peer trust for remote filesystem snapshot push.**
+Use receiver-local root authentication and refuse to transfer or receive a
+remote filesystem snapshot without an authenticated, confidential session to
+the configured peer. Scope: `tidefsctl snapshot send --target-addr` and the
+storage-node snapshot transport that serves it. Local stream output is unchanged.
+
 **Remote snapshot send preserves the acknowledgement when stdout fails.**
 After the receiver acknowledges the stream, the sender attempts the optional
 local copy before delivering the acknowledgement. On Linux loopback, full
