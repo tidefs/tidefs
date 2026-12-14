@@ -6656,6 +6656,67 @@ fn mounted_read_atime_policies_preserve_explicit_atime() {
     }
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_writeback_directory_reads_honor_relatime() {
+    use rustix::fs::{utimensat, AtFlags, Timespec, Timestamps, CWD};
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "directory-relatime");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "relatime", "--writeback-cache"]);
+    let attrs = |dir: &Path| {
+        let meta = fs::metadata(dir).unwrap();
+        ((meta.atime(), meta.atime_nsec()), (meta.mtime(), meta.mtime_nsec()), (meta.ctime(), meta.ctime_nsec()))
+    };
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: 1_100_000_000, tv_nsec: 123 },
+        last_modification: Timespec { tv_sec: 1_100_000_002, tv_nsec: 456 },
+    };
+    for name in ["visited", "suppressed", "readonly"] {
+        let dir = pool.mount.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("entry"), b"retained directory entry").unwrap();
+        utimensat(CWD, &dir, &times, AtFlags::empty()).unwrap();
+    }
+    let list = |dir: &Path| {
+        let mut rows = fs::read_dir(dir).unwrap();
+        assert_eq!(rows.next().unwrap().unwrap().file_name(), "entry");
+        assert!(rows.next().is_none());
+    };
+    let visited = pool.mount.join("visited");
+    let before = attrs(&visited);
+    assert_eq!(before.0, (1_100_000_000, 123));
+    assert!(visited.join("entry").is_file());
+    assert_eq!(attrs(&visited), before, "pathname lookup recorded a read");
+    list(&visited);
+    let after = attrs(&visited);
+    assert!(after.0 > before.0, "directory read did not advance atime: {after:?}");
+    assert_eq!((after.1, after.2), (before.1, before.2));
+    list(&visited);
+    assert_eq!(attrs(&visited), after, "relatime advanced twice without a change");
+    File::open(&visited).unwrap().sync_all().unwrap();
+    pool.export();
+
+    pool.mount_again(&["--options", "relatime,nodiratime", "--writeback-cache"]);
+    let suppressed = pool.mount.join("suppressed");
+    let before = attrs(&suppressed);
+    assert_eq!(before.0, (1_100_000_000, 123));
+    list(&suppressed);
+    assert_eq!(attrs(&suppressed), before);
+    pool.export();
+
+    pool.mount_again(&["--options", "relatime", "--read-only"]);
+    let readonly = pool.mount.join("readonly");
+    let before = attrs(&readonly);
+    assert_eq!(before.0, (1_100_000_000, 123));
+    list(&readonly);
+    assert_eq!(attrs(&readonly), before);
+    assert_eq!(attrs(&visited), after);
+    pool.export();
+}
+
 fn check_mounted_explicit_atime(options: &[&str], updates_on_read: bool) {
     use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
     use std::os::unix::fs::MetadataExt as _;
