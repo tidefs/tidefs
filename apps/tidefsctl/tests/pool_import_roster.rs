@@ -939,6 +939,151 @@ fn offline_destroy_preserves_conflicting_redundant_labels() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_reports_unconfirmed_partial_label_publication() {
+    use std::os::unix::process::CommandExt;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    // Both cuts leave nonzero bytes after the short write.
+    for (name, zero, prefix) in [
+        ("partial-tombstone", false, 320),
+        ("partial-zero", true, 16),
+    ] {
+        let path = work.path().join(name);
+        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+        let pool = PoolCreator::create_pool(
+            std::slice::from_ref(&path),
+            &PoolCreateConfig {
+                pool_name: name.into(),
+                pool_guid: None,
+                redundancy: RedundancyPolicy::replicated(1),
+                encryption_key: None,
+                clustered: false,
+            },
+        )
+        .unwrap();
+        let uuid = pool
+            .pool_guid
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let destroy = |zero| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "destroy", name, "--confirm-uuid", &uuid]);
+            if zero {
+                command.arg("--zero-superblock");
+            }
+            command.arg("--devices").arg(&path);
+            command
+        };
+        if zero {
+            let retired = destroy(false).output().unwrap();
+            assert!(retired.status.success(), "{retired:?}");
+        }
+        let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+        let labels = || {
+            [0, backup].map(|offset| {
+                let mut bytes = vec![0; POOL_LABEL_SIZE];
+                File::open(&path)
+                    .unwrap()
+                    .read_exact_at(&mut bytes, offset)
+                    .unwrap();
+                bytes
+            })
+        };
+        let before = labels();
+        let write_limit = (backup + prefix) as libc::rlim_t;
+        let run_interrupted = |json| {
+            let mut command = destroy(zero);
+            if json {
+                command.arg("--json");
+            }
+            // SAFETY: this changes only the child's limit and signal disposition before exec.
+            unsafe {
+                command.pre_exec(move || {
+                    let limit = libc::rlimit {
+                        rlim_cur: write_limit,
+                        rlim_max: write_limit,
+                    };
+                    if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                        || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            command.output().unwrap()
+        };
+        let interrupted = run_interrupted(true);
+        assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
+        assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
+        let after = labels();
+        assert_eq!(
+            after[0], before[0],
+            "primary changed before backup completed"
+        );
+        assert_ne!(after[1], before[1], "fixture never reached a label write");
+        assert_eq!(after[1][prefix as usize..], before[1][prefix as usize..]);
+        assert!(!claim.exists(), "{}", claim.display());
+        let report: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(
+            report["kind"], "destroy_label_publication_unconfirmed",
+            "{report}"
+        );
+        let attempted = report["attempted_pool_uuid"]
+            .as_str()
+            .unwrap()
+            .replace('-', "");
+        assert_eq!(attempted, uuid, "{report}");
+        assert_eq!(report["zero_superblock"], zero, "{report}");
+        assert_eq!(report["members_may_have_changed"], true, "{report}");
+        assert!(
+            report.get("redundant_label_areas_zeroed").is_none(),
+            "{report}"
+        );
+        assert!(
+            report["error"].as_str().unwrap().contains("File too large"),
+            "{report}"
+        );
+        assert!(
+            report["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("complete roster"),
+            "{report}"
+        );
+
+        let text = run_interrupted(false);
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        let error = String::from_utf8_lossy(&text.stderr);
+        assert!(
+            error.contains("members may have changed") && error.contains("File too large"),
+            "{error}"
+        );
+        assert_eq!(labels(), after);
+        assert!(!claim.exists(), "{}", claim.display());
+
+        let retry = destroy(zero).arg("--json").output().unwrap();
+        assert!(retry.status.success(), "{retry:?}");
+        assert!(!claim.exists(), "{}", claim.display());
+        for label in labels() {
+            if zero {
+                assert!(label.iter().all(|byte| *byte == 0));
+            } else {
+                let label = decode_label(&label).unwrap();
+                assert_eq!(label.pool_guid, pool.pool_guid);
+                assert_eq!(label.pool_state, PoolState::Destroyed);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_destroy_refuses_unsupported_label_features() {
     use tidefs_types_pool_label_core::PoolState;
 
