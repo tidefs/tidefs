@@ -1524,10 +1524,15 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     for target in &targets {
         json(ctl().args(["vol", "create", target, "--size", "16MiB"]));
     }
-    let attach = |name: &str, target: &str| {
+    let attach = |name: &str, target: &str, family: &str, full: bool| {
         let log = File::create(work.path().join(format!("{name}.log"))).unwrap();
-        let mut child = Attachment(ctl().args(["vol", "attach", target, "--queue-depth", "8"])
-            .stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log)).spawn().unwrap());
+        let output = if full {
+            File::options().write(true).open("/dev/full").unwrap()
+        } else {
+            File::create(work.path().join(format!("{name}.out"))).unwrap()
+        };
+        let mut child = Attachment(ctl().args([family, "attach", target, "--queue-depth", "8"])
+            .stdout(Stdio::from(output)).stderr(Stdio::from(log)).spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             if let Some(device) = status()["block_attachments"].as_array().unwrap().iter()
@@ -1542,8 +1547,8 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
             thread::sleep(Duration::from_millis(50));
         }
     };
-    let (mut first, first_device) = attach("first", &targets[0]);
-    let (mut second, second_device) = attach("second", &targets[1]);
+    let (mut first, first_device) = attach("first", &targets[0], "vol", true);
+    let (mut second, second_device) = attach("second", &targets[1], "block", true);
     fs::create_dir(&pool.mount).unwrap();
     json(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount));
     let root_marker = pool.mount.join("marker");
@@ -1571,7 +1576,7 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     let full = File::options().write(true).open("/dev/full").unwrap();
     let lost = ctl().args(["vol", "detach", &targets[0]])
         .stdout(Stdio::from(full)).output().unwrap();
-    assert!(first.0.wait().unwrap().success());
+    let first_exit = first.0.wait().unwrap();
     assert_eq!(status()["pid"], imported["pid"]);
     assert_eq!(status()["block_attachments"].as_array().unwrap().len(), 1);
     assert_eq!(status()["block_attachments"][0]["device"], second_device.to_string_lossy().as_ref());
@@ -1579,14 +1584,18 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     sibling.write_all_at(&[0x35; 4096], 0).unwrap();
     sibling.sync_all().unwrap();
     drop(sibling);
-    let (mut first_again, first_reopened) = attach("first", &targets[0]);
+    let first_log = fs::read_to_string(work.path().join("first.log")).unwrap();
+    let (mut first_again, first_reopened) = attach("first", &targets[0], "vol", false);
     File::open(first_reopened).unwrap().read_exact_at(&mut readback, 0).unwrap();
     assert_eq!(readback, bytes);
     for target in &targets {
         let receipt = success(ctl().args(["vol", "detach", target]).output().unwrap());
         assert_eq!(receipt, format!("Detached {target}\n").into_bytes());
     }
-    assert!(first_again.0.wait().unwrap().success() && second.0.wait().unwrap().success());
+    assert!(first_again.0.wait().unwrap().success());
+    let second_exit = second.0.wait().unwrap();
+    assert_eq!(fs::read_to_string(work.path().join("first.out")).unwrap(),
+        format!("block export stopped: {}\n", targets[0]));
     assert!(status()["block_attachments"].as_array().unwrap().is_empty());
     assert_eq!(fs::read(root_marker).unwrap(), b"FUSE stays live while volumes detach");
     pool.export();
@@ -1595,6 +1604,13 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     assert!(diagnostic.contains("failed to write detach confirmation to stdout"), "{diagnostic}");
     assert!(diagnostic.contains(&format!("Detached {}", targets[0])), "{diagnostic}");
     assert!(!diagnostic.contains("panicked"), "{diagnostic}");
+    let second_log = fs::read_to_string(work.path().join("second.log")).unwrap();
+    for (exit, log, target) in [(first_exit, first_log, &targets[0]), (second_exit, second_log, &targets[1])] {
+        assert_eq!(exit.code(), Some(1), "attach completion stdout failure: {log}");
+        assert!(log.contains("failed to write attach completion to stdout"), "{log}");
+        assert!(log.contains(&format!("block export stopped: {target}")), "{log}");
+        assert!(!log.contains("panicked"), "{log}");
+    }
 }
 
 #[test]
