@@ -127,6 +127,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             let returned = rt.block_on(queue.finish_unmounted(return_grant));
             for message in [
                 report.first_write_failure.as_deref(),
+                report.first_resize_failure.as_deref(),
                 size_warning,
                 report.first_directory_failure.as_deref(),
                 report.first_inode_failure.as_deref(),

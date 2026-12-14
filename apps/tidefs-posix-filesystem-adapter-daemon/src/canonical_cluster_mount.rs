@@ -186,16 +186,16 @@ impl Adapter<'_, '_> {
     // peer error messages belong in the mount summary.
     fn remember_write_failure(&mut self, step: &str) {
         self.report.first_write_failure.get_or_insert_with(|| {
-            let mut line = format!("first write EIO during {step}");
-            if let Some((slot, kind)) = self.queue.first_failed_route() {
-                use std::fmt::Write;
-                let _ = write!(line, "; first failed route: voter {slot}");
-                if let Some(phase) = self.queue.first_failed_edit_phase() {
-                    let _ = write!(line, " during {phase}");
-                }
-                let _ = write!(line, " ({kind:?})");
-            }
-            line
+            mutation_failure(format!("first write EIO during {step}"), self.queue)
+        });
+    }
+
+    fn remember_resize_failure(&mut self, operation: &str, step: &str, kind: io::ErrorKind) {
+        self.report.first_resize_failure.get_or_insert_with(|| {
+            mutation_failure(
+                format!("first resize EIO during {operation} ({step}: {kind:?})"),
+                self.queue,
+            )
         });
     }
 
@@ -206,7 +206,12 @@ impl Adapter<'_, '_> {
             Ok(())
         }
     }
-    fn resize_file(&mut self, node: u64, size: u64) -> Result<(NamedFile, bool), i32> {
+    fn resize_file(
+        &mut self,
+        node: u64,
+        size: u64,
+        operation: &str,
+    ) -> Result<(NamedFile, bool), i32> {
         self.permit_mutation()?;
         if node == ROOT {
             return Err(libc::EISDIR);
@@ -215,23 +220,55 @@ impl Adapter<'_, '_> {
             return Err(libc::EFBIG);
         }
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
-        let mut file = self
-            .runtime
-            .block_on(self.queue.inode_before_edit(inode))
-            .map_err(|_| libc::EIO)?
-            .ok_or(libc::ENOENT)?;
+        let mut file = match self.runtime.block_on(self.queue.inode_before_edit(inode)) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(libc::ENOENT),
+            Err(error) => {
+                if !self.queue.pending() {
+                    self.remember_resize_failure(
+                        operation,
+                        "inode check; edit not submitted",
+                        error.kind(),
+                    );
+                }
+                return Err(libc::EIO);
+            }
+        };
         // The fresh quorum read verified the inode and its contents. This
         // mount has no timestamp or mode change to commit at equal length.
         if u64::from(file.size) == size {
             return Ok((file, false));
         }
         if let Err(e) = self.runtime.block_on(self.queue.resize(file.inode, size)) {
-            self.report.writes_need_remount |= self.queue.pending();
-            return Err(mutation_errno(e));
+            let pending = self.queue.pending();
+            self.report.writes_need_remount |= pending;
+            let kind = e.kind();
+            let errno = mutation_errno(e);
+            if errno == libc::EIO {
+                let step = if pending {
+                    "edit; outcome pending at failure"
+                } else {
+                    "edit; no pending request at failure"
+                };
+                self.remember_resize_failure(operation, step, kind);
+            }
+            return Err(errno);
         }
         file.size = size as u32;
         Ok((file, true))
     }
+}
+
+fn mutation_failure(mut line: String, queue: &FilesystemQueue) -> String {
+    if let Some((slot, kind)) = queue.first_failed_route() {
+        use std::fmt::Write;
+        let _ = write!(line, "; first failed route: voter {slot}");
+        if let Some(phase) = queue.first_failed_edit_phase() {
+            let _ = write!(line, " during {phase}");
+        }
+        let _ = write!(line, " ({kind:?})");
+    }
+    line
 }
 
 fn mutation_errno(e: std::io::Error) -> i32 {
@@ -320,7 +357,7 @@ impl Filesystem for Adapter<'_, '_> {
                 return reply.error(libc::EBADF);
             }
         }
-        match self.resize_file(node, size) {
+        match self.resize_file(node, size, "SETATTR") {
             Ok((file, changed)) => {
                 self.report.writes_need_remount |=
                     reply.try_attr(&TTL, &self.file_attr(file)).is_err() && changed;
@@ -346,7 +383,8 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(libc::EMFILE);
         };
         let result = if flags & libc::O_TRUNC != 0 {
-            self.resize_file(node, 0).map(|(_, changed)| changed)
+            self.resize_file(node, 0, "OPEN with O_TRUNC")
+                .map(|(_, changed)| changed)
         } else {
             self.confirmed_inode(node, "OPEN").map(|_| false)
         };
@@ -631,6 +669,7 @@ impl Adapter<'_, '_> {
 #[derive(Default)]
 pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
+    pub first_resize_failure: Option<String>,
     pub first_directory_failure: Option<String>,
     pub first_inode_failure: Option<String>,
     pub first_lookup_failure: Option<String>,
