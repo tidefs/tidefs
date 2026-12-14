@@ -99,18 +99,40 @@ pub(super) fn transfer(lane: Lane, work: Work, member: &File, geo: Geometry, bod
             if body.metadata()?.len() != GRAIN_BYTES * work.grains() as u64 || !seals.contains(sealed()) {
                 return Err(invalid("arena worker input buffer"));
             }
-            body.read_exact_at(bytes, 0)?;
-            if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
+            let grain = GRAIN_BYTES as usize;
+            if bytes.len() < grain {
+                return Err(invalid("arena worker scratch is too small"));
+            }
+            let verify_first = |left: &[u8]| {
+                if blake3::hash(left).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
+                Ok(())
+            };
             if let Some(second) = work.second {
-                let offset = offset(second.grain)?;
-                let mut right = vec![0; GRAIN_BYTES as usize];
-                body.read_exact_at(&mut right, GRAIN_BYTES)?;
-                if blake3::hash(&right).as_bytes() != &second.digest { return Err(invalid("arena second input digest differs")); }
+                let (left, right, second_offset, spare);
+                if let Some(pair) = bytes.get_mut(..2 * grain) {
+                    body.read_exact_at(pair, 0)?;
+                    (left, right) = pair.split_at(grain);
+                    verify_first(left)?;
+                    second_offset = offset(second.grain)?;
+                } else {
+                    let first_bytes = &mut bytes[..grain];
+                    body.read_exact_at(first_bytes, 0)?;
+                    verify_first(first_bytes)?;
+                    second_offset = offset(second.grain)?;
+                    let mut second_bytes = vec![0; grain];
+                    body.read_exact_at(&mut second_bytes, GRAIN_BYTES)?;
+                    spare = second_bytes;
+                    (left, right) = (first_bytes, spare.as_slice());
+                }
+                if blake3::hash(right).as_bytes() != &second.digest { return Err(invalid("arena second input digest differs")); }
                 // No member writes until both destinations and bodies validate.
-                member.write_all_at(bytes, first)?;
-                member.write_all_at(&right, offset)
+                member.write_all_at(left, first)?;
+                member.write_all_at(right, second_offset)
             } else {
-                member.write_all_at(bytes, first)
+                let left = &mut bytes[..grain];
+                body.read_exact_at(left, 0)?;
+                verify_first(left)?;
+                member.write_all_at(left, first)
             }
         }
     }
@@ -138,20 +160,37 @@ mod tests {
         let second = ticket(4, 11, digest(&right));
         let body = pair_buffer([&left, &right]).unwrap();
         let geo = Geometry::from_member_bytes(member.metadata().unwrap().len(), POOL_LABEL_SIZE as u64).unwrap();
-        let mut scratch = vec![0; n];
-        for bad in [Ticket { digest: digest(&left), ..second }, Ticket { grain: 8, ..second }] {
-            assert!(execute(Lane::Write, Work::pair(first, bad).unwrap(), &member, &body, &mut scratch).is_err());
+        let mut selected = vec![0; n];
+        for scratch_grains in [1, 2] {
+            let mut scratch = vec![0; scratch_grains * n];
+            // Reuse the same extents for both transfer paths. A failure
+            // must leave exactly these bytes, not just an old selector.
             for grain in [3, 4] {
-                member.read_exact_at(&mut scratch, geo.data_offset(grain).unwrap()).unwrap();
-                assert!(scratch.iter().all(|&b| b == 0));
+                member.write_all_at(&selected, geo.data_offset(grain).unwrap()).unwrap();
             }
-        }
-        assert!(Work::pair(first, Ticket { grain: 3, ..second }).is_err());
-        assert!(Work::pair(first, Ticket { birth: (2, 11), ..second }).is_err());
-        execute(Lane::Write, Work::pair(first, second).unwrap(), &member, &body, &mut scratch).unwrap();
-        for (grain, expected) in [(3, left), (4, right)] {
-            member.read_exact_at(&mut scratch, geo.data_offset(grain).unwrap()).unwrap();
-            assert_eq!(scratch, expected);
+            for bad in [Ticket { digest: digest(&left), ..second }, Ticket { grain: 8, ..second }] {
+                assert!(execute(Lane::Write, Work::pair(first, bad).unwrap(), &member, &body, &mut scratch).is_err());
+            }
+            let unsealed = buffer(None).unwrap();
+            unsealed.write_all_at(&left, 0).unwrap();
+            unsealed.write_all_at(&right, GRAIN_BYTES).unwrap();
+            let short = buffer(Some(&left)).unwrap();
+            let work = Work::pair(first, second).unwrap();
+            for invalid_input in [&unsealed, &short] {
+                assert!(execute(Lane::Write, work, &member, invalid_input, &mut scratch).is_err());
+            }
+            for grain in [3, 4] {
+                member.read_exact_at(&mut selected, geo.data_offset(grain).unwrap()).unwrap();
+                assert!(selected.iter().all(|&b| b == 0));
+            }
+            assert!(Work::pair(first, Ticket { grain: 3, ..second }).is_err());
+            assert!(Work::pair(first, Ticket { birth: (2, 11), ..second }).is_err());
+            execute(Lane::Write, work, &member, &body, &mut scratch).unwrap();
+            for (grain, expected) in [(3, &left), (4, &right)] {
+                member.read_exact_at(&mut selected, geo.data_offset(grain).unwrap()).unwrap();
+                assert_eq!(&selected, expected);
+            }
+            selected.fill(0);
         }
     }
 }

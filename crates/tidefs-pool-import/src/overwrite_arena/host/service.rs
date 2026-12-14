@@ -89,6 +89,7 @@ pub(super) fn serve_with(
     execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     serve_inner(directory, locks, lane, workers, per_pool,
+        GRAIN_BYTES as usize,
         #[cfg(feature = "compact-arena-qa")]
         None,
         execute)
@@ -96,6 +97,7 @@ pub(super) fn serve_with(
 
 pub(super) fn serve_inner(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
+    scratch_bytes: usize,
     #[cfg(feature = "compact-arena-qa")] trace: Option<super::timing::Trace>,
     execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
@@ -123,7 +125,7 @@ pub(super) fn serve_inner(
             let complete = complete.clone();
             let wake_send = &wake_send;
             scope.spawn(move || {
-                let mut bytes = vec![0; GRAIN_BYTES as usize];
+                let mut bytes = vec![0; scratch_bytes];
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };

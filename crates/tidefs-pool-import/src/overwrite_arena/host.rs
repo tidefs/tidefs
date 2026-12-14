@@ -44,7 +44,9 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
 #[cfg(feature = "compact-arena-qa")]
 pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize, gates: &[(Identity, u64, &Path)]) -> io::Result<()> {
     let trace = if lane == Lane::Write { timing::Trace::open()? } else { None };
-    service::serve_inner(directory, locks, lane, workers, cap, trace, |lane, work, member, body, bytes| {
+    let paired_read = lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_PAIR_READ").is_some();
+    let scratch_bytes = (1 + usize::from(paired_read)) * GRAIN_BYTES as usize;
+    service::serve_inner(directory, locks, lane, workers, cap, scratch_bytes, trace, |lane, work, member, body, bytes| {
         let member = io_grain::reopen_request(lane, member)?;
         let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
         if let Some((_, _, gate)) = gates.iter().find(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {
@@ -68,6 +70,8 @@ use rustix::net::{connect, recvmsg, sendmsg, socket_with, sockopt::socket_peercr
 use std::{fs::File, io::{self, IoSlice, IoSliceMut}, mem::MaybeUninit,
     os::{fd::{AsFd, BorrowedFd, OwnedFd}, unix::fs::MetadataExt}, path::Path};
 use tidefs_canonical_frame::overwrite_arena::Identity;
+#[cfg(feature = "compact-arena-qa")]
+use tidefs_canonical_frame::overwrite_arena::GRAIN_BYTES;
 
 const REQUEST: usize = 112;
 const RESPONSE: usize = 8;
