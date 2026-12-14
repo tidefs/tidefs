@@ -7723,11 +7723,12 @@ Discovery continues after the first failed write, so later owner diagnostics
 still reach stderr without inventory rows. Normal formatting and scoped,
 offline, and JSON inventory are unchanged.
 
-**Taken — snajpagent 326b, check live `block reclaim` output delivery.**
-Distinguish a failed stdout write from a refused job request. For a confirmed
-change, report the confirmed attachment identity and observed state so the
-operator knows to inspect the job before retrying. Keep ordinary text, JSON,
-and the live control protocol unchanged.
+**Live `block reclaim` reports confirmed changes when stdout fails.** On a
+Linux ublk attachment, the old CLI panicked. The fixed client exits 1 and
+reports the confirmed attachment and job state for a change, with advice to
+inspect status before retrying. The Linux test observed pause and resume on
+the same attachment despite the failed writes; a stale instance remained a
+refusal. Normal text, JSON, and the control protocol are unchanged.
 
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
