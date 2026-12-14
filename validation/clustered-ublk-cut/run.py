@@ -580,6 +580,9 @@ class Lab:
         self.dropped_returns = Counter()
         self.cut_all_returns = opts.return_recovery
         self.cut_return_requests = opts.return_renewal or opts.return_reissue
+        self.cut_return_refresh = False
+        self.refresh_flows = set()
+        self.dropped_refresh = 0
         self.return_holder_slot = SOURCE_SLOT if opts.source_return_reissue else 6 if opts.reader_return_reissue else 4
         self.write_flows = set()
         self.write_calls = set()
@@ -729,6 +732,18 @@ class Lab:
                 self.dropped_issues[slot, dst_port] += 1
             return bool(payload or flags & 5)
         return False
+
+    def cut_recall_refresh(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
+        if slot != self.return_holder_slot or dest > 3 or dst != 19202:
+            return False
+        flow = dest, src
+        if offers_alpn(payload, b'tidefs-self-close/1'):
+            self.refresh_flows.add(flow)
+        if flow not in self.refresh_flows or not (payload or flags & 1):
+            return False
+        self.dropped_refresh += 1
+        return True
 
     def cut_return_reply(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
@@ -986,6 +1001,8 @@ class Lab:
                         if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
                             continue
                         if tcp and self.writer_acquire_voter and self.hold_writer_acquire_reply(slot, dest, tcp, frame):
+                            continue
+                        if tcp and self.cut_return_refresh and self.cut_recall_refresh(slot, dest, tcp):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     ((self.opts.return_cut or self.cut_all_returns or self.cut_return_requests) and
@@ -2075,6 +2092,23 @@ def reader_return_reissue(lab, source, elected, expiry_window):
     print(f'PASS: exact reader receipt {indices[0]}, independent source return and exact successor', flush=True)
 
 
+def check_renewed_return(lines):
+    def record(label):
+        values = [bytes.fromhex(line.removeprefix(label)) for line in lines if line.startswith(label)]
+        require(len(values) == 1 and len(values[0]) == 108, f'invalid {label} record')
+        return values[0]
+
+    old, new = record('CUT-RETURN-OLD '), record('CUT-RETURN-NEW ')
+    require(old[:60] == new[:60] and old[84:] == new[84:],
+            'refreshed return changed the scope or grant')
+    round_of = lambda raw, start: int.from_bytes(raw[start:start + 8], 'little')
+    require(round_of(old, 60) < round_of(new, 60) and round_of(old, 68) < round_of(new, 68)
+            and round_of(old, 76) <= round_of(new, 76), 'return did not adopt a newer recall after election')
+    print('HOST: same scope and grant, recall round/term/config '
+          f'{tuple(round_of(old, at) for at in (60, 68, 76))} -> '
+          f'{tuple(round_of(new, at) for at in (60, 68, 76))}', flush=True)
+
+
 def return_recovery(lab, original_leader, expiry_window):
     lab.spawn(4, 'write-return-crash')
     lab.wait('exact write, device retired and return reply lost',
@@ -2097,6 +2131,7 @@ def return_recovery(lab, original_leader, expiry_window):
         majority = [v for v in (1, 2, 3) if v != original_leader]
         lab.wait('new voter majority', lambda: any(lab.has(v, 'confirmed a fresh majority') for v in majority), 90)
         print(f'HOST: voter {original_leader} cut with the drained return unsent', flush=True)
+        lab.cut_return_refresh = True
     lab.spawn(4, 'recover-return')
     if lab.opts.return_reissue:
         lab.wait('local reissue and checkpoint refusals',
@@ -2137,6 +2172,18 @@ def return_recovery(lab, original_leader, expiry_window):
     else:
         lab.wait('no confirmation while replay replies are withheld',
                  lambda: lab.has(4, 'CUT-RETURN-REPLAY-UNKNOWN'), 60, holders=(4,))
+    if lab.opts.return_renewal:
+        require(lab.dropped_refresh > 0, 'did not withhold recall refresh before checking the saved bytes')
+        lab.cut_return_refresh = False
+        dropped_before = sum(lab.dropped_returns.values())
+        commands = lab.vm[4].stdin
+        commands.write(b'REFRESH-HELD-RETURN\n')
+        commands.flush()
+        lab.wait('checkpoint renewed without submitting a return',
+                 lambda: lab.has(4, 'CUT-RETURN-RENEWED-WHILE-HELD'), 90, holders=(4,))
+        require(sum(lab.dropped_returns.values()) > dropped_before,
+                'no held return while renewing from the fresh majority')
+        check_renewed_return(lab.lines[4])
     lab.cut_all_returns = False
     lab.cut_return_requests = False
     with lab.vm[4].stdin as commands:

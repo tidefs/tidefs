@@ -771,10 +771,15 @@ device, or return any other grant.
 
 Run `--return-renewal --blocks 2` to withhold the original return before it
 reaches a voter, cut the drained holder and elected voter, then replay on the
-holder's original state disk. The test checks that the grant stays reserved
-until the return commits and that a distinct holder can then read and write
-the same volume. `--return-recovery --blocks 2` separately checks a committed
-return whose acknowledgement was lost.
+holder's original state disk. First withhold both the return and the recall
+refresh: the checkpoint must be byte-identical. Then allow the fresh
+majority's recall refresh but keep the return blocked. The checkpoint must
+advance to the newer recall for the same scope and grant, and the grant
+must still be charged. Once the return is allowed, two submissions must
+report the same committed index without changing the renewed checkpoint.
+A distinct holder then reads and extends the same volume.
+`--return-recovery --blocks 2` separately checks a committed return whose
+acknowledgement was lost.
 
 `--return-reissue --blocks 2` withholds the drained return before a voter
 sees it, cuts the holder and voter kernels, and restarts after the writer's

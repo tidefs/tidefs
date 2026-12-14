@@ -831,6 +831,23 @@ recover-return)
         IFS= read -r action </dev/ttyS0 && [ "$action" = TRY-MINORITY-RETURN ] ||
             fail 'missing minority return command'
     fi
+    check_return_charge() {
+        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no confirmed status before recovered return'; }
+        grep -Fq '"status":"confirmed"' /status.log &&
+            grep -Fq "\"holder\":\"$writer_holder\"" /status.log &&
+            grep -Fq '"recall_requested":true' /status.log &&
+            grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
+    }
+    check_return_device_closed() {
+        [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replay reopened a device or socket'
+    }
+    return_record() {
+        # Print the public fixed-width recall record, not its local authenticator.
+        printf '%s ' "$1"
+        busybox od -An -v -t x1 -N 108 "$2" | busybox tr -d ' \n'
+        printf '\n'
+    }
     set -- /state/private/*.returned
     busybox cp "$1" /saved-return || fail 'capture the original checkpoint'
     if [ "$reader_return_reissue" != 1 ] && [ "$source_return_reissue" != 1 ]; then
@@ -838,17 +855,24 @@ recover-return)
         replay /state/private "$grant" >/unconfirmed.log 2>&1 || rc=$?
         cat /unconfirmed.log
         [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /unconfirmed.log || fail 'partitioned replay was not unknown'
-        if [ "$return_renewal" = 1 ]; then
-            tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
-                --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no confirmed status before recovered return'; }
-            grep -Fq '"status":"confirmed"' /status.log &&
-                grep -Fq "\"holder\":\"$writer_holder\"" /status.log &&
-                grep -Fq '"recall_requested":true' /status.log &&
-                grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
-            echo 'CUT-RETURN-STILL-CHARGED'
-        fi
+        if [ "$return_renewal" = 1 ]; then check_return_charge; fi
         busybox cmp -s /saved-return "$1" || fail 'unconfirmed return rewrote its checkpoint'
+        check_return_device_closed
         echo 'CUT-RETURN-REPLAY-UNKNOWN'
+        if [ "$return_renewal" = 1 ]; then
+            IFS= read -r action </dev/ttyS0 && [ "$action" = REFRESH-HELD-RETURN ] || fail 'missing held refresh command'
+            rc=0
+            replay /state/private "$grant" >/refreshed.log 2>&1 || rc=$?
+            cat /refreshed.log
+            [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /refreshed.log || fail 'held refreshed return was not unknown'
+            check_return_charge
+            check_return_device_closed
+            busybox cp "$1" /refreshed-return || fail 'capture the refreshed checkpoint'
+            return_record CUT-RETURN-OLD /saved-return
+            return_record CUT-RETURN-NEW /refreshed-return
+            echo 'CUT-RETURN-STILL-CHARGED'
+            echo 'CUT-RETURN-RENEWED-WHILE-HELD'
+        fi
         IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
     fi
     replay /state/private "$grant" >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
@@ -861,7 +885,10 @@ recover-return)
     else
         busybox cmp -s /saved-return "$1" || fail 'receipt replay rewrote a committed round'
     fi
-    [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replay reopened a device or socket'
+    if [ "$return_renewal" = 1 ]; then
+        busybox cmp -s /refreshed-return "$1" || fail 'exact receipt replay changed the renewed checkpoint'
+    fi
+    check_return_device_closed
     if [ "$reader_return_reissue" = 1 ]; then
         tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
             --private-key /cert/writer.key --json >/status.log 2>&1 ||
