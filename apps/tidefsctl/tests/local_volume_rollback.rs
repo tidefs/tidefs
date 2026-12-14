@@ -121,6 +121,56 @@ fn offline_snapshot_setup_failure_does_not_leave_an_import_claim() {
 }
 
 #[test]
+fn offline_filesystem_hold_setup_failure_does_not_leave_an_import_claim() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-hold-setup", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl()
+        .args(["pool", "create", &pool, "--file-devices", "--no-mount", "--devices"])
+        .args(&members));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(), &members, &pool, PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+    ).unwrap();
+    {
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_snapshot("saved").unwrap();
+        fs.close_mounted().unwrap();
+    }
+    assert!(!claim.exists());
+    let blocked = work.path().join("not-a-directory");
+    File::create(&blocked).unwrap();
+    let hold = || {
+        let mut command = ctl();
+        command.args(["snapshot", "hold", &pool, "saved", "--devices"]).args(&members);
+        command
+    };
+    let mut stale_claim = false;
+    assert_no_member_writes(&members, || {
+        let output = hold().env("TMPDIR", &blocked).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+        stale_claim = claim.exists();
+    });
+    // Let the ordinary retry clear even a stale claim before checking the failure.
+    success(hold().output().unwrap());
+    assert!(!stale_claim, "metadata setup left an import claim");
+    assert!(!claim.exists());
+    assert_eq!(open(RecoveryPolicy::ReadOnly).hold_info("saved").unwrap().hold_count, 1);
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+}
+
+#[test]
 fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
     use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
