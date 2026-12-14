@@ -2909,6 +2909,68 @@ fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
     }
 }
 
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let pool = "dataset-edit-release";
+    let source = format!("{pool}/before");
+    let renamed = format!("{pool}/after");
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.env("TMPDIR", work.path()).args(args).arg("--devices").arg(&member);
+        cmd
+    };
+    let json = |cmd: &mut Command| {
+        let output = cmd.arg("--json").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let created = json(&mut command(&["pool", "create", pool, "--file-devices", "--no-mount"]));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let volume = json(&mut command(&["volume", "create", &source, "--size", "1MiB"]));
+    let sibling = format!("{pool}/sibling");
+    let retained = json(&mut command(&["volume", "create", &sibling, "--size", "1MiB"]));
+    let fault = import_claim_unlink_fault(work.path());
+    let fail_release = |args: &[&str]| {
+        assert!(!claim.exists());
+        let output = command(args).env("LD_PRELOAD", &fault)
+            .env("TIDEFS_TEST_IMPORT_CLAIM", &claim).output().unwrap();
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+        // The faulted child has exited; remove only this fixture's claim.
+        fs::remove_file(&claim).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let scan = json(&mut command(&["pool", "scan"]));
+        assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+        output
+    };
+
+    let output = fail_release(&["volume", "rename", &source, &renamed]);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let found = json(&mut command(&["volume", "get", &renamed, "identity.guid"]));
+    assert_eq!(found["value"], volume["id"], "{found}");
+    let catalog = json(&mut command(&["dataset", "list", "--pool", pool]));
+    assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == source), "{catalog}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("rename committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+
+    let output = fail_release(&["volume", "destroy", &renamed, "--json"]);
+    let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("destroy committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+    let catalog = json(&mut command(&["dataset", "list", "--pool", pool]));
+    assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == renamed), "{catalog}");
+    let found = json(&mut command(&["volume", "get", &sibling, "identity.guid"]));
+    assert_eq!(found["value"], retained["id"], "{found}");
+    assert!(!claim.exists());
+}
+
 fn import_claim_unlink_fault(work: &Path) -> PathBuf {
     let library = work.join("fail-import-claim.so");
     assert!(Command::new("cc")

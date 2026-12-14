@@ -6420,10 +6420,12 @@ preserves the owner's confirmation on stderr. Linux verified that a renamed
 filesystem and volume retained their new names and IDs after export and
 reimport. Normal text output and offline rename are unchanged.
 
-**Taken — snajpagent ba0690, distinguish offline dataset edit export from claim release.**
-When rename or destroy commits and the exported labels verify, report a
-failed claim release separately from a label export failure. Verify with a
-cold catalog read after a volume rename. Keep live edits unchanged.
+**Offline dataset edits distinguish label export from claim release.**
+On Linux, an injected claim-removal error after a volume rename or destroy
+left the labels verified as `EXPORTED`. The CLI reported the committed edit
+and release error without a success receipt. A cold read found the renamed
+volume under the same ID and confirmed its later deletion left the sibling
+intact. Actual label-export failures and live edits are unchanged.
 
 **Offline dataset rename preserves the outcome when stdout fails.** Linux
 verified that filesystem and volume rename exit 1 and report the committed
