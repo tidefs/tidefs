@@ -10663,6 +10663,12 @@ reports the refusal and leaves the Pool `EXPORTED` with neither record.
 The ordinary busy-detach control still reopened exact data. Takeover and
 uncertain allocation retain the existing recovery rules.
 
+**Taken — snajpagent 841f, preserve confirmed refusal at tagged standalone ublk allocation.**
+An exclusive control lock can refuse the new standalone allocation before
+any kernel ADD. Carry that proof to the fresh-attach unwind instead of
+leaving the Pool claim and pending record. Uncertain ADD and takeover must
+still retain custody. Verify against real control locking on Linux.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
