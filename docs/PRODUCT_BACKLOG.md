@@ -15988,6 +15988,11 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, ctime on explicit unchanged-owner mounted `chown`.**
+Compare explicit current UID/GID with ext4, including path and descriptor
+forms. Distinguish an explicit ID from the omitted `-1` sentinel. Preserve
+authorization, set-ID handling, explicit ctime, and file content.
+
 **Same-mode mounted `chmod` advances ctime.**
 The [Linux FUSE regression](../validation/fuse-zero-range-growth/)
 matched ext4 on Linux `6.8.0-147-generic`: `chmod` and `fchmod` on files
