@@ -616,6 +616,7 @@ impl Client {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "delegated-frame-sink", target_os = "linux"))]
     pub(super) async fn surrender_drained_disk(
         &self, id: u64, holder: &Holder, offer: GrantOffer,
     ) -> io::Result<Option<Nz>> {
