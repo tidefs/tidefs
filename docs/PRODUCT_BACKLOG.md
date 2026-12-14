@@ -4337,6 +4337,11 @@ and claim removal fails. A release-only failure also withholds rows. Restoring
 the directory returned the expected inventory without changing the member.
 Live inventory and property reads are unchanged.
 
+**Taken — snajpagent bb61, report stdout failures on offline dataset inventory.**
+Handle failed text and JSON delivery for `dataset list`, `filesystem list`, and
+`volume list` on exported Pools. Preserve the refusal if its JSON cannot be
+delivered. Live inventory and mutation receipts are unchanged.
+
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with
 one member and an extra blank device. Offline inspection now refuses that
