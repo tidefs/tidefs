@@ -8411,37 +8411,36 @@ impl VfsEngine for VfsLocalFileSystem {
             })
             .map_err(|e| map_errno(&e))?;
 
-        let source_path = self.inode_path(source_fh.inode_id).ok();
         let dest_path = self.inode_path(dest_fh.inode_id).ok();
-        if let (Some(source_path), Some(_)) = (source_path.as_deref(), dest_path.as_deref()) {
-            let sparse_zero_copy = self
-                .fs
-                .borrow()
-                .sparse_zero_range_copy_len(source_path, offset_in, requested)
+        if dest_path.is_some() {
+            let mut fs = self.fs.borrow_mut();
+            // The open source may have lost its name, or a new file may
+            // own that name. Keep the hole observation and edit together.
+            let sparse_zero_copy = fs
+                .sparse_zero_range_copy_len(source_fh.inode_id, offset_in, requested)
                 .map_err(|e| map_errno(&e))?;
             if let Some(copied) = sparse_zero_copy {
                 let copied_u32 = u32::try_from(copied).map_err(|_| Errno::EFBIG)?;
-                {
-                    let mut fs = self.fs.borrow_mut();
-                    if copied > 0 {
-                        fs.copy_file_hole(dest_fh.inode_id, offset_out, copied)
-                            .map_err(|e| map_errno(&e))?;
-                    }
+                if copied > 0 {
+                    fs.copy_file_hole(dest_fh.inode_id, offset_out, copied)
+                        .map_err(|e| map_errno(&e))?;
+                }
+                let _ = fs.apply_deferred_timestamp_update(
+                    source_fh.inode_id,
+                    TimestampUpdate::Read,
+                    self.timestamp_policy,
+                );
+                if copied > 0 {
                     let _ = fs.apply_deferred_timestamp_update(
-                        source_fh.inode_id,
-                        TimestampUpdate::Read,
+                        dest_fh.inode_id,
+                        TimestampUpdate::Write,
                         self.timestamp_policy,
                     );
-                    if copied > 0 {
-                        let _ = fs.apply_deferred_timestamp_update(
-                            dest_fh.inode_id,
-                            TimestampUpdate::Write,
-                            self.timestamp_policy,
-                        );
-                    }
                 }
                 return Ok(copied_u32);
             }
+        }
+        if dest_path.is_some() && self.inode_path(source_fh.inode_id).is_ok() {
             if let Some(copied) = self
                 .try_reflink_whole_file_copy(source_fh, offset_in, dest_fh, offset_out, requested)?
             {

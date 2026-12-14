@@ -167,3 +167,28 @@ Proof. discriminate. Qed.
 Print Assumptions no_flush_only_fixed.
 Print Assumptions close_preserves_lock_lifetimes.
 Print Assumptions daemon_needs_flush_on_duplicate.
+
+(* A validated descriptor names an inode. Only authenticated hole evidence
+   for that inode can authorize the sparse copy, even after its name is reused. *)
+Inductive range_observation := HoleLength (length : nat) | Materialized | ReadFailure.
+
+Definition observe_copy_source (observations : nat -> range_observation)
+    (opened : nat) := observations opened.
+
+Theorem copy_source_ignores_replacement observations opened replacement length :
+  opened <> replacement -> observations opened = HoleLength length ->
+  observe_copy_source
+    (fun i => if i =? replacement then Materialized else observations i) opened
+  = HoleLength length.
+Proof.
+  intros Different Hole. unfold observe_copy_source.
+  now rewrite (proj2 (Nat.eqb_neq _ _) Different), Hole.
+Qed.
+
+Theorem copy_source_does_not_mask_read_failure observations opened :
+  observations opened = ReadFailure ->
+  observe_copy_source observations opened = ReadFailure.
+Proof. exact (fun H => H). Qed.
+
+Print Assumptions copy_source_ignores_replacement.
+Print Assumptions copy_source_does_not_mask_read_failure.

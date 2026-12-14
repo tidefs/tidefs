@@ -13667,22 +13667,18 @@ impl PoolDatasetOwner {
 
     pub(crate) fn sparse_zero_range_copy_len(
         &self,
-        path: impl AsRef<str>,
+        inode_id: InodeId,
         offset: u64,
         length: u64,
     ) -> Result<Option<u64>> {
-        let path = path.as_ref();
-        let parts = parse_absolute_path(path)?;
-        let inode_id = self.resolve_parts(&parts, path)?;
         let record = self.inode(inode_id)?;
         if record.kind() != NodeKind::File {
+            let path = format!("inode:{}", inode_id.get());
             if record.kind() == NodeKind::Dir {
-                return Err(FileSystemError::IsDirectory {
-                    path: path.to_string(),
-                });
+                return Err(FileSystemError::IsDirectory { path });
             }
             return Err(FileSystemError::NotFile {
-                path: path.to_string(),
+                path,
                 kind: record.kind(),
             });
         }
