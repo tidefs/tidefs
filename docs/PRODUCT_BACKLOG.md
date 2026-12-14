@@ -5073,6 +5073,10 @@ changing the rollback fields or reporting an exported state. Text reports
 both causes. A clean retry succeeded after clearing the retained test claim.
 Live export and destroy are unchanged.
 
+**Taken — snajpagent bb61, retain offline Pool export text confirmations when stdout fails.**
+Retain the verified label state and claim release for the exact Pool.
+Live export, kernel export, and offline admission are unchanged.
+
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
 return live status, change a Pool property, and shut down the owner through
