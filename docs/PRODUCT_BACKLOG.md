@@ -34855,6 +34855,11 @@ property reads and volume removal on the fresh disposable `tank`.
 Compression values are existing write observations, not current occupancy
 or durable lifetime totals. No counters or persistent fields were added.
 
+**Taken — snajpagent 1c37, truthful single-file defrag results.** Check
+ordinary `tidefsctl defrag <file>` on Linux FUSE when there is no extent map,
+when an existing map has nothing to merge, and on a read-only mount. Do not
+change recursive defrag, dataset defrag, or extent placement.
+
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
 compatible extent-map entries, not physical blocks. The existing path-based
