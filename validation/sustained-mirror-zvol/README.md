@@ -982,6 +982,46 @@ readback. Neither supplies a proof that every overlapping request is
 causal. Missing, duplicate and lossy trace events were rejected on
 replay. Evidence manifest SHA-256: `bc495541880b1a1a0b63ec7c4e5c0acb43387c1231dc1b571750247e737def3e`.
 
+## Host I/O dispatch diagnostic
+
+Changing both QEMU member drives to `aio=io_uring` and giving each drive
+its own `iothread` did not yield a repeatable gain. The comparison kept
+`cache=none` and the same two 256 MiB partitions per arm, backed by fresh
+raw files on the same ext4 filesystem. QEMU 8.2.2 ran Linux
+`7.0.0-44-generic` in KVM. TideFS used a release CLI from
+`tidefs/tidefs@fc2d18456`. OpenZFS used the Ubuntu `2.4.1-1ubuntu5.1`
+module and `2.2.2-0ubuntu9.5` tools.
+
+Each arm ran 1,024 serial 4 KiB direct writes, with a separate
+`fdatasync` after each write. The run reversed the order of the dispatch
+settings and the carrier order in the second block. The numbers below
+are in repeat order within each row.
+
+| Carrier | Host dispatch | Writes/s | p95 (ms) |
+| --- | --- | --- | --- |
+| TideFS ublk | Default | 9.550; 40.139 | 250.058; 67.550 |
+| TideFS ublk | io_uring + I/O threads | 27.833; 9.806 | 133.512; 309.969 |
+| OpenZFS zvol | Default | 152.530; 47.957 | 18.989; 68.379 |
+| OpenZFS zvol | io_uring + I/O threads | 240.104; 30.175 | 5.141; 105.920 |
+
+Every writer acknowledged all writes before the host killed QEMU with
+the original descriptor still open. Fresh guests verified all 16,384
+pages per arm. The short TideFS run did not advance the inventory
+selector past generation 2; the normal sustained runner stopped at
+that assertion. A separate boot of each preserved cut image supplied
+the byte check and clean export. No timed sample was rerun or replaced.
+
+Both carriers reversed direction between repeats. These results do not
+isolate worker dispatch, qualify sustained reuse, or justify changing
+the default. There is no new acceptance result or physical power-cut
+result. No publisher, recovery rule, or acceptance threshold changed.
+
+CLI SHA-256: `38f194e87246d3cebc7c729a8a6b135d31b93ab540b54cad5e4a607691c9cabe`.
+Timing log, separate TideFS cold log, and console manifest SHA-256:
+`a40f5b30c216bf8c6db8351cf469f1b9c15e81d67b3c935397fdcff018e649b3`,
+`25b3d33d68cc546471d4e7ebcc339db333cc579407d6e88d893e2a380115061b`,
+`96e517fc00096c2157df067f2d2562e8264be84e505dcccde59cbb67fc82977a`.
+
 ## Two ordered member writes
 
 A diagnostic probe tested whether two ordered durability stages alone
