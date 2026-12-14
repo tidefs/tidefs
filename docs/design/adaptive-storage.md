@@ -717,6 +717,46 @@ device or traversal order before changing scheduling. If bounded reads
 still miss readiness, measure the cost of the repeated passes before
 sharing any evidence across them.
 
+### Read cold framing in bounded dense windows
+
+**Trial, not a change to the acknowledgement or recovery floor.** The
+ordinary writable singleton mount first scans for its access probe, then
+scans with writable custody. Each Store scan follows physical offsets in an
+admitted span. It selects and checks headers, sequence, epoch, footer and
+successor framing in order. It does not establish that the selected receipt
+or payload can be read; those checks remain independent and fresh.
+
+The current 16 KiB window refills on header misses and dense frames. A
+large-frame footer bypasses it and reads its exact range. A cold read-only
+catalog and writable replay on one Linux raw-member fixture each issued
+104,566 positioned reads. The positioned calls accounted for most of both
+instrumented scan windows. Their cost includes kernel work and waits, not
+just media service. A wider fixed window can prefetch large bodies that the
+scan does not need, and removing only already covered footer reads leaves
+most of the measured read time.
+
+Keep one window per cold scan. Start at the current fill size, grow to at
+most 64 KiB after a run of successfully checked dense frames, and reset
+that choice after a wide frame or at a span change. Keep the existing dense
+frame threshold independent of the window capacity. On bounded misses
+that should not refill, continue exact reads. On a short or failed refill,
+discard the whole speculative window and issue the original exact read.
+Read within the current span; never consume bytes past its end. Online
+checkpoint replay, sharing between imports, layout and durability are
+unchanged. [ColdRawFramingWindow.v](../../proofs/local-root/ColdRawFramingWindow.v)
+checks the stable-media slice and exact fallback for any window size. A
+new I/O failure need not appear at the same instant in two different read
+plans. Neither plan may consume partial speculation or turn a required
+unreadable frame into accepted replay.
+
+Compare alternating installed stock and trial builds on the same cold
+carrier, through the first exact read and clean export. Use a synced
+source-tree fixture marked by an owner cut and check both full readbacks.
+Cover large, separated frames, span boundaries, damaged framing and exact
+read errors. Count independent views, read requests and bytes; reject if
+readiness does not improve repeatably or the large-frame control regresses.
+No extraction or OpenZFS gain follows from improving this scan.
+
 ### Read nearby receipts together without skipping a slot
 
 **What can a cold open skip?** Under today's full inventory check, a

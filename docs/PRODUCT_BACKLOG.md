@@ -15352,6 +15352,13 @@ not change the write path or qualify the OpenZFS or power-loss gate.
 Paired log SHA-256:
 `24f1fce508e2d5721edbd5532165877fcf1136486528c819a1e1a3c5a201cde3`.
 
+**Taken — snajpagent (archive), cold raw framing on dense runs.** Compare a
+larger bounded read window during cold framing on the ordinary local writable
+singleton mount. Keep fresh per-view scans, exact span and frame checks,
+receipt validation, and all online behavior. Reject it if it cannot improve
+cold recovery without setting back sparse, large-record scans. See
+[the cold framing design](design/adaptive-storage.md#read-cold-framing-in-bounded-dense-windows).
+
 **Completed — bounded cold raw framing.** Cold Pool-member replay reuses
 one 16 KiB read window for dense frames. A large record's footer still
 uses the exact framing pair. A failed speculative read supplies no bytes;
