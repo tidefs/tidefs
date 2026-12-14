@@ -19174,6 +19174,144 @@ fn adjacent_grants_preserve_each_commit_group_through_reopen_and_spend() {
     cleanup(&root);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn singleton_idle_reclaim_reads_paged_manifest_in_turns() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    std::fs::File::create(&member)
+        .unwrap()
+        .set_len(512 << 20)
+        .unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(),
+        &[member],
+        "tidefs",
+        PoolRedundancyPolicy::default(),
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.stop_background_scheduler();
+    fs.set_max_uncommitted_mutations(8192).unwrap();
+    fs.set_auto_commit(false).unwrap();
+    fs.create_dir("/fixture", 0o755).unwrap();
+    for i in 0..6100 {
+        fs.create_dir(format!("/fixture/d{i:04}"), 0o755).unwrap();
+    }
+    fs.sync_all().unwrap();
+    assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
+
+    let keyspace = fs.object_keyspace();
+    let dataset = keyspace.dataset_id();
+    let selected = *fs.store.dataset_root(dataset).unwrap();
+    let root = decode_root_commit(&fs.store.load_root_reference(selected).unwrap()).unwrap();
+    let read = |fs: &LocalFileSystem, key| {
+        fs.store
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Metadata, key)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let marker = read(&fs, keyspace.transaction_manifest(root.transaction_id));
+    let (_, pages) = persistence::manifest_page_keys(
+        keyspace,
+        root.transaction_id,
+        &marker,
+        Some(root.manifest_entry_count),
+    )
+    .unwrap()
+    .expect("actual directory tree must require manifest pages");
+    let pages: Vec<_> = pages.collect();
+    assert!(pages.len() >= 3);
+    let late = *pages.last().unwrap();
+    let first = pages[0];
+    let before = fs.store.generation();
+    let turn = |fs: &mut LocalFileSystem| {
+        fs.advance_idle_reclaim_protection(before, 128, 512, Duration::MAX)
+    };
+    let put = |fs: &mut LocalFileSystem, key, bytes: &[u8]| {
+        fs.store
+            .pool_mut()
+            .put(DeviceIoClass::Metadata, key, bytes)
+            .unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+    };
+    let late_bytes = read(&fs, late);
+    let mut damaged = late_bytes.clone();
+    damaged[0] ^= 0x40;
+    put(&mut fs, late, &damaged);
+    assert_eq!(
+        read(&fs, late),
+        damaged,
+        "Store accepted the new page receipt"
+    );
+    assert!(
+        matches!(turn(&mut fs), Ok(0)),
+        "first turn read a damaged late page"
+    );
+    for _ in 1..pages.len() {
+        assert_eq!(
+            turn(&mut fs).unwrap(),
+            0,
+            "rows escaped a partial transcript"
+        );
+        assert!(fs.filesystem.idle_reclaim_protection.is_none());
+    }
+    assert!(matches!(
+        turn(&mut fs),
+        Err(FileSystemError::CorruptState {
+            reason: "transaction manifest checksum does not match root commit",
+        })
+    ));
+    put(&mut fs, late, &late_bytes);
+    fs.filesystem.idle_reclaim_preparation = None;
+
+    for _ in 0..=pages.len() {
+        assert_eq!(turn(&mut fs).unwrap(), 0);
+    }
+    let first_bytes = read(&fs, first);
+    let mut changed_after_hash = first_bytes.clone();
+    changed_after_hash[36] ^= 0x40;
+    put(&mut fs, first, &changed_after_hash);
+    assert!(matches!(
+        turn(&mut fs),
+        Err(FileSystemError::CorruptState {
+            reason: "transaction manifest page changed after reclaim authentication",
+        })
+    ));
+    assert!(fs.filesystem.idle_reclaim_protection.is_none());
+    put(&mut fs, first, &first_bytes);
+    fs.filesystem.idle_reclaim_preparation = None;
+
+    let raw_before = fs.store.pool().raw_member_next_records();
+    for _ in 0..1024 {
+        if fs.filesystem.idle_reclaim_protection.is_some() {
+            break;
+        }
+        assert!(turn(&mut fs).unwrap() <= 512);
+    }
+    let checked = fs
+        .filesystem
+        .idle_reclaim_protection
+        .take()
+        .expect("paged walk completed");
+    assert!(pages.iter().all(|key| checked.keys.contains(key)));
+    let mut expected = fs.collect_canonical_reclaim_protected_keys().unwrap();
+    expected.extend(fs.store.filesystem_semantic_root_keys(dataset).unwrap());
+    assert!(
+        *checked.keys == expected,
+        "paged protection differs from the synchronous graph plus Pool roots: {} missing, {} unexpected",
+        expected.difference(&checked.keys).count(),
+        checked.keys.difference(&expected).count(),
+    );
+    assert_eq!(fs.store.pool().raw_member_next_records(), raw_before);
+    assert_eq!(fs.store.dataset_root(dataset), Some(&selected));
+    assert!(fs.stat("/fixture/d6099").is_ok());
+}
+
 #[test]
 fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
     let work = tempfile::tempdir().unwrap();
