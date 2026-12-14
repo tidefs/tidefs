@@ -1853,7 +1853,9 @@ impl VfsLocalFileSystem {
             return live_admin_ok_json(json!({
                 "ok": true,
                 "operation": "create",
-                "pool": pool,
+                "pool": fs.store.pool().config().name,
+                "pool_name": fs.store.pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                 "name": full_path,
                 "id": dataset_id.to_string(),
                 "type": dataset_type.to_string(),

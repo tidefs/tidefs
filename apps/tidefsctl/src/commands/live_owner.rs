@@ -1402,6 +1402,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let dataset_create_json = route.json && (route.command, route.operation) == ("dataset", "create");
+    if dataset_create_json {
+        if exit_code == 0 {
+            let receipt = parse_live_dataset_creation_receipt(&response.body, route)?;
+            println!("{receipt:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live dataset creation must carry an error, not a receipt",
+            )));
+        }
+    }
     let dataset_get_json = route.json && (route.command, route.operation) == ("dataset", "get");
     if dataset_get_json {
         if exit_code == 0 {
@@ -1589,6 +1602,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset get must carry an error, not property values",
+                )));
+            }
+            if dataset_create_json && detail.as_ref().is_some_and(|value| {
+                value["ok"].as_bool() == Some(true) || value.get("id").is_some()
+                    || value.get("mountpoint").is_some() || value.get("block_size").is_some()
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live dataset creation must carry an error, not a receipt",
                 )));
             }
             if device_remove_json {
@@ -2025,6 +2046,64 @@ fn parse_live_pool_property_report(
         || !matches_selector
     {
         return Err(malformed("live Pool property report did not confirm the requested property selection"));
+    }
+    Ok(value)
+}
+
+fn parse_live_dataset_creation_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON dataset creation receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live dataset creation receipt did not confirm the requested Pool name and UUID"));
+    }
+    let arg = |field| match route.args.0.get(field) {
+        Some(LivePoolAdminArg::String(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let (Some((pool, name)), Some(parent), Some(kind @ ("filesystem" | "volume"))) = (
+        arg("target").and_then(|target| target.split_once('/')), arg("parent"), arg("type"),
+    ) else {
+        return Err(malformed("missing requested dataset path, parent, or type"));
+    };
+    let valid_id = value["id"].as_str().filter(|id| id.is_ascii()).is_some_and(|id| {
+        tidefs_dataset_lifecycle::DatasetId::from_uuid_str(id).is_some_and(|parsed| {
+            parsed.as_bytes() != &[0; 16] && parsed.to_string() == id
+        })
+    });
+    if pool != route.pool || value["name"].as_str() != Some(name)
+        || value["parent"].as_str() != Some(parent) || value["type"].as_str() != Some(kind)
+        || value["ok"].as_bool() != Some(true) || value["operation"].as_str() != Some("create") || !valid_id
+    {
+        return Err(malformed("live dataset creation receipt did not confirm the requested object"));
+    }
+    let mount_requested = matches!(route.args.0.get("mount"), Some(LivePoolAdminArg::Bool(true)));
+    let mount_matches = if mount_requested {
+        let (_, leaf) = crate::parser::dataset_parent_and_leaf(name);
+        value["mountpoint"].as_str().is_some_and(|path| {
+            let path = Path::new(path);
+            path.is_absolute() && path.file_name().and_then(|part| part.to_str()) == Some(leaf)
+        })
+    } else {
+        value["mountpoint"].is_null()
+    };
+    let geometry_matches = if kind == "volume" {
+        match route.args.0.get("size") {
+            Some(LivePoolAdminArg::U64(size)) => tidefs_pool_runtime::VolumeGeometry::new(*size)
+                .is_ok_and(|geometry| value["size"].as_u64() == Some(geometry.capacity_bytes)
+                    && value["block_size"].as_u64() == Some(u64::from(geometry.block_size_bytes))),
+            _ => false,
+        }
+    } else {
+        value["size"].is_null() && value["block_size"].is_null()
+    };
+    if !mount_matches || !geometry_matches {
+        return Err(malformed("live dataset creation receipt did not confirm the requested mount or volume geometry"));
     }
     Ok(value)
 }

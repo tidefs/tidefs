@@ -1162,6 +1162,21 @@ Qed.
 
 Print Assumptions live_dataset_property_report_requires_exact_pool_dataset_type_and_selection.
 
+Definition live_dataset_creation_receipt expected reply legacy_name requested reported shape :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb requested reported && shape.
+
+Theorem live_dataset_creation_requires_exact_pool_and_requested_object
+    expected reply legacy_name requested reported shape :
+  live_dataset_creation_receipt expected reply legacy_name requested reported shape = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ requested = reported /\ shape = true.
+Proof.
+  unfold live_dataset_creation_receipt. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Pool Object] Shape].
+  apply live_scrub_findings_require_matching_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_dataset_creation_requires_exact_pool_and_requested_object.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=
