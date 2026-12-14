@@ -817,6 +817,27 @@ impl Transport {
         self
     }
 
+    /// Configure an attested control session with one provisioned peer.
+    pub fn with_exact_peer(
+        self,
+        credential: &tidefs_auth::NodePrivateCredential,
+        peer: tidefs_auth::NodePublicIdentity,
+    ) -> Result<Self, String> {
+        if credential.node_id() != self.local_node_id || peer.node_id() == self.local_node_id {
+            return Err("transport credentials must match distinct local and peer node IDs".into());
+        }
+        let local = credential.public_identity().into_identity();
+        let mut trust = tidefs_auth::NodeKeyStore::new();
+        trust.register(local.clone()).map_err(|error| error.to_string())?;
+        trust.register(peer.into_identity()).map_err(|error| error.to_string())?;
+        let mut transport = self
+            .with_attestation(credential.keypair().map_err(|error| error.to_string())?, local)
+            .with_known_identities(trust);
+        transport.set_endpoint_family(EndpointFamily::Control);
+        transport.set_attestation_bootstrap_from_handshake(false);
+        Ok(transport)
+    }
+
     /// Generate and configure an ephemeral Ed25519 identity for this transport.
     ///
     /// This enables attestation for non-LocalEmbed endpoint families without
@@ -3609,6 +3630,16 @@ impl Transport {
             .get(&session_id)
             .and_then(|s| s.lock().ok().map(|s| s.has_authenticated_confidentiality()))
             .unwrap_or(false)
+    }
+
+    /// Return the peer node from the attested identity, not from the initial
+    /// transport greeting. Callers must configure the handshake trust policy.
+    pub fn confidential_peer_node(&self, session_id: SessionId) -> Option<u64> {
+        let session = self.sessions.get(&session_id)?.lock().ok()?;
+        if !session.has_authenticated_confidentiality() {
+            return None;
+        }
+        session.peer_info.as_ref().map(|peer| peer.identity.node_id)
     }
 
     fn session_has_ciphers(&self, session_id: SessionId) -> bool {

@@ -16,12 +16,22 @@ pub fn request(
     request: Frame,
     rdma: bool,
 ) -> Result<Frame, String> {
-    let mut transport = if rdma {
+    let transport = if rdma {
         Transport::with_rdma_or_tcp(node_id, std::time::Duration::from_secs(5))
     } else {
         Transport::new(node_id)
     };
 
+    request_with_transport(transport, server_node_id, server_addr, request)
+}
+
+/// Issue a request with an explicitly configured transport.
+pub fn request_with_transport(
+    mut transport: Transport,
+    server_node_id: u64,
+    server_addr: SocketAddr,
+    request: Frame,
+) -> Result<Frame, String> {
     transport.add_node(NodeInfo::new(
         server_node_id,
         vec![tidefs_transport::TransportAddr::Tcp(server_addr)],
@@ -37,11 +47,11 @@ pub fn request(
         .map_err(|e| format!("handshake failed: {e:?}"))?;
 
     if request_requires_authenticated_confidentiality(&request)
-        && !transport.session_has_authenticated_confidentiality(session_id)
+        && transport.confidential_peer_node(session_id) != Some(server_node_id)
     {
         let _ = transport.close_session(session_id, SessionCloseReason::LocalShutdown);
         return Err(
-            "receive requires authenticated transport confidentiality before sending root-authentication key"
+            "receive requires the configured peer on a confidential session before sending the stream"
                 .into(),
         );
     }
@@ -300,6 +310,31 @@ pub(crate) fn render_health_response(
     out
 }
 
+/// Receive a stream using the receiver's local root key.
+pub fn receive(
+    transport: Transport,
+    server_node_id: u64,
+    server_addr: SocketAddr,
+    args: &[String],
+) -> Result<(), String> {
+    let export = match args {
+        [flag, path] if flag == "--file" => std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?,
+        [] => {
+            let mut export = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut export)
+                .map_err(|e| format!("read stdin: {e}"))?;
+            export
+        }
+        _ => return Err("usage: receive [--file <path>]; configure the root key at the receiver".into()),
+    };
+    match request_with_transport(transport, server_node_id, server_addr, Frame::Receive { export })? {
+        Frame::ReceiveResponse { report } => print!("{}", render_receive_response(&report)),
+        Frame::Error { message } => return Err(format!("server error: {message}")),
+        other => return Err(format!("unexpected response: {other:?}")),
+    }
+    Ok(())
+}
+
 /// Run client commands interactively or as one-shot.
 pub fn run_client(
     node_id: u64,
@@ -436,53 +471,6 @@ pub fn run_client(
                 Frame::SendResponse { export } => {
                     let _ = std::io::Write::write_all(&mut std::io::stdout(), &export);
                 }
-                Frame::Error { message } => return Err(format!("server error: {message}")),
-                other => return Err(format!("unexpected response: {other:?}")),
-            }
-        }
-        "receive" => {
-            let (export, hex_key) = if args.first().map(|s| s.as_str()) == Some("--file") {
-                let path = args
-                    .get(1)
-                    .ok_or("usage: receive [--file <path>] <root-auth-key-hex-64-chars>")?;
-                let data = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
-                let key = args
-                    .get(2)
-                    .ok_or("usage: receive [--file <path>] <root-auth-key-hex-64-chars>")?;
-                (data, key.as_str())
-            } else {
-                let mut buf = Vec::new();
-                std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)
-                    .map_err(|e| format!("read stdin: {e}"))?;
-                let key = args
-                    .first()
-                    .map(|s| s.as_str())
-                    .ok_or("usage: receive [--file <path>] <root-auth-key-hex-64-chars>")?;
-                if key.len() != 64 {
-                    return Err("root auth key must be 64 hex characters (32 bytes)".into());
-                }
-                (buf, key)
-            };
-            if hex_key.len() != 64 {
-                return Err("root auth key must be 64 hex characters (32 bytes)".into());
-            }
-            let root_authentication_key =
-                hex::decode(hex_key).map_err(|e| format!("invalid hex key: {e}"))?;
-            if root_authentication_key.len() != 32 {
-                return Err("root auth key must decode to 32 bytes".into());
-            }
-            let resp = request(
-                node_id,
-                server_node_id,
-                server_addr,
-                Frame::Receive {
-                    export,
-                    root_authentication_key,
-                },
-                rdma,
-            )?;
-            match resp {
-                Frame::ReceiveResponse { report } => print!("{}", render_receive_response(&report)),
                 Frame::Error { message } => return Err(format!("server error: {message}")),
                 other => return Err(format!("unexpected response: {other:?}")),
             }
@@ -648,7 +636,6 @@ mod tests {
     fn receive_request_requires_authenticated_confidentiality() {
         let receive = Frame::Receive {
             export: Vec::new(),
-            root_authentication_key: vec![0x11; 32],
         };
 
         assert!(request_requires_authenticated_confidentiality(&receive));
@@ -661,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn receive_request_refuses_before_sending_secret_without_confidentiality() {
+    fn receive_request_refuses_before_sending_stream_without_confidentiality() {
         let mut server = Transport::new(2);
         server
             .bind(tidefs_transport::TransportAddr::Tcp(
@@ -715,15 +702,14 @@ mod tests {
             server_addr,
             Frame::Receive {
                 export: b"export".to_vec(),
-                root_authentication_key: vec![0x11; 32],
-            },
+                },
             false,
         )
         .expect_err("receive request should be refused before send");
 
         assert_eq!(
             err,
-            "receive requires authenticated transport confidentiality before sending root-authentication key"
+            "receive requires the configured peer on a confidential session before sending the stream"
         );
 
         let received = server_handle.join().expect("server thread");

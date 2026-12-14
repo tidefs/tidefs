@@ -16,6 +16,8 @@ pub mod diag;
 #[cfg(feature = "diagnostics")]
 pub mod kernel;
 mod live_owner;
+#[cfg(any(feature = "cluster", feature = "remote-snapshot"))]
+mod node_credential;
 #[cfg(feature = "receive-merge")]
 pub mod merge;
 mod kernel_pool;

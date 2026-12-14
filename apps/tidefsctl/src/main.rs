@@ -1158,7 +1158,7 @@ mod tests {
     fn cli_parse_snapshot_send_requires_complete_target_tuple() {
         use clap::{error::ErrorKind, Parser};
 
-        for mask in 0..8 {
+        for mask in 0..32 {
             let mut args = vec![
                 "tidefsctl",
                 "snapshot",
@@ -1176,8 +1176,14 @@ mod tests {
             if mask & 4 != 0 {
                 args.extend(["--server-node-id", "9"]);
             }
+            if mask & 8 != 0 {
+                args.extend(["--transport-node-credential", "/tmp/sender.credential"]);
+            }
+            if mask & 16 != 0 {
+                args.extend(["--transport-trusted-peer-identity", "/tmp/receiver.identity"]);
+            }
             let parsed = Cli::try_parse_from(&args);
-            if !matches!(mask, 0 | 7) {
+            if !matches!(mask, 0 | 31) {
                 assert_eq!(
                     parsed.unwrap_err().kind(),
                     ErrorKind::MissingRequiredArgument,
@@ -1197,10 +1203,10 @@ mod tests {
             );
             assert_eq!(
                 send.target_addr,
-                (mask == 7).then(|| "127.0.0.1:9000".parse().unwrap())
+                (mask == 31).then(|| "127.0.0.1:9000".parse().unwrap())
             );
-            assert_eq!(send.node_id, (mask == 7).then_some(7));
-            assert_eq!(send.server_node_id, (mask == 7).then_some(9));
+            assert_eq!(send.node_id, (mask == 31).then_some(7));
+            assert_eq!(send.server_node_id, (mask == 31).then_some(9));
         }
     }
 

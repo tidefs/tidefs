@@ -28,7 +28,7 @@ pub mod tag {
     pub const ERR: &[u8; 4] = b"ERR\0";
     /// Send (export): key_len(u16 LE) + key; response: ok(u8=1) + export_len(u64 LE) + export
     pub const SND: &[u8; 4] = b"SND\0";
-    /// Receive (import): export_len(u64 LE) + export + key_len(u8) + root_auth_key\[key_len\]
+    /// Receive (import): kind(u8=0) + export_len(u64 LE) + export
     pub const RCV: &[u8; 4] = b"RCV\0";
     /// Ok response (for PUT, DEL): 1 byte ok
     pub const OK_: &[u8; 4] = b"OK \0";
@@ -818,7 +818,6 @@ pub enum Frame {
     },
     Receive {
         export: Vec<u8>,
-        root_authentication_key: Vec<u8>,
     },
     /// Health check: liveness probe.
     HealthCheck,
@@ -972,15 +971,11 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
             buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
             buf.extend_from_slice(key);
         }
-        Frame::Receive {
-            export,
-            root_authentication_key,
-        } => {
+        Frame::Receive { export } => {
             buf.extend_from_slice(tag::RCV);
+            buf.push(0);
             buf.extend_from_slice(&(export.len() as u64).to_le_bytes());
             buf.extend_from_slice(export);
-            buf.push(root_authentication_key.len() as u8);
-            buf.extend_from_slice(root_authentication_key);
         }
         Frame::HealthCheck => {
             buf.extend_from_slice(tag::HLTH);
@@ -1274,36 +1269,20 @@ pub fn decode(data: &[u8]) -> Option<Frame> {
                 None
             }
         }
-        t if t == tag::RCV => {
-            if payload.is_empty() {
-                return None;
+        t if t == tag::RCV => match payload.first()? {
+            0 => {
+                let export = payload.get(9..)?;
+                let len = u64::from_le_bytes(payload[1..9].try_into().ok()?);
+                (len == export.len() as u64).then(|| Frame::Receive { export: export.to_vec() })
             }
-            if payload[0] == 1 && payload.len() >= 2 && payload[1] == RESPONSE_VERSION {
+            1 if payload.get(1) == Some(&RESPONSE_VERSION) => {
                 let mut pos = 2;
                 Some(Frame::ReceiveResponse {
                     report: take_receive_import_report(payload, &mut pos)?,
                 })
-            } else if payload.len() >= 8 {
-                // Request: export_len(u64) + export + key_len(u8) + root_auth_key[key_len]
-                let elen = u64::from_le_bytes(payload[0..8].try_into().ok()?) as usize;
-                if payload.len() < 8 + elen + 1 {
-                    return None;
-                }
-                let exp = payload[8..8 + elen].to_vec();
-                let kp = 8 + elen;
-                let klen = payload[kp] as usize;
-                if payload.len() < kp + 1 + klen {
-                    return None;
-                }
-                let rk = payload[kp + 1..kp + 1 + klen].to_vec();
-                Some(Frame::Receive {
-                    export: exp,
-                    root_authentication_key: rk,
-                })
-            } else {
-                None
             }
-        }
+            _ => None,
+        },
         t if t == tag::LST => {
             if payload.is_empty() {
                 Some(Frame::List)
@@ -1896,7 +1875,6 @@ mod tests {
     fn roundtrip_receive_request() {
         let f = Frame::Receive {
             export: vec![0xBB; 512],
-            root_authentication_key: vec![0x41; 32],
         };
         assert_eq!(decode(&encode(&f)), Some(f));
     }
@@ -2049,7 +2027,6 @@ mod tests {
     fn roundtrip_receive_large_export() {
         let f = Frame::Receive {
             export: vec![0xCC; 65536],
-            root_authentication_key: vec![0x41; 32],
         };
         assert_eq!(decode(&encode(&f)), Some(f));
     }

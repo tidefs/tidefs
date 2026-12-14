@@ -548,6 +548,23 @@ device launch, or second directory/file backend does not satisfy the slice.
 | Status/admin | `live_owner.rs`, `apps/tidefsctl/src/commands/live_owner.rs` | The owner socket delegates filesystem-specific live work to the mounted engine and refuses reopening active devices behind it. Pool get/set/list-properties/integrity and device status/removal/replacement bypass VFS dispatch through `SharedPoolDatasetOwner`. Mounted block open/read/write/zero/flush also lock that same owner for one operation and use its `PoolRuntime` directly. For bounded present-member removal/replacement, that runtime authenticates every active filesystem root and every data-retaining snapshot-table root owned by those filesystems, copy-on-write relocates current and captured content manifests, durably queues predecessor manifests, and publishes each filesystem state plus all of its changed typed snapshot roots before topology publication. Versioned checksummed label lifecycle records, not runtime-directory side files, bind the Pool/member GUID authority needed to resume before receipt recovery. | Keep and thin; status and every attached carrier must describe and mutate the same imported Pool and canonical root. Do not add another runtime or filesystem-shaped Pool forwarding surface. |
 | Shutdown/export | `run_mount`, `fuser::BackgroundSession::join`, `PoolDatasetOwner::close_mounted`, `run_ublk_live_device`, `PoolImportOwner::export`, live-owner `stop` | The mounted carrier drains and joins FUSE before its explicit Pool/filesystem-owner close commits, syncs, and fences later publication. The block carrier stops admission, drains all requests, completes the final writable flush, and removes the ublk device through `STOP_DEV` plus `DEL_DEV`. Pool labels export only after the owning carrier's fallible close succeeds, and endpoint cleanup is last; a close failure leaves the Pool active and import-locked for recovery. | Preserve each carrier's close-before-export order and make every failure explicit to the operator; a report or destructor fallback must never turn an unclean close into clean export authority. |
 
+### Offline remote filesystem send
+
+The optional `snapshot send --target-addr` copies a VFSSEND2 stream from an
+exported source. The sender and storage node use the existing transport
+handshake with provisioned credentials and exact peer trust. They do not use
+handshake identity discovery as trust. The storage node checks this authority
+before it decodes or stages a receive and authenticates published roots with
+its own configured key. The source root key stays at the source. A remote
+refusal does not publish an optional local copy.
+
+Encrypting a key sent by the sender would still give the receiver custody of
+the source key. Keeping the receiver's key local avoids that dependency. The
+remote path still buffers the complete stream; sender and receiver memory and
+transport limits bound the size of one transfer. This is not a new streaming
+or recovery design. Verify the change with different source and receiver keys,
+an exact reopened payload, and refusal when peer trust is missing or wrong.
+
 ## System-Level Shape
 
 The repository is not short of implementations; it has too many overlapping

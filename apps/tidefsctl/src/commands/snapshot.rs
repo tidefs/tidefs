@@ -44,15 +44,14 @@ const SNAP_KIND_PUSH: u8 = 1;
 const SNAP_KIND_ACK: u8 = 4;
 
 #[cfg(feature = "remote-snapshot")]
-pub(crate) fn build_push_message(export: &[u8], auth_key: &[u8; 32]) -> Vec<u8> {
-    let mut msg = Vec::with_capacity(4 + 1 + 4 + 32 + 4 + export.len());
+fn build_push_message(export: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u32::try_from(export.len()).map_err(|_| "snapshot stream exceeds the wire size limit")?;
+    let mut msg = Vec::with_capacity(9 + export.len());
     msg.extend_from_slice(SNAP_NET_MAGIC);
     msg.push(SNAP_KIND_PUSH);
-    msg.extend_from_slice(&32u32.to_le_bytes());
-    msg.extend_from_slice(auth_key);
-    msg.extend_from_slice(&(export.len() as u32).to_le_bytes());
+    msg.extend_from_slice(&len.to_le_bytes());
     msg.extend_from_slice(export);
-    msg
+    Ok(msg)
 }
 
 #[cfg(feature = "remote-snapshot")]
@@ -78,13 +77,23 @@ fn parse_snapshot_push_reply(data: &[u8]) -> Option<SnapshotPushReply> {
 }
 
 #[cfg(feature = "remote-snapshot")]
-pub(crate) fn transport_request(
-    local_node_id: u64,
-    remote_node_id: u64,
+fn transport_request(
+    args: &SnapshotSendArgs,
     remote_addr: SocketAddr,
-    request: Vec<u8>,
+    export: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let mut transport = Transport::new(local_node_id);
+    use super::node_credential::{load_node_credential, load_public_identity};
+
+    let local_node_id = args.node_id.ok_or("missing --node-id")?;
+    let remote_node_id = args.server_node_id.ok_or("missing --server-node-id")?;
+    let local = load_node_credential(args.transport_node_credential.as_deref()
+        .ok_or("missing --transport-node-credential")?)?;
+    let remote = load_public_identity(args.transport_trusted_peer_identity.as_deref()
+        .ok_or("missing --transport-trusted-peer-identity")?)?;
+    if remote.node_id() != remote_node_id {
+        return Err("trusted peer identity does not match --server-node-id".into());
+    }
+    let mut transport = Transport::new(local_node_id).with_exact_peer(&local, remote)?;
     transport.add_node(NodeInfo::new(
         remote_node_id,
         vec![tidefs_transport::TransportAddr::Tcp(remote_addr)],
@@ -95,25 +104,17 @@ pub(crate) fn transport_request(
         .connect(remote_node_id)
         .map_err(|e| format!("connect to {remote_addr}: {e:?}"))?;
 
-    transport
-        .perform_handshake(session_id)
-        .map_err(|e| format!("handshake: {e:?}"))?;
-
-    if let Err(e) = transport.send_message(session_id, &request) {
-        let _ = transport.close_session(session_id, SessionCloseReason::LocalShutdown);
-        return Err(format!("send: {e:?}"));
-    }
-
-    let response = match transport.recv_message(session_id) {
-        Ok(raw) => raw,
-        Err(e) => {
-            let _ = transport.close_session(session_id, SessionCloseReason::LocalShutdown);
-            return Err(format!("recv: {e:?}"));
+    let result = (|| {
+        transport.perform_handshake(session_id).map_err(|e| format!("handshake: {e:?}"))?;
+        if transport.confidential_peer_node(session_id) != Some(remote_node_id) {
+            return Err("remote snapshot send requires the configured peer on a confidential session".into());
         }
-    };
-
+        transport.send_message(session_id, &build_push_message(export)?)
+            .map_err(|e| format!("send: {e:?}"))?;
+        transport.recv_message(session_id).map_err(|e| format!("recv: {e:?}"))
+    })();
     let _ = transport.close_session(session_id, SessionCloseReason::LocalShutdown);
-    Ok(response)
+    result
 }
 
 /// Sub-subcommands for `tidefsctl snapshot`.
@@ -636,11 +637,13 @@ pub struct SnapshotSendArgs {
     pub output: Option<PathBuf>,
 
     #[cfg(feature = "remote-snapshot")]
-    /// Push the stream to a remote storage-node via transport.
+    /// Push a VFSSEND2 stream to a trusted storage node.
     #[arg(
         long = "target-addr",
         requires = "node_id",
-        requires = "server_node_id"
+        requires = "server_node_id",
+        requires = "transport_node_credential",
+        requires = "transport_trusted_peer_identity"
     )]
     pub target_addr: Option<SocketAddr>,
 
@@ -651,6 +654,16 @@ pub struct SnapshotSendArgs {
     #[cfg(feature = "remote-snapshot")]
     #[arg(long = "server-node-id", requires = "target_addr")]
     pub server_node_id: Option<u64>,
+
+    #[cfg(feature = "remote-snapshot")]
+    /// Owner-only local transport node credential.
+    #[arg(long, requires = "target_addr", value_name = "PATH")]
+    pub transport_node_credential: Option<PathBuf>,
+
+    #[cfg(feature = "remote-snapshot")]
+    /// Exact public identity of the receiver.
+    #[arg(long, requires = "target_addr", value_name = "PATH")]
+    pub transport_trusted_peer_identity: Option<PathBuf>,
 
     /// Stream format: vfssend1 (default) or vfssend2.
     #[arg(long = "format", value_enum, default_value = "vfssend1")]
@@ -3731,7 +3744,11 @@ fn handle_send(args: SnapshotSendArgs) {
             });
         }
         #[cfg(feature = "remote-snapshot")]
-        SnapshotSendDestination::Remote { .. } => {}
+        SnapshotSendDestination::Remote { .. } => {
+            if !matches!(args.format, SnapshotSendFormat::Vfssend2) {
+                volume_snapshot_exit("send", "remote snapshot send requires --format vfssend2".into(), false);
+            }
+        }
     }
 
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
@@ -3832,12 +3849,7 @@ fn push_snapshot_send(
     output: Option<&Path>,
     encoded: &[u8],
 ) {
-    let node_id = args.node_id.unwrap_or(1);
-    let server_node_id = args.server_node_id.unwrap_or(2);
-    let auth_key = super::root_authentication_key_or_exit("snapshot send");
-    let req = build_push_message(encoded, &auth_key.as_bytes32());
-
-    let response = match transport_request(node_id, server_node_id, addr, req) {
+    let response = match transport_request(args, addr, encoded) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("tidefsctl snapshot send: transport to {addr}: {e}");
@@ -4257,7 +4269,9 @@ mod tests {
     #[cfg(feature = "remote-snapshot")]
     #[test]
     fn snapshot_push_rejects_non_reply_and_truncated_messages() {
-        assert!(parse_snapshot_push_reply(&build_push_message(b"data", &[0; 32])).is_none());
+        let push = build_push_message(b"data").unwrap();
+        assert_eq!(push, b"VSNP\x01\x04\0\0\0data");
+        assert!(parse_snapshot_push_reply(&push).is_none());
         assert!(parse_snapshot_push_reply(b"VSNP\x04\x04\0\0\0ok").is_none());
         assert!(parse_snapshot_push_reply(b"VSNP\x04\x05\0\0\0done").is_none());
     }
@@ -4424,6 +4438,10 @@ mod tests {
             node_id: None,
             #[cfg(feature = "remote-snapshot")]
             server_node_id: None,
+            #[cfg(feature = "remote-snapshot")]
+            transport_node_credential: None,
+            #[cfg(feature = "remote-snapshot")]
+            transport_trusted_peer_identity: None,
             format: SnapshotSendFormat::Vfssend1,
             incremental: false,
             from_root: None,

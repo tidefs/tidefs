@@ -12,9 +12,10 @@ use std::process;
 
 #[cfg(feature = "cluster")]
 use super::cluster_lease::{
-    load_cluster_node_credential, load_cluster_public_identity,
     validate_cluster_identity_consistency, TransportPoolLeaseSession,
 };
+#[cfg(feature = "cluster")]
+use super::node_credential::{load_node_credential, load_public_identity};
 use clap::Args;
 #[cfg(feature = "cluster")]
 use std::net::SocketAddr;
@@ -700,12 +701,12 @@ fn build_cluster_client_mount(
                 .to_string(),
         );
     }
-    let local_credential = load_cluster_node_credential(
+    let local_credential = load_node_credential(
         args.cluster_node_credential
             .as_deref()
             .ok_or_else(|| "--cluster-client requires --cluster-node-credential".to_string())?,
     )?;
-    let trusted_authority_identity = load_cluster_public_identity(
+    let trusted_authority_identity = load_public_identity(
         args.cluster_trusted_authority_identity
             .as_deref()
             .ok_or_else(|| {
@@ -724,7 +725,7 @@ fn build_cluster_client_mount(
     let owner_identities = args
         .cluster_trusted_vfs_rpc_peer_identity
         .iter()
-        .map(|path| load_cluster_public_identity(path))
+        .map(|path| load_public_identity(path))
         .collect::<Result<Vec<_>, _>>()?;
 
     let local_identity = local_credential.public_identity().into_identity();
@@ -1121,12 +1122,12 @@ fn start_userspace(
 
         let authority_addr = args.cluster_authority_addr.as_ref().unwrap();
         let local_credential =
-            load_cluster_node_credential(args.cluster_node_credential.as_deref().unwrap())
+            load_node_credential(args.cluster_node_credential.as_deref().unwrap())
                 .unwrap_or_else(|error| {
                     eprintln!("tidefsctl {operation}: {error}");
                     process::exit(1);
                 });
-        let trusted_authority_identity = load_cluster_public_identity(
+        let trusted_authority_identity = load_public_identity(
             args.cluster_trusted_authority_identity.as_deref().unwrap(),
         )
         .unwrap_or_else(|error| {
@@ -1136,7 +1137,7 @@ fn start_userspace(
         let trusted_vfs_rpc_peer_identities = args
             .cluster_trusted_vfs_rpc_peer_identity
             .iter()
-            .map(|path| load_cluster_public_identity(path))
+            .map(|path| load_public_identity(path))
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_else(|error| {
                 eprintln!("tidefsctl {operation}: {error}");
@@ -1666,27 +1667,27 @@ mod tests {
         std::fs::write(&public_path, peer.public_identity().encode_fixed()).unwrap();
 
         assert_eq!(
-            load_cluster_node_credential(&credential_path)
+            load_node_credential(&credential_path)
                 .unwrap()
                 .node_id(),
             2
         );
         assert_eq!(
-            load_cluster_public_identity(&public_path)
+            load_public_identity(&public_path)
                 .unwrap()
                 .node_id(),
             1
         );
 
         std::fs::set_permissions(&credential_path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(load_cluster_node_credential(&credential_path)
+        assert!(load_node_credential(&credential_path)
             .unwrap_err()
             .contains("grants group or other permissions"));
 
         let mut public_bytes = std::fs::read(&public_path).unwrap();
         public_bytes[0] ^= 0xff;
         std::fs::write(&public_path, public_bytes).unwrap();
-        assert!(load_cluster_public_identity(&public_path)
+        assert!(load_public_identity(&public_path)
             .unwrap_err()
             .contains("invalid public identity record magic"));
     }

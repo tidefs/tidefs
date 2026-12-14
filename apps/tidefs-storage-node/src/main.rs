@@ -207,17 +207,19 @@ struct ServerArgs {
     #[arg(
         long = "transport-node-credential",
         value_name = "PATH",
-        requires = "cluster_lease",
+        requires = "transport_trusted_peer_identities",
+        conflicts_with = "config_file",
         required_if_eq("cluster_lease", "true")
     )]
     transport_node_credential: Option<PathBuf>,
 
-    /// Exact public identities admitted on the cluster-lease transport.
+    /// Exact public identities admitted on the provisioned transport.
     #[arg(
         long = "transport-trusted-peer-identity",
         value_name = "PATH",
         action = clap::ArgAction::Append,
-        requires = "cluster_lease",
+        requires = "transport_node_credential",
+        conflicts_with = "config_file",
         required_if_eq("cluster_lease", "true")
     )]
     transport_trusted_peer_identities: Vec<PathBuf>,
@@ -236,6 +238,14 @@ struct ClientArgs {
 
     #[arg(long = "rdma", default_value_t = false)]
     rdma: bool,
+
+    /// Host-local private credential for filesystem receive.
+    #[arg(long, requires = "transport_trusted_peer_identity", value_name = "PATH")]
+    transport_node_credential: Option<PathBuf>,
+
+    /// Exact public identity of the receiver.
+    #[arg(long, requires = "transport_node_credential", value_name = "PATH")]
+    transport_trusted_peer_identity: Option<PathBuf>,
 
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
     cmd: Vec<String>,
@@ -385,12 +395,8 @@ fn run_server(args: ServerArgs) -> ! {
             eprintln!("failed to build runtime authority spine: {e}");
             std::process::exit(1);
         });
-        if cluster_lease {
-            let local_credential = load_node_credential(
-                transport_node_credential
-                    .as_deref()
-                    .expect("clap requires a credential for cluster lease"),
-            )
+        if let Some(path) = transport_node_credential.as_deref() {
+            let local_credential = load_node_credential(path)
             .unwrap_or_else(|error| {
                 eprintln!("failed to load storage-node transport credential: {error}");
                 std::process::exit(1);
@@ -515,19 +521,38 @@ fn run_client(args: ClientArgs) -> ! {
         connect: server_addr,
         cmd,
         rdma,
+        transport_node_credential,
+        transport_trusted_peer_identity,
     } = args;
 
     let cmd_name = cmd.first().map(|s| s.as_str()).unwrap_or("help");
     let cmd_rest = &cmd[1.min(cmd.len())..];
 
-    match client::run_client(
-        node_id,
-        server_node_id,
-        server_addr,
-        cmd_name,
-        cmd_rest,
-        rdma,
-    ) {
+    let result = if cmd_name == "receive" {
+        (|| {
+            use tidefs_transport::Transport;
+
+            let credential = load_node_credential(transport_node_credential.as_deref()
+                .ok_or("receive requires --transport-node-credential and --transport-trusted-peer-identity")?)?;
+            let identity = load_public_identity(transport_trusted_peer_identity.as_deref()
+                .ok_or("receive requires --transport-trusted-peer-identity")?)?;
+            if identity.node_id() != server_node_id {
+                return Err("trusted peer identity does not match --server-node-id".into());
+            }
+            let transport = if rdma {
+                Transport::with_rdma_or_tcp(node_id, std::time::Duration::from_secs(5))
+            } else {
+                Transport::new(node_id)
+            };
+            let transport = transport.with_exact_peer(&credential, identity)?;
+            client::receive(transport, server_node_id, server_addr, cmd_rest)
+        })()
+    } else if transport_node_credential.is_some() {
+        Err("transport credential flags on the client require the receive command".into())
+    } else {
+        client::run_client(node_id, server_node_id, server_addr, cmd_name, cmd_rest, rdma)
+    };
+    match result {
         Err(e) => {
             eprintln!("client error: {e}");
             std::process::exit(1);

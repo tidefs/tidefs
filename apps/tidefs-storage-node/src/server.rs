@@ -2824,7 +2824,7 @@ pub struct StorageNodeConfig {
     /// Filesystem root for send/receive operations.
     /// When set, the server can export and import changed-record streams.
     pub fs_root: Option<PathBuf>,
-    /// Root authentication key for opening the filesystem (send path).
+    /// Local root authentication key for opening or publishing the filesystem.
     pub root_auth_key: Option<RootAuthenticationKey>,
     /// Member class for this node: Voter, Learner, DataOnly, etc.
     /// Defaults to Voter if not set.
@@ -4293,6 +4293,16 @@ fn serve_session(session_id: tidefs_transport::SessionId, ctx: SessionContext) {
         // Process pending peer evictions from membership epoch commits.
         process_evictions(&ctx);
 
+        // Frame receive writes the same configured filesystem as snapshot
+        // push. Require the same authority before decoding its payload.
+        if raw.starts_with(protocol::tag::RCV) && !snapshot_peer_is_trusted(session_id, &ctx) {
+            let response = Frame::Error {
+                message: "snapshot receive requires provisioned peer trust and authenticated confidentiality".into(),
+            };
+            let _ = ctx.transport.lock().unwrap().send_message(session_id, &protocol::encode(&response));
+            continue;
+        }
+
         // Try Frame protocol first (4-byte ASCII tag prefix)
         if let Some(frame) = protocol::decode(&raw) {
             let store = Arc::clone(&ctx.store);
@@ -4334,25 +4344,14 @@ fn serve_session(session_id: tidefs_transport::SessionId, ctx: SessionContext) {
             continue;
         }
 
-        // ── VSNP: TideFS Snapshot Network Protocol push/pull handler ──
-        // Client sends raw VSNP messages (magic b"VSNP") for dataset
-        // send/receive over the transport layer. This handler processes
-        // push (receive export into local pool) and pull-request (export
-        // from local pool and return).
+        // VSNP: receive a snapshot into the configured filesystem.
         if raw.len() >= 4 && raw[..4] == *b"VSNP" {
             match handle_vsnp_message(session_id, &raw, &ctx) {
-                Ok(Some(response)) => {
+                Ok(response) => {
                     let mut t = ctx.transport.lock().unwrap();
-                    t.send_message(session_id, &response)
-                        .map_err(|e| {
-                            eprintln!(
-                                "[storage-node] session {session_id}: vsnp send error: {e:?}"
-                            );
-                        })
-                        .ok();
-                }
-                Ok(None) => {
-                    // No response needed (e.g., internal processing).
+                    if let Err(e) = t.send_message(session_id, &response) {
+                        eprintln!("[storage-node] session {session_id}: vsnp send error: {e:?}");
+                    }
                 }
                 Err(e) => {
                     eprintln!("[storage-node] session {session_id}: vsnp error: {e}");
@@ -5892,22 +5891,10 @@ fn handle_frame_ctx(
                 Err(message) => Some(Frame::Error { message }),
             }
         }
-        Frame::Receive {
-            export,
-            root_authentication_key,
-        } => {
-            let fs_root = ctx.config.fs_root.as_ref()?;
-            if root_authentication_key.len() != 32 {
-                return Some(Frame::Error {
-                    message: format!(
-                        "root auth key must be 32 bytes, got {}",
-                        root_authentication_key.len()
-                    ),
-                });
-            }
-            let mut key_bytes = [0u8; 32];
-            key_bytes.copy_from_slice(root_authentication_key);
-            let auth_key = RootAuthenticationKey::from_bytes32(key_bytes);
+        Frame::Receive { export } => {
+            let (Some(fs_root), Some(auth_key)) = (ctx.config.fs_root.as_ref(), ctx.config.root_auth_key) else {
+                return Some(Frame::Error { message: "configure a receiver filesystem and local root authentication key".into() });
+            };
             match receive_vfssend2_frame_export(fs_root, export, auth_key) {
                 Ok(report) => Some(Frame::ReceiveResponse {
                     report: receive_import_report(report),
@@ -6195,8 +6182,6 @@ fn write_epoch_anchor(path: &std::path::Path, epoch: u64) {
 
 const VSNP_KIND_ERROR: u8 = 0;
 const VSNP_KIND_PUSH: u8 = 1;
-const VSNP_KIND_PULL_REQUEST: u8 = 2;
-const VSNP_KIND_PULL_RESPONSE: u8 = 3;
 const VSNP_KIND_ACK: u8 = 4;
 
 fn build_vsnp_ack(message: &str) -> Vec<u8> {
@@ -6219,82 +6204,26 @@ fn build_vsnp_error(message: &str) -> Vec<u8> {
     msg
 }
 
-fn build_vsnp_pull_response(export: &[u8]) -> Vec<u8> {
-    let mut msg = Vec::with_capacity(4 + 1 + 4 + export.len());
-    msg.extend_from_slice(b"VSNP");
-    msg.push(VSNP_KIND_PULL_RESPONSE);
-    msg.extend_from_slice(&(export.len() as u32).to_le_bytes());
-    msg.extend_from_slice(export);
-    msg
-}
-
 fn handle_vsnp_message(
     session_id: tidefs_transport::SessionId,
     raw: &[u8],
     ctx: &SessionContext,
-) -> Result<Option<Vec<u8>>, String> {
-    if raw.len() < 5 {
-        return Err("VSNP message too short".into());
+) -> Result<Vec<u8>, String> {
+    let kind = *raw.get(4).ok_or("VSNP message too short")?;
+    if kind != VSNP_KIND_PUSH {
+        return Err(format!("unknown VSNP kind: {kind}"));
     }
-    let kind = raw[4];
-
-    match kind {
-        VSNP_KIND_PUSH => {
-            if raw.len() < 9 + 4 {
-                return Err("VSNP push: too short for key_len".into());
-            }
-            let key_len = u32::from_le_bytes(raw[5..9].try_into().unwrap()) as usize;
-            if key_len != 32 {
-                return Err(format!("VSNP push: expected key_len=32, got {key_len}"));
-            }
-            if raw.len() < 9 + 32 + 4 {
-                return Err("VSNP push: too short for auth key + export_len".into());
-            }
-            let mut auth_key = [0u8; 32];
-            auth_key.copy_from_slice(&raw[9..9 + 32]);
-            let export_len = u32::from_le_bytes(raw[9 + 32..13 + 32].try_into().unwrap()) as usize;
-            let export_start = 13 + 32;
-            if raw.len() < export_start + export_len {
-                return Err(format!(
-                    "VSNP push: need {} bytes, got {}",
-                    export_start + export_len,
-                    raw.len()
-                ));
-            }
-            let export_bytes = &raw[export_start..export_start + export_len];
-            handle_vsnp_push(session_id, export_bytes, auth_key, ctx)
-        }
-        VSNP_KIND_PULL_REQUEST => {
-            if raw.len() < 9 + 4 {
-                return Err("VSNP pull_request: too short".into());
-            }
-            let key_len = u32::from_le_bytes(raw[5..9].try_into().unwrap()) as usize;
-            if key_len != 32 {
-                return Err(format!(
-                    "VSNP pull_request: expected key_len=32, got {key_len}"
-                ));
-            }
-            if raw.len() < 9 + 32 {
-                return Err("VSNP pull_request: too short for auth key".into());
-            }
-            let mut auth_key = [0u8; 32];
-            auth_key.copy_from_slice(&raw[9..9 + 32]);
-            handle_vsnp_pull_request(session_id, auth_key, ctx)
-        }
-        other => Err(format!("unknown VSNP kind: {other}")),
+    if !snapshot_peer_is_trusted(session_id, ctx) {
+        return Err("VSNP push requires provisioned peer trust and authenticated confidentiality".into());
     }
-}
-
-fn handle_vsnp_push(
-    _session_id: tidefs_transport::SessionId,
-    export_bytes: &[u8],
-    auth_key_bytes: [u8; 32],
-    ctx: &SessionContext,
-) -> Result<Option<Vec<u8>>, String> {
     let fs_root = ctx.config.fs_root.as_ref().ok_or("no fs_root configured")?;
-    let auth_key = RootAuthenticationKey::from_bytes32(auth_key_bytes);
-
-    let report = receive_vfssend2_frame_export(fs_root, export_bytes, auth_key)?;
+    let auth_key = ctx.config.root_auth_key.ok_or("no receiver root authentication key configured")?;
+    let header = raw.get(5..9).ok_or("VSNP push: missing export length")?;
+    let export = &raw[9..];
+    if export.len() != u32::from_le_bytes(header.try_into().unwrap()) as usize {
+        return Err("VSNP push: export length does not match the frame".into());
+    }
+    let report = receive_vfssend2_frame_export(fs_root, export, auth_key)?;
     let ack = format!(
         "received stream (roots={}, records={}, payload={}, snapshots={}, tx={})",
         report.imported_roots,
@@ -6303,27 +6232,17 @@ fn handle_vsnp_push(
         report.snapshot_catalog_entries,
         report.selected_transaction_id,
     );
-    Ok(Some(build_vsnp_ack(&ack)))
+    Ok(build_vsnp_ack(&ack))
 }
 
-fn handle_vsnp_pull_request(
-    _session_id: tidefs_transport::SessionId,
-    auth_key_bytes: [u8; 32],
-    ctx: &SessionContext,
-) -> Result<Option<Vec<u8>>, String> {
-    let fs_root = ctx.config.fs_root.as_ref().ok_or("no fs_root configured")?;
-    let auth_key = RootAuthenticationKey::from_bytes32(auth_key_bytes);
-
-    let mut fs = vfs::LocalFileSystem::open_with_root_authentication_key(
-        fs_root,
-        tidefs_local_object_store::StoreOptions::default(),
-        auth_key,
-    )
-    .map_err(|e| format!("open fs for send: {e}"))?;
-
-    let export = build_bridged_vfssend2_send_payload(&mut fs, fs_root, &ctx.config, &[])?;
-
-    Ok(Some(build_vsnp_pull_response(&export)))
+fn snapshot_peer_is_trusted(session_id: tidefs_transport::SessionId, ctx: &SessionContext) -> bool {
+    let Some(identity) = ctx.authority.as_ref().and_then(RuntimeAuthority::transport_identity) else {
+        return false;
+    };
+    let Some(peer) = ctx.transport.lock().unwrap().confidential_peer_node(session_id) else {
+        return false;
+    };
+    identity.trusted_peers().iter().any(|id| id.node_id() == peer)
 }
 
 #[cfg(test)]
@@ -6898,12 +6817,12 @@ mod cluster_pool_handler_tests {
         let target_dir = tempfile::tempdir().unwrap();
         let mut ctx = frame_test_context(Arc::clone(&store));
         ctx.config.fs_root = Some(target_dir.path().join("target-fs"));
+        ctx.config.root_auth_key = Some(auth_key);
 
         let response = handle_frame_ctx(
             tidefs_transport::SessionId::new(88),
             &Frame::Receive {
                 export: vfssend2,
-                root_authentication_key: auth_key.as_bytes32().to_vec(),
             },
             &store,
             &ctx,
@@ -6942,12 +6861,12 @@ mod cluster_pool_handler_tests {
         let target_dir = tempfile::tempdir().unwrap();
         let mut ctx = frame_test_context(Arc::clone(&store));
         ctx.config.fs_root = Some(target_dir.path().join("target-fs"));
+        ctx.config.root_auth_key = Some(auth_key);
 
         let response = handle_frame_ctx(
             tidefs_transport::SessionId::new(89),
             &Frame::Receive {
                 export: vfssend1,
-                root_authentication_key: auth_key.as_bytes32().to_vec(),
             },
             &store,
             &ctx,

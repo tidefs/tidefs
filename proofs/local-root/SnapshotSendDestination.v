@@ -48,3 +48,35 @@ Proof. now destruct absent. Qed.
 Theorem vacant_file_in_directory_admits_source {Result : Type} (read_source : unit -> Result) :
   discover_for_new_output true true read_source = Some (read_source tt).
 Proof. reflexivity. Qed.
+
+(* Provisioned exact peer trust and authenticated confidentiality are local
+   observations at each endpoint. The payload does not depend on either key. *)
+Definition remote_frame {Stream : Type} (stream : Stream) exact confidential :=
+  if andb exact confidential then Some stream else None.
+
+Definition remote_receive {Stream Key Result : Type} (frame : option Stream)
+    exact confidential (key : option Key) (publish : Stream -> Key -> Result) : option Result :=
+  match frame, key with
+  | Some stream, Some local_key =>
+      if andb exact confidential then Some (publish stream local_key) else None
+  | _, _ => None
+  end.
+
+Theorem remote_frame_requires_exact_confidential_peer {Stream : Type}
+    (stream : Stream) exact confidential :
+  remote_frame stream exact confidential = Some stream ->
+  exact = true /\ confidential = true.
+Proof. destruct exact, confidential; cbn; intuition discriminate. Qed.
+
+Theorem remote_receive_requires_both_peers_and_uses_local_key {Stream Key Result : Type}
+    (stream : Stream) se sc re rc (key : option Key) (publish : Stream -> Key -> Result) result :
+  remote_receive (remote_frame stream se sc) re rc key publish = Some result ->
+  se = true /\ sc = true /\ re = true /\ rc = true /\
+  exists local_key, key = Some local_key /\ publish stream local_key = result.
+Proof.
+  destruct se, sc, re, rc, key; cbn; try discriminate.
+  intros E. injection E as E. repeat split. eexists; split; [reflexivity | exact E].
+Qed.
+
+Print Assumptions remote_frame_requires_exact_confidential_peer.
+Print Assumptions remote_receive_requires_both_peers_and_uses_local_key.
