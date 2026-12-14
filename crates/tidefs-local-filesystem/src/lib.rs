@@ -3309,9 +3309,15 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        enum MirrorAdmission {
+            Overwrite,
+            BufferedOverwrite,
+            Append,
+            EofGap,
+        }
         enum AdmissionManifest {
             Singleton(InitialPatchManifestRead),
-            Mirror { read: Box<MirrorWriteManifestRead>, buffered_overwrite: bool },
+            Mirror { read: Box<MirrorWriteManifestRead>, kind: MirrorAdmission },
         }
         let mut owner = SharedPoolOwnerGuard {
             owner: self.lock_selected(),
@@ -3373,21 +3379,29 @@ impl SharedPoolDatasetOwner {
             let grain = u64::from(content_chunk_size());
             // The immutable base cannot reserve space or authorize live
             // dirty ranges. Only narrow buffered shapes may borrow it.
-            if small || base.size < grain
-                || if append && pending {
-                    !owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), content_chunk_size())
-                } else if append {
-                    !bounded_append(base.size, content_chunk_size())
-                } else if pending {
-                    !owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), content_chunk_size())
-                } else {
-                    offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
-                }
-            {
+            if small || base.size < grain {
                 return None;
             }
+            let kind = if append {
+                let fits = if pending {
+                    owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), content_chunk_size())
+                } else {
+                    bounded_append(base.size, content_chunk_size())
+                };
+                fits.then_some(MirrorAdmission::Append)?
+            } else if pending {
+                owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), content_chunk_size())
+                    .then_some(MirrorAdmission::BufferedOverwrite)?
+            } else {
+                let end = offset.checked_add(bytes.len() as u64)?;
+                if end <= base.size {
+                    MirrorAdmission::Overwrite
+                } else {
+                    write_fits_bounded_eof_gap(base.size, *offset, end, grain).then_some(MirrorAdmission::EofGap)?
+                }
+            };
             reader.prepare_mirror_write_manifest(base).ok().flatten()
-                .map(|read| AdmissionManifest::Mirror { read: Box::new(read), buffered_overwrite: pending && !append })
+                .map(|read| AdmissionManifest::Mirror { read: Box::new(read), kind })
         })();
         let retained = if let Some(read) = prepared {
             // This read does not reserve dirty space or select a write base.
@@ -3395,14 +3409,14 @@ impl SharedPoolDatasetOwner {
             drop(owner);
             let (result, mirror) = match read {
                 AdmissionManifest::Singleton(read) => (read.read_for_direct_io(), None),
-                AdmissionManifest::Mirror { read, buffered_overwrite } => (read.read(), Some(buffered_overwrite)),
+                AdmissionManifest::Mirror { read, kind } => (read.read(), Some(kind)),
             };
             owner = SharedPoolOwnerGuard {
                 owner: self.lock_selected(),
                 open_reads: &self.open_file_reads,
             };
             result.ok().flatten().filter(|manifest| {
-                if mirror.is_some_and(|buffered_overwrite| append || buffered_overwrite) {
+                if let Some(kind @ (MirrorAdmission::BufferedOverwrite | MirrorAdmission::Append | MirrorAdmission::EofGap)) = mirror {
                     let Ok(record) = owner.inode(inode) else { return false; };
                     if !Self::plain_member_file(&owner, &record) {
                         return false;
@@ -3416,12 +3430,17 @@ impl SharedPoolDatasetOwner {
                     };
                     let Some(ContentLayout::Chunked(layout)) = owner.mounted_content_reader()
                         .current_patch_layout(inode, base, manifest) else { return false; };
-                    return if !append {
-                        buffered && owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), layout.chunk_size)
-                    } else if buffered {
-                        owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), layout.chunk_size)
-                    } else {
-                        bounded_append(record.size, layout.chunk_size)
+                    return match kind {
+                        MirrorAdmission::BufferedOverwrite => buffered
+                            && owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), layout.chunk_size),
+                        MirrorAdmission::Append if buffered => {
+                            owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), layout.chunk_size)
+                        }
+                        MirrorAdmission::Append => bounded_append(record.size, layout.chunk_size),
+                        MirrorAdmission::EofGap => !buffered && offset.checked_add(bytes.len() as u64).is_some_and(|end| {
+                            write_fits_bounded_eof_gap(record.size, *offset, end, u64::from(layout.chunk_size))
+                        }),
+                        MirrorAdmission::Overwrite => unreachable!(),
                     };
                 }
                 if mirror.is_some() && (owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)) {

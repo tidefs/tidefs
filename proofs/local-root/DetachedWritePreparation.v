@@ -1278,6 +1278,29 @@ Proof.
   unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
 Qed.
 
+(* The mirror can supply a prior layout, not a new EOF. Admission
+   checks the gap again with the clean live EOF and stored grain. *)
+Definition mirrored_eof_gap eof start stop grain :=
+  negb (eof mod grain =? 0) && (eof <? start) && (start <? stop) &&
+  (start / grain =? eof / grain) && ((stop - 1) / grain - eof / grain <=? 1).
+
+Theorem mirrored_eof_gap_preserves_zero_bytes eof start len grain old patch i :
+  mirrored_eof_gap eof start (start + len) grain = true -> eof <= i < start ->
+  partial_chunk_byte (mixed_growth_base eof old) patch start len i = 0.
+Proof.
+  intros _ Gap.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+Qed.
+
+Theorem mirrored_eof_gap_refuses_a_later_start eof start stop grain :
+  eof / grain < start / grain -> mirrored_eof_gap eof start stop grain = false.
+Proof.
+  intros Later. unfold mirrored_eof_gap.
+  assert (start / grain =? eof / grain = false) as Diff by (apply Nat.eqb_neq; lia).
+  now rewrite Diff, !andb_false_r.
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)
