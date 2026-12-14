@@ -7678,6 +7678,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, discarded block reader receive with full stderr.**
+After a lost READY, Linux refused the read, but the sink blocked on stderr
+while handling the flushed receive. Preserve exact discard and return
+requirements without waiting for stderr.
+
 **Fixed — a full stderr pipe no longer strands a recalled live block writer.**
 In the [installed Linux handoff check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
 the prior CLI blocked on stderr after two synced writes and a confirmed
