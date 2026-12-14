@@ -40750,6 +40750,11 @@ refill versus 101 MiB when keeping the file. Both witnesses and the retained
 snapshot verified. The [receipt cuts](../validation/filesystem-rollback-refill/README.md#refill-after-verifying-that-reclaim-finished)
 show bounded reclaim progressing across reopen, not a drain-time guarantee.
 
+**Taken — session e384, schedule bounded idle reclaim for attached filesystems on complete raw mirrors.**
+Use the existing Pool worker and mirror retirement authority. Verify the
+discarded receipt and a retained snapshot on Linux FUSE. Degraded placement,
+the retirement protocol, and space-reuse accounting are outside this slice.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
