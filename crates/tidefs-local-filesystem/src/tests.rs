@@ -19175,6 +19175,122 @@ fn adjacent_grants_preserve_each_commit_group_through_reopen_and_spend() {
 }
 
 #[test]
+fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    std::fs::File::create(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let members = [member];
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::default();
+    let key = RootAuthenticationKey::demo_key();
+    let id = DatasetId::from_bytes([0x83; 16]);
+    let sibling_id = DatasetId::from_bytes([0x84; 16]);
+    let sibling = {
+        let mut root = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(),
+            &members,
+            "tidefs",
+            policy,
+            options.clone(),
+            key,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        for (path, id) in [("victim", id), ("sibling", sibling_id)] {
+            root.create_filesystem_dataset(
+                path,
+                id,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+            )
+            .unwrap();
+        }
+        *root.pool_runtime().dataset_root(sibling_id).unwrap()
+    };
+    let open = || {
+        PoolRuntime::open_block_devices(work.path(), &members, "tidefs", policy, &options).unwrap()
+    };
+    let open_child = || {
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            open().into_pool(),
+            "victim",
+            options.clone(),
+            Default::default(),
+            key,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs
+    };
+    let inode = {
+        let mut fs = open_child();
+        let inode = fs.create_file("/orphan", 0o644).unwrap().inode_id;
+        fs.write_file("/orphan", 0, b"unlinked but still committed")
+            .unwrap();
+        fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"orphan", "/orphan")
+            .unwrap();
+        fs.fsync_all().unwrap();
+        inode
+    };
+    let keys = FilesystemObjectKeyspace::new(id);
+    {
+        let mut runtime = open();
+        // Lose only the derivative marker, not the selected inode or data.
+        assert!(runtime
+            .pool_mut()
+            .delete(DeviceIoClass::Data, keys.orphan_index())
+            .unwrap());
+    }
+    {
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            work.path(),
+            &members,
+            "tidefs",
+            policy,
+            &options,
+        )
+        .unwrap();
+        let (state, _) =
+            recovery::load_canonical_committed_state_for_dataset(&runtime, id, key).unwrap();
+        assert_eq!(state.inodes[&inode].nlink, 0);
+        let raw = runtime.pool().raw_primary_store();
+        assert!(raw.location_of(keys.intent_log_head()).is_none());
+        assert!(raw.location_of(keys.orphan_index()).is_none());
+        assert!(runtime
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, keys.orphan_index())
+            .unwrap()
+            .is_none());
+        let selected = *runtime.dataset_root(id).unwrap();
+        let before = runtime.pool().raw_member_next_records();
+        let result = check_detached_filesystem_destroy(&runtime, id, key);
+        assert!(
+            matches!(
+                result,
+                Err(FileSystemError::CorruptState {
+                    reason: "filesystem destroy requires recovery of selected zero-link inodes",
+                })
+            ),
+            "destroy admitted a selected zero-link inode without its marker: {result:?}"
+        );
+        assert_eq!(runtime.pool().raw_member_next_records(), before);
+        assert_eq!(runtime.dataset_root(id), Some(&selected));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    }
+    drop(open_child());
+    let mut runtime = open();
+    check_detached_filesystem_destroy(&runtime, id, key).unwrap();
+    assert_eq!(runtime.destroy_filesystem("victim").unwrap(), id);
+    assert!(runtime.dataset_root(id).is_none());
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+}
+
+#[test]
 fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
     let dir = tempfile::tempdir().unwrap();
     let key = RootAuthenticationKey::demo_key();
