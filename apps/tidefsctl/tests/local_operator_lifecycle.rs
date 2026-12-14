@@ -7670,6 +7670,23 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert_eq!(fingerprints(), before);
         }
     };
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let refuse_before_foreground_setup = |expected: &[&str]| {
+        assert!(!runtime.exists() && !claim.exists());
+        let before = fingerprints();
+        for paths in [[&copied[0], &copied[1]], [&copied[1], &copied[0]]] {
+            let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+                .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args(["pool", "import", &pool.name, "--foreground", "--no-mount", "--devices"])
+                .args(paths).env(KEY, "42".repeat(32)).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(!runtime.exists(), "conflicting member labels created {}: {output:?}", runtime.display());
+            assert!(!claim.exists() && output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(expected.iter().all(|&message| error.contains(message)), "{output:?}");
+            assert_eq!(fingerprints(), before);
+        }
+    };
     assert_eq!(original.pool_state, PoolState::Exported);
     assert_eq!(label.pool_state, original.pool_state);
     write_second_label(PoolLabelV1 { pool_state: PoolState::Active, ..label.clone() });
@@ -7677,6 +7694,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     assert_eq!(original.device_class, DeviceClass::Hdd);
     assert_eq!(label.device_class, original.device_class);
     write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() });
+    refuse_before_foreground_setup(&["device_class", "HDD", "SSD"]);
     refuse_before_launch(&["device_class", "HDD", "SSD"]);
 
     let first_member = File::options().read(true).write(true).open(&copied[0]).unwrap();
@@ -7708,11 +7726,13 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         first_member.sync_all().unwrap();
     };
     write_lifecycle_conflict();
+    refuse_before_foreground_setup(&["pool_lifecycle_v1", copied[0].to_str().unwrap(), copied[1].to_str().unwrap()]);
     refuse_before_launch(&["pool_lifecycle_v1", copied[0].to_str().unwrap(), copied[1].to_str().unwrap()]);
     restore_first_member();
     write_second_label(divergent_group.clone());
     refuse_before_launch(&[commit_group_error, &stale_group_report]);
     write_second_label(divergent_features.clone());
+    refuse_before_foreground_setup(&["feature_flags", &feature_words[0], &feature_words[1]]);
     refuse_before_launch(&["feature_flags", &feature_words[0], &feature_words[1]]);
 
     fs::create_dir(&pool.mount).unwrap();
