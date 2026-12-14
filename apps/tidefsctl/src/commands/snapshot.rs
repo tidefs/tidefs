@@ -3305,6 +3305,7 @@ fn handle_prune(args: SnapshotPruneArgs) {
         } else {
             let _ = writeln!(stderr, "tidefsctl snapshot prune: deletions committed (count={count}, generation={}); failed to write report to stdout: {error}", report.published_generation);
         }
+        let _ = writeln!(stderr, "{report}");
         process::exit(1);
     }
 }
