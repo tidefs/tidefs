@@ -2511,13 +2511,33 @@ mount binary. At 64 grains it reached 44.23 MiB/s and 6.51 ms p95, versus
 runs varied more. All 18 runs verified exact bytes on reimport. The
 member lengths and contents matched, but usable headroom did not.
 
-Keep the runtime on its experiment branch. The candidate proves a
-reduction in durable work for this request shape. It does not qualify
-concurrent wide writers in one Pool, the existing per-grain sync
-workload, power loss, or product parity. Before widening, measure how a
-complete write can retain bounded admission without starving an
-independent write on the same Pool. Preserve the same host service and
-one publication authority.
+A wide request still takes both active placement slots in its Pool. In
+both arrival orders, the shared waiting-and-active budget rejected a
+second write to a different inode. A separate 256 KiB waiting budget
+lets the owner hold that write without funding media placement. The
+owner funds the oldest waiting request first and keeps two active
+slots, one publisher, and the same host services. In the mounted test,
+only the first body reached the member before the held witness. Another
+Pool completed a read and write before release. Both writes in the
+original Pool then completed and recovered exact bytes.
+
+The baseline returned `EAGAIN` in all six mixed-workload warmups. The
+candidate completed all six timed runs without retry. One client wrote
+256 KiB to one inode while another wrote 128 KiB to a different inode.
+Both called `fsync` after each write. At 256 grains, the candidate
+reached 39.03 MiB/s and 11.18 ms overall p95, versus 77.17 MiB/s and
+5.64 ms for OpenZFS standard. Member lengths and contents matched;
+usable headroom did not. The candidate still consumed two flushes per
+write. It removed local admission refusals for this workload, but its
+placements did not overlap while one request owned both slots.
+
+Keep both runtime changes off `master`. The waiting budget bounds
+retained bytes and proves admission in this workload, not fairness at
+the host service or progress with two wide writers. Before widening,
+test the split host post under saturation: the second post can be
+busy, unsent, or uncertain after the first has been accepted. Account
+for exact terminal custody without publishing a prefix or allowing
+owner restart to reclaim an uncertain grain.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2527,6 +2547,9 @@ one publication authority.
 | Mounted candidate and tests on `experiment/arena-wide-commit` | `a2e28f9aadebf060560260d07d6df5b012921b89` |
 | Six mounted wide-write cases | `03380643f3b2558f37c5fa86f4a2e98d62f983ebab814241fa067e9ce2313ecb` |
 | 18 one-client comparison runs | `4bf927c719005fe8f799abfb3a87ee7188b349b340331cd153779737115a9c64` |
+| Mounted candidate on `experiment/arena-wide-admission` | `a90e18f27411fa6dd4d412eefb08c3d649ad3d70` |
+| Mixed admission and process-stall transcript | `9e846f0377892feed9016f0ed2a12995b16ecbb763e78651c05ea2657cacd849` |
+| 18 mixed two-client comparison runs, 12 completed | `2df251c3d315c242a7c30db295b78e48a763c3144852cc8685dcbab45f994a54` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

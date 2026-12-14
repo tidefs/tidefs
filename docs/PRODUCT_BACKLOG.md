@@ -20902,9 +20902,11 @@ also handles an index already at the hard limit. The two-client sync
 loop remains behind OpenZFS. The [publication phase trace](design/foreground-storage-redesign.md#keep-both-barriers-and-commit-a-complete-submitted-write)
 found the two barriers dominate publisher time. The experimental
 256 KiB direct WRITE halves publications and flushes relative to the
-same application write fragmented by FUSE. It still trails OpenZFS and
-consumes both slots of its Pool. Keep the candidate off `master`; qualify
-bounded same-Pool concurrency and the complete workload before widening.
+same application write fragmented by FUSE. A separate waiting budget
+lets a narrow and a wide writer finish without retries in one Pool,
+but does not overlap their placements. The mixed workload still trails
+OpenZFS. Keep the runtime off `master`; qualify host credit and exact
+custody when the second half of a wide post cannot enter the lane.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
