@@ -8265,6 +8265,16 @@ fn live_committed_volume_scrub_reports_the_exact_volume_without_writes() {
         } else {
             assert!(report["scan_error"].as_str().is_some_and(|error| !error.is_empty()), "{report}");
         }
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = ctl().args(["volume", "scrub", target, "--json"])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{stderr}");
+        assert!(stderr.starts_with("tidefsctl volume scrub: failed to write live scrub JSON to stdout:"), "{stderr}");
+        let fallback = stderr.lines().nth(1).unwrap_or_default();
+        let reproduced: Value = serde_json::from_str(fallback)
+            .unwrap_or_else(|error| panic!("lost committed-volume scrub findings: {error}: {stderr}"));
+        assert_eq!(reproduced, report);
     };
     check(&volume, true);
     check(&format!("{}/missing", pool.name), false);

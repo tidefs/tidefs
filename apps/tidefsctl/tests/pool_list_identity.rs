@@ -1056,7 +1056,7 @@ fn live_dataset_creation_requires_exact_pool_object_and_shape() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
-fn live_scrub_json_reports_stdout_failure_without_panicking() {
+fn live_scrub_json_retains_findings_and_refusals_when_stdout_fails() {
     for (surface, target, request, scope) in [
         ("pool", "exact", LivePoolAdminCommand::PoolScrub, "mounted-filesystem-content"),
         ("volume", "exact/vol", LivePoolAdminCommand::VolumeScrub, "committed-volume"),
@@ -1107,6 +1107,12 @@ fn live_scrub_json_reports_stdout_failure_without_panicking() {
             assert!(stderr.contains(&format!("tidefsctl {surface} scrub: failed to write live scrub JSON to stdout:")), "{stderr}");
             assert!(!stderr.contains("panicked"), "{stderr}");
             assert_eq!(stderr.contains(refusal), owner_refuses, "{stderr}");
+            if !owner_refuses {
+                let fallback = stderr.lines().nth(1).unwrap_or_default();
+                let reproduced: Value = serde_json::from_str(fallback)
+                    .unwrap_or_else(|error| panic!("lost {surface} scrub findings: {error}: {stderr}"));
+                assert_eq!(reproduced, report);
+            }
         }
     }
 }
