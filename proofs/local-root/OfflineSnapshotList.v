@@ -264,3 +264,22 @@ Proof. reflexivity. Qed.
 
 Print Assumptions sparse_extract_matches_dense_at_offset.
 Print Assumptions sparse_extract_keeps_trailing_hole.
+
+(* The complete exported report combines authenticated filesystem rows.
+   None represents refusal rather than an empty filesystem's report. *)
+Definition exported_hold_inventory {Row : Type} (reports : list (option (list Row))) :=
+  fold_right (fun report rest =>
+    match report, rest with
+    | Some rows, Some more => Some (rows ++ more)
+    | _, _ => None
+    end) (Some nil) reports.
+
+Theorem exported_hold_inventory_never_reports_a_partial_result {Row : Type}
+    (reports : list (option (list Row))) :
+  In None reports -> exported_hold_inventory reports = None.
+Proof.
+  induction reports as [|[rows|] rest IH]; simpl; [contradiction| |reflexivity].
+  intros [impossible|refused]; [discriminate|now rewrite (IH refused)].
+Qed.
+
+Print Assumptions exported_hold_inventory_never_reports_a_partial_result.

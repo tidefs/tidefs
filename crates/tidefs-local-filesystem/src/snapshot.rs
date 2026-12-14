@@ -1634,6 +1634,32 @@ fn ensure_snapshot_record_typed_root(
     Ok(())
 }
 
+fn authenticated_offline_snapshot_state(
+    runtime: &mut tidefs_pool_runtime::PoolRuntime,
+    path: &str,
+    key: crate::RootAuthenticationKey,
+) -> Result<crate::FileSystemState> {
+    if !runtime.pool().is_read_only() {
+        return Err(FileSystemError::CorruptState {
+            reason: "offline snapshot inspection requires a read-only Pool",
+        });
+    }
+    let catalog = runtime.dataset_catalog();
+    let id = catalog.mount_lookup(path).map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+    if catalog.dataset_type(path).ok() != Some(DatasetType::Filesystem)
+        || catalog.lifecycle_state(path).map(|state| state.to_u8()).ok() != Some(0)
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "snapshot inventory requires an active filesystem",
+        });
+    }
+    let (state, _, _) = crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
+        runtime, id, key, crate::RecoveryPolicy::ReadOnly,
+    )?;
+    ensure_snapshot_authority_consistent(runtime, &state, path, id)?;
+    Ok(state)
+}
+
 fn snapshot_descriptor(record: &SnapshotRecord) -> SnapshotDescriptor {
     SnapshotDescriptor {
         name: snapshot_record_display_name(record),
@@ -1666,30 +1692,7 @@ impl LocalFileSystem {
         path: &str,
         key: crate::RootAuthenticationKey,
     ) -> Result<Vec<SnapshotDescriptor>> {
-        if !runtime.pool().is_read_only() {
-            return Err(FileSystemError::CorruptState {
-                reason: "offline snapshot inspection requires a read-only Pool",
-            });
-        }
-        let catalog = runtime.dataset_catalog();
-        let id = catalog
-            .mount_lookup(path)
-            .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
-        if catalog.dataset_type(path).ok() != Some(DatasetType::Filesystem)
-            || catalog
-                .lifecycle_state(path)
-                .map(|state| state.to_u8())
-                .ok()
-                != Some(0)
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot inventory requires an active filesystem",
-            });
-        }
-        let (state, _, _) = crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
-            runtime, id, key, crate::RecoveryPolicy::ReadOnly,
-        )?;
-        ensure_snapshot_authority_consistent(runtime, &state, path, id)?;
+        let state = authenticated_offline_snapshot_state(runtime, path, key)?;
         Ok(state
             .snapshots
             .values()
@@ -1700,6 +1703,20 @@ impl LocalFileSystem {
                 row
             })
             .collect())
+    }
+
+    /// Read held entries without attaching the filesystem or changing the Pool.
+    pub fn inspect_named_filesystem_holds(
+        runtime: &mut tidefs_pool_runtime::PoolRuntime,
+        path: &str,
+        key: crate::RootAuthenticationKey,
+    ) -> Result<Vec<HoldInfo>> {
+        let state = authenticated_offline_snapshot_state(runtime, path, key)?;
+        Ok(state.snapshots.values().filter(|record| record.hold_count > 0).map(|record| {
+            let mut row = snapshot_hold_info(record);
+            row.snapshot_name = snapshot_record_catalog_name_for_dataset(record, path);
+            row
+        }).collect())
     }
 
     /// List snapshot metadata only after validating the Pool catalog and

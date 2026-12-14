@@ -2885,6 +2885,9 @@ fn inspect_exported_snapshot_holds(
             if read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
+            if name.is_none() {
+                return list_exported_filesystem_holds(read_only, &options);
+            }
             let key = super::required_root_authentication_key("snapshot holds")?;
             let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
                 .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
@@ -2900,6 +2903,36 @@ fn inspect_exported_snapshot_holds(
         }
         Err(error) => Err(format!("offline Pool inspection refused: {error}")),
     }
+}
+
+fn list_exported_filesystem_holds(
+    read_only: tidefs_local_object_store::pool::Pool,
+    options: &StoreOptions,
+) -> Result<Vec<HoldInfo>, String> {
+    let mut runtime = PoolRuntime::open(read_only)
+        .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+    let has_root = runtime.dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID)
+        .is_some_and(|root| root.kind == tidefs_pool_runtime::DatasetRootKind::Filesystem);
+    let named: Vec<_> = runtime.dataset_catalog().list_all().into_iter()
+        .filter(|(path, _, kind, ..)| path != "root" && *kind == tidefs_dataset_lifecycle::DatasetType::Filesystem)
+        .map(|(path, ..)| path)
+        .collect();
+    let mut holds = Vec::new();
+    if !has_root && named.is_empty() {
+        return Ok(holds);
+    }
+    let key = super::required_root_authentication_key("snapshot holds")?;
+    for path in named {
+        holds.extend(LocalFileSystem::inspect_named_filesystem_holds(&mut runtime, &path, key)
+            .map_err(|error| format!("failed to inspect filesystem '{path}' holds: {error}"))?);
+    }
+    if has_root {
+        let fs = LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
+            .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+        holds.extend(fs.list_holds());
+    }
+    holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
+    Ok(holds)
 }
 
 fn read_snapshot_holds(fs: &LocalFileSystem, name: Option<&str>) -> Result<Vec<HoldInfo>, String> {
