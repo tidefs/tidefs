@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 fn ctl() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
@@ -15,6 +15,18 @@ fn ctl() -> Command {
 fn success(output: Output) -> Vec<u8> {
     assert!(output.status.success(), "{output:?}");
     output.stdout
+}
+
+fn full_stdout() -> Stdio {
+    Stdio::from(File::options().write(true).open("/dev/full").unwrap())
+}
+
+fn assert_rollback_confirmation_loss(output: Output, pool: &str, outcome: &str) {
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "rollback confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write rollback confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(pool) && diagnostic.contains(outcome), "{diagnostic}");
+    assert!(!diagnostic.contains("panicked"), "{diagnostic}");
 }
 
 fn json(command: &mut Command) -> Value {
@@ -210,7 +222,7 @@ fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
 }
 
 #[test]
-#[ignore = "requires writable TideFS runtime directories"]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
 fn offline_volume_rollback_restores_an_exported_mirror() {
     check_offline_mirror_rollback(None, false);
 }
@@ -611,7 +623,7 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
 }
 
 #[test]
-#[ignore = "requires writable TideFS runtime directories"]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_authenticates_the_saved_root_before_writes() {
     use tidefs_local_filesystem::{
         LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey,
@@ -697,21 +709,20 @@ fn offline_filesystem_rollback_authenticates_the_saved_root_before_writes() {
             "{wrong_key:?}"
         );
     });
-    let result = success(rollback("saved").output().unwrap());
-    assert!(
-        String::from_utf8_lossy(&result).contains("rolled back to snapshot 'saved'"),
-        "{result:?}"
-    );
+    let result = rollback("saved").stdout(full_stdout()).output().unwrap();
     let reopened = filesystem(
         PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
             .unwrap(),
         RecoveryPolicy::ReadOnly,
     );
     assert_eq!(reopened.read_file("/payload").unwrap(), [0x51; 4096]);
-    assert_eq!(
-        json(ctl().args(["pool", "scan", "--devices"]).args(&members))["devices"][0]["pool_state"],
-        "EXPORTED"
-    );
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let member = &scan["devices"][0];
+    assert_eq!(member["pool_state"], "EXPORTED", "{scan}");
+    let uuid = member["pool_guid"]
+        .as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
+    assert_rollback_confirmation_loss(result, &pool, "rolled back to snapshot 'saved'");
 }
 
 #[test]
@@ -1758,6 +1769,7 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
     rollback
         .args(["snapshot", "rollback", &target, "--devices"])
         .args(&members);
+    let mut lost_confirmation = None;
     if let Some(fault) = selector_fault {
         rollback
             .env("LD_PRELOAD", fault)
@@ -1784,9 +1796,11 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
             matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
             "uncertain rollback left an import claim after exit: {probe:?}"
         );
-    } else {
+    } else if fill {
         let result = success(rollback.output().unwrap());
         assert!(String::from_utf8_lossy(&result).contains("restored to 'data'"));
+    } else {
+        lost_confirmation = Some(rollback.stdout(full_stdout()).output().unwrap());
     }
     let labels = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     let labels = labels["devices"].as_array().unwrap();
@@ -1827,6 +1841,11 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
             volume.read_blocks(&reopened, 1, 31).unwrap(),
             [0; 31 * 4096]
         );
+    }
+    if let Some(output) = lost_confirmation {
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
+        assert_rollback_confirmation_loss(output, &pool, "volume snapshot 'data@saved' restored to 'data'");
     }
 }
 
