@@ -20027,6 +20027,14 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
+**Taken — session b851, M3 read-only FUSE observation of acknowledged native file ranges.**
+After the packaged native VFS acknowledges `O_DSYNC`/`fdatasync`, stop
+its VM without a fold. Compare read-only native and read-only FUSE
+opens of the exact member, with hash checks proving neither changes
+it. Pin the selected head and bytes; keep writable FUSE recovery as a
+positive control. This scope is the existing filesystem overwrite log,
+not the new write format, Pool replayable block, or fresh-file admission.
+
 **Design — admit the first file extent through the shared replay authority.**
 The [checked model](design/foreground-storage-redesign.md#admit-the-first-file-extent-through-the-shared-replay-authority)
 binds the acknowledged cut to file size, bytes, and usage before and
