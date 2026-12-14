@@ -14713,6 +14713,117 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
+    use std::io::Read;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "rollback-open-unlink");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let root = File::open(&pool.mount).unwrap();
+    let keep = pool.mount.join("keep");
+    fs::write(&keep, b"captured linked file").unwrap();
+    File::open(&keep).unwrap().sync_all().unwrap();
+    let victim = pool.mount.join("victim");
+    let mut bytes = vec![0x71; 128 << 10];
+    fs::write(&victim, &bytes).unwrap();
+    let mut handle = File::options()
+        .read(true)
+        .write(true)
+        .open(&victim)
+        .unwrap();
+    rustix::fs::fallocate(
+        &handle,
+        rustix::fs::FallocateFlags::empty(),
+        bytes.len() as u64,
+        64 << 10,
+    )
+    .unwrap();
+    bytes.resize(192 << 10, 0);
+    handle.sync_all().unwrap();
+    fs::remove_file(&victim).unwrap();
+    root.sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+    let mut retained = Vec::new();
+    handle.read_to_end(&mut retained).unwrap();
+    assert_eq!(retained, bytes);
+    drop(handle);
+    fs::write(&keep, b"changed linked file!").unwrap();
+    File::open(&keep).unwrap().sync_all().unwrap();
+    root.sync_all().unwrap();
+    drop(root);
+    pool.export();
+
+    let metadata = work.path().join("cold");
+    fs::create_dir(&metadata).unwrap();
+    let members = [pool.member.clone()];
+    let open_cold = || {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &metadata,
+            &members,
+            &pool.name,
+            PoolRedundancyPolicy::default(),
+            StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap()
+    };
+    let before = open_cold();
+    assert_eq!(before.stats().inode_count, 2);
+    let live_used = before.dataset_capacity().used_bytes();
+    let live_reserved = before.dataset_capacity().reserved_bytes();
+    let runtime = before.pool_runtime();
+    let id = runtime
+        .dataset_catalog()
+        .snapshot_lookup("root@saved")
+        .unwrap();
+    let retained_root = *runtime.dataset_root(id).unwrap();
+    drop(before);
+
+    success(
+        ctl()
+            .args(["snapshot", "rollback", &target, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap(),
+    );
+    // A writable reopen would independently reap zero-link inodes and hide
+    // a rollback that selected one. Inspect exactly what rollback selected.
+    let mut restored = open_cold();
+    assert_eq!(
+        restored.read_file("/keep").unwrap(),
+        b"captured linked file"
+    );
+    assert_eq!(
+        restored.pool_runtime().dataset_root(id),
+        Some(&retained_root)
+    );
+    assert_eq!(
+        restored
+            .extract_snapshot_file_from_open_pool("saved", "/keep")
+            .unwrap(),
+        b"captured linked file"
+    );
+    assert_eq!(
+        restored.stats().inode_count,
+        2,
+        "rollback restored a captured orphan"
+    );
+    assert_eq!(restored.dataset_capacity().used_bytes(), live_used);
+    assert_eq!(restored.dataset_capacity().reserved_bytes(), live_reserved);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_property_receipts_match_set_and_clear() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-receipts");
