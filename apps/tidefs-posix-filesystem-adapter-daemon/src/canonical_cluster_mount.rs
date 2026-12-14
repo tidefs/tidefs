@@ -101,6 +101,18 @@ impl Adapter<'_, '_> {
             PosixAttrs::canonical_file(self.owner, true, file.size, file.links),
         )
     }
+    fn remember_directory_failure(&mut self, operation: &str, error: io::ErrorKind) {
+        // Keep only the first failure. The CLI reports it after the session stops.
+        self.report.first_directory_failure.get_or_insert_with(|| {
+            let mut line =
+                format!("first directory observation EIO during {operation} ({error:?})");
+            if let Some((slot, kind)) = self.queue.first_failed_route() {
+                use std::fmt::Write;
+                let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
+            }
+            line
+        });
+    }
     // Never write to a potentially blocked log while serving the kernel.
     // Only the first error survives. Neither file operands nor arbitrary
     // peer error messages belong in the mount summary.
@@ -186,11 +198,8 @@ impl Filesystem for Adapter<'_, '_> {
             // Linux checks root permissions before OPENDIR. Only the fixed
             // mount attributes are available on the way to a recovery sync.
             if !self.queue.pending() {
-                if self
-                    .runtime
-                    .block_on(self.queue.check_mounted_view())
-                    .is_err()
-                {
+                if let Err(error) = self.runtime.block_on(self.queue.check_mounted_view()) {
+                    self.remember_directory_failure("root GETATTR", error.kind());
                     return reply.error(libc::EIO);
                 }
             }
@@ -463,7 +472,10 @@ impl Filesystem for Adapter<'_, '_> {
         } else {
             match self.runtime.block_on(self.queue.capture_directory()) {
                 Ok(rows) => Some(rows),
-                Err(_) => return reply.error(libc::EIO),
+                Err(error) => {
+                    self.remember_directory_failure("OPENDIR", error.kind());
+                    return reply.error(libc::EIO);
+                }
             }
         };
         self.last = fh;
@@ -481,11 +493,8 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(rows) = self.directories[&fh].as_deref() else {
             return reply.error(libc::EIO);
         };
-        if self
-            .runtime
-            .block_on(self.queue.check_mounted_view())
-            .is_err()
-        {
+        if let Err(error) = self.runtime.block_on(self.queue.check_mounted_view()) {
+            self.remember_directory_failure("READDIR", error.kind());
             return reply.error(libc::EIO);
         }
         super::canonical_mount::directory_page(rows, offset, reply);
@@ -529,6 +538,7 @@ impl Adapter<'_, '_> {
 #[derive(Default)]
 pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
+    pub first_directory_failure: Option<String>,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
     // exact retry proves the pending edit never changed the file.

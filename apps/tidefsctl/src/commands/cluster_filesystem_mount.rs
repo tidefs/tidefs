@@ -101,9 +101,13 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 }
             });
             let returned = rt.block_on(queue.finish_unmounted(return_grant));
-            for message in [report.first_write_failure.as_deref(), size_warning]
-                .into_iter()
-                .flatten()
+            for message in [
+                report.first_write_failure.as_deref(),
+                size_warning,
+                report.first_directory_failure.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 cluster_message(format_args!("cluster filesystem-mount: {message}"));
             }

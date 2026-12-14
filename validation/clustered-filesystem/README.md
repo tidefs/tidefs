@@ -2057,6 +2057,31 @@ directory-capture failure. The default fixture is unchanged.
 | Majority run log | `a293a2800d2944058ca06d4a876a98a57dd511079c638e0b69f570e390549f7f` |
 | Minority run log | `e8ec618e2996477ccd5d11acb453933af532446334e16d788e5cf8d6426c33b3` |
 
+#### Identify the first failed directory observation
+
+After the clustered FUSE session stops, the CLI can report the first
+failed directory observation: the root `GETATTR`, a fresh `OPENDIR`, or
+a `READDIR` on a retained handle. The report includes the error kind
+and, when available, the first failed voter route. It does not expose
+paths or peer error text. It is not evidence that the grant returned.
+
+In three mounted minority trials with OpenRaft `0.10.2`, a different
+operation failed first in each run. The fixture then checked that a
+second observation failed and restored quorum. The holder reported
+only the first failure after unmount, not while mounted. All 64 captures
+listed the expected names, and the holder returned its grant without a
+filesystem edit. The baseline `OPENDIR` trial also recovered and returned
+its grant, but did not identify the failed observation. These controlled
+cuts do not explain the earlier intermittent failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with the observation report | `18f53f3da585f87782b236e1d89e0edc29fd1227c1daa9b925bdf3ed61b6527a` |
+| Baseline log | `4f382fb010a1ed6b91edc260a3537029b096af786ac6f0d2c377222cc5ab5e2c` |
+| First `OPENDIR` failure | `c876e19a3a7315d9562111b93a651e19ed6af2aa3dffa777ce428fc0d57fd9d3` |
+| First `READDIR` failure | `a48a232c30590493a60253a0c7ca066404f29f6e9b8fa6ad0f416dea441f7653` |
+| First root `GETATTR` failure | `e47f91b5798987b3303971cd2587f8f85a7481ed9b45ee1ce191d69adc395901` |
+
 ### Stat an open file during a leader election
 
 Run `--mounted --resize --stat-election`. Resize the file on the original
