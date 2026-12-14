@@ -4343,11 +4343,11 @@ the exact source. A single writable root accepted name-only create and delete;
 read-only and imported-but-unmounted roots refused. The exported bookmark
 lifecycle still passed.
 
-**Taken — snajpagent 841f, bookmark edits on named live filesystems.**
-Accept a qualified bookmark target and local source entry. Route to the
-exact visible writable filesystem; refuse unmounted and read-only targets
-without changing the root or siblings. Keep legacy root and exported
-bookmark edits unchanged.
+**Create and delete bookmarks on named live filesystems.** Linux FUSE
+accepted `POOL/FILESYSTEM@BOOKMARK` with a local source name for creation.
+The child edit left root and sibling entries unchanged and survived remount.
+Unmounted, read-only, volume, and exported targets refused. Existing root
+and exported bookmark operations passed their regression tests.
 
 **Offline bookmark edits retain the admitted entry identity.** Creation
 checks the source and deletion checks the bookmark again after writable
