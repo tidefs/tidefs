@@ -999,11 +999,9 @@ impl SecondaryFilesystemMounts {
         self.mounts.push(mount);
     }
 
-    fn visible_secondary_mounts<'a>(&'a self, table: &'a [u8]) -> impl Iterator<Item = &'a SecondaryFilesystemMount> {
-        self.mounts.iter().filter(|mount| {
-            !mount.session.guard.is_finished()
-                && FuseExportUnmount::mount_from_table(&mount.unmount.path, table)
-                    .is_ok_and(|identity| identity == mount.unmount.identity)
+    fn visible_secondary_mounts<'a>(&'a self, rows: &'a [MountInfoRow<'a>]) -> impl Iterator<Item = &'a SecondaryFilesystemMount> {
+        self.mounts.iter().filter(move |mount| {
+            !mount.session.guard.is_finished() && mount.unmount.is_visible_in_inventory(rows)
         })
     }
 
@@ -1014,9 +1012,7 @@ impl SecondaryFilesystemMounts {
         }
         let Ok(table) = fs::read("/proc/self/mountinfo") else { return (None, paths); };
         let rows: Vec<_> = mountinfo_rows(&table).collect();
-        for mount in self.mounts.iter().filter(|mount| {
-            !mount.session.guard.is_finished() && mount.unmount.is_visible_in_inventory(&rows)
-        }) {
+        for mount in self.visible_secondary_mounts(&rows) {
             paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
         }
         let primary = self.primary_mount.as_ref()
@@ -2344,7 +2340,8 @@ fn snapshot_inventory(
                     return LivePoolAdminResponse::error(1, format!("snapshot {operation}: read mountinfo: {error}"));
                 }
             };
-            visible.extend(mounts.visible_secondary_mounts(&table).map(|mount| mount.dataset_id));
+            let rows: Vec<_> = mountinfo_rows(&table).collect();
+            visible.extend(mounts.visible_secondary_mounts(&rows).map(|mount| mount.dataset_id));
         }
         return if request.command == LivePoolAdminCommand::SnapshotHolds {
             pool_owner.live_snapshot_holds(&request.args, &visible)
