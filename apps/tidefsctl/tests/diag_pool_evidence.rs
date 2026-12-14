@@ -139,3 +139,37 @@ fn offline_pool_evidence_rejects_an_index_outside_the_roster() {
     assert!(!report.to_string().contains("out-of-range-member"));
     assert_eq!(fs::read(&invalid).unwrap(), before);
 }
+
+#[test]
+fn offline_pool_evidence_uses_only_checked_system_area_headers() {
+    let temp = tempfile::tempdir().unwrap();
+    let good = temp.path().join("member-a");
+    let damaged = temp.path().join("member-b");
+    write_member(&good, 0, PoolState::Exported, Some(41));
+    write_member(&damaged, 1, PoolState::Exported, Some(42));
+    let clean = diag(&[&good, &damaged]);
+    assert_eq!(clean["entries"][0]["latest_txg"], 42, "{clean}");
+
+    // Damage the header checksum without touching either count or the
+    // independently checksummed root record immediately following it.
+    let file = File::options().read(true).write(true).open(&damaged).unwrap();
+    let mut checksum_byte = [0];
+    file.read_exact_at(&mut checksum_byte, SYSTEM_AREA + 24).unwrap();
+    file.write_all_at(&[checksum_byte[0] ^ 1], SYSTEM_AREA + 24).unwrap();
+    file.sync_all().unwrap();
+    let before = fs::read(&damaged).unwrap();
+
+    let lone = diag(&[&damaged]);
+    assert_eq!(lone["availability"], "limited", "{lone}");
+    assert_eq!(lone["entries"][0]["committed_root_count"], 0);
+    assert!(lone["entries"][0]["latest_txg"].is_null());
+    for members in [
+        [good.as_path(), damaged.as_path()],
+        [damaged.as_path(), good.as_path()],
+    ] {
+        let report = diag(&members);
+        assert_eq!(report["availability"], "available", "{report}");
+        assert_eq!(report["entries"][0]["latest_txg"], 41, "{report}");
+    }
+    assert_eq!(fs::read(&damaged).unwrap(), before);
+}

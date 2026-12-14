@@ -3491,9 +3491,12 @@ limited label-only evidence when Pool assembly rejects the roster. A copied
 member gets the same redacted classification. Genuine complete and degraded
 inputs still report located roots; this does not certify Store integrity.
 
-**Taken — snajpagent ba0690, validate the system-area header for diagnostic roots.**
-Do not locate system-area root entries from unchecked header magic, version,
-or counts. Keep independently checked segment footer evidence separate.
+**Offline diagnostic roots require a valid system-area header.** On Linux,
+`diag --devices` reported a root after the header checksum was damaged but
+the root record was left intact. The locator now validates the header before
+using its counts and reads only complete entries within the scan bound. A
+healthy member still supplies its root in either input order. Independently
+checked segment footer evidence is unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
