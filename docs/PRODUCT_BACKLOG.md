@@ -26906,6 +26906,12 @@ reopen passed. The worker keeps one verified result, without the pin,
 and rechecks the cursor, generation, both births and mount access.
 Initial admission and time spent in member I/O remain unbounded.
 
+**Taken — snajpagent, refuse local FUSE unmount before detach when the Pool owner is busy.**
+Use the existing typed retryable refusal if the catalog lookup would
+queue behind a held member read. Keep the same mounted carrier on
+refusal. Verify a retry closes it normally on Linux FUSE after releasing
+a live scrub. Leave actual carrier drain and export custody unchanged.
+
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
 512 MiB preallocated file members, a 64 MiB guard, and a 32 MiB file
