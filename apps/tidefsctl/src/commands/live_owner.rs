@@ -1854,7 +1854,7 @@ fn print_live_owner_response(
                 );
             } else if matches!(
                 (route.command, route.operation),
-                ("dataset", "rename") | ("snapshot", "destroy" | "prune" | "rollback")
+                ("dataset", "rename") | ("snapshot", "create" | "destroy" | "prune" | "rollback")
             ) {
                 let result = {
                     let mut stdout = io::stdout().lock();
