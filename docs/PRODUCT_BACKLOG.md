@@ -55785,11 +55785,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: serve a volume and filesystem from one Pool.**
-Use a single writable Pool import for both authorized datasets; do not
-relax exclusive import fencing to let two owners open the same Pool.
-Start with the paired admission and ownership boundary. Verify both guest
-devices, durable handback and independent rejection of a wrong dataset.
+**Taken — FPGA gateware maintainer: recover both SUME attachments sharing one Pool.**
+Interrupt a paired writer after acknowledged Linux I/O. Keep both histories
+unresolved until the old card and DMA are isolated and a trusted supervisor
+approves the one recovered root for both exact successor sessions.
+
+One writable Pool import now serves both live writable datasets. Linux
+synced both and read the same bytes after both ports drained and the Pool
+reopened. The carrier refused a wrong UUID for either dataset before
+activating the Pool or changing either history. Paired explicit recovery,
+snapshot and read-only selections, and live replacement remain separate work.
 
 The SUME launcher can now open both raw Ethernet interfaces without
 inherited frame sockets and drop startup capabilities before opening the
