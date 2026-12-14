@@ -3783,6 +3783,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, launch a storage node from JSON without duplicate flags.**
+Use the JSON file as the sole configuration source. Reject mixed launch modes
+rather than silently ignoring command-line settings.
+
 **Storage-node snapshot receive preserves its receipt when stdout fails.**
 On Linux loopback, the receiver reopened the exact data after the client's
 stdout failed. The client exited 1 rather than panicking and printed the
