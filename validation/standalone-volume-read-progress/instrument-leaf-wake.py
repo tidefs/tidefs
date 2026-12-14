@@ -21,13 +21,36 @@ if mode == 'foreground-transfer':
     path.write_text(text.replace(target, 'if read_only || retire.recv().is_err()'
                                  ' || std::env::var_os("TIDEFS_QA_FOREGROUND_TRANSFER").is_some() {'))
     sys.exit(0)
-assert mode in ('edit', 'read', 'payload', 'deadline', 'terminal-hole')
+assert mode in ('edit', 'read', 'payload', 'deadline', 'terminal-hole', 'terminal-reentry')
 insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs',
        '        turn.wait(event, remaining);', '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
             std::fs::File::create(std::path::PathBuf::from(dir).join("turn-waiting"))
                 .expect("QA checkpoint wait marker");
         }
 ''')
+if mode == 'terminal-reentry':
+    backend = source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    start = text.index('let map = map.read_with_release(')
+    target = ('                        guard = loop {\n' if 'Decide under the same owner' in text[start:]
+              else '                        guard = lock_standalone_media(runtime)?;\n')
+    at = text.index(target, start)
+    hook = """                        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
+                            use std::io::Read as _;
+                            let dir = std::path::PathBuf::from(dir);
+                            if std::fs::remove_file(dir.join("reentry-arm")).is_ok() {
+                                assert!(map.is_some() && !admission.closed(), "QA requires a map and an open turn");
+                                let mut gate = std::fs::File::open(dir.join("reentry-release"))
+                                    .expect("QA map reentry FIFO");
+                                std::fs::File::create(dir.join("reentry-held")).expect("QA map reentry marker");
+                                let mut release = [0];
+                                gate.read_exact(&mut release).expect("QA map reentry byte");
+                                assert_eq!(release, [b'g']);
+                            }
+                        }
+"""
+    backend.write_text(text[:at] + hook + text[at:])
+    sys.exit(0)
 if mode == 'terminal-hole':
     backend = source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
     text = backend.read_text()

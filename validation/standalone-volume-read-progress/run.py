@@ -489,6 +489,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
     pack_then_map = pack_during_sync and pair_boundary is not None
+    terminal_reentry = bool(terminal_hole and terminal_hole.startswith('reentry-'))
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
     images = [row / "member"]
     if pair_mirror:
@@ -499,7 +500,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             f.truncate((16 if exhaust_while_pinned or foreground_history_fault else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
-    if expired_turn or late_clean_flush:
+    if expired_turn or late_clean_flush or terminal_reentry:
         volumes += ('guard',)
     if disjoint_pair_read:
         volumes += ('witness',)
@@ -1536,7 +1537,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             allocation_offset.write_text(str(allocation))
             probed_env['TIDEFS_TEST_STALL_EXACT_READ_OFFSET'] = str(allocation_offset)
         hold_decode = hold_edit_decode or hold_read_decode or hold_payload_assembly
-        if hold_decode or terminal_hole:
+        if terminal_reentry:
+            reentry_release = row / 'reentry-release'
+            os.mkfifo(reentry_release, 0o600)
+            followup_gate = os.open(reentry_release, os.O_RDWR | os.O_NONBLOCK)
+            probed_env['TIDEFS_QA_LEAF_WAKE'] = str(row)
+        elif hold_decode or terminal_hole:
             decode_gate = row / 'decode-release'
             os.mkfifo(decode_gate, 0o600)
             extra_sync_gate = os.open(decode_gate, os.O_RDWR | os.O_NONBLOCK)
@@ -1729,6 +1735,15 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if exhaust_while_pinned:
             before = raw_selector(image)
             assert before is not None, 'fixture needs matching inventory selectors at the hold'
+        if terminal_reentry:
+            at = OFFSET if terminal_hole == 'reentry-data-wait' else ALLOCATION
+            serial = start_actor('guard', devices['guard'], 1, at)
+            (row / 'reentry-arm').touch(exist_ok=False)
+            start(serial)
+            deadline = time.monotonic() + 5
+            while not (row / 'reentry-held').exists() and time.monotonic() < deadline:
+                time.sleep(.005)
+            assert (row / 'reentry-held').exists(), 'second read did not see open admission at reentry'
         second.stdin.write(b"g")
         second.stdin.flush()
         assert select([second.stdout], [], [], 5)[0]
@@ -1744,7 +1759,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               and expired_turn not in ('wake-wait', 'settle-resume'))
             if zeroout != 'early-refusal':
                 assert not select([second.stdout], [], [], .10)[0], 'boundary request returned while pinned'
-            if terminal_hole:
+            if terminal_reentry:
+                deadline = time.monotonic() + .5
+                while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert (row / 'turn-waiting').exists(), 'no reserved checkpoint turn'
+                during = raw_selector(image)
+                os.write(followup_gate, b'g')
+                os.close(followup_gate)
+                followup_gate = None
+                overlap = bool(select([serial.stdout], [], [], .25)[0])
+                assert overlap == (terminal_hole == 'reentry-overlap'), 'wrong reentry completion order'
+                assert not select([first.stdout, second.stdout], [], [], 0)[0]
+                assert raw_selector(image) == during, 'checkpoint selected while the older pin was held'
+                print('reentered read replied during drain' if overlap else 'reentered read waited during drain', flush=True)
+                os.write(gate, b'g')
+            elif terminal_hole:
                 deadline = time.monotonic() + .5
                 while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
                     time.sleep(.005)
@@ -1923,6 +1953,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 10)[0]
                 assert first.stdout.readline() == (b'synced\n' if hold_edit_decode else b'verified\n')
                 assert first.wait(timeout=5) == 0
+            if terminal_reentry:
+                assert select([serial.stdout], [], [], 5)[0]
+                assert serial.stdout.readline() == b'verified\n' and serial.wait(timeout=5) == 0
             if crossing_terminal_hole:
                 reads = [(at, size) for op, at, size in issued_requests(dev) if op.startswith('R')]
                 assert reads == [(offset, primary_blocks * BLOCK)], reads
@@ -1945,8 +1978,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['sibling'], expected)
             if zeroout:
                 direct_check(devices['sibling'], bytes(BLOCK), ALLOCATION)
-            if expired_turn or late_clean_flush:
+            if expired_turn or late_clean_flush or terminal_reentry:
                 direct_check(devices['guard'], payload('guard'))
+                if terminal_reentry:
+                    direct_check(devices['guard'], bytes(BLOCK), ALLOCATION)
             stop(devices)
             if fault_refused:
                 print('exact predecessor reopened', flush=True)
@@ -2273,7 +2308,8 @@ if __name__ == "__main__":
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
-        parser.add_argument('--terminal-hole', choices=('wait', 'overlap', 'data-wait'),
+        parser.add_argument('--terminal-hole', choices=('wait', 'overlap', 'data-wait',
+                                                         'reentry-wait', 'reentry-overlap', 'reentry-data-wait'),
                             help='hold a woken checkpoint while a hole or a data read resumes')
         parser.add_argument('--reserved-history-fault', choices=('refuse', 'resume', 'exhaust'),
                             help='inject one or two historical receipt read errors at a reserved checkpoint')
@@ -2527,7 +2563,7 @@ if __name__ == "__main__":
         if args.terminal_hole and (not args.hold_volume_leaf or not args.exhaust_while_pinned
                                   or args.resume_at < 0 or args.zeroout or args.expired_turn or args.pair_mirror
                                   or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly
-                                  or args.mapped_hole != (args.terminal_hole != 'data-wait')):
+                                  or args.mapped_hole != (not args.terminal_hole.endswith('data-wait'))):
             parser.error('--terminal-hole requires a singleton leaf hold and pressure write; use --mapped-hole unless data-wait')
         if args.reserved_history_fault and (args.terminal_hole != 'overlap' or args.late_clean_flush):
             parser.error('--reserved-history-fault requires a terminal hole without the late FLUSH probe')
