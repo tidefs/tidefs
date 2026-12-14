@@ -57178,10 +57178,14 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: verify file allocation and zero ranges through virtio-fs.**
-Exercise Linux `fallocate` on the named card filesystem. Verify that
-`KEEP_SIZE` reserves space without changing EOF and `ZERO_RANGE` preserves
-neighboring data. Check what survives a cold reopen without a host mount.
+**Taken — FPGA gateware maintainer: recover after a lost virtio-fs sync reply.**
+Drop both copies of a file sync reply on the card's storage link after
+TideFS commits it. Check the Linux error, continued I/O on the independent
+block function, and file recovery from the explicitly approved Pool root.
+
+Linux verified `fallocate` over virtio-fs. `KEEP_SIZE` kept EOF unchanged
+and reported a 4 KiB reservation; `ZERO_RANGE` cleared only the requested
+bytes. Both results and the unrelated block payload survived cold reopen.
 
 Linux verified cross-directory `renameat2` through the card model.
 `RENAME_NOREPLACE` returned `EEXIST` and kept both bindings;
