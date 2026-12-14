@@ -990,3 +990,34 @@ unsent or uncertain. Local queue order is not host fairness.
 | Optimized Linux mount binary | `2a4f788c72fcea6bbfe4a5570a1c596a69064a48e16ed9e340926ce28ef0defb` |
 | Baseline and candidate mounted transcripts | `9861274108417511f24c76452424bbf6e229ea16234a2231be24233836ffd2e7`; `9e846f0377892feed9016f0ed2a12995b16ecbb763e78651c05ea2657cacd849` |
 | Comparison transcript | `2df251c3d315c242a7c30db295b78e48a763c3144852cc8685dcbab45f994a54` |
+
+## Fail between the two host WRITE posts
+
+The Pool owner can reserve two placements without the host accepting
+both. The host checks its own capacity on each packet. The mounted
+fixture holds the first worker so the second post cannot pass by racing
+its release. The test only interposes the named disposable processes.
+
+| Second half | How the fixture establishes the outcome | Selected result |
+| --- | --- | --- |
+| Busy at the Pool cap | Two host WRITE workers, cap one; the first job holds the Pool's slot. The second receives a native Busy reply. Another Pool's WRITE still runs. | `EAGAIN` after the first job drains. The selector and live bytes stay old. |
+| Busy at the host cap | Three host WRITE workers, cap two. Two other Pools each hold one job; the first half takes the last worker. The second receives a native Busy reply. | `EAGAIN` after the first job drains. The selector and live bytes stay old. A new wide write works once the jobs release their slots. |
+| Definitely unsent | The test fails the second packet before the send syscall, after the first host job starts. | `EPIPE` after the first job drains. A new wide write can reuse the credits. |
+| Uncertain result | The second job reaches the worker; the test drops the owner's result reception while both workers still hold custody. | `EIO` and owner fencing. Takeover fails with both jobs held and again after the first drains. After both drain, reimport sees the old view and both destinations as free. |
+
+Both Busy cases leave the separate READ service available to the first
+Pool and another Pool. All cases check exact live and retained bytes,
+selector copies, and recovery. No case publishes a prefix, even when
+both unselected bodies reach the member after the owner dies. The test
+measures correctness, not fairness, host throughput, or power loss.
+The focused build uses a libc-routed socket client so the test can
+inject or observe exact packet outcomes. The host dispatcher and its
+actual worker and custody code are unchanged. The six wide publication
+and two mixed-admission mounted checks also pass with the ordinary mount
+binary.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized instrumented mount binary | `8178475aebad0e503d690ba9f697594d4ada6091a4216c5f4f9ce4c0aa780243` |
+| Ordinary host service binary | `2cc108cfd8d643aeda177526be1220be3e73df96f5492f71b8b41ae7b44e273c` |
+| Four-case transcript, repeated byte-for-byte | `395927a33ae41c6bb79830bff48bbc9580dd08106aa0ecd04a2ba2caebb5c3df` |

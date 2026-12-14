@@ -82,3 +82,14 @@ with the two-grain commit baseline, or `--mixed-admission park` with
 one wide and one narrow FUSE WRITE against independent files in the
 same Pool. `compare.py --compare-mixed` runs matched application writes
 and `fsync` on two clients and reports each client's p95 latency.
+
+On `experiment/arena-split-host-post`, `--split-post` exercises a wide
+WRITE whose first host job has started when the second post returns
+busy, fails before send, or loses its terminal result after acceptance.
+Use a private `tidefs-arena-mount` binary built with `rustix/use-libc` so
+its packet send and receive calls reach the test interposer. In this
+pinned tree, that build also needs two temporary casts in
+`crates/tidefs-linux-fsverity/src/pack_move.rs`: use `wire::STATUS as _`
+and `wire::SUBMIT as _` for the ioctl request constants. Neither the
+mount changes nor the interposer is for an installed binary. The host
+service and seeder use their ordinary experiment binaries.
