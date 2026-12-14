@@ -251,6 +251,13 @@ descriptor. The owner fenced writes and kept custody until it reaped the
 worker. A shared service cannot treat EOF as the end of I/O. It needs a
 separate way to establish terminal status before admitting a new writer.
 
+The [owned checkpoint trial](../../validation/mounted-successor-ingress/README.md#retain-a-checkpoint-after-its-inputs-go-away)
+keeps the dependency bytes and the staged debit in the same Pool-owned
+value. Clean cancellation restores the debit. Losing the value with the
+staged debit still in it fences the writer instead. The native receiver
+can use this lifetime once the Store has a separate submit and collect
+boundary; holding an owned checkpoint does not itself split that call.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

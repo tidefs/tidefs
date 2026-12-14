@@ -483,3 +483,32 @@ covers regular member files. The disconnect occurs before `fdatasync`;
 reaping this child does not prove that a shared service can revoke I/O
 already submitted to a device. Native FUSE dispatch, sharing across Pool
 owners, and the block device path remain to be tested.
+
+## Retain a checkpoint after its inputs go away
+
+The parked singleton checkpoint owns the bounded dependency bytes and the
+staged append debit. A Pool test overwrote and dropped the input buffers
+before settlement. Publication and reopen returned the originally funded
+root and dependency bytes. Clean cancellation restored the staged debit
+without advancing the append frontier. Dropping another funded checkpoint
+without restoring its staged debit fenced the writer and kept its charge
+until reopen. The later write did not inherit that charge.
+
+Three Pool tests and two gated member tests passed. The existing private
+FUSE fixture also passed three successful and three injected `EIO` runs
+with the owned checkpoint. A kernel write reached the reserved successor
+slot during the held member barrier. On success it still needed its own
+sync. On failure both calls returned `EIO` and reopen returned the exact
+predecessor bytes. This fixture does not route the ordinary daemon.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `9b3620bd36f1b9f29499599a9faea5e928ad444b` |
+| Pool test executable | `ffe2e543476928d7791caf52814466428b7f17cf39afa63c7356fe9a8c8fca4f` |
+| Pool and member tests | `85f94956c7149f57c360af8619221c6e065639272dcbe90ccfdb10aa57cd56bc` |
+| Mounted fixture executable | `1e67aa1b57efa618b89b7a076138673915e6d976d901db27a57bdacd6d761672` |
+| Six mounted runs | `b39f427b4f7c8bd8e3f4a04bdeda58a5d96bcd16723f92de8ba140adcc354f22` |
+
+The trial copies only the already bounded checkpoint inputs. This is not a
+performance result. The request path still needs an owned Store submission
+and completion; the ordinary FUSE daemon still waits inline.
