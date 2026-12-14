@@ -855,6 +855,8 @@ struct GovernorInner {
     mounted_ram_slot: Option<crate::mounted_ram::Reservation>,
     #[cfg(target_os = "linux")]
     unconfigured_ram_anchor: Option<std::fs::File>,
+    #[cfg(target_os = "linux")]
+    snapshot_ram_cell: Option<crate::mounted_ram::PeerReadReservation>,
 }
 
 impl Governor {
@@ -908,6 +910,8 @@ impl Governor {
                 mounted_ram_slot: None,
                 #[cfg(target_os = "linux")]
                 unconfigured_ram_anchor: None,
+                #[cfg(target_os = "linux")]
+                snapshot_ram_cell: None,
             })),
         })
     }
@@ -965,6 +969,25 @@ impl Governor {
         }
     }
 
+    /// Share a host slot with other small-cache consumers. A snapshot only
+    /// owns one dataset and never borrows a whole configured Pool slot.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn snapshot_read_cache_on_host(pool: [u8; 16], dataset: [u8; 16]) -> Self {
+        use crate::mounted_ram::PeerReadReservation;
+        let cell = PeerReadReservation::on_host(pool, dataset);
+        let limit = if cell.is_reserved() {
+            PeerReadReservation::RESIDENT_BYTES as u64
+        } else if cell.permits_retention() {
+            crate::MOUNTED_READ_RAM_BYTES
+        } else {
+            return Self::mounted_read_cache_with_limit(0);
+        };
+        let governor = Self::mounted_read_cache_with_limit(limit);
+        governor.inner.lock().unwrap().snapshot_ram_cell = Some(cell);
+        governor
+    }
+
     /// Whether this mounted governor holds a host reservation or bypasses it.
     #[must_use]
     pub fn mounted_read_cache_host_status(&self) -> &'static str {
@@ -975,6 +998,10 @@ impl Governor {
         #[cfg(target_os = "linux")]
         if inner.mounted_ram_slot.is_some() {
             return "reserved";
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(cell) = &inner.snapshot_ram_cell {
+            return cell.status();
         }
         "not_configured"
     }

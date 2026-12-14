@@ -1813,7 +1813,10 @@ fn prepare_mount(
         )
         .map_err(|error| format!("open snapshot filesystem '{dataset_path}': {error}"))?;
         #[cfg(target_os = "linux")]
-        let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache_on_host();
+        let read_cache_budget = tidefs_cache_core::Governor::snapshot_read_cache_on_host(
+            filesystem.pool_runtime().pool().pool_guid(),
+            filesystem.mounted_dataset_id(),
+        );
         #[cfg(not(target_os = "linux"))]
         let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache();
         let admission = read_cache_budget.mounted_read_cache_host_status();
