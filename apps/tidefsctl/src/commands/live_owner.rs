@@ -2625,6 +2625,44 @@ mod tests {
     }
 
     #[test]
+    fn successful_integrity_json_requires_exact_live_filesystem_evidence() {
+        let route = LivePoolRoute {
+            command: "pool",
+            operation: "integrity-check",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: true,
+            args: LivePoolAdminArgs::default(),
+        };
+        let exact = serde_json::json!({
+            "pool": "tank",
+            "pool_name": "tank",
+            "pool_uuid": hex_uuid(&[0x42; 16]),
+            "pass": true,
+            "state_source": "live-owner",
+            "scope": "filesystem-dataset",
+        });
+        let response = |value: &serde_json::Value| {
+            LivePoolAdminResponse::ok_machine_json(value.to_string())
+        };
+        assert_eq!(print_live_owner_response(response(&exact), &route).unwrap(), 0);
+        for (field, wrong) in [
+            ("pool_uuid", serde_json::json!(hex_uuid(&[0x23; 16]))),
+            ("pool_name", serde_json::json!("other")),
+            ("pool", serde_json::json!("other")),
+            ("scope", serde_json::json!("local-pool")),
+            ("pass", serde_json::json!(false)),
+        ] {
+            let mut value = exact.clone();
+            value[field] = wrong;
+            assert!(print_live_owner_response(response(&value), &route).is_err(), "{value}");
+        }
+        let mut missing = exact;
+        missing.as_object_mut().unwrap().remove("pool_uuid");
+        assert!(print_live_owner_response(response(&missing), &route).is_err());
+    }
+
+    #[test]
     fn nonzero_machine_report_preserves_body_and_exit_status() {
         let dir = tempfile::tempdir().unwrap();
         let socket_path = dir.path().join("owner.sock");

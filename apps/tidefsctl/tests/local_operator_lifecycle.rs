@@ -13977,14 +13977,18 @@ fn integrity_remove_and_destroy_refuse_two_mounted_pools_with_the_same_name() {
         File::open(&pool.mount).unwrap().sync_all().unwrap();
         created["pool_guid"].as_str().unwrap().replace('-', "")
     };
-    let check_directories = |member, dirs: u64| {
+    let check_directories = |member, uuid: &str, dirs: u64| {
         let report = json(&mut check(member));
         assert_eq!(report["pass"], true, "{report}");
         assert_eq!(report["state_source"], "live-owner", "{report}");
+        assert_eq!(report["scope"], "filesystem-dataset", "{report}");
+        assert_eq!(report["pool"], first.name, "{report}");
+        assert_eq!(report["pool_name"], first.name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
         assert_eq!(report["filesystem"]["directory_count"], dirs, "{report}");
     };
     let first_uuid = mount(&first, 1);
-    check_directories(None, 2);
+    check_directories(None, &first_uuid, 2);
     verify_remove_owner(remove_unknown());
     let destroy = |member: Option<(&Path, &str)>| {
         let mut command = ctl();
@@ -14021,10 +14025,13 @@ fn integrity_remove_and_destroy_refuse_two_mounted_pools_with_the_same_name() {
         expect_live_destroy_refusal(destroy(Some((&pool.member, uuid))), uuid);
     }
     assert_eq!(claims(), held);
-    check_directories(Some(&first.member), 2);
-    check_directories(Some(&second.member), 3);
+    check_directories(Some(&first.member), &first_uuid, 2);
+    check_directories(Some(&second.member), &second_uuid, 3);
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
-    check_directories(None, 3);
+    check_directories(None, &second_uuid, 3);
+    let text = success(check(None).output().unwrap());
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("pass:          yes") && text.contains("not the whole Pool"), "{text}");
     verify_remove_owner(remove_unknown());
     expect_live_destroy_refusal(destroy(None), &second_uuid);
     second.export();
