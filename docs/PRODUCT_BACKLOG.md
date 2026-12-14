@@ -52352,13 +52352,19 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: expose named snapshots on both guest devices.**
-The named card owner serves a live filesystem or volume today. Extend its
-selection to immutable filesystem and volume snapshots, with the normal
-read-only enforcement and a distinct identity. Boot Linux and verify the
-snapshot bytes differ from the live head. Refuse missing or wrong
-snapshots without opening a writable export. This does not change the
-snapshot create or destroy commands.
+**Taken — FPGA gateware maintainer: assemble the LiteX board target.**
+Move the board-side integration beyond the generated simulation top.
+Bind the two virtio functions to a 7-series-class shell with standard
+external LiteDRAM, SFP+ or faster MAC streams, and an external PCIe
+endpoint. Check startup and fault isolation at the actual core boundary.
+Keep the endpoint, MAC and DDR controller outside TideFS. Distinguish
+synthesis from physical bring-up.
+
+[Named snapshots](../gateware/frame/README.md#attach-an-immutable-snapshot)
+now serve over both guest devices. Linux read the captured bytes and block
+capacity after both live heads changed and the live volume grew. Both
+write attempts failed. Wrong IDs, missing snapshots and writable grants
+were refused without changing Pool media or attachment history.
 
 [Explicit card recovery](../gateware/frame/README.md#recover-a-busy-attachment)
 now confirms a fenced session and the exact selected root. Linux synced
