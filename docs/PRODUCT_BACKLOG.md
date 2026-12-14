@@ -5186,10 +5186,12 @@ input orders, with a live owner and after export. The old live route
 returned snapshot inventory from the intact owner. The new check left the
 member images, import claim, and holds unchanged.
 
-**Taken — snajpagent bb61, reopened member identity in snapshot preflight.**
-Check member labels on the same reopened devices used for geometry checks.
-Refuse a blank replacement before explicit list or hold reaches the live owner.
-Keep name-only routing and the offline retained admission unchanged.
+**Explicit snapshot preflight checks reopened member identity.**
+On Linux, replacing a discovered member with a same-size blank file used to
+return live snapshot inventory and add a hold. The preflight now checks
+labels on the handles it measures. The refusal left the hold count, owner
+claim, and blank file unchanged. An intact copy still worked, and its hold
+remained visible after export. Offline retained admission is unchanged.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
