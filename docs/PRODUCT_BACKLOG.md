@@ -4189,6 +4189,10 @@ verified JSON diagnostics for the bad extent and a corrupt layout checksum,
 unchanged member bytes, and no mountpoint or claim. An intact member still
 mounted. The child's checks on opened members are unchanged.
 
+**Taken — snajpagent bb61, validate foreground import layouts before runtime setup.**
+Apply the existing selected-layout and committed-root extent checks before
+creating foreground runtime state. Keep opened-member checks unchanged.
+
 **Fresh background Pool import reports conflicting lifecycle records before launch.**
 On Linux, two mirror members with conflicting lifecycle sequences and no
 complete label family previously started a child and returned a generic
