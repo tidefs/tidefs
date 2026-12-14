@@ -1,8 +1,31 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool List PeanoNat.
+Import ListNotations.
+
+(* The same byte limit admits the Pool label and its qualified selector.
+   Syntax is checked separately; admission never truncates the selector. *)
+Definition qualified_pool_name {Byte : Type} limit syntax_ok (name : list Byte) :=
+  if syntax_ok && Nat.leb (length name) limit then Some name else None.
+
+Theorem qualified_pool_name_admission_is_exact {Byte : Type} limit syntax_ok
+    (name selected : list Byte) :
+  qualified_pool_name limit syntax_ok name = Some selected <->
+  syntax_ok = true /\ length name <= limit /\ selected = name.
+Proof.
+  unfold qualified_pool_name.
+  destruct syntax_ok; cbn; [| intuition discriminate].
+  destruct (Nat.leb (length name) limit) eqn:H.
+  - apply Nat.leb_le in H. split.
+    + intro E. split; [reflexivity|]. split; [exact H|congruence].
+    + intros [_ [_ ->]]. reflexivity.
+  - split; [discriminate|].
+    intros [_ [Fits _]]. apply Nat.leb_le in Fits. congruence.
+Qed.
+
+Print Assumptions qualified_pool_name_admission_is_exact.
+
 (* The caller has already selected one of the two supported mount modes. *)
 Inductive mode := View | Edit.
-Import ListNotations.
 
 (* The recovered catalog maps exact dataset IDs to entries. A filesystem
    carries its root object and whether on-media inode 1 collides with FUSE's

@@ -4,8 +4,8 @@
 use tidefs_dataset_properties::{
     lookup_property, validate_set, PropertyKey, PropertySet, PropertyType, PropertyValue,
 };
+use tidefs_types_pool_label_core::POOL_NAME_MAX;
 
-const MAX_POOL_NAME_LEN: usize = 63;
 pub(crate) const MAX_DATASET_PATH_LEN: usize = 4096;
 const MAX_DATASET_COMPONENT_LEN: usize = 255;
 const MAX_PROPERTY_STRING_LEN: usize = 255;
@@ -50,10 +50,8 @@ pub(crate) fn parse_pool_name(raw: &str) -> Result<String, String> {
     if raw.trim() != raw {
         return Err("pool name must not contain leading or trailing whitespace".to_string());
     }
-    if raw.len() > MAX_POOL_NAME_LEN {
-        return Err(format!(
-            "pool name exceeds {MAX_POOL_NAME_LEN} bytes: {raw}"
-        ));
+    if raw.len() > POOL_NAME_MAX {
+        return Err(format!("pool name exceeds {POOL_NAME_MAX} bytes: {raw}"));
     }
     if matches!(raw, "." | "..") {
         return Err("pool name must not be . or ..".to_string());
