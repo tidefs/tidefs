@@ -53824,6 +53824,10 @@ showed the deliberate minority refusal and a successful first reopen
 after the journals agreed on the new term. The earlier post-quorum
 `EIO` did not recur; its cause remains open.
 
+**Taken — session 6952, distinguish clustered FUSE LOOKUP failures.**
+Report the first failed lookup after unmount, without naming the operand
+or changing the retry and quorum rules.
+
 **Clustered FUSE inode observation diagnostics.** The
 [stopped holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-file-inode-check)
 distinguishes a failed file `GETATTR` from an ordinary `OPEN`. Mounted
