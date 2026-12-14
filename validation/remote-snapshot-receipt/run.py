@@ -105,13 +105,15 @@ def reject_config(case, diagnostic, **trust_fields):
 
 
 def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
-         stream_file=None, json_config=False, check_custody=False):
+         stream_file=None, json_config=False, check_custody=False, dangling=False):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
     store.mkdir()
     received = directory / "received"
     local = directory / "copy.vfs2"
+    if dangling:
+        received.symlink_to("missing-target", target_is_directory=True)
     if overwrite:
         local.write_bytes(b"existing local copy")
     with socket.socket() as reserve:
@@ -183,6 +185,15 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
     (directory / "send.stderr").write_bytes(result.stderr)
     if result.stdout is not None:
         (directory / "send.stdout").write_bytes(result.stdout)
+
+    if dangling:
+        assert result.returncode == 1 and not result.stdout, result
+        assert b"receive target root must not already exist" in result.stderr, result.stderr
+        assert received.is_symlink() and os.readlink(received) == "missing-target"
+        assert not (directory / "missing-target").exists()
+        assert not (directory / ".received.receive-staging").exists() and not local.exists()
+        print(f"{case}: refused without changing the existing destination", flush=True)
+        return None
 
     if not trust or pin is not None or client is not None:
         assert result.returncode == 1 and not result.stdout, (case, result.returncode, result.stderr)
@@ -272,6 +283,8 @@ stream_file = work / "normal" / "copy.vfs2"
 push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
 receive_report = push("file-receive", stream_file=stream_file)
 assert push("receive-custody", stream_file=stream_file, check_custody=True) == receive_report
+push("file-receive-dangling", stream_file=stream_file, dangling=True)
+push("snapshot-send-dangling", dangling=True)
 assert push("file-receive-full-stdout", full=True, stream_file=stream_file) == receive_report
 assert push("full-stdout", full=True) == normal
 assert push("full-stdout-existing-copy", full=True, overwrite=True) == b"existing local copy"

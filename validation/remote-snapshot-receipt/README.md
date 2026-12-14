@@ -38,6 +38,11 @@ is released, the receiver accepts the transfer and reopens the exact data.
 Use separate parent directories for independent destinations that need to
 receive in parallel.
 
+A full receive needs a new destination name. Both remote protocols refuse a
+dangling symlink before creating staging. Publication also refuses an entry
+created after the initial check. The local publication test covers an empty
+directory that appears just before the rename.
+
 With stdout redirected to `/dev/full`, the storage-node receive client must
 exit 1 and print the complete receipt on stderr. The receiver must still reopen
 with the exact data. Under the same condition, the snapshot sender
