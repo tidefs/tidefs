@@ -200,6 +200,18 @@ abandoned address under the new owner's epoch, and verify both cold
 views and retained grains. Run both Pool orders. This is a process-cut
 fixture; it does not simulate loss of power.
 
+Use `compact-write.py --queued-offer-restart` to park the protected
+WRITE broker after it observes a readable mount connection and before
+it receives the packet. Kill that mount owner. A replacement must
+refuse to take the exact old import record while the queue survives.
+Kill the old broker to discard its queue, then start a replacement.
+The old trace must remain empty and the abandoned body must not reach
+the member. Check an exact WRITE from a fresh owner in the new epoch,
+then a WRITE from the still-mounted peer in its original epoch. Keep
+READ live throughout, swap the Pool roles, and verify both cold views.
+This fixture tests restart of the experimental broker and does not
+exercise startup grant registration or power loss.
+
 Run `python3 prepaid-transport.py --disposable-host <exact-hostname>`
 on the disposable Linux guest to check buffer lifetime independently of
 FUSE. The probe passes a fresh anonymous file to a child on a private

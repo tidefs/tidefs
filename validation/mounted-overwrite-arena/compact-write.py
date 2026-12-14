@@ -7,6 +7,7 @@ import errno
 import os
 import pathlib
 import runpy
+import signal
 import socket
 import struct
 import subprocess as sp
@@ -67,7 +68,7 @@ class Case:
         return proc
 
     def lane(self, lane, hold=False, stage=None, hint_error=False, hold_tail=None, held_pool=0,
-             protected=False):
+             protected=False, hold_unread=None, trace_file="write.rows"):
         # The first writable epoch leaves grain 3 as the first free row.
         gates = (*self.ids[held_pool][:2], 3, self.path) if hold else ()
         if hold_tail is not None:
@@ -75,8 +76,13 @@ class Case:
         cap = 1 if self.pair and not (self.overlap or self.group) and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
         if lane == "write" and (self.write_trace or self.group):
-            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"),
+            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / trace_file),
                        TIDEFS_COMPACT_QA_ADMISSION_TRACE="1")
+            env.pop("TIDEFS_COMPACT_QA_HOLD_UNREAD", None)
+            if hold_unread is not None:
+                env["TIDEFS_COMPACT_QA_HOLD_UNREAD"] = str(hold_unread)
+        else:
+            assert hold_unread is None
         if lane == "write" and self.writeback:
             env = dict(self.cut_env(0, stage or "writeback") if env is None else env,
                        TIDEFS_COMPACT_QA_WRITEBACK="1", TIDEFS_ARENA_QA_WRITEBACK_LOG=str(self.path / "hints"))
@@ -503,6 +509,95 @@ def protected_owner_death(case, held):
         case.stop(idx, cold)
         assert case.choices(idx) == selected
     print(f"PASS held Pool {held}: peer publishes across owner death; takeover waits for both old providers", flush=True)
+
+
+def check_restart_receipts(rows, ids, held, new_pid, peer_pid):
+    first, second = rows
+    assert new_pid != peer_pid
+    check_width_receipt(first, ids[held], new_pid, 1, 3, 2, 1, epoch=3)
+    check_width_receipt(second, ids[1 - held], peer_pid, 1, 3, 2, 1)
+
+
+def queued_offer_restart(case, held):
+    peer = 1 - held
+    unread = case.path / "unread"
+    case.lane("read")
+    old_broker = case.lane("write", held_pool=held, protected=True, hold_unread=unread)
+    old_owner, live_owner = (case.mount(idx, separate=True) for idx in (held, peer))
+    record = case.locks / case.ids[held][0]
+
+    def record_identity():
+        info = record.stat()
+        return info.st_dev, info.st_ino, record.read_bytes()
+
+    old_record = record_identity()
+    old = case.choices(held)
+    assert case.head(held) == case.head(peer) == (3, 11, 2, 0)
+    writer = case.alpha(held, ord("X"))
+
+    def marked():
+        return unread.exists() and unread.read_bytes() == f"{old_owner.pid}\n".encode()
+
+    until(marked, "old broker did not reach the exact owner's unread offer")
+    assert writer.poll() is None
+    case.check_wire(held, [2 * GRAIN])
+    case.kill(held, old_owner)
+    out, _ = writer.communicate(timeout=3)
+    assert writer.returncode != 0 and out == b""
+
+    # With no surviving sender or provider, the conflicting import lock
+    # is evidence that the broker's unread packet retains custody.
+    case.mount(held, valid=False, separate=True, refusal=b"still has delegated member I/O in flight")
+    assert record_identity() == old_record and case.choices(held) == old
+    assert (case.path / "write.rows").stat().st_size == 0
+    for grain in (3, 4):
+        case.grain(held, grain, 0)
+    case.check_alpha(peer, ord("A"), selected=False)
+
+    assert old_broker.poll() is None
+    old_broker.kill()
+    assert old_broker.wait(timeout=4) == -signal.SIGKILL
+    # The dead listener left a name, not a live service. Remove only
+    # that socket in this case's private test directory after joining it.
+    endpoint = case.sockets / "arena-write.sock"
+    assert endpoint.is_socket()
+    endpoint.unlink()
+    broker = case.lane("write", held_pool=held, protected=True, trace_file="replacement.rows")
+    assert broker.poll() is None
+    assert (case.path / "write.rows").stat().st_size == 0
+    assert record_identity() == old_record and case.choices(held) == old
+    for grain in (3, 4):
+        case.grain(held, grain, 0)
+
+    (case.path / f"wire-{held}").rename(case.path / f"wire-{held}-previous")
+    owner = case.mount(held, separate=True)
+    replacement = record_identity()
+    assert replacement[:2] != old_record[:2] and replacement[2] != old_record[2]
+    assert case.head(held) == (4, 0, 3, 0)
+    case.check_alpha(held, ord("A"), selected=False)
+    exact(case.read(held, "beta"), b"C" * GRAIN)
+    exact(case.alpha(held, ord("W")), b"")
+    exact(case.alpha(peer, ord("Z")), b"")
+    assert case.head(held) == (5, 4, 3, 3)
+    assert case.head(peer) == (4, 15, 2, 3)
+    case.check_wire(held, [2 * GRAIN])
+    case.check_wire(peer, [2 * GRAIN])
+    trace = case.path / "replacement.rows"
+    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+    until(lambda: trace.stat().st_size >= 2 * wire["BROKER"].size, "replacement broker receipts missing")
+    check_restart_receipts(wire["broker_rows"](trace), case.ids, held, owner.pid, live_owner.pid)
+    case.stop(held, owner)
+    case.stop(peer, live_owner)
+    for idx, value in ((held, ord("W")), (peer, ord("Z"))):
+        selected = case.choices(idx)
+        cold = case.mount(idx, writable=False)
+        case.check_alpha(idx, value)
+        exact(case.read(idx, "beta"), b"C" * GRAIN)
+        for grain, original in enumerate(b"ABC"):
+            case.grain(idx, grain, original)
+        case.stop(idx, cold)
+        assert case.choices(idx) == selected
+    print(f"PASS held Pool {held}: unread offer fenced takeover until broker restart", flush=True)
 
 
 def cut(case, stage, damage=False, fold=False):
@@ -1004,8 +1099,9 @@ def main():
     peer.add_argument("--peer-width", action="store_true", help="exercise unreserved cross-Pool WRITE contention")
     peer.add_argument("--protected-width", action="store_true", help="exercise the fixed cross-Pool WRITE reserves")
     peer.add_argument("--protected-owner-death", action="store_true", help="exercise reserved WRITE across owner death")
+    peer.add_argument("--queued-offer-restart", action="store_true", help="exercise pre-receive custody across broker restart")
     args = parser.parse_args()
-    width_trial = args.peer_width or args.protected_width or args.protected_owner_death
+    width_trial = args.peer_width or args.protected_width or args.protected_owner_death or args.queued_offer_restart
     if width_trial and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group)):
         parser.error("width trial selects its own cases")
     if args.group and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback)):
@@ -1052,7 +1148,9 @@ def main():
                         args.overlap or width_trial, args.write_trace or width_trial, args.writeback, args.group,
                         third_pool=args.protected_width)
             try:
-                if args.protected_owner_death:
+                if args.queued_offer_restart:
+                    queued_offer_restart(case, held=int(entry == "hold-b"))
+                elif args.protected_owner_death:
                     protected_owner_death(case, held=int(entry == "hold-b"))
                 elif width_trial:
                     peer_width(case, held=int(entry == "hold-b"), protected=args.protected_width)

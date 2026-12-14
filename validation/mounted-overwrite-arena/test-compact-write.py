@@ -84,5 +84,20 @@ class PeerWidthReceiptTest(unittest.TestCase):
                 check(row, ids, 42, 1, 3, 2, 1, epoch=3)
 
 
+    def test_restart_requires_one_fresh_owner_and_the_unchanged_peer(self):
+        ids = [('01' * 16, '02' * 16), ('04' * 16, '05' * 16)]
+        check = fixture['check_restart_receipts']
+        for held in (0, 1):
+            who = tuple(map(bytes.fromhex, ids[held]))
+            peer = tuple(map(bytes.fromhex, ids[1 - held]))
+            fresh = (*who, 43, 1, 3, 1, 3, 2, 20, 21, 22, 23, 24, 1)
+            survivor = (*peer, 42, 1, 2, 1, 3, 2, 40, 41, 42, 43, 44, 1)
+            check([fresh, survivor], ids, held, 43, 42)
+            stale = (*who, 41, 1, 2, *fresh[5:])
+            for rows in ([stale, survivor], [survivor, fresh], [fresh, survivor, stale]):
+                with self.subTest(held=held, rows=rows), self.assertRaises((AssertionError, ValueError)):
+                    check(rows, ids, held, 43, 42)
+
+
 if __name__ == '__main__':
     unittest.main()
