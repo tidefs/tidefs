@@ -31696,6 +31696,11 @@ confirmed two dataset cells in one slot. Both snapshots read exact bytes;
 a whole-Pool contender still bypassed retention. The runtime remains
 experimental; performance is unqualified.
 
+**Taken — session 1550, warm Linux snapshot export reopens.** Reuse
+clean kernel file pages across authorized opens on an offline snapshot
+export. Check the distinct live view, claim lifetime, and unchanged
+daemon cache admission.
+
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot
 free for a live mount. The new export reserves it when available and
