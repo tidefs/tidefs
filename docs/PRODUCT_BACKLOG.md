@@ -12327,11 +12327,21 @@ move. Implement native verification and recovery against the shared
 commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
-While the shared layout is pending, check the missing split at the first
-shared ancestor of two edits: reserve both staged paths and pack their
-children together, then propagate a split through the shared ancestors
-once. This is a fixed-slot model under authenticated inputs, not a byte
-layout, removal/rebalance rule, or runtime performance fix.
+
+**Checked native two-path staging when the shared ancestor splits.**
+`NativeMoveSplitJoin.v` charges up to two pages per changed level and one
+common root promotion. It checks the chosen view, both prior references
+and the full credit before returning a plan. The exact ordered cold
+splice, including retained references, agrees with the planned root.
+A full two-slot shared parent and its full ancestor both split in the
+nine-page example. One page less, a stale view, a swapped predecessor or
+a duplicate binding refuses. The model assumes authenticated frame
+inputs, fixed slots and nonempty child edits. It is not the encoded byte
+bound, rebalancing rule, or mounted performance fix. Coq 8.20.1 with
+`coqchk` checked 230 closed namespace results and matching production
+expressions (Stdlib import spelling adjusted in scratch). Guest b851
+`m3-native-split-join.IDlkp0/namespace.log` SHA-256:
+`fe9621f27fa46868408343a66474148f15ecc4f3635d3c7b8215d6651a46ed06`.
 
 **Checked retained payload and receipt bindings across a native append.**
 `NativeRetainedPairs.v` shows that a confirmed nonrotating append preserves

@@ -484,6 +484,26 @@ if it split internally. It does not cover a split at the join, a shared
 leaf, encoded page capacity, or selection on media. Keep the existing
 single Pool selection and durability protocol.
 
+The [split-join model] composes two checked, ordered child edits even when
+both return two pages instead of one. A full shared page then receives
+at most two additional slots; a median split fits two pages when the
+fixed capacity is at least two slots. Above that join, each ancestor
+receives at most one extra slot. If `a` and `b` count the levels below the
+join (including the changed leaves) and `c` counts the levels from the
+join through the old root, reserve `2(a + b + c) + 1` new pages. The two
+child edits do not promote their own roots; only the common root can
+need the extra page. The planner refuses a stale view, wrong or duplicate
+predecessor reference, or insufficient credit for the bound. On success,
+its output preserves the cold splice's authenticated sibling identities
+and order, even when two retained siblings decode to equal rows.
+
+This is a fixed-slot staging bound for distinct nonempty child edits,
+not a format or a balance rule. Authentication, ordered key intervals,
+separator recomputation and the frame inputs still come from the shared
+editor. The bound does not cover encoded byte capacities, underflow,
+redistribution, or a leaf removed altogether, nor charge the raw selector
+or record overhead. Keep the existing Pool publication and recovery path.
+
 When both keys resolve to one leaf, check both against the same verified
 predecessor and make one replacement. The [same-leaf model] removes the
 exact source, inserts the absent destination in key order, and preserves
@@ -539,6 +559,7 @@ transition or that an unread record has not suffered latent corruption.
 [same-leaf model]: ../../proofs/local-namespace/NativeMoveLeaf.v
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
 [join model]: ../../proofs/local-namespace/NativeMoveJoin.v
+[split-join model]: ../../proofs/local-namespace/NativeMoveSplitJoin.v
 For the native before/after comparison, seed two fixed parents through
 FUSE, hold the moved inode open, and run 33 alternating vacant-destination
 moves. Put 0, 16, or 32 nonempty files in a third directory and check every

@@ -40,19 +40,25 @@ Proof. unfold repack; destruct (length xs <=? cap); [reflexivity|apply firstn_sk
 Definition fits cap (xs : list node) := 0 < length xs <= cap.
 Definition packed cap p := match p with One a => fits cap a | Two a b => fits cap a /\ fits cap b end.
 
-Lemma repack_capacity cap xs :
-  2 <= cap -> 0 < length xs <= S cap -> packed cap (repack cap xs).
+Lemma repack_capacity_two cap xs :
+  2 <= cap -> 0 < length xs <= cap + 2 -> packed cap (repack cap xs).
 Proof.
   intros Cap N. unfold repack. destruct (length xs <=? cap) eqn:E.
   - apply Nat.leb_le in E. unfold packed, fits; lia.
   - apply Nat.leb_gt in E.
     pose proof (Nat.lt_div2 (length xs)) as D.
+    pose proof (Nat.div2_odd (length xs)) as Half.
     assert (0 < Nat.div2 (length xs)) as P.
     { destruct xs as [|a [|b rest]]; cbn [length] in E; try lia.
       change (0 < S (Nat.div2 (length rest))). apply Nat.lt_0_succ. }
     unfold packed, fits. rewrite length_firstn, length_skipn.
-    rewrite Nat.min_l by lia. lia.
+    rewrite Nat.min_l by lia.
+    destruct (Nat.odd (length xs)); cbn [Nat.b2n] in Half; lia.
 Qed.
+
+Lemma repack_capacity cap xs :
+  2 <= cap -> 0 < length xs <= S cap -> packed cap (repack cap xs).
+Proof. intros Cap N. apply repack_capacity_two; lia. Qed.
 
 Lemma pages_atoms p : flat_map atoms (pages p) = flat_map atoms (children p).
 Proof. destruct p; cbn [pages children flat_map]; rewrite !page_atoms, ?flat_map_app, !app_nil_r; reflexivity. Qed.
