@@ -29161,10 +29161,10 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
-**Taken — Pool cache delivery: batch fresh clustered filesystem payload reads.**
-Try one bounded read for adjacent selected payloads, with both placements
-still verified in logical order and ordinary fallback. Compare installed
-FUSE reads on the same populated namespace; retain the full digest and quorum.
+**Rejected experimentally — pair adjacent clustered filesystem payloads.**
+In the [matched FUSE read trial](../validation/clustered-filesystem/README.md#adjacent-payload-reads),
+none of the 13 neighboring inode pairs touched on any voter. Pairing
+saved no member calls or bytes. No runtime change landed.
 
 **Verified experimentally — retain disk policy across voter replacement.**
 In the [Linux ublk replacement trial](../validation/clustered-ublk-cut/README.md#preserve-disk-admission-through-voter-replacement),

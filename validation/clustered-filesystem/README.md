@@ -2008,3 +2008,34 @@ prove the timing or the behavior of TLS.
 | Observation stream | `34c80cf9ec4445346fa5d6dd9626bf789028b2cab89cfc0913c27f7c260e016b` |
 | Delayed edit reply | `32dea39d206c999d7d52f8db5a34a4521c760473a67bec070d4c0876b173764b` |
 | Rocq check | `9fd6996fef795157054fc04886e90350053857d36bb4a3f460ed6c0124366bf2` |
+
+### Adjacent payload reads
+
+Run `voter.py` with `--mounted --overwrite --measure-read trace
+--read-siblings 13 --measure-payload-pair` from
+`experiment/cluster-fs-payload-pair` at `tidefs/tidefs@150cc42f0`.
+Compare the full CLI at `tidefs/tidefs@ded61e417` with the experimental
+build at `tidefs/tidefs@26cffffd7`. Use fresh output directories for each.
+The candidate tries one two-frame read only for adjacent append-only
+placements. It verifies both frames in logical inode order before the
+usual full-root and retained-data checks; an unreadable pair falls back
+to the existing single-frame path.
+
+On Linux `6.8.0-147-generic`, all three voters placed consecutive payloads
+11 frames apart. For 64 exact 17-byte FUSE reads, each build issued 1,792
+member `pread` calls and read 7,864,320 bytes. These are calls and bytes at
+the kernel interface, not physical-media traffic. The trial rejected
+pairing for this layout and did not proceed to latency measurement.
+
+Both builds refused an unrelated damaged inode with `EIO` and returned
+exact bytes on the same descriptor after restoration. Both passed EOF,
+minority refusal, cold readback, and committed handback. The Rocq audit
+passed. The mounted fixture exercised the ordinary fallback, not a
+successful pair, and this result does not qualify performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `1e63a61b6a948c1e5c6ff7b46135e9e3ea5a9ae25aa1b8b6353e3eb474e2fa64` |
+| Candidate CLI | `fe72957b1007cae1d390b980b2b4d005e1cf9fbe2928ae661f669f3dcf7c6e0a` |
+| Summary log (identical for both builds) | `4d2d55735a587ef869b5acdb34a509669db40f5d37cd0dafdc028e39aae69078` |
+| Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |
