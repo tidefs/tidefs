@@ -85,6 +85,55 @@ and the separation between staged work and settlement. It assumes complete
 costs, actual reserved service and exact selection evidence. It does not
 establish any provider bound or verify a Linux repair path.
 
+## Charge a source change to the original repair
+
+The Pool's [erasure reader](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+checks shard indices and roles against the selected receipt, then verifies
+bodies and the reconstructed digest. A faster route can use a different
+set of source shards, but cannot change the selected receipt, relabel a
+shard, or relax the required failure set. Bind the source plan to the
+exact receipt, surviving member incarnations, shard indices, and directed
+links. Require enough distinct verified indices for the codec.
+Do not count two copies of the same index as two decode inputs. Keep
+the existing checks on reconstructed payload and rebuilt shard digests.
+
+For the first bounded route change, stop issuing reads on the old plan.
+Wait for terminal collection of every old read on that stripe before
+issuing substitutes, even if cancellation was requested. A timeout or
+cancel request does not free buffers or queue slots. Carry forward only
+survivor buffers held under the exact same receipt and source identity;
+otherwise discard them after collection and charge the reread. Do not
+hedge reads on the same stripe in this first path. Independent stripes
+can still run on separately funded routes.
+
+Before issuing on the new plan, quote the unfinished work on each shared
+resource, including any outstanding work from other stripes. Count
+carried work once, plus work the revised plan has not submitted. Include
+already spent credit in the current window; neither a route change nor
+collection refunds it. Recheck elapsed time from the original loss, any
+remaining wait to collect old work, and the complete revised path through
+selection. Stop advertising the old deadline as soon as its route fails;
+if the revised bound does not fit, report it as unavailable without
+changing the existing recovery policy. Do not stop a mandatory repair
+merely because it cannot meet a claimed deadline.
+
+On a small host, one bounded set of stripe reads avoids a duplicate buffer
+set and competing seeks. At scale, account for shared survivor devices
+and uplinks across stripes before issuing independent work. Prefer a
+source change only when it improves the bound through verified selection,
+not just the read or decode phase. Compare it with the unchanged path
+under the same loss and foreground load; this design establishes no
+OpenZFS or Ceph advantage.
+
+[EcRestorationService.v](../../proofs/local-root/EcRestorationService.v)
+checks that the new demand and outstanding charges fit together and the
+original clock still includes any collection wait. On a real carrier,
+first hold an old read open while an alternate route looks idle. Verify
+that it cannot spend the same shared credit or start a duplicate stripe
+read, then validate the exact result after terminal collection and route
+reselection. Include a changed receipt as a refusal control. A model
+result supplies no provider cancellation or timing guarantee.
+
 ## Reuse a rollback input only for the exact destination slot
 
 The current repair decodes through the old receipt, then the ordinary

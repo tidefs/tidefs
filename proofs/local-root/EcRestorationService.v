@@ -72,8 +72,65 @@ Example distinct_sinks_do_not_duplicate_common_read_service :
   axes_fit local = true /\ axes_fit (Axis (3 + 3) 5 :: local) = false.
 Proof. split; reflexivity. Qed.
 
+(* One row per shared resource. Spent service does not return on
+   collection; remaining provider work is charged separately. Use the
+   service budget's accounting window, not a window started by switching. *)
+Record changed_axis := ChangedAxis {
+  spent : nat; outstanding : nat; proposed : nat; capacity : nat
+}.
+
+Definition changed_charge a := Axis (spent a + outstanding a + proposed a) (capacity a).
+
+Definition switch_bound exact complete funded healthy floors elapsed limit axes collect_wait phases :=
+  deadline_fits exact complete funded healthy floors elapsed limit
+    (map changed_charge axes) (collect_wait :: phases).
+
+Theorem switch_cannot_drop_carried_charge
+    exact complete funded healthy floors elapsed limit axes wait phases a :
+  In a axes -> capacity a < spent a + outstanding a + proposed a ->
+  switch_bound exact complete funded healthy floors elapsed limit axes wait phases = false.
+Proof.
+  intros Member Short. unfold switch_bound.
+  apply one_short_resource_refuses with (a := changed_charge a).
+  - apply in_map. exact Member.
+  - exact Short.
+Qed.
+
+Theorem switch_keeps_the_original_clock_and_collection_wait
+    exact complete funded healthy floors elapsed limit axes wait phases :
+  switch_bound exact complete funded healthy floors elapsed limit axes wait phases = true ->
+  elapsed + wait + duration phases <= limit.
+Proof.
+  unfold switch_bound, deadline_fits. intros H.
+  apply andb_true_iff in H as [_ Time]. apply Nat.leb_le in Time. simpl in Time. lia.
+Qed.
+
+Example an_alternate_route_cannot_reuse_credit_on_the_shared_link :
+  switch_bound true true true true true 2 10 [ChangedAxis 2 1 4 6] 1 [3] = false.
+Proof. reflexivity. Qed.
+
+Example collection_does_not_refund_spent_service :
+  switch_bound true true true true true 3 10 [ChangedAxis 3 0 4 6] 0 [3] = false.
+Proof. reflexivity. Qed.
+
+Example a_funded_route_can_miss_the_deadline_while_collecting :
+  switch_bound true true true true true 5 10 [ChangedAxis 1 1 3 6] 0 [4] = true /\
+  switch_bound true true true true true 5 10 [ChangedAxis 1 1 3 6] 2 [4] = false.
+Proof. split; reflexivity. Qed.
+
+(* Even a route with sufficient resources and time cannot issue while
+   the old same-stripe reads remain in flight. *)
+Definition may_issue_replacement_reads old_collected revised_grant := old_collected && revised_grant.
+
+Theorem no_duplicate_stripe_reads_without_collection grant :
+  may_issue_replacement_reads false grant = false.
+Proof. reflexivity. Qed.
+
 Print Assumptions certificate_requires_current_complete_funded_scope.
 Print Assumptions one_short_resource_refuses.
 Print Assumptions serial_certificate_covers_elapsed_and_remaining.
 Print Assumptions old_scope_cannot_certify.
 Print Assumptions unselected_work_cannot_settle.
+Print Assumptions switch_cannot_drop_carried_charge.
+Print Assumptions switch_keeps_the_original_clock_and_collection_wait.
+Print Assumptions no_duplicate_stripe_reads_without_collection.
