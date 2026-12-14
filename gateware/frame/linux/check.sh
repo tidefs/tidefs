@@ -6,9 +6,10 @@ boot=boot.py
 case ${1:-} in
     --tap) boot=tap.py; shift ;;
     --recovery) boot=recovery.py; shift ;;
+    --snapshots) boot=snapshots.py; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 profile=

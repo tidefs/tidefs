@@ -17,7 +17,6 @@ from storage import manager, member_state, provision, refused, require
 
 
 CUT = b'RECOVERY: both commits acknowledged'
-PASS = b'PASSED Linux card reads after real owner loss'
 
 
 def kill_owner(child):
@@ -32,7 +31,7 @@ def kill_owner(child):
         os.close(pidfd)
 
 
-def run_guest(kernel, initrd, card, peer, attachments, recover):
+def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False):
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
             return [stack.enter_context(sock) for sock in socket.socketpair(type=kind)]
@@ -52,23 +51,23 @@ def run_guest(kernel, initrd, card, peer, attachments, recover):
             local.close()
             ethernet.close()
             setup.settimeout(120)
-            if recover:
+            if token is not None:
                 require(receive(setup, ROOT.size) == token, 'recovery root changed')
                 setup.sendall(token)
             ports.append((proxy, pci, mac, board))
             owners.append((child, setup, errors, token))
         blk, fs = ports
         fds = tuple(sock.fileno() for sock in (blk[0], fs[0], blk[2], fs[2], blk[3], fs[3]))
-        model = launch([card, *map(str, fds), '--recovery'], stdin=sp.DEVNULL, pass_fds=fds)
+        model = launch([card, *map(str, fds), '--single-session'], stdin=sp.DEVNULL, pass_fds=fds)
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
-                                  ' tidefs-recovery-read' if recover else ' tidefs-recovery-write')
+                                  ' tidefs-' + mode)
         for sock in (*blk, *fs):
             sock.close()
         try:
             until = time.monotonic() + 600
             while True:
                 data = os.pread(serial.fileno(), 1 << 20, 0).splitlines()
-                if not recover and CUT in data:
+                if cut and CUT in data:
                     for child, _, _, _ in owners:
                         kill_owner(child)
                     for child, setup, errors, _ in owners:
@@ -82,14 +81,14 @@ def run_guest(kernel, initrd, card, peer, attachments, recover):
                     stop(vm)
                     stop(model)
                     break
-                if recover and vm.poll() is not None:
-                    require(vm.returncode == 0 and PASS in data, 'guest recovery read failed')
+                if not cut and vm.poll() is not None:
+                    require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     for child, setup, _, token in owners:
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')
-                        expected, _ = ROOT.unpack(token)
-                        session, opened, closed, *ops = REPORT.unpack(receive(setup, REPORT.size))
-                        require(session == 2 and closed >= opened >= expected and not setup.recv(1),
+                        expected = ROOT.unpack(token)[0] if token is not None else 1
+                        granted, opened, closed, *_ = REPORT.unpack(receive(setup, REPORT.size))
+                        require(granted == session and closed >= opened >= expected and not setup.recv(1),
                                 'invalid recovered session return')
                     break
                 require(all(child.poll() is None for child, *_ in owners) and
@@ -143,11 +142,12 @@ def run(kernel, initrd, card, peer, cli):
             enroll(history, selection, 0)
             fresh.append((selection, root, history, None))
             members.append(member)
-        run_guest(kernel, initrd, card, peer, fresh, False)
+        run_guest(kernel, initrd, card, peer, fresh, 'recovery-write', 1, None, cut=True)
         successors = [approve(peer, selection, root, history, member)
                       for (selection, root, history, _), member in zip(fresh, members)]
         print('PASSED unresolved restart, stale session and wrong root refusal on both devices', flush=True)
-        run_guest(kernel, initrd, card, peer, successors, True)
+        run_guest(kernel, initrd, card, peer, successors, 'recovery-read', 2,
+                  b'PASSED Linux card reads after real owner loss')
 
 
 if __name__ == '__main__':

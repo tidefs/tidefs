@@ -28,7 +28,7 @@ struct Mac {
     int ethernet = -1, manager = -1;
     tidefs_grant active{};
     vector<uint8_t> lost, saved;
-    bool writing = false, retried = false, read_only = false, recovery_test = false;
+    bool writing = false, retried = false, read_only = false, single_session = false;
     deque<vector<uint8_t>> sent;
     unsigned withheld = 0, grants = 0;
     uint64_t sync_id = 0;
@@ -61,7 +61,7 @@ struct Mac {
         ++grants;
     }
     void drain() const {
-        require(drained() && (recovery_test || retried) && lost.empty(), "missing MAC retry or unfinished handback");
+        require(drained() && (single_session || retried) && lost.empty(), "missing MAC retry or unfinished handback");
         require(write(manager, "D", 1) == 1, "lost handback");
     }
     // Guest syscalls can split. Measure the actual FUSE frames on the
@@ -132,7 +132,7 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
-        if (recovery_test) {
+        if (single_session) {
             require(replies.size() < 2, "too many pending MAC replies");
             replies.push_back(move(reply));
             return;
@@ -205,7 +205,7 @@ struct Mac {
         if (!online) {
             require(request.size() == 672, "lost a partial write on link failure");
             request.clear();
-        } else if (!recovery_test && request.size() == 672 && request[20] == 'F' && !request[60] && !request[61] &&
+        } else if (!single_session && request.size() == 672 && request[20] == 'F' && !request[60] && !request[61] &&
                    request[132] == 20 && !sync_returned) {
             // Schedule the first FSYNC on the test wire, not by sleeping
             // in Linux. Neither the MAC nor either clock stops here.
@@ -501,7 +501,7 @@ struct Board {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
-            if (released && !port.recovery_test && port.grants < (function ? 3 : 4)) replace(function);
+            if (released && !port.single_session && port.grants < (function ? 3 : 4)) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
@@ -535,15 +535,15 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
-        if (net.recovery_test) {
-            require(block.interrupts && fs.interrupts, "missing recovery guest I/O");
+        if (net.single_session) {
+            require(block.interrupts && fs.interrupts, "missing single-session guest I/O");
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.
             for (bool files : {false, true}) {
                 enable(this, files, false);
                 reset(files, true);
-                confirmed(tidefs_retire(&bus, files, 4096), "recovery test retirement");
+                confirmed(tidefs_retire(&bus, files, 4096), "single-session test retirement");
             }
         } else {
             require(file.grants == 3 && net.grants == 4, "missing driver replacement");
@@ -578,7 +578,7 @@ struct Board {
         uint8_t extra;
         for (auto *port : {&net, &file})
             require(read(port->manager, &extra, 1) == 0, "unexpected final grant");
-        if (!net.recovery_test)
+        if (!net.single_session)
             cerr << "PASSED identical terminal write retries on both MACs" << endl;
     }
 };
@@ -590,10 +590,10 @@ int main(int argc, char **argv) try {
         contention();
         return 0;
     }
-    bool recovery_test = argc == 8 && string(argv[7]) == "--recovery";
-    require(argc == 7 || recovery_test, "expected two PCI proxies, two MACs and two management streams");
+    bool single_session = argc == 8 && string(argv[7]) == "--single-session";
+    require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
-    board.net.recovery_test = board.file.recovery_test = recovery_test;
+    board.net.single_session = board.file.single_session = single_session;
     board.net.connect(stoi(argv[3]), stoi(argv[5]));
     board.file.connect(stoi(argv[4]), stoi(argv[6]));
     board.power_on();

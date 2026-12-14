@@ -14,33 +14,55 @@ $bb insmod /virtiofs.ko
 [ "$( $bb cat /sys/bus/pci/devices/0000:00:04.0/device )" = 0x1042 ]
 [ "$( $bb cat /sys/bus/pci/devices/0000:00:04.1/device )" = 0x105a ]
 tag=cardfs-parent-home-01-lab-0123456789
-# Fault-recovery run: the supervisor cuts both owners after the syncs,
-# then boots the same kernel and initrd on new sessions.
-if $bb grep -qw tidefs-recovery-write /proc/cmdline; then
-    $bb mount -t virtiofs "$tag" /mnt
-    $bb dd if=/bin/busybox of=/mnt/recovered bs=4096 count=1
-    $bb sync /mnt/recovered
-    $bb sync /mnt
-    $bb dd if=/bin/busybox of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
-    echo 'RECOVERY: both commits acknowledged'
-    $bb sleep 3600
-    exit 1
-fi
-if $bb grep -qw tidefs-recovery-read /proc/cmdline; then
-    $bb mount -t virtiofs -o ro "$tag" /mnt
-    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
-    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
-    $bb cmp /expected /observed
-    $bb cmp /expected /mnt/recovered
+# Fault-recovery and snapshot tests use one session per function. In the
+# other workload Linux repeatedly rebinds the drivers and storage owners.
+finish_pair() {
     $bb umount /mnt
     for bdf in 0000:00:04.0 0000:00:04.1; do
         set -- /sys/bus/pci/devices/"$bdf"/virtio[0-9]*
         [ "$#" = 1 ] && [ -L "$1/driver" ]
         echo "${1##*/}" >"$1/driver/unbind"
     done
-    echo 'PASSED Linux card reads after real owner loss'
-    exit 0
-fi
+}
+cmdline=$($bb cat /proc/cmdline)
+case " $cmdline " in
+*\ tidefs-recovery-write\ *|*\ tidefs-snapshot-seed\ *|*\ tidefs-snapshot-change\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    data=/bin/busybox
+    case " $cmdline " in *\ tidefs-snapshot-change\ *) data=/dev/zero ;; esac
+    $bb dd if="$data" of=/mnt/recovered bs=4096 count=1
+    $bb sync /mnt/recovered
+    $bb sync /mnt
+    $bb dd if="$data" of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    if $bb grep -qw tidefs-recovery-write /proc/cmdline; then
+        echo 'RECOVERY: both commits acknowledged'
+        $bb sleep 3600
+        exit 1
+    fi
+    finish_pair
+    echo 'PASSED Linux wrote both snapshot sources'
+    exit 0 ;;
+*\ tidefs-recovery-read\ *|*\ tidefs-snapshot-read\ *)
+    # Deliberately request a writable mount. The snapshot owner enforces
+    # read-only access even if a guest did not ask for it.
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /expected /observed
+    $bb cmp /expected /mnt/recovered
+    if $bb grep -qw tidefs-snapshot-read /proc/cmdline; then
+        [ "$( $bb cat /sys/block/vda/size )" = 256 ]
+        [ "$( $bb cat /sys/block/vda/ro )" = 1 ]
+        if $bb dd if=/dev/zero of=/dev/vda bs=4096 seek=1 count=1; then exit 1; fi
+        if (echo changed >/mnt/recovered); then exit 1; fi
+        finish_pair
+        echo 'PASSED Linux read both immutable snapshots'
+    else
+        finish_pair
+        echo 'PASSED Linux card reads after real owner loss'
+    fi
+    exit 0 ;;
+esac
 if $bb mount -t virtiofs -o rw tidefs /mnt; then
     echo 'unexpected mount under the old tag' >&2
     exit 1
