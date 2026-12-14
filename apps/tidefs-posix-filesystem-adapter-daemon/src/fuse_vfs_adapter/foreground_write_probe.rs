@@ -154,7 +154,6 @@ impl Probe {
                         match session.submit(&write.data, contract.codec(), self.next_mode) {
                             Ok(job) => {
                                 self.pending = Some(Pending::Session(job, contract, write));
-                                self.next_mode = WriteProbe::Run;
                             }
                             Err(error) => {
                                 eprintln!("persistent write submit: {error}");
@@ -252,6 +251,7 @@ impl Probe {
                 Ok((session, result)) => {
                     self.lane = Lane::Persistent(Some(session));
                     if let Some(body) = result {
+                        self.next_mode = WriteProbe::Run;
                         self.finish(adapter, contract, write, body);
                     } else {
                         write.reply.reply_errno(Errno::EAGAIN);
