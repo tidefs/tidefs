@@ -5912,31 +5912,36 @@ mod tests {
     #[test]
     fn pool_import_encrypted_pool_refuses_missing_key() {
         let dir = tempfile::tempdir().unwrap();
-        let dev_path = dir.path().join("device0");
-        {
-            let f = File::create(&dev_path).unwrap();
-            f.set_len(2 * 1024 * 1024).unwrap();
-        }
+        let members = [dir.path().join("device0")];
+        File::create(&members[0])
+            .unwrap()
+            .set_len(2 * 1024 * 1024)
+            .unwrap();
+        let key = StoreKey::generate();
+        let pool_uuid = [0xED; 16];
         let config = crate::create::PoolCreateConfig {
             pool_name: "enc_nokey".into(),
-            pool_guid: Some([0xEDu8; 16]),
+            pool_guid: Some(pool_uuid),
             redundancy: crate::create::RedundancyPolicy::replicated(1),
-            encryption_key: Some(StoreKey::generate()),
+            encryption_key: Some(key.clone()),
             clustered: false,
         };
-        crate::create::PoolCreator::create_pool(&[dev_path.clone()], &config).unwrap();
+        crate::create::PoolCreator::create_pool(&members, &config).unwrap();
 
-        // Import without a key must fail for an encrypted pool.
-        let result = pool_import(&[dev_path], &dir.path().join("locks"), false, None, None);
-        assert!(
-            result.is_err(),
-            "encrypted pool import without key must fail"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("encryption key"),
-            "error must mention encryption key: {err}"
-        );
+        let locks = dir.path().join("locks");
+        let claim = locks.join(hex_uuid(&pool_uuid));
+        let before = fs::read(&members[0]).unwrap();
+        for read_only in [false, true] {
+            let err = pool_import(&members, &locks, read_only, None, None).unwrap_err();
+            assert!(err.to_string().contains("encryption key"), "{err}");
+            assert_eq!(fs::read(&members[0]).unwrap(), before);
+            assert!(!claim.exists(), "refused import left {}", claim.display());
+        }
+
+        let imported = pool_import(&members, &locks, false, Some(key), None).unwrap();
+        assert_eq!(imported.config.pool_uuid, pool_uuid);
+        assert!(imported.stats.encrypted);
+        assert!(claim.exists(), "successful import must retain its claim");
     }
 
     #[test]
