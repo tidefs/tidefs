@@ -43,10 +43,12 @@ def check_worker_activity(pool, *, pending, deferred, busy, unavailable):
     return report
 
 
-def main(cli, scratch, mode, check_activity, direct_only, writable):
+def main(cli, scratch, mode, check_activity, direct_only, writable, buffered, whole):
     if os.geteuid() or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt'):
         raise ValueError('run as root in a disposable private mount namespace')
     assert not direct_only or (check_activity and mode == 'progress' and writable is None)
+    assert not buffered or (not direct_only and writable is None and not check_activity)
+    assert not whole or buffered
     configure('one')
     workers = Path('/run/tidefs/worker-slots')
     workers.mkdir(mode=0o755)
@@ -60,8 +62,9 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
         pool.payload = b'buffered owner hit' * 223
         pool.seed()
         pool.mount('seed-cold')
-        payload = random.Random(420).randbytes(1024 * 1024)
-        cold_path = pool.mnt / 'direct-source'
+        payload_bytes = 128 * 1024 if whole else 1024 * 1024 - (733 if buffered else 0)
+        payload = random.Random(420).randbytes(payload_bytes)
+        cold_path = pool.mnt / ('buffered-source' if buffered else 'direct-source')
         with cold_path.open('xb', buffering=0) as writer:
             assert writer.write(payload) == len(payload)
             os.fsync(writer.fileno())
@@ -104,14 +107,16 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
                 pool.payload_residency(files=1, file_bytes=len(pool.payload))
                 os.posix_fadvise(hot_fd, 0, 0, os.POSIX_FADV_DONTNEED)
 
-            offset, size = 128 * 1024, 256 * 1024
+            offset, size = (0, len(payload)) if buffered else (128 * 1024, 256 * 1024)
             expected_file = admitted_file
             if writable:
                 sibling_fd = readers.enter_context(sibling.open('r+b', buffering=0)).fileno()
                 if writable in ('overwrite', 'truncate'):
                     edit_fd = readers.enter_context(cold_path.open('r+b', buffering=0)).fileno()
 
-            def direct():
+            def cold_read():
+                if buffered:
+                    return os.pread(cold_fd, size, offset)
                 with mmap.mmap(-1, size) as buf:
                     count = os.preadv(cold_fd, [buf], offset)
                     return buf[:count]
@@ -136,18 +141,24 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
             with ThreadPoolExecutor(max_workers=2) as clients:
                 # Install the clean direct view after the unrelated setup
                 # and status checks, just before the held request.
-                cold_fd = os.open(cold_path, os.O_RDONLY | os.O_DIRECT)
+                cold_fd = os.open(cold_path, os.O_RDONLY if buffered else os.O_RDONLY | os.O_DIRECT)
                 readers.callback(os.close, cold_fd)
+                if buffered:
+                    os.posix_fadvise(cold_fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
                 gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
                 readers.callback(os.close, gate)
                 arm.touch(exist_ok=False)
-                direct_call = clients.submit(direct)
+                cold_call = clients.submit(cold_read)
                 try:
                     wait_for(ready, pool.owner)
-                    assert not direct_call.done(), 'direct read replied before the member was released'
+                    assert not cold_call.done(), 'cold read replied before the member was released'
                     if check_activity and mode == 'progress':
                         report = check_worker_activity(pool, pending=1, deferred=1, busy=0, unavailable=0)
                         assert bool(report['uncharged_history']) == direct_only, report
+                    if buffered and mode == 'progress':
+                        report = pool.status()['mounted_read_cache']
+                        assert report['history']['fixed_reads_pending'] == 1, report
+                        assert report['history']['pending_fills'] == 1, report
                     if not direct_only:
                         warm_call = clients.submit(warm)
                         try:
@@ -160,7 +171,7 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
                     if check_activity and mode == 'progress':
                         # One admitted job is still held. The same valid direct
                         # handle can take inline fallback without taking its slot.
-                        assert clients.submit(direct).result(timeout=3) == admitted_file[offset:offset + size]
+                        assert clients.submit(cold_read).result(timeout=3) == admitted_file[offset:offset + size]
                         check_worker_activity(pool, pending=1, deferred=1, busy=1, unavailable=0)
                     if writable and mode == 'progress':
                         clients.submit(sync_sibling).result(timeout=3)
@@ -173,10 +184,12 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
                             expected_file = payload[:offset + 4196]
                         elif writable == 'rollback':
                             expected_file = payload
-                    assert not direct_call.done(), 'direct read replied early'
+                    assert not cold_call.done(), 'cold read replied early'
                 finally:
                     assert os.write(gate, b'g') == 1
-                assert direct_call.result(timeout=10) == expected_file[offset:offset + size]
+                assert cold_call.result(timeout=10) == expected_file[offset:offset + size]
+                if buffered:
+                    assert os.pread(cold_fd, 4096, len(payload)) == b''
                 if mode == 'progress' and writable in ('overwrite', 'truncate'):
                     os.fsync(edit_fd)
                 if not direct_only:
@@ -189,8 +202,20 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
             if not direct_only:
                 assert overlap == (mode == 'progress'), (mode, overlap, elapsed)
                 after = pool.activity()
-                for k, expected in dict(hits=1, hit_bytes=len(pool.payload), misses=0, fills=0).items():
+                expected = dict(hits=1, hit_bytes=len(pool.payload), fills=int(whole))
+                if buffered:
+                    assert after['misses'] > before['misses']
+                    assert (after['fixed_reads_deferred'] > 0) == (mode == 'progress'), after
+                    assert pool.status()['mounted_read_cache']['history']['pending_fills'] == 0
+                else:
+                    expected['misses'] = 0
+                for k, expected in expected.items():
                     assert after[k] - before[k] == expected, (k, before, after)
+                if whole:
+                    pool.payload_residency(files=2, file_bytes=len(pool.payload) + len(payload))
+                    os.posix_fadvise(cold_fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                    assert cold_read() == payload
+                    pool.activity(hits=after['hits'] + 1, fills=after['fills'])
                 assert os.pread(hot_fd, 8192, 0) == pool.payload
         pool.export()
         pool.env.pop('LD_PRELOAD')
@@ -201,7 +226,7 @@ def main(cli, scratch, mode, check_activity, direct_only, writable):
         pool.export()
         print(json.dumps(dict(mode=mode, hit_during_stall=overlap, hit_ns=elapsed,
                               verified_activity=check_activity, direct_only=direct_only,
-                              writable=writable)), flush=True)
+                              writable=writable, buffered=buffered)), flush=True)
 
 
 if __name__ == '__main__':
@@ -211,7 +236,9 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=('progress', 'serial', 'without-credit'))
     parser.add_argument('--check-activity', action='store_true')
     parser.add_argument('--direct-only', action='store_true')
+    parser.add_argument('--buffered', action='store_true', help='hold a large buffered miss on a fixed import')
+    parser.add_argument('--whole', action='store_true', help='check a 128 KiB whole-file fill')
     parser.add_argument('--writable', choices=('unchanged', 'overwrite', 'truncate', 'rollback'))
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-         args.check_activity, args.direct_only, args.writable)
+         args.check_activity, args.direct_only, args.writable, args.buffered, args.whole)

@@ -66,6 +66,26 @@ payload fill. The dataset appears under `uncharged_history` in JSON
 while its worker runs and after it completes. The read does not create
 a resident payload entry. Both files must still reopen with exact bytes.
 
+### Check progress beside a fixed buffered miss
+
+Use `fixed-read.py TIDEFSCTL SCRATCH MODE --buffered` in the same private
+mount namespace. The script holds member I/O for a cold, buffered read
+of a file with unaligned EOF, drops the kernel's pages for a different
+warm file, and reads that file on the same mount. The cache and worker
+counters distinguish an owner hit from a Linux page-cache hit.
+
+On Linux 6.8.0-147, run `serial` against `tidefs/tidefs@916746ea9`
+and `progress` against the worker build. The warm read took 1.011 and
+1.008 seconds on the baseline, waiting for the test to release the cold
+read after one second. On the candidate it took 0.537 and 0.278 ms while
+the cold read was still held. The candidate's `without-credit` control
+waited for release and took 1.012 seconds. These timings measure progress
+under an induced stall, not ordinary read throughput.
+
+Add `--whole` to `progress --buffered` to check a 128 KiB whole-file
+fill. Drop the Linux pages and check that the next read hits the daemon
+cache with exact bytes and no new fill.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

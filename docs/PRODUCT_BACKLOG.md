@@ -31534,10 +31534,12 @@ The [release comparison](../validation/mounted-ram-admission/README.md#single-ha
 showed no speedup. Median owner throughput fell from 11,328 to 10,716
 reads/s, with overlapping run ranges.
 
-**Taken — session 1550, progress beside a fixed buffered read.**
-On a fixed local Linux read-only import, let eligible large buffered
-misses use the existing bounded pinned worker. Preserve daemon cache
-hits and fills, exact EOF, inline refusal and the writable path.
+**Warm reads can finish beside a held buffered miss on a fixed import.**
+On the [mounted Linux check](../validation/local-read-progress/README.md#check-progress-beside-a-fixed-buffered-miss),
+a warm read finished while the cold read was still held. The baseline and
+the no-credit control waited for release. The worker preserves exact EOF
+and can fill the daemon cache with a complete file. Writable buffered
+reads still use the existing path.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

@@ -34,11 +34,9 @@ use crate::lock_dispatch::{DaemonLockDispatch, LockDispatchError};
 #[cfg(feature = "workload-telemetry")]
 use crate::materialized_cache::MaterializedSignatureCache;
 use crate::mmap_coherency::MmapCoherency;
-#[cfg(test)]
-use crate::read_cache::FillTicket;
 use crate::{
     getattr_cache::GetattrCache,
-    read_cache::{PendingFixedRead, ReadCache, ReadProbe},
+    read_cache::{FillTicket, PendingFixedRead, ReadCache, ReadProbe},
 };
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
@@ -3213,16 +3211,15 @@ enum LocalReadRetention {
     OfflineSnapshot,
 }
 
-// Keep the admitted engine handle alive through its final direct reply.
+// Keep the admitted engine handle alive through its final reply.
 struct FixedReadCompletion {
     fh: u64,
-    done: Mutex<std::sync::mpsc::Receiver<()>>,
+    done: std::sync::mpsc::Receiver<()>,
 }
 
 impl FixedReadCompletion {
     fn wait(self) {
-        let done = self.done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = done.recv();
+        let _ = self.done.recv();
     }
 }
 
@@ -3232,7 +3229,7 @@ pub struct FuseVfsAdapter {
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
-    fixed_read_completion: Option<FixedReadCompletion>,
+    fixed_read_completion: Mutex<Option<FixedReadCompletion>>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3373,7 +3370,7 @@ impl FuseVfsAdapter {
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
-            fixed_read_completion: None,
+            fixed_read_completion: Mutex::new(None),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3868,8 +3865,8 @@ impl FuseVfsAdapter {
     }
 
     fn prepare_host_pinned_direct_read(
-        &mut self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
-    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+        &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
+    ) -> Option<tidefs_vfs_engine::FixedRead> {
         let mutable_local = cfg!(target_os = "linux")
             && self.local_read_retention == LocalReadRetention::Daemon
             && !self.read_only
@@ -3892,16 +3889,23 @@ impl FuseVfsAdapter {
         {
             return None;
         }
-        if let Some(done) = self.fixed_read_completion.as_mut() {
-            if matches!(done.done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
-                if let Ok(mut cache) = self.page_cache.lock() {
-                    cache.record_fixed_read_busy();
-                }
-                return None;
+        self.prepare_host_pinned_read(&handle, offset as u64, size, false)
+    }
+
+    fn prepare_host_pinned_read(
+        &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool,
+    ) -> Option<tidefs_vfs_engine::FixedRead> {
+        let mut completion = self.fixed_read_completion.lock().ok()?;
+        if completion.as_ref().is_some_and(|job| {
+            matches!(job.done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+        }) {
+            if let Ok(mut cache) = self.page_cache.lock() {
+                cache.record_fixed_read_busy();
             }
-            self.fixed_read_completion = None;
+            return None;
         }
-        let admission = self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size);
+        *completion = None;
+        let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered);
         match admission {
             Ok(start) => Some(start),
             Err(refusal) => {
@@ -3911,6 +3915,36 @@ impl FuseVfsAdapter {
                 None
             }
         }
+    }
+
+    fn start_host_pinned_read(
+        &self,
+        start: tidefs_vfs_engine::FixedRead,
+        fh: u64,
+        reply: ReplyData,
+        fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>)>,
+        timer: crate::observability::LatencyTimer<'static>,
+    ) {
+        let (done, completion) = std::sync::mpsc::channel::<()>();
+        *self.fixed_read_completion.lock().unwrap() = Some(FixedReadCompletion { fh, done: completion });
+        let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
+        start(Box::new(move |result| {
+            drop(pending);
+            match result {
+                Ok((bytes, size)) => {
+                    if let Some((ticket, plan, window)) = fill {
+                        Self::install_read_fill(ticket, plan, window, size, &bytes);
+                    }
+                    reply.data(&bytes);
+                }
+                Err(error) => {
+                    drop(fill);
+                    reply.reply_errno(error);
+                }
+            }
+            drop(timer);
+            drop(done);
+        }));
     }
 
     fn getattr_reply_ttl(&self) -> Duration {
@@ -4334,7 +4368,7 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(test)]
-    fn reserve_test_fill(&self, ino: u64) -> FillTicket<'_> {
+    fn reserve_test_fill(&self, ino: u64) -> FillTicket<&Mutex<ReadCache>> {
         FillTicket::reserve(&self.page_cache, ino).expect("available read fill slot")
     }
 
@@ -6005,9 +6039,6 @@ impl FuseVfsAdapter {
         self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, None, lock_owner, <[u8]>::to_vec)
     }
 
-    // Non-root group resolution reads the caller's process status. Keep it
-    // local to one request and outside the handle and payload locks.
-    #[tracing::instrument(name = "dispatch_read", skip(self, caller, copy_hit), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
     fn dispatch_read_with_context<C: std::borrow::Borrow<RequestCtx>, R: AsRef<[u8]> + From<Vec<u8>>>(
         &self,
         caller: impl FnOnce() -> C,
@@ -6019,6 +6050,25 @@ impl FuseVfsAdapter {
         lock_owner: Option<u64>,
         copy_hit: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Errno> {
+        self.dispatch_read_reply(caller, ino, fh, offset, size, request_flags, lock_owner, copy_hit, None)
+            .map(|data| data.expect("no FUSE reply handed off"))
+    }
+
+    // Non-root group resolution reads the caller's process status. Keep it
+    // local to one request and outside the handle and payload locks.
+    #[tracing::instrument(name = "dispatch_read", skip(self, caller, copy_hit, reply), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
+    fn dispatch_read_reply<C: std::borrow::Borrow<RequestCtx>, R: AsRef<[u8]> + From<Vec<u8>>>(
+        &self,
+        caller: impl FnOnce() -> C,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        size: u32,
+        request_flags: Option<i32>,
+        lock_owner: Option<u64>,
+        copy_hit: impl FnOnce(&[u8]) -> R,
+        reply: Option<&mut Option<ReplyData>>,
+    ) -> Result<Option<R>, Errno> {
         let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
         // Release can remove the table entry after resolution. Read the
         // cache flags from the same entry as the validated engine handle.
@@ -6094,11 +6144,24 @@ impl FuseVfsAdapter {
                 } else {
                     timer.finish_at(elapsed);
                 }
-                return Ok(data);
+                return Ok(Some(data));
             }
             Some(ReadProbe::Miss(ticket, window)) => (ticket, window),
             None => (None, None),
         };
+
+        if let Some(reply) = reply.filter(|_| {
+            !fuse_direct_io && !posix_direct_io && resolved_allows_read && !resolved_allows_write
+                && (plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size))
+                && self.fixed_host_reader()
+                && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
+        }) {
+            if let Some(start) = self.prepare_host_pinned_read(&resolved_engine_fh, plan.offset, plan.size, true) {
+                let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
+                self.start_host_pinned_read(start, fh, reply.take().expect("FUSE read reply"), fill, timer);
+                return Ok(None);
+            }
+        }
 
         let caller = caller();
         let ctx = caller.borrow();
@@ -6175,7 +6238,7 @@ impl FuseVfsAdapter {
                                         // Block-volume read failed; fall back to engine.
                                         drop(bv_guard);
                                         let e = self.engine.lock().unwrap();
-                                        return read_engine(e.as_ref()).map(|(bytes, _)| R::from(bytes));
+                                        return read_engine(e.as_ref()).map(|(bytes, _)| Some(R::from(bytes)));
                                     }
                                 }
                             }
@@ -6214,8 +6277,6 @@ impl FuseVfsAdapter {
         // A header and a complete file both start at zero. A nonzero
         // short tail needs the size from the same authoritative read.
         if let Some(ticket) = fill_ticket.filter(|_| !engine_data.is_empty()) {
-            let got = engine_data.len() as u64;
-            let requested = u64::from(plan.size);
             let file_size = if plan.offset == 0 {
                 read_size.or_else(|| {
                     let e = self.engine.lock().unwrap();
@@ -6226,16 +6287,8 @@ impl FuseVfsAdapter {
             } else {
                 None
             };
-            let complete = file_size == Some(got) && got <= requested;
-            let window = repeated_window.filter(|_| {
-                !has_block_volume && got == requested
-                    && (plan.offset != 0 || file_size.is_some_and(|size| got < size))
-            });
-            if complete || window.is_some() {
-                ticket.install(if complete { None } else { window }, &engine_data);
-            } else if let Some(page) = tail_page {
-                ticket.install_eof_tail(page, plan.size, read_size, &engine_data);
-            }
+            let observed_size = if plan.offset == 0 { file_size } else { read_size };
+            Self::install_read_fill(ticket, plan, repeated_window.filter(|_| !has_block_volume), observed_size, &engine_data);
         }
 
         if let Some(fallback) = fallback_read_to_release.take() {
@@ -6247,7 +6300,24 @@ impl FuseVfsAdapter {
             self.finish_successful_read_atime(ino, ctx);
         }
 
-        Ok(R::from(engine_data))
+        Ok(Some(R::from(engine_data)))
+    }
+
+    fn install_read_fill<C: std::borrow::Borrow<Mutex<ReadCache>>>(
+        ticket: FillTicket<C>, plan: FuseReadDispatchPlan, repeated_window: Option<u32>,
+        size: Option<u64>, bytes: &[u8],
+    ) {
+        let got = bytes.len() as u64;
+        let requested = u64::from(plan.size);
+        let complete = plan.offset == 0 && size == Some(got) && got <= requested;
+        let window = repeated_window.filter(|_| {
+            got == requested && (plan.offset != 0 || size.is_some_and(|size| got < size))
+        });
+        if complete || window.is_some() {
+            ticket.install(if complete { None } else { window }, bytes);
+        } else if let Some(page) = repeated_window.filter(|_| plan.offset != 0 && plan.size == 4096) {
+            ticket.install_eof_tail(page, plan.size, size, bytes);
+        }
     }
 
     #[tracing::instrument(skip(self, ctx, data), fields(ino = %ino, fh = %fh, offset = %offset, data_len = data.len(), op = "write"))]
@@ -9984,7 +10054,7 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         // The FUSE loop will admit no more jobs. Let the captured member
         // view and reply finish before dropping the mounted engine.
-        if let Some(done) = self.fixed_read_completion.take() {
+        if let Some(done) = self.fixed_read_completion.get_mut().unwrap().take() {
             done.wait();
         }
         // Step 1: stop deferred advisory-lock waits before tearing down the
@@ -10404,28 +10474,21 @@ impl Filesystem for FuseVfsAdapter {
         // handle and direct-I/O flags before moving the reply off-thread.
         if flags & libc::O_DIRECT != 0 {
             if let Some(start) = self.prepare_host_pinned_direct_read(ino, fh, offset, size, lock_owner) {
-                let (done, completion) = std::sync::mpsc::channel::<()>();
-                self.fixed_read_completion = Some(FixedReadCompletion { fh, done: Mutex::new(completion) });
                 let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
-                let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
-                start(Box::new(move |result| {
-                    drop(pending);
-                    match result {
-                        Ok(bytes) => reply.data(&bytes),
-                        Err(error) => reply.reply_errno(error),
-                    }
-                    drop(timer);
-                    drop(done);
-                }));
+                self.start_host_pinned_read(start, fh, reply, None, timer);
                 return;
             }
         }
-        match self.dispatch_read_with_context(
+        let mut reply = Some(reply);
+        let result = self.dispatch_read_reply(
             || Self::ctx_from_req(req), ino, fh, offset, size, Some(flags), lock_owner,
-            |bytes| req.copy_for_reply(bytes),
-        ) {
-            Ok(data) => reply.data(&data),
-            Err(errno) => reply.reply_errno(errno),
+            |bytes| req.copy_for_reply(bytes), Some(&mut reply),
+        );
+        if let Some(reply) = reply {
+            match result {
+                Ok(data) => reply.data(&data.expect("inline FUSE read data")),
+                Err(errno) => reply.reply_errno(errno),
+            }
         }
     }
 
@@ -10570,8 +10633,9 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
-        if self.fixed_read_completion.as_ref().is_some_and(|job| job.fh == fh) {
-            if let Some(done) = self.fixed_read_completion.take() {
+        let completion = self.fixed_read_completion.get_mut().unwrap();
+        if completion.as_ref().is_some_and(|job| job.fh == fh) {
+            if let Some(done) = completion.take() {
                 done.wait();
             }
         }

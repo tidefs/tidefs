@@ -793,6 +793,16 @@ direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
 or filesystem only where the direct/no-cache and hold boundaries match;
 report this stall witness as progress, not parity or throughput.
 
+### Keep fixed buffered misses off the FUSE dispatcher
+
+Probe the daemon cache first. An eligible large buffered miss on a
+fixed local Linux read-only import can use the existing pinned worker.
+It must have a clean view, worker credit and the mount's single pending
+read slot. The worker returns the bytes and EOF from the same view. It
+carries the existing fill ticket, so a revoked ticket cannot install a
+copy. Other reads keep their existing admission paths. Writable buffered
+reads stay inline.
+
 ### Revalidate a writable mount's pinned read at completion
 
 The fixed-view worker can also serve explicit `O_DIRECT` reads on a

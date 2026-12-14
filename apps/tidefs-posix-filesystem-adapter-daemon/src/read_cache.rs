@@ -8,6 +8,7 @@
 //! It must not grow dirty-data ownership or page-level authority.
 //!
 use hashbrown::HashMap;
+use std::borrow::Borrow;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
@@ -394,13 +395,13 @@ struct PendingFill {
 
 pub(super) enum ReadProbe<'a, T> {
     Hit(T, std::time::Duration),
-    Miss(Option<FillTicket<'a>>, Option<u32>),
+    Miss(Option<FillTicket<&'a Mutex<ReadCache>>>, Option<u32>),
 }
 
 /// Move-only custody of one slot. Revocation keeps the slot occupied until
 /// this request finishes or drops it. A late reply cannot reuse another slot.
-pub(super) struct FillTicket<'a> {
-    cache: &'a Mutex<ReadCache>,
+pub(super) struct FillTicket<C: Borrow<Mutex<ReadCache>>> {
+    cache: C,
     slot: Option<usize>,
 }
 
@@ -420,10 +421,10 @@ impl FillShape {
     }
 }
 
-impl<'a> FillTicket<'a> {
+impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
     fn complete(&mut self, copy: Option<(FillShape, &[u8])>) {
         let Some(slot) = self.slot.take() else { return };
-        let Ok(mut cache) = self.cache.lock() else { return };
+        let Ok(mut cache) = self.cache.borrow().lock() else { return };
         let fill = cache.pending_fills[slot].take().filter(|pending| !pending.revoked);
         if let (Some(pending), Some((window, data))) = (fill, copy) {
             cache.fill_shape(pending.inode, window, data, LIVE_HISTORY_TAG);
@@ -447,6 +448,14 @@ impl<'a> FillTicket<'a> {
         }
     }
 
+}
+
+impl<'a> FillTicket<&'a Mutex<ReadCache>> {
+    pub(super) fn into_owned(mut self, cache: &Arc<Mutex<ReadCache>>) -> FillTicket<Arc<Mutex<ReadCache>>> {
+        assert!(std::ptr::eq(self.cache, Arc::as_ptr(cache)));
+        FillTicket { cache: Arc::clone(cache), slot: self.slot.take() }
+    }
+
     #[cfg(test)]
     pub(super) fn reserve(cache: &'a Mutex<ReadCache>, inode: u64) -> Option<Self> {
         let slot = cache.lock().ok()?.reserve_fill(inode)?;
@@ -461,7 +470,7 @@ impl<'a> FillTicket<'a> {
     }
 }
 
-impl Drop for FillTicket<'_> {
+impl<C: Borrow<Mutex<ReadCache>>> Drop for FillTicket<C> {
     fn drop(&mut self) {
         self.complete(None);
     }
@@ -2797,6 +2806,24 @@ mod tests {
         assert_eq!(row.history.pending_fills, 1);
         drop(pending);
         assert_eq!(cache.lock().unwrap().sample().history.pending_fills, 0);
+    }
+
+    #[test]
+    fn owned_fill_ticket_keeps_the_same_revocable_slot() {
+        let cache = Arc::new(Mutex::new(ReadCache::new(4)));
+        let ticket = FillTicket::reserve(&cache, 1).unwrap().into_owned(&cache);
+        let sibling = FillTicket::reserve(&cache, 2).unwrap().into_owned(&cache);
+        {
+            let mut state = cache.lock().unwrap();
+            assert_eq!(state.sample().history.pending_fills, 2);
+            state.revoke_fills(Some(1));
+        }
+        ticket.install(None, b"old");
+        sibling.install(None, b"current");
+        let state = cache.lock().unwrap();
+        assert_eq!(state.sample().history.pending_fills, 0);
+        assert!(!state.data.contains_key(&1));
+        assert!(state.data.contains_key(&2));
     }
 
     #[test]

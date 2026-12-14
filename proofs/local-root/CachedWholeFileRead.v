@@ -1969,3 +1969,32 @@ Proof. unfold offline_snapshot_fixed; now destruct claimed. Qed.
 
 Print Assumptions offline_snapshot_reopen_reads_the_projection.
 Print Assumptions writable_sibling_cannot_enable_snapshot_page_reuse.
+
+(* A fixed buffered miss may move its existing fill ticket to the reply
+   worker. The copy still uses the size of the selected view and its slot
+   remains revoked if that inode is invalidated before completion. *)
+Definition buffered_worker_allowed (fixed buffered miss : bool) :=
+  fixed && buffered && miss.
+
+Definition handoff_copy (live_slot : bool) (view : list nat) offset requested :=
+  if live_slot then Some (firstn requested (skipn offset view), length view) else None.
+
+Theorem buffered_worker_preserves_eof view offset requested data size :
+  handoff_copy true view offset requested = Some (data, size) ->
+  size = length view /\ length data = Nat.min requested (size - offset).
+Proof.
+  simpl. intros Reply. inversion Reply; subst.
+  now rewrite length_firstn, length_skipn.
+Qed.
+
+Theorem revoked_buffered_worker_cannot_fill view offset requested :
+  handoff_copy false view offset requested = None.
+Proof. reflexivity. Qed.
+
+Theorem writable_buffered_read_stays_inline miss :
+  buffered_worker_allowed false true miss = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions buffered_worker_preserves_eof.
+Print Assumptions revoked_buffered_worker_cannot_fill.
+Print Assumptions writable_buffered_read_stays_inline.

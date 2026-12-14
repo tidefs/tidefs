@@ -3487,11 +3487,12 @@ impl SharedPoolDatasetOwner {
     // read-only VFS wrapper alone does not make the backing store fixed.
     fn prepare_fixed_open_read(
         &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
-    ) -> std::result::Result<tidefs_vfs_engine::FixedDirectRead, tidefs_vfs_engine::FixedReadRefusal> {
+        buffered: bool,
+    ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
         use tidefs_local_object_store::worker_budget::OptionalWorkerRefusal;
         use tidefs_vfs_engine::FixedReadRefusal;
         // A read-only child mount does not fix a writable Pool's view.
-        if !self.supports_open_read() || (self.attached && read_only) {
+        if !self.supports_open_read() || (self.attached && read_only) || (buffered && !read_only) {
             return Err(FixedReadRefusal::Unavailable);
         }
         let permit = self.worker_budget.reserve_optional().map_err(|refusal| match refusal {
@@ -3503,13 +3504,16 @@ impl SharedPoolDatasetOwner {
         if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
             return Err(FixedReadRefusal::Unavailable);
         }
+        if buffered && selected.filesystem.read_only_overwrites.contains_key(&inode) {
+            return Err(FixedReadRefusal::Unavailable);
+        }
         let pin = || self.pin_open_range(inode, binding.0, binding.1, len);
         let (view, reader) = pin().or_else(|| {
-            if read_only {
+            if read_only && !buffered {
                 return None;
             }
-            // Withdrawal can outlive the change that caused it. Reuse
-            // open's clean-state and budget checks under this owner turn.
+            // Buffered handles admit their exact clean view on the first
+            // eligible miss. Mutable direct handles may need to repin.
             self.publish_open_read_selected(&selected, inode, binding);
             pin()
         }).ok_or(FixedReadRefusal::Unavailable)?;
@@ -3520,23 +3524,35 @@ impl SharedPoolDatasetOwner {
         Ok(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
-                );
+                let plan = if buffered {
+                    MemberReadPlan::prepare_buffered_open(reader, keyspace, view.file, offset, len)
+                } else {
+                    MemberReadPlan::prepare_for_open(
+                        reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                    )
+                };
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
                     None => Ok(None),
                 });
-                let bytes = if read_only {
+                let data = if buffered {
+                    read.and_then(|bytes| match bytes {
+                        Some(bytes) => Ok((bytes, Some(view.file.size))),
+                        None => owner.borrow().read_buffered_with_retained_manifest(
+                            &owner.read_cache_budget, inode, offset, len,
+                        ).map(|(bytes, size)| (bytes, Some(size))),
+                    })
+                } else if read_only {
                     read.and_then(|bytes| match bytes {
                         Some(bytes) => Ok(bytes),
                         None => owner.direct_member_read(inode, offset, len),
-                    })
+                    }).map(|bytes| (bytes, None))
                 } else {
                     owner.complete_mutable_open_read(&view, binding, offset, len, read)
+                        .map(|bytes| (bytes, None))
                 };
                 drop(view);
-                let result = bytes.map_err(|error| vfs_engine_impl::map_errno(&error));
+                let result = data.map_err(|error| vfs_engine_impl::map_errno(&error));
                 drop(owner);
                 drop(permit);
                 reply(result);

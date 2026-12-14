@@ -8198,12 +8198,13 @@ impl VfsEngine for VfsLocalFileSystem {
         self.read_impl(fh, offset, size, ctx, !without_atime)
     }
 
-    fn prepare_fixed_direct_read(
+    fn prepare_fixed_read(
         &self,
         fh: &EngineFileHandle,
         offset: u64,
         size: u32,
-    ) -> std::result::Result<tidefs_vfs_engine::FixedDirectRead, tidefs_vfs_engine::FixedReadRefusal> {
+        buffered: bool,
+    ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
         use tidefs_vfs_engine::FixedReadRefusal;
         if self.timestamp_policy != TimestampPolicy::Noatime
             || !crate::content::MemberReadPlan::detached_request_size(size as usize)
@@ -8211,13 +8212,15 @@ impl VfsEngine for VfsLocalFileSystem {
             return Err(FixedReadRefusal::Unavailable);
         }
         let live = self.validate_file_handle(fh).map_err(|_| FixedReadRefusal::Unavailable)?;
-        if !open_flags_allow_read(live.open_flags)
-            || live.open_flags & tidefs_posix_semantics::O_DIRECT == 0
+        let direct_open = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
+        if !open_flags_allow_read(live.open_flags) || direct_open == buffered
+            || (buffered && (!self.read_only || !self.retain_buffered_manifest
+                || open_flags_allow_write(live.open_flags)))
         {
             return Err(FixedReadRefusal::Unavailable);
         }
         self.fs.prepare_fixed_open_read(
-            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only,
+            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only, buffered,
         )
     }
 

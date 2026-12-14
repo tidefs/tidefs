@@ -588,16 +588,19 @@ pub enum FlushEffect {
     ChangedOrUnknown,
 }
 
-/// Completion of a fixed-view direct read after the carrier relinquishes its
-/// receive buffer. The job owns the view and replies once.
+/// Fixed-view read result. Buffered reads carry EOF from the same view.
 #[cfg(feature = "alloc")]
-pub type FixedReadReply = alloc::boxed::Box<dyn FnOnce(Result<Vec<u8>, Errno>) + Send>;
+pub type FixedReadData = (Vec<u8>, Option<u64>);
 
-/// Start an admitted direct read without borrowing the engine or carrier.
+/// Completion after the carrier relinquishes its receive buffer.
 #[cfg(feature = "alloc")]
-pub type FixedDirectRead = alloc::boxed::Box<dyn FnOnce(FixedReadReply) + Send>;
+pub type FixedReadReply = alloc::boxed::Box<dyn FnOnce(Result<FixedReadData, Errno>) + Send>;
 
-/// Reason a direct read uses the ordinary inline path instead of a worker.
+/// Start an admitted read without borrowing the engine or carrier.
+#[cfg(feature = "alloc")]
+pub type FixedRead = alloc::boxed::Box<dyn FnOnce(FixedReadReply) + Send>;
+
+/// Reason a read uses the ordinary inline path instead of a worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FixedReadRefusal {
     /// The request, view, or executor cannot use pinned worker dispatch.
@@ -945,16 +948,17 @@ pub trait VfsEngine {
         Ok((bytes, None))
     }
 
-    /// Admit a direct read on an independently pinned view. A mutable
-    /// implementation must check that view again before using the result.
-    /// A refusal leaves the caller on the ordinary read path. Invoke the
-    /// returned job only after releasing the engine and request locks.
-    fn prepare_fixed_direct_read(
+    /// Admit a read on an independently pinned view. Buffered reads require
+    /// a fixed, read-only view. A mutable direct read must check its view
+    /// again before returning the result. A refusal leaves the caller on
+    /// the ordinary path. Start the job after releasing the engine lock.
+    fn prepare_fixed_read(
         &self,
         _fh: &EngineFileHandle,
         _offset: u64,
         _size: u32,
-    ) -> Result<FixedDirectRead, FixedReadRefusal> {
+        _buffered: bool,
+    ) -> Result<FixedRead, FixedReadRefusal> {
         Err(FixedReadRefusal::Unavailable)
     }
 
