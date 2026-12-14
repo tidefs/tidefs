@@ -100,3 +100,27 @@ measure long-term reclaim or explain where the allocation remains charged.
 | --- | --- |
 | Parent | `e3ded3cfdb0706ccc887f73df1e5e93ce9ebda8fcef779e93abe60ce77c7e38b` |
 | Candidate | `6f7190fcfeab3fbfcecf96cacfd712258a3c895c17034f9e9c3079ceec2afe75` |
+
+### After child idle scheduling
+
+The same six-arm comparison on `74ca2b2c9` and that source with the child
+idle scheduler change (`08b7bb36c`) again synced **105,906,176 bytes
+(101 MiB)** in every arm. Both witnesses stayed exact, the retained child
+snapshot passed scrub, and both exports completed in every arm.
+
+| Child action | Parent build after three seconds (bytes) | Child idle enabled after three seconds (bytes) |
+| --- | ---: | ---: |
+| Keep | 112,160,768 | 112,160,768 |
+| Unlink | 112,066,560 | 112,041,984 |
+| Roll back | 112,066,560 | 112,037,888 |
+
+The separate receipt test proves that an attached child's worker can retire
+the discarded layout. This refill run does not show a gain at 1 MiB
+granularity, and it did not inspect the receipts for the 16 MiB fixture.
+It cannot tell whether that payload was still being processed or whether
+its former space was not available to the parent writer.
+
+| Build | Log SHA-256 |
+| --- | --- |
+| Parent | `f9027cad85d0d80c3eae2e24aec008ac28c7f67d8cea1b79c48c036207ca207e` |
+| Child idle enabled | `d8c0bfe9356eec24d7b848ce04ed90286a8f0dd35ef06b481430bc63622c4d1c` |

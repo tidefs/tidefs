@@ -40613,10 +40613,12 @@ separate check verified that read-only debt is skipped and detaching an
 attachment does not strand the cursor. This does not measure refill capacity
 or change scheduling on mirrors.
 
-**Taken — session e384, measure named-filesystem refill after child idle scheduling.**
-Repeat the six-arm Linux singleton comparison on the same source with and
-without the child idle turn. Test reuse through synced parent writes; do not
-infer capacity from removed receipts or `statvfs` alone.
+**Child idle scheduling did not increase named-filesystem refill in the matched singleton run.**
+On Linux, keeping, unlinking or rolling back the child's synced 16 MiB file
+left room for 101 MiB of synced parent writes in all six arms, with and
+without the child idle worker. Both witnesses and the retained snapshot
+verified. The refill test did not inspect that file's receipts, so the
+separate targeted retirement test does not explain the capacity result.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
