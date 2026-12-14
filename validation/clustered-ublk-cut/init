@@ -917,12 +917,24 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     fi
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
+    tier_device=/dev/vdb
     if [ -n "${peer_disk:-}" ]; then
+        if [ "${nvme_cache_loss:-0}" = 1 ]; then
+            for module in nvme-auth nvme-keyring nvme-core nvme; do
+                insmod "/$module.ko" || fail "load $module"
+            done
+            tier_device=/dev/nvme0n1
+            for _ in $(busybox seq 1 50); do
+                [ ! -b "$tier_device" ] || break
+                sleep .1
+            done
+            [ "$(cat /sys/class/nvme/nvme0/serial)" = tidefs-cut-cache ] || fail 'wrong cache controller'
+        fi
         mkdir /tier
         if [ -f /quota_tree.ko ]; then
             insmod /quota_tree.ko && insmod /quota_v2.ko || fail 'load matching quota modules'
         fi
-        mount -t ext4 -o prjquota,grpquota /dev/vdb /tier || fail 'mount independent cache tier'
+        mount -t ext4 -o prjquota,grpquota "$tier_device" /tier || fail 'mount independent cache tier'
         if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ]; then
             [ -d /tier/private ] && [ -d /tier/neighbor ] || fail 'missing preserved quota roots'
         else
@@ -940,8 +952,8 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         [ "$peer_disk" != group-full ] || hard_group=80
         hard_project=72
         [ -z "${cluster_disk_credit:-}" ] || hard_project=136
-        tier-quota /dev/vdb 21 "$hard_project" && tier-quota /dev/vdb 22 72 &&
-            tier-quota --group /dev/vdb 24601 "$hard_group" || fail 'install hard quotas'
+        tier-quota "$tier_device" 21 "$hard_project" && tier-quota "$tier_device" 22 72 &&
+            tier-quota --group "$tier_device" 24601 "$hard_group" || fail 'install hard quotas'
         case "$peer_disk" in
             project-full|group-full|isolated)
                 pages=16
@@ -950,8 +962,8 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 [ "$peer_disk" != project-full ] || pages=14
                 busybox dd if=/dev/zero of=/tier/neighbor/occupied bs=4096 count="$pages" conv=fsync || fail 'fill quota neighbor';;
         esac
-        baseline_p=$(tier-quota /dev/vdb 21) || fail 'project baseline'
-        baseline_g=$(tier-quota --group /dev/vdb 24601) || fail 'group baseline'
+        baseline_p=$(tier-quota "$tier_device" 21) || fail 'project baseline'
+        baseline_g=$(tier-quota --group "$tier_device" 24601) || fail 'group baseline'
         echo "CUT-PEER-DISK-QUOTA-BASELINE $baseline_p $baseline_g"
         if [ "$peer_disk" != node-absent ]; then
             busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'shared host policy tmpfs'
@@ -1598,24 +1610,46 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         else
             cat /holder.log; fail 'not a cluster disk decision'
         fi
-        set -- $(tier-quota /dev/vdb 21) $(tier-quota --group /dev/vdb 24601)
+        set -- $(tier-quota "$tier_device" 21) $(tier-quota --group "$tier_device" 24601)
         held=$(ranges)
         echo "CUT-OFF-NODE-READY $result $2 $4 ${held:--}"
+        removed=0
+        stats=/sys/class/block/${tier_device##*/}/stat
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
                 READ)
-                    before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    before=0
+                    [ "$removed" = 1 ] || before=$(busybox awk '{print $3}' "$stats")
                     consumer direct-one "/dev/$peer_device" "$count" || { cat /holder.log; fail 'off-node exact read'; }
-                    after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    sectors=-1
+                    if [ "$removed" = 0 ]; then
+                        after=$(busybox awk '{print $3}' "$stats")
+                        sectors=$((after-before))
+                    fi
                     kill -0 "$pid" && [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$seq" ] || fail 'off-node attachment changed'
-                    echo "CUT-OFF-NODE-READ $((after-before))";;
+                    echo "CUT-OFF-NODE-READ $sectors";;
+                REMOVE-CACHE)
+                    [ "${nvme_cache_loss:-0}" = 1 ] && [ "$removed" = 0 ] && [ "$result" = admitted ] &&
+                        [ "$(cat /sys/class/nvme/nvme0/serial)" = tidefs-cut-cache ] || fail 'unexpected removal'
+                    printf '1\n' > /sys/class/nvme/nvme0/device/remove || fail 'remove disposable cache controller'
+                    for _ in $(busybox seq 1 50); do
+                        [ -e "$stats" ] || break
+                        sleep .1
+                    done
+                    [ ! -e "$stats" ] && [ ! -e /sys/class/nvme/nvme0 ] && [ "$(ranges)" = '0:15' ] ||
+                        fail 'cache removal did not preserve the node reservation'
+                    removed=1
+                    echo CUT-NVME-CACHE-REMOVED;;
                 STOP-READER)
                     kill -TERM "$pid" && wait "$pid" || { cat /holder.log; fail 'off-node drain'; }
                     cat /holder.log
                     check_reader_return
                     [ ! -e "$socket" ] && [ ! -e "/sys/class/block/$peer_device" ] &&
-                        [ -z "$(ranges)" ] && [ "$(tier-quota /dev/vdb 21)" = "$baseline_p" ] &&
-                        [ "$(tier-quota --group /dev/vdb 24601)" = "$baseline_g" ] || fail 'off-node disk charge not returned'
+                        [ -z "$(ranges)" ] || fail 'off-node disk reservation not returned'
+                    if [ "$removed" = 0 ]; then
+                        [ "$(tier-quota "$tier_device" 21)" = "$baseline_p" ] &&
+                            [ "$(tier-quota --group "$tier_device" 24601)" = "$baseline_g" ] || fail 'off-node disk quota not returned'
+                    fi
                     echo CUT-OFF-NODE-DRAINED
                     poweroff -f;;
                 *) fail 'invalid off-node command';;

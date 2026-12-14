@@ -145,6 +145,9 @@ def stage(opts, report, tmp):
     files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'), (HERE / 'init', 'init')]
     if opts.ublk != 'builtin':
         files.append((opts.ublk, 'ublk.ko'))
+    if opts.nvme_loss_modules:
+        files.extend((opts.nvme_loss_modules / name, name) for name in
+                     ('nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko'))
     for source, dest in files:
         p = base / dest
         shutil.copyfile(source, p)
@@ -500,6 +503,8 @@ def stage(opts, report, tmp):
             if tier_guest(opts, slot):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
+                if opts.nvme_loss_modules and slot == DISK_OWNER:
+                    role_env.write('nvme_cache_loss=1\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
@@ -670,8 +675,10 @@ class Lab:
                     disks.append(self.opts.out / 'pack-6.raw')
             for i, path in enumerate(disks):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
-                args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
-                         '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
+                device = f'virtio-blk-pci,drive=d{i},serial=cut-{i}'
+                if self.opts.nvme_loss_modules and slot == DISK_OWNER and path.name == f'tier-{slot}.raw':
+                    device = f'nvme,drive=d{i},serial=tidefs-cut-cache'
+                args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none', '-device', device]
             if mode in ('create', 'seed-interrupt', 'rebuild-cut', 'learner-wrong', 'learner-create'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
@@ -2213,7 +2220,7 @@ def off_node_disk_credit(lab, votes):
         require(rows == [['admitted', '73728', '81920', '0:15']] if admitted
                 else rows == [['denied', '8192', '16384', '-']], f'reader {slot}: wrong admission {rows}')
 
-    def read(slot, source, hit):
+    def read(slot, source, hit, *, removed=False):
         start = len(lab.lines[slot])
         rx, control = lab.roce.copy(), lab.traffic.copy()
         marker = 'CUT-OFF-NODE-READ '
@@ -2223,7 +2230,8 @@ def off_node_disk_credit(lab, votes):
         [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[slot][start:] if line.startswith(marker)]
         forward = lab.roce[source, slot] - rx[source, slot]
         reverse = lab.roce[slot, source] - rx[slot, source]
-        require(sectors == (16 if hit else 0) and ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
+        require(sectors == (-1 if removed else 16 if hit else 0) and
+                ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
                 f'reader {slot}: wrong cache route sectors={sectors} RXE={forward}/{reverse}')
         require(any(lab.traffic[s, slot] > control[s, slot] for s in votes), 'missing fresh voter response')
         print(f'OFF-NODE reader={slot} source={source} sectors={sectors} RXE={forward}/{reverse}', flush=True)
@@ -2242,10 +2250,17 @@ def off_node_disk_credit(lab, votes):
     lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-owner')
     ready(owner, True)
     read(owner, SOURCE_SLOT, False)
+    loss = lab.opts.nvme_loss_modules is not None
+    if loss:
+        read(owner, SOURCE_SLOT, True)
+        command(owner, 'REMOVE-CACHE')
+        lab.wait('exact cache controller gone, local reservation held',
+                 lambda: lab.has(owner, 'CUT-NVME-CACHE-REMOVED'), 90)
+        read(owner, SOURCE_SLOT, False, removed=True)
     lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
     ready(contender, second_credit)
     read(contender, SECOND_SOURCE, False)
-    read(owner, SOURCE_SLOT, True)
+    read(owner, SOURCE_SLOT, not loss, removed=loss)
     read(contender, SECOND_SOURCE, second_credit)
     require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
 
@@ -2253,8 +2268,13 @@ def off_node_disk_credit(lab, votes):
     # both readers are live; neither reader may change its decided admission.
     lab.take_down(SUCCESSOR_SOURCE, cut=True)
     read(contender, SECOND_SOURCE, second_credit)
-    read(owner, SOURCE_SLOT, True)
+    read(owner, SOURCE_SLOT, not loss, removed=loss)
     stop(owner, 'READER')
+    if loss:
+        stats = [line for line in lab.lines[owner] if 'cluster frame disk: bytes=' in line]
+        require(len(stats) == 1 and 'hits=2 rejected=2 fills=2' in stats[0],
+                f'wrong live disk rejection counts {stats}')
+        print(stats[0], flush=True)
     read(contender, SECOND_SOURCE, second_credit)
     stop(contender, 'READER')
     lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-cut')
@@ -4136,6 +4156,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--nvme-loss-modules', type=Path,
+                        help='with one off-node disk credit, remove the owner cache controller using matching NVMe modules')
     parser.add_argument('--off-node-disk-credit', type=int, choices=[1, 2],
                         help='compare one or two cluster extents on two separate reader kernels')
     parser.add_argument('--cluster-disk-credit', choices=['return', 'loss'],
@@ -4426,6 +4448,10 @@ def main():
         opts.peer_ram_all_voters = True
         opts.peer_ram_process_loss = opts.cluster_disk_credit == 'loss'
         opts.guests = 7
+    if opts.nvme_loss_modules:
+        require(opts.off_node_disk_credit == 1 and all((opts.nvme_loss_modules / name).is_file() for name in
+                ('nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),
+                '--nvme-loss-modules needs --off-node-disk-credit 1 and matching modules')
     if opts.off_node_disk_credit:
         require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk and not opts.cluster_disk_credit
                 and opts.reader_host_ram == 'none' and opts.reader_cache_frames is None
