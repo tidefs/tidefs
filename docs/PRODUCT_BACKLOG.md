@@ -22774,6 +22774,11 @@ key. A valid raw prepare with a successor signed under a different key
 refuses without changing the member. This does not establish stream
 coverage, select the successor, or grant writes.
 
+**Taken — snajpagent: bind the direct-ingest target and logical intervals.**
+Extend the closed terminal record and Runtime reader. Verify ordered
+logical spans separately from encoded object widths; the filesystem
+comparison remains a separate slice.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
