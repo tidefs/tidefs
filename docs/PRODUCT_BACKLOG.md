@@ -10212,10 +10212,11 @@ guest cut matched all 128 archive files. A separate tmpfs parent cover still
 refused export and left the owner serving; removing it let the same owner
 export. This fixes visibility, not archive performance.
 
-**Taken — snajpagent 1c37, Linux export preflight for a detached direct primary.**
-Check whether export refuses an already detached direct primary before it
-unmounts any registered sibling. Preserve existing shutdown and clean
-export requirements.
+**Linux export checks a directly mounted primary before detaching siblings.**
+Export previously detached a sibling before refusing a lazily detached
+primary. Linux QA verified that the refusal now leaves the sibling mounted
+and readable. After the last reference to the primary closed, the owner
+shut down normally and both files survived reopen.
 
 **Linux Pool export leaves sibling filesystems mounted under a parent cover.**
 A tmpfs mount over a parent directory previously made export detach a sibling
