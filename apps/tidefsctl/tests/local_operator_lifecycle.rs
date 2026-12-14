@@ -8329,6 +8329,41 @@ fn offline_pool_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn offline_pool_export_preserves_the_text_outcome_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "export-text-output");
+    let created = json(pool.create().arg("--no-mount"));
+    let guid = created["pool_guid"].as_str().unwrap();
+    let uuid = guid.replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let export = |force| {
+        let mut cmd = ctl();
+        cmd.args(["pool", "export", &pool.name, "--devices"]).arg(&pool.member);
+        if force {
+            cmd.arg("--force");
+        }
+        cmd
+    };
+    for force in [false, true] {
+        let normal = export(force).output().unwrap();
+        let suffix = if force { "  (forced)\n" } else { "" };
+        assert_eq!(success(normal), format!("pool exported: {}\n{suffix}", pool.name).as_bytes());
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let out = export(force).stdout(Stdio::from(full)).output().unwrap();
+        assert!(!claim.exists(), "import claim was not released: {claim:?}");
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["pool_uuid"], guid, "{status}");
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&format!("Pool '{}' ({uuid}) labels verified as Exported; import claim released", pool.name)), "{stderr}");
+        assert!(stderr.contains("failed to write text receipt to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+    }
+}
+
+#[test]
 #[ignore = "requires Linux strace and writable TideFS runtime directories"]
 fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
     let work = tempfile::tempdir().unwrap();
