@@ -386,6 +386,21 @@ def check_range_fallback(member, disk, allocation, receipt, offset, expected, da
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
+def check_mirror_receipt_fallback(member, disk, receipt, offset, expected):
+    with Path(member).open('r+b', buffering=0) as backing:
+        original = os.pread(backing.fileno(), 1, receipt)
+        assert original == b'T'
+        try:
+            assert os.pwrite(backing.fileno(), b'!', receipt) == 1
+            os.fsync(backing.fileno())
+            direct_check(disk, expected, offset)
+        finally:
+            assert os.pwrite(backing.fileno(), original, receipt) == 1
+            os.fsync(backing.fileno())
+    direct_check(disk, expected, offset)
+    print('unreadable mirror receipt: guarded range exact, including both holes', flush=True)
+
+
 def map_positions(image, allocation, level=0, leaf_only=False, bottom=False):
     # Each node on this seeded path has one child at digit zero.
     # Walk back from the seeded allocation's key, not from either map's size
@@ -1969,7 +1984,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if staged_receipt:
                     expected = payload('primary-overwrite')[:BLOCK] + expected[BLOCK:]
                 damage_at = 0
-            check_range_fallback(member, devices['primary'], allocation, receipt, offset, expected, damage_at)
+            if pair_mirror:
+                _, peer_receipt = allocation_positions(images[1], seeded)
+                check_mirror_receipt_fallback(members[1], devices['primary'], peer_receipt, offset, expected)
+            else:
+                check_range_fallback(member, devices['primary'], allocation, receipt, offset, expected, damage_at)
             if mapped_padding in ('many-two', 'cross-many-two', 'cross-short', 'short-two'):
                 check_range_fallback(member, devices['primary'], first_allocation, first_receipt, offset, expected, 0)
         if staged_receipt:
@@ -2361,8 +2380,13 @@ if __name__ == "__main__":
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
+        mirror_receipt = args.pair_mirror and args.hold_allocation_receipt
+        if mirror_receipt and (not args.write_sibling or args.staged_receipt
+                               or not (args.mapped_padding == 'small' or args.same_leaf_receipt)
+                               or (args.check_range_fallback and args.mapped_padding != 'small')):
+            parser.error('mirror receipt holds need --write-sibling and --mapped-padding or --same-leaf-receipt')
         if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary
-                or (args.edit_primary == 'write' and args.hold_volume_leaf) or mirror_read):
+                or (args.edit_primary == 'write' and args.hold_volume_leaf) or mirror_read or mirror_receipt):
             parser.error('--pair-mirror requires a dedicated FLUSH or node hold')
         if mirror_read and (not args.write_sibling or args.check_range_fallback or args.exhaust_while_pinned
                             or args.resume_at >= 0 or args.absent_leaf or args.mapped_hole):
