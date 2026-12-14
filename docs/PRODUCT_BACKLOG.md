@@ -13530,6 +13530,36 @@ Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
 validation `d35c15466` in the guest branch; package SHA-256
 `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
 
+**Rejected: mount refusal based only on the active scan stop.** A private
+signed `f321b6fdb` build installed on a disconnected receiver and passed 58
+focused VM boots. Ordinary native VFS and FUSE reopened the clean cut; all
+18 corruption arms (native read-only, FUSE read-only and FUSE writable)
+refused without changing the image. Unfolded, folded and full-sync growth
+controls also passed. The trial does not detect a selected frame replaced
+by an all-zero stop header.
+
+The healthy reuse control disproved the guard. On a 64 MiB mounted member,
+ordinary write, unlink and sync pressure selected a new inventory at epoch
+9. That inventory's empty window started at byte 3,686,400 in arbitrary
+bytes from older allocations, not a decodable older-epoch record. Cold
+FUSE refused with the same diagnostic as damaged selected data. The
+checkpoint must be able to name such a range without overwriting a held
+predecessor. Do not promote the guard, broaden the stale-head exception or
+zero the chosen window before selection. An independent selected end and
+head identity must distinguish both cases; require the healthy empty
+inventory reopen in addition to the prior cut and selected-damage rows.
+
+Guest b851 package `m3-intent-tail-fence-candidate.3mxjGJ`: archive SHA-256
+`e1f9987b17a33f84152a5fbf9b7432e9a3f77f363598e70af62e9fb5f03ddf14`;
+carrier checkset `ce80c7d937a42444e904c5d7b4a426322bc19c65bfa5faba62276a58421f4b5a`.
+The failed mounted reuse control `m3-intent-tail-fence-reuse.kM2cpa` has
+checkset SHA-256
+`1663be01339ac704f8d41d75fbeb019b5675887be58b343c9f77afd6e4d08740`.
+The private refusal model passed seven closed Coq 8.18 checks and
+`coqchk`; log SHA-256
+`d62de432fc865ae066e3b6996ab4800aa9015dc301a6856cc37744cb309eead3`.
+No runtime code in this trial landed.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
