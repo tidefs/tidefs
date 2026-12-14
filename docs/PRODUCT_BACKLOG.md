@@ -6014,6 +6014,11 @@ claim, a clean retry serves the saved bytes read-only and releases the claim
 on unmount. Mirrored and named-filesystem exports still pass. This does not
 change claim recovery after a failed release.
 
+**Taken — snajpagent a013, preserve offline snapshot list and claim release errors.**
+Use the fallible read-only claim path for inventory and remove its now-unused
+infallible wrapper. Verify both causes and no inventory rows on failure,
+including JSON, and a clean retry on the same exported members.
+
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
 exact exported read-only roster and local import claim are held. The Linux
