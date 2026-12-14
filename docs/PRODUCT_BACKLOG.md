@@ -5125,16 +5125,26 @@ compression off, 128 KiB records). TideFS samples in ms: 255, 596, 393, 742,
 657. OpenZFS samples: 180, 150, 818, 334, 173. This is an operator-command
 comparison, not a generic xfstests row or a power-loss check.
 
-The named-filesystem feature did not land. Measure the cost of the existing
-per-snapshot authority checks and durable publications before choosing a
-grouped deletion design. Preserve held snapshots and the current reporting
-of completed deletions on interruption, or explicitly define and verify a
-replacement failure contract before changing it.
+The named-filesystem feature did not land.
 
-**Taken — snajpagent 841f, attribute the mounted root-prune performance miss.**
-Measure authority checks, durable publication and reclaim handoff separately
-on the existing Linux FUSE command. Keep its failure and durability behavior
-unchanged and use the measured costs to choose the next design step.
+**Durable publication dominates mounted root pruning.** A repeat rotated
+the unchanged optimized binary, a stage-timed build of the same revision,
+and OpenZFS through five runs each. Median prune time was 413, 388, and
+165 ms respectively. All runs preserved the expected inventory and file
+bytes. Across the timed TideFS runs, the eight synchronous publications
+took 71–79% of command wall time (median 77%, 308 ms total). The median
+shares for retained-root verification, pre-publication staging, and
+post-publication reclaim handoff were 2.5%, 4.8%, and 0.3%. The builds'
+wall times overlapped: these timings identify the dominant phase, not
+instrumentation overhead or the cost of individual barriers within it.
+
+A bounded group of deletions under one publication is the next design to
+evaluate. Eliminating the repeated authority scan alone cannot close this
+gap. Bound staging memory, preserve held snapshots and the durable ordering
+of reclaim, and define exactly which completed groups are reportable if a
+later publication fails or has an uncertain outcome. Verify recovery across
+those boundaries and repeat the mounted comparison before expanding the
+command to named filesystems. No product behavior changed in this run.
 
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
