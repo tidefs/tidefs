@@ -5729,10 +5729,11 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
-**Taken — snajpagent bb61, report offline dataset destroy metadata setup failures.**
+**Offline dataset destroy reports metadata setup failures in the requested format.**
 When `filesystem destroy` or `volume destroy` cannot prepare its offline
-metadata directory, report the error in the requested format without taking
-the import claim or deleting the target. Verify both operations on retry.
+metadata directory, it returns an error before taking the import claim. Linux
+tests confirmed that the target and member bytes stayed unchanged. Retrying
+deleted only the selected target and left the Pool exported.
 
 **Offline volume destroy validates reclaim candidates before activation.**
 On Linux, the old command wrote to a member before refusing a damaged volume
