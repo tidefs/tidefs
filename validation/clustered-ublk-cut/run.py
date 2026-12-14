@@ -3272,7 +3272,7 @@ def run(opts, tmp, expiry_window):
                     require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing voter reply')
                     [row] = [line for line in lab.lines[6] if line.startswith(marker + ' ')]
                     sectors = int(row.split()[1])
-                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk == 'disk-only')
+                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk in ('disk-only', 'isolated'))
                     require(sectors == (16 if disk_read else 0), f'{name}: unexpected tier reads {sectors}')
                     print(f'DISK-ROUTE {name} sectors={sectors} demands={lab.frame_connects - dials}', flush=True)
                 commands.write(b'PEER-DISK-DONE\n')
@@ -3863,7 +3863,7 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
-    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'project-full', 'group-full', 'wrong-owner'],
+    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner'],
                         help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')

@@ -932,8 +932,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         tier-quota /dev/vdb 21 72 && tier-quota /dev/vdb 22 72 &&
             tier-quota --group /dev/vdb 24601 "$hard_group" || fail 'install hard quotas'
         case "$peer_disk" in
-            project-full|group-full)
-                busybox dd if=/dev/zero of=/tier/neighbor/occupied bs=4096 count=16 conv=fsync || fail 'fill quota neighbor';;
+            project-full|group-full|isolated)
+                pages=16
+                # This arm groups two marked directories under one project;
+                # leave room for their metadata before filling the capacity.
+                [ "$peer_disk" != project-full ] || pages=14
+                busybox dd if=/dev/zero of=/tier/neighbor/occupied bs=4096 count="$pages" conv=fsync || fail 'fill quota neighbor';;
         esac
         baseline_p=$(tier-quota /dev/vdb 21) || fail 'project baseline'
         baseline_g=$(tier-quota --group /dev/vdb 24601) || fail 'group baseline'
@@ -1926,13 +1930,17 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 wrong-owner)
                     grep -Fq 'cluster frame disk: bypassed: auxiliary pack quota owner mismatch' /holder.log ||
                         { cat /holder.log; fail 'wrong owner did not bypass'; };;
-                disk|disk-only)
+                disk|disk-only|isolated)
                     grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; };;
             esac
             p=$(tier-quota /dev/vdb 21) && g=$(tier-quota --group /dev/vdb 24601) || fail 'live quota charges'
             case "$peer_disk" in
                 disk|disk-only)
                     [ "$p" = '72 73728' ] && [ "$g" = '144 81920' ] || fail "wrong charged tier: $p $g";;
+                isolated)
+                    q=$(tier-quota /dev/vdb 22) || fail 'neighbor project charge'
+                    [ "$p" = '72 73728' ] && [ "$q" = '72 73728' ] && [ "$g" = '144 147456' ] ||
+                        fail "projects did not remain independently charged: $p / $q / $g";;
                 *) [ "$p" = "$baseline_p" ] && [ "$g" = "$baseline_g" ] || fail "bypass changed disk charge: $p $g";;
             esac
             echo "CUT-PEER-DISK-QUOTA-LIVE $p $g"
