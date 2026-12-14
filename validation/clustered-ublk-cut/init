@@ -917,6 +917,11 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     fi
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
+    if [ -n "${peer_disk:-}" ]; then
+        mkdir /tier
+        mount -t ext4 /dev/vdb /tier || fail 'mount independent cache tier'
+        mkdir -m 700 /tier/private
+    fi
     socket=/state/private/block.sock
     if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_reissue_probe" = 1 ]; } && [ "$mode" = probe ]; then
         writer_state=$(mktemp -d /state/private/lone-probe.XXXXXX) || fail 'fresh minority probe state'
@@ -1894,6 +1899,13 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             fuse-*|bind-slot:*|peer-*|initialize-guard:*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
+        if [ -n "${peer_disk:-}" ]; then
+            read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0
+            diskseq=$(cat /sys/class/block/ublkb0/diskseq)
+            if [ "$peer_disk" != control ]; then
+                grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; }
+            fi
+        fi
         if [ "$host_ram" = peer-last ]; then
             consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer RAM cell'
         fi
@@ -1912,7 +1924,36 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
-        if [ "$action" = PROBE-ONE-FRAME ]; then
+        if [ -n "${peer_disk:-}" ]; then
+            while [ "$action" != PEER-DISK-DONE ]; do
+                case "$action" in
+                    PEER-DISK-RAM|PEER-DISK-LAST) block=2;;
+                    PEER-DISK-FIRST|PEER-DISK-REFILLED) block=1;;
+                    PEER-DISK-DAMAGED)
+                        # This fixture owns the anonymous file and corrupts only
+                        # block 2049's two reserved slots (ordinals 4098/4099).
+                        slotfile=
+                        for fd in /proc/"$pid"/fd/*; do
+                            name=$(busybox readlink "$fd") || continue
+                            case "$name" in /tier/private/*' (deleted)')
+                                [ -z "$slotfile" ] || fail 'unexpected second tier file'
+                                slotfile=$fd;;
+                            esac
+                        done
+                        [ -n "$slotfile" ] && [ "$(busybox stat -Lc '%s:%b' "$slotfile")" = 65536:128 ] || fail 'wrong tier allocation'
+                        busybox dd if=/dev/zero of="$slotfile" bs=4096 seek=2 count=2 conv=notrunc,fsync || fail 'damage cache frame'
+                        block=1;;
+                    *) fail 'invalid disk route test command';;
+                esac
+                before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                consumer direct-one /dev/ublkb0 "$block" || { cat /holder.log; fail 'device-backed read bytes'; }
+                after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                kill -0 "$pid" && [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$diskseq" ] || fail 'cache route changed attachment'
+                echo "CUT-$action $((after-before))"
+                IFS= read -r action </dev/ttyS0 || fail 'missing disk route test command'
+            done
+            echo 'CUT-PEER-DISK-DONE'
+        elif [ "$action" = PROBE-ONE-FRAME ]; then
             for probe in 1 2 3; do
                 if [ "$probe" != 1 ]; then
                     IFS= read -r action </dev/ttyS0 && [ "$action" = PROBE-ONE-FRAME ] || fail 'missing one-frame probe'
@@ -2075,7 +2116,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
-        elif [ -n "${long_fragments:-}${read_window_order:-}" ]; then
+        elif [ -n "${long_fragments:-}${read_window_order:-}${peer_disk:-}" ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'
             busybox dmesg -n 4 || fail 'restore console log level'

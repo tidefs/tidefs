@@ -360,6 +360,10 @@ def stage(opts, report, tmp):
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
+                    if opts.peer_disk:
+                        reader['cache_frames'] = 2 if opts.peer_disk != 'disk-only' else 0
+                        if opts.peer_disk != 'control':
+                            reader['experimental_frame_disk'] = '/tier/private'
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -468,6 +472,8 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
+            if opts.peer_disk and slot == 6:
+                role_env.write(f'peer_disk={opts.peer_disk}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
                 role_env.write(f"read_window_order='{order}'\n")
@@ -617,7 +623,8 @@ class Lab:
             self.wire[slot] = self.stack.enter_context(switch)
             switch.setblocking(False)
             args = ['qemu-system-x86_64', '-machine', f'q35,accel={self.opts.accel}',
-                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '1152',
+                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m',
+                    '1792' if self.opts.peer_disk else '1152',
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
@@ -627,8 +634,12 @@ class Lab:
                        if self.guest_expiry_window is not None else ''),
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
-            for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
-                                     ([self.opts.out / f'pool-{slot}.raw'] if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6) else [])):
+            disks = [self.opts.out / f'state-{slot}.raw']
+            if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6):
+                disks.append(self.opts.out / f'pool-{slot}.raw')
+            if slot == 6 and self.opts.peer_disk:
+                disks.append(self.opts.out / 'tier-6.raw')
+            for i, path in enumerate(disks):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
@@ -3234,7 +3245,30 @@ def run(opts, tmp, expiry_window):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
-            if opts.peer_resident_bytes:
+            if opts.peer_disk:
+                for name, fetch in (('RAM', False),
+                                    ('FIRST', opts.peer_disk == 'control'),
+                                    ('LAST', opts.peer_disk == 'control'),
+                                    ('DAMAGED', True), ('REFILLED', False)):
+                    if opts.peer_disk == 'control' and name in ('DAMAGED', 'REFILLED'):
+                        continue
+                    rx, control, dials = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+                    commands.write(f'PEER-DISK-{name}\n'.encode())
+                    commands.flush()
+                    marker = f'CUT-PEER-DISK-{name}'
+                    lab.wait(marker, lambda: lab.has(6, marker), 60, holders=(6,))
+                    require((lab.roce != rx) == fetch and (lab.frame_connects > dials) == fetch,
+                            f'{name}: incorrect RXE demand')
+                    require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing voter reply')
+                    [row] = [line for line in lab.lines[6] if line.startswith(marker + ' ')]
+                    sectors = int(row.split()[1])
+                    disk_read = opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk == 'disk-only')
+                    require(sectors == (16 if disk_read else 0), f'{name}: unexpected tier reads {sectors}')
+                    print(f'DISK-ROUTE {name} sectors={sectors} demands={lab.frame_connects - dials}', flush=True)
+                commands.write(b'PEER-DISK-DONE\n')
+                commands.flush()
+                lab.wait('all successful tier probes complete', lambda: lab.has(6, 'CUT-PEER-DISK-DONE'), 60)
+            elif opts.peer_resident_bytes:
                 require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
                         'each cold block must fetch its single nonzero frame')
                 oldest = int(opts.peer_resident_bytes == 'bounded')
@@ -3735,7 +3769,9 @@ def run(opts, tmp, expiry_window):
             print('PASS: same direct reader refused warm and cold reads in minority, recovered and drained before handoff',
                   flush=True)
         elif opts.warm_minority_read:
-            if opts.reader_host_ram != 'none':
+            if opts.peer_disk:
+                print(f'PASS: {opts.peer_disk} exact Linux ublk routing and minority refusal', flush=True)
+            elif opts.reader_host_ram != 'none':
                 print(f'PASS: host RAM {opts.reader_host_ram} routed exact reads and refused in minority', flush=True)
             elif opts.reader_cache_frames is None:
                 print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
@@ -3817,6 +3853,8 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
+    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only'],
+                        help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
@@ -4092,6 +4130,11 @@ def main():
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
+    if opts.peer_disk:
+        require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
+                opts.reader_cache_frames is None and not opts.peer_resident_bytes and not opts.read_window_order and
+                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                '--peer-disk requires an isolated two-block RXE warm minority fixture')
     if opts.peer_resident_bytes:
         require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 32 and
                 opts.reader_cache_frames is None and not any(value is True and name != 'warm_minority_read'
@@ -4240,7 +4283,7 @@ def main():
     # Account for guest state, retained trial members and staging.
     member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
                      int(opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry))
-    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128 + (64 if opts.peer_disk else 0)) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)
@@ -4292,6 +4335,11 @@ def main():
                 pool_disk = opts.out / f'pool-{slot}.raw'
                 with pool_disk.open('xb') as f:
                     f.truncate(opts.member_mib << 20)
+        if opts.peer_disk:
+            tier = opts.out / 'tier-6.raw'
+            with tier.open('xb') as f:
+                f.truncate(64 << 20)
+            quiet('mkfs.ext4', '-q', '-F', tier)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
         expiry_window = stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
