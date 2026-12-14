@@ -90,7 +90,11 @@ tidefsctl cluster volume-status --deployment /secure/deployment.toml \
 A confirmed view reports `own_pending_writer_ticket` as the exact number
 or `null` if that writer has no pending ticket. Other writers cannot see
 it, and `--operator` omits the field. An `unknown` result does not tell you
-whether a ticket still exists. Use CLI and voter binaries from the same
+whether a ticket still exists. Exit `0` means the confirmed report was
+written. Exit `2` means quorum could not confirm the view. If stdout
+cannot accept the report, the command exits `1`; rerun it with working
+stdout rather than interpreting missing output as an empty grant set.
+Use CLI and voter binaries from the same
 build: older voter replies lack the ticket field. A ticket is not a grant
 serial or a fence.
 Use its exact number to cancel:

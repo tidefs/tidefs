@@ -459,6 +459,7 @@ def stage(opts, report, tmp):
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'return_stdout_full={int(opts.return_stdout_full)}\n'
+                                      f'volume_status_stdout_full={int(opts.volume_status_stdout_full)}\n'
                                       f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
@@ -1198,6 +1199,19 @@ def minority_write(lab, votes, leader, elected):
     require(any('final writable backend flush did not complete' in line and
                 'unsettled or failed block write' in line for line in errors),
             f'writer terminal error lost the final flush cause: {errors}')
+    if lab.opts.volume_status_stdout_full:
+        grants = reissue_grants(lab, 4, 'CUT-STATUS-CURRENT')
+        require(len(grants) == 1 and grants[0]['holder'] == WRITERS[0] and grants[0]['mode'] == 'write',
+                'no confirmed live writer before checking stdout')
+        unknown, = [json.loads(line.removeprefix('CUT-STATUS-MINORITY ')) for line in lab.lines[4]
+                    if line.startswith('CUT-STATUS-MINORITY ')]
+        require(unknown['status'] == 'unknown' and 'grants' not in unknown,
+                'no majority was reported as an empty grant set')
+        require(all(lab.has(4, f'CUT-STATUS-STDOUT-{variant} 1')
+                    for variant in ('CONFIRMED-JSON', 'CONFIRMED-TEXT', 'UNKNOWN-JSON')) and
+                lab.has(4, 'could not deliver quorum-confirmed reservation view to stdout:') and
+                lab.has(4, 'no quorum-confirmed reservation view; could not deliver unknown status to stdout:'),
+                'reservation status failed without a controlled, outcome-specific stdout error')
     print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
 
 
@@ -4150,6 +4164,8 @@ def main():
                         help='interrupt the first witness connection to the leader after minority recovery')
     parser.add_argument('--source-raft-split', choices=('until-warm', 'until-cold'),
                         help='restore the source voter Raft link after the first warm or cold recovery read')
+    parser.add_argument('--volume-status-stdout-full', action='store_true',
+                        help='check confirmed and unknown reservation reports with /dev/full during --minority-write')
     parser.add_argument('--minority-writer-trace-pipe', action='store_true',
                         help='fill the writer stderr before the minority Linux read')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
@@ -4522,6 +4538,8 @@ def main():
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
             '--issue-cut requires healthy RXE and room for one additional test block')
+    require(not opts.volume_status_stdout_full or (opts.minority_write and not opts.minority_writer_trace_pipe),
+            '--volume-status-stdout-full requires --minority-write without the writer trace pipe')
     require(not opts.minority_writer_trace_pipe or opts.minority_write,
             '--minority-writer-trace-pipe requires --minority-write')
     require(not opts.minority_write or (opts.blocks == 1 and not (

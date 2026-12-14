@@ -7900,10 +7900,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver authenticated block reservation status.**
-`volume-status` panics if stdout cannot receive a confirmed view or a JSON
-`unknown` result. Report delivery failures without changing the quorum
-rules or treating missing confirmation as an empty grant set.
+**Fixed — block reservation status reports stdout failures.**
+In the [installed Linux minority-write check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
+the old CLI panicked when `/dev/full` rejected confirmed text, confirmed
+JSON, or `unknown` JSON. The candidate exited `1` and reported which view
+could not be delivered. With working stdout, minority still reported
+`unknown` with exit `2` and without a grant list. The restarted quorum
+retained the original grant and refused a competing writer. The ordinary
+minority-write control and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `afd672c8c0857dc523626184f96869a44a7ac9204a79a25eeee3afcb3a16f5c8` |
+| Old CLI console and switch trace | `bae79a6875f1189827677bf40453020687608020a0d1b41c3bf0a4d5b38bfbee` |
+| Candidate Linux console and switch archive | `92253d9b46748e77bed56557338f826ef25259b7ff41da26cecf43ebb6b04989` |
 
 **Fixed — a recovered block return reports stdout delivery errors.**
 In the [installed recovery check](../validation/clustered-ublk-cut/README.md),

@@ -2276,8 +2276,33 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             wait "$stderr_reader" 2>/dev/null || :
             consumer fill-source-pipe || fail 'fill writer trace pipe'
         fi
+        if [ "$volume_status_stdout_full" = 1 ]; then
+            [ -c /dev/full ] || fail 'missing full output device'
+            status_call() {
+                tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                    --private-key /cert/writer.key "$@"
+            }
+            status_full() {
+                variant=$1; shift
+                rc=0
+                status_call "$@" >/dev/full 2>/status-error.log || rc=$?
+                cat /status-error.log
+                echo "CUT-STATUS-STDOUT-$variant $rc"
+            }
+            grant_view CUT-STATUS-CURRENT
+            status_full CONFIRMED-JSON --json
+            status_full CONFIRMED-TEXT
+        fi
         echo 'CUT-MINORITY-WRITE-ARM'
         IFS= read -r action </dev/ttyS0 && [ "$action" = WRITE-WITHOUT-QUORUM ] || fail 'missing minority write command'
+        if [ "$volume_status_stdout_full" = 1 ]; then
+            rc=0
+            status_call --json >/status.log 2>&1 || rc=$?
+            [ "$rc" = 2 ] || { cat /status.log; fail 'status did not report unknown in minority'; }
+            printf 'CUT-STATUS-MINORITY '
+            cat /status.log
+            status_full UNKNOWN-JSON --json
+        fi
         if [ "$mode" = write-minority-pipe ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer minority-writer-read /dev/ublkb0 4>&- &

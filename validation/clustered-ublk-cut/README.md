@@ -2805,6 +2805,13 @@ majority must refuse a distinct writer as busy without creating a device.
 This verifies the fence; it does not recover the faulted writer or prove
 the outcome of an interrupted media append.
 
+Add `--volume-status-stdout-full` to send the live writer's confirmed text
+and JSON reservation reports and the minority's `unknown` JSON report to
+`/dev/full`. Each output failure must exit with status `1` and describe
+which report could not be written. With working stdout, minority returns
+status `2` and `unknown` without a grant list. The restarted quorum must
+still refuse a competing writer.
+
 Use `--write-route-cut --blocks 2 --member-mib 192` with `--rxe-root` to
 withhold the first write TLS handshake at each voter after the guard write.
 Receipt and recall routes stay connected. The test requires the same writer
