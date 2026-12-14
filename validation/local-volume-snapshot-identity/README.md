@@ -425,6 +425,66 @@ progress with one root per sync and no turnover. Batching alone cannot
 keep that history within
 the scan limit. Test the [shared budget at each stop](../../docs/design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).
 
+### Measure what the queue removals return
+
+**Retiring 30,053,075 bytes added zero bytes to the active append
+range.** On each member of each [saved mirror](#delay-the-volume-sync-until-after-the-file-writes)
+at `71309142a`, 1,039 one-entry removals retired a sparse file content
+manifest and its receipt. [Store](../../crates/tidefs-local-object-store/src/store.rs)
+appends a `Retire` record and remembers the old birth. It does not move
+the append position back. No selected inventory replaced these spans.
+
+To repeat the count, walk the [root receipts](#check-the-delayed-flush-budget-at-each-receipt).
+Use the index named by each root, including the unchanged digest at
+root 8 with the early block sync. Derive each [page key](../../crates/tidefs-pool-runtime/src/filesystem_reclaim_index.rs)
+from its row digest under the root dataset. Check the BLAKE3 digest and
+the count of [42-byte entries](../../crates/tidefs-types-reclaim-queue-core/src/lib.rs).
+Compare changed pages between roots with unchanged dataset rows and no
+new file chunk. Exclude eight multi-entry removals and the single removal
+at root 7 without a pending deletion pair.
+
+Each remaining change removed one `Extent` row with delta −1 and added
+nothing. Match its key to the earlier `VFSCMAN2` PUT and the receipt in
+both `TFSPDH1` records (prepared and committed with raw retirement). Check
+both marker checksums, the manifest length and digest, both target digests
+and the original receipt bytes. Match the two `Retire` keys to those PUTs
+and the `Delete` to the marker. At delayed root 2,266 this covers the
+adjacent frames at `[159651963,159701448)`, written before root 2,263's
+receipt. The old frames still occupy their original 49,485 bytes.
+
+| Bytes per member across the 1,039 intervals | Sync volume first | Sync volume last |
+| --- | ---: | ---: |
+| Prepared and committed markers, two retirements and marker deletion | 2,080,078 | 2,080,078 |
+| Queue indexes and receipts | 9,870,867 | 9,874,437 |
+| Pool roots and receipts | 1,793,314 | 1,793,314 |
+| Other frames including `DRCL` | 946,591 | 949,973 |
+| Gaps between spans | 9,948 | 7,589 |
+| **Total advance between consecutive root receipt ends** | **14,700,798** | **14,705,391** |
+
+The total includes everything between those endpoints. It is not a
+prediction of savings from skipping a removal. Even if each old pair
+became usable immediately, 127 pairs in each run did not cover even
+the first three rows for their own interval.
+
+**Projection for a different allocator.** Grant it only those 1,039
+disjoint ranges. Ignore pins, new framing, control space and the ban on
+overwriting replay history. For each range `[a,b)` count complete slots
+of size `s` as `max(0, floor(b/s) − ceil(a/s))`, relative to member byte
+zero. This tests placement, not current frame sizes or permission to write.
+
+| Per member | Sync volume first | Sync volume last |
+| --- | ---: | ---: |
+| Whole 4 KiB slots | 6,310 | 6,307 |
+| Whole aligned 16 KiB groups of four slots | 851 | 853 |
+| 4 KiB slots outside whole groups | 2,906 | 2,895 |
+| Whole groups left after taking that many slots in address order | 585 | 583 |
+| Whole groups left after taking them from incomplete groups | 851 | 853 |
+
+The last two rows spend the same number of small slots. In the delayed
+run both leave 3,412 slots, but only the second can still honor 853 large
+requests. Try [both orders on the shared allocator](../../docs/design/pool-writeback-and-reuse.md#reserve-whole-groups-before-splitting-them)
+before treating retired bytes as protection for either writer.
+
 ### Follow the shared volume map through an overwrite
 
 **Three different volume roots led to the same stored page.** On the

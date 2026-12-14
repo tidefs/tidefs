@@ -1317,9 +1317,15 @@ evidence that it used combined file preparation.
      plan before deletion. Compare grouped removals with separate roots;
      neither substitutes for turnover. The model checks the price at each
      stop. The mounted grant and delayed FLUSH still fail on `71309142a`.
-     **Taken — session six:** measure what the queue removals on the
-     saved mixed mirror cost against the bytes they could return. Specify
-     how Pool distinguishes debt reduction from usable space under pressure.
+     **[Reserve whole groups before splitting them](design/pool-writeback-and-reuse.md#reserve-whole-groups-before-splitting-them).**
+     Store: expose verified free ranges separately from retirement counts.
+     Pool: check the same file and volume promises in both arrival orders.
+     On the [saved ranges](../validation/local-volume-snapshot-identity/README.md#measure-what-the-queue-removals-return),
+     address order lost 270 of 853 possible large allocations after the
+     small ones. This is a projection. The current append path got no
+     space back there. Test one pinned cell on just one member, a switch
+     from runs to bitmaps and back, and cuts around the first reuse.
+     Require the full grant, delayed FLUSH, clean export and cold reads.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and

@@ -175,3 +175,72 @@ Qed.
 Print Assumptions window_exact.
 Print Assumptions not_gross_service.
 End Checkpoint.
+
+Module AlignedReturn.
+(* One member, after excluding pins and other reservations. Each disjoint
+   aligned group has k cells. A small request can use any free cell; a
+   large one requires a whole group. Counts come from verified masks. *)
+Section Groups.
+Variable k : nat.
+Fixpoint cells (xs : list nat) :=
+  match xs with [] => 0 | n :: rest => n + cells rest end.
+Fixpoint whole (xs : list nat) :=
+  match xs with
+  | [] => 0
+  | n :: rest => if n =? k then S (whole rest) else whole rest
+  end.
+
+Inductive fits : list nat -> nat -> nat -> Prop :=
+| empty : fits [] 0 0
+| split n xs used small large :
+    used <= n -> fits xs small large -> fits (n :: xs) (used + small) large
+| take xs small large :
+    fits xs small large -> fits (k :: xs) small (S large).
+
+Lemma covered xs : k * whole xs <= cells xs.
+Proof.
+  induction xs as [|n xs IH]; cbn [cells whole].
+  - rewrite Nat.mul_0_r. lia.
+  - destruct (n =? k) eqn:E; [apply Nat.eqb_eq in E; rewrite Nat.mul_succ_r|]; lia.
+Qed.
+
+(* Reserve a complete group whenever a large request is still owed.
+   Otherwise use as many cells here as possible for small requests. *)
+Theorem exact xs small large :
+  fits xs small large <->
+  large <= whole xs /\ small + k * large <= cells xs.
+Proof.
+  split.
+  - intro F. induction F; cbn [cells whole].
+    + rewrite Nat.mul_0_r. lia.
+    + destruct (n =? k); lia.
+    + rewrite Nat.eqb_refl, Nat.mul_succ_r. lia.
+  - revert small large. induction xs as [|n xs IH]; intros small large.
+    + cbn [cells whole]. intros [L C]. assert (large = 0) by lia.
+      assert (small = 0) by lia. subst. constructor.
+    + cbn [cells whole]. destruct (n =? k) eqn:E.
+      * apply Nat.eqb_eq in E. subst n. destruct large as [|large].
+        -- rewrite Nat.mul_0_r. intros [_ C].
+           replace small with (Nat.min k small + (small - k)) by lia.
+           apply split; [lia|]. apply IH. rewrite Nat.mul_0_r. lia.
+        -- rewrite Nat.mul_succ_r. intros [L C]. apply take, IH. lia.
+      * intros [L C].
+        pose proof (Nat.le_trans _ _ _ (Nat.mul_le_mono_l _ _ k L) (covered xs)).
+        replace small with (Nat.min n small + (small - n)) by lia.
+        apply split; [lia|]. apply IH. lia.
+Qed.
+
+(* In either arrival order, taking a cell from a partial group preserves every
+   feasible remainder. Opening a full group also needs one spare group. *)
+Theorem spend_small n xs small large : 0 < n -> n <= k ->
+  fits (n :: xs) (S small) large ->
+  (fits (pred n :: xs) small large <-> n < k \/ large < whole (n :: xs)).
+Proof.
+  intros P B. rewrite !exact. cbn [cells whole].
+  rewrite (proj2 (Nat.eqb_neq (pred n) k)) by lia.
+  destruct (n =? k) eqn:E; [apply Nat.eqb_eq in E|apply Nat.eqb_neq in E]; lia.
+Qed.
+End Groups.
+Print Assumptions exact.
+Print Assumptions spend_small.
+End AlignedReturn.

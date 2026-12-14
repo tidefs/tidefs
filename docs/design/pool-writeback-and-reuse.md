@@ -1227,6 +1227,60 @@ Compare both sync orders, cuts around queue selection, full grant spend,
 sync tails, export and cold reads at equal durability. Reject a lower
 root count that delays required reclaim or still strands a writer.
 
+#### Reserve whole groups before splitting them
+
+**A shorter queue is not an allocator return.** In the [delayed FLUSH
+run](../../validation/local-volume-snapshot-identity/README.md#measure-what-the-queue-removals-return),
+1,039 removals retired 30,053,075 bytes per member. The append position
+advanced 14,705,391 bytes over those intervals. Even granting immediate
+reuse of those old frames, only 13,975,552 bytes fell inside whole aligned
+16 KiB groups. Counting every retired byte would predict a surplus where
+that shape alone would not even cover the advance.
+
+Report entries cleared, births retired, append space spent and newly
+allocatable ranges separately. Count zero `give` for a hole in the active
+replay prefix. Under the [proposed allocator](#replace-the-raw-allocators-full-inventory-turnover),
+credit a range only after selecting the new allocation view, checking
+predecessors and pins, and excluding recovery space and other reservations.
+If the next sync needs contiguous control space, a payload hole cannot
+pay for it. Keep mandatory retirement funded even when it returns nothing.
+
+For two nested physical sizes on one member, divide space into fixed
+aligned groups of `k` cells each. A small allocation takes one cell, a
+large allocation one whole group. Count `C` eligible cells, **including**
+those in the `W` wholly free groups. After pricing framing and receipts,
+`s` small and `l` large allocations fit exactly when
+
+```text
+l <= W    and    s + k × l <= C
+```
+
+These are two constraints on the same space, not two balances to add.
+When a large write arrives, take a whole group. For a small write prefer
+an incomplete group. Split a whole group only if `W > l` before the split.
+The first cell taken there consumes one cell and one whole-group option.
+Returning the last missing cell restores both. Recompute the before/after
+counts once per touched group, even when several releases complete it.
+Quote both constraints at every [safe stop](#keep-the-next-sync-payable-between-reclaim-steps).
+[AlignedReturn.exact and spend_small](../../proofs/local-root/ReclaimRunway.v)
+check the two-size rule and the choice of cell, assuming interchangeable
+cells and disjoint groups. They don't prove the masks or placement policy.
+
+Store can count both from a few sorted runs. Coalesce adjacent eligible
+ranges before rounding. When scans dominate, use the [regional bitmaps](adaptive-storage.md)
+with groups wholly inside regions. Keep masks for partial groups and
+counts above them. Finding either kind of group or updating one takes a
+tree path plus the local mask work. Build from the same pinned view, check
+both counts and reservations before switching, and fall back to the exact
+run walk on a stale summary. Never drop a held range on a switch.
+
+Pool must still reserve a **single assignment** on every required member
+under the dataset policy. Do not combine a large-slot assignment on one
+mirror pair with a small-slot calculation that assumes it remains free.
+For other alignments, multiple placement classes or a bounded scatter
+plan, verify actual disjoint ranges and costs. Neither FUSE nor ublk can
+infer physical sizes from the caller's write length.
+
 #### Let writes pass a due checkpoint without starving it
 
 At `29a174f2f` the [mounted volume backend](../../apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs)
