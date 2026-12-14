@@ -83,7 +83,29 @@ fi
 pool=packtest
 target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
-packs() { ctl block local-packs "$target" --json "$@"; }
+packs() (
+    if [ "$pack_case" != cold-nbd-backing ]; then
+        ctl block local-packs "$target" --json "$@"
+        exit
+    fi
+    # The kernel can issue probe I/O during setup. Retry only an explicit
+    # owner-busy refusal before the command began, never an unknown result.
+    for i in $(seq 1 40); do
+        if ctl block local-packs "$target" --json "$@" >/tmp/pack-reply 2>&1; then
+            cat /tmp/pack-reply
+            exit 0
+        else
+            rc=$?
+        fi
+        if ! grep -Fq 'live Pool owner busy or unavailable; inspect before retrying' /tmp/pack-reply; then
+            cat /tmp/pack-reply
+            exit "$rc"
+        fi
+        sleep 0.1
+    done
+    cat /tmp/pack-reply
+    exit "$rc"
+)
 attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
@@ -118,7 +140,7 @@ write)
     if [ "$pack_case" = sibling-backing ]; then
         ctl volume create "$pool/peer" --size 33554432 --devices /dev/vda1
     fi
-    if [ "$pack_case" = cold-custody ]; then
+    if [ "$pack_case" = cold-custody ] || [ "$pack_case" = cold-nbd-backing ]; then
         attach_pack_fixture
         cp /tmp/first-live /backing/guard.bytes
         printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
@@ -522,8 +544,48 @@ write)
     echo "PACK-LIVE-CUT diskseq=$seq1"
     while :; do sleep 60; done;;
 cold)
+    member_digest() ( set -o pipefail; dd if=/dev/vda1 iflag=direct bs=1048576 | sha256sum )
+    if [ "$pack_case" = cold-nbd-backing ]; then
+        before=$(member_digest)
+        # Present the same filesystem and sealed inodes through an opaque
+        # Linux block frontend, without mounting it twice.
+        umount /backing
+        insmod /nbd.ko nbds_max=1
+        qemu-nbd --socket=/run/tidefs-nbd.sock --cache=writethrough --format=raw --connect=/dev/nbd0 /dev/vdb
+        sectors=$(cat /sys/block/vdb/size)
+        for i in $(seq 1 200); do
+            if [ "$(cat /sys/block/nbd0/size)" = "$sectors" ]; then break; fi
+            sleep 0.05
+        done
+        [ "$(cat /sys/block/nbd0/size)" = "$sectors" ]
+        [ -d /sys/block/nbd0/slaves ] && [ -z "$(ls -A /sys/block/nbd0/slaves)" ]
+        mount -t ext4 /dev/nbd0 /backing
+        test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
+        [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+        ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 &
+        owner=$!
+        for i in $(seq 1 200); do
+            if [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /client.log; then
+                exec 3</dev/ublkb0
+                fd-check read 2097152 /backing/live.pack.bytes
+                echo PACK-COLD-NBD-BACKING-ACCEPTED
+                exit 69
+            fi
+            if ! kill -0 "$owner" 2>/dev/null; then break; fi
+            sleep 0.05
+        done
+        if kill -0 "$owner" 2>/dev/null; then exit 70; fi
+        if wait "$owner"; then exit 69; fi
+        cat /client.log
+        grep -q 'pack directory depends on an unverified NBD attachment' /client.log
+        [ ! -e /dev/ublkb0 ]
+        [ "$(member_digest)" = "$before" ]
+        umount /backing
+        qemu-nbd --disconnect /dev/nbd0
+        mount -t ext4 /dev/vdb /backing
+        echo PACK-COLD-NBD-BACKING-REFUSED
+    fi
     if [ "$pack_case" = cold-custody ]; then
-        member_digest() ( set -o pipefail; dd if=/dev/vda1 iflag=direct bs=1048576 | sha256sum )
         refuse_pack_open() {
             before=$(member_digest)
             if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
@@ -581,7 +643,7 @@ cold)
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
-    elif [ "$pack_case" = cold-custody ]; then
+    elif [ "$pack_case" = cold-custody ] || [ "$pack_case" = cold-nbd-backing ]; then
         exec 3</dev/ublkb0
         fd-check read 1048576 /backing/guard.bytes
         fd-check read 2097152 /backing/live.pack.bytes
