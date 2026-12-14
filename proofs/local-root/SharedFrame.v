@@ -169,7 +169,7 @@ End ByteMemo.
 
 (* The pinned root fixes the whole catalog reference. Without image credit,
    check the selected live row only after authenticating the entire frame. *)
-Definition catalog_check credit fresh whole selected :=
+Definition catalog_check (credit fresh whole selected : bool) :=
   fresh && (if credit then whole else selected).
 Theorem catalog_bypass_requires_fresh_and_selected fresh whole selected :
   catalog_check false fresh whole selected = true <-> fresh = true /\ selected = true.
