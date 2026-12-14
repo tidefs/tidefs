@@ -5931,10 +5931,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, exact live missing-member rebuild JSON receipts.**
-Check the serving Pool, missing member GUID, replacement path and commit
-before printing. Preserve refusal and incomplete reports and the
-recovery-only, read-only namespace contract.
+**Missing-member rebuild JSON verifies the Pool, member, and replacement path.**
+The receipt confirms the recovery-only, read-only namespace and agrees with
+the exit status about topology commit. Refusals and incomplete rebuilds stay
+structured. An unrelated refusal no longer repeats evidence from a prior
+rebuild.
 
 **Live device replacement JSON verifies both paths before reporting detach permission.**
 The receipt identifies the serving Pool and both member paths. The CLI
