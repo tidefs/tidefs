@@ -4943,6 +4943,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, kernel-verified ublk inventory for `block list`.**
+Replace the `/dev` name scan with the existing diskseq-bracketed whole-disk
+inventory. Ignore aliases and plain files, report exact capacity, and refuse a
+stable malformed row instead of publishing a partial list.
+
 **Explicit block attach checks the reopened member identity before routing.**
 On Linux, replacing a discovered member path with a same-size blank image
 previously sent the request to the live owner. Attach now verifies the label
