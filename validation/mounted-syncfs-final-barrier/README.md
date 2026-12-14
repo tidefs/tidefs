@@ -108,3 +108,29 @@ acknowledge the write; these are VM cuts, not physical power cuts.
 | --- | --- |
 | Local carrier summary | `c3e89493f21de3f1bbd740614a5555026f9ce67addad283f36a0199d2a96775b` |
 | Fault-arm request and reply trace | `f2c396e96c686cf532394e750a3c4d8b6ebc123d1834c5487ab52a48f4379e54` |
+
+## Signed final member sync on fab4ade97
+
+On December 14, 2026, the signed offline receiver for
+`tidefs/tidefs@fab4ade97db054b4dc4ee6a7220e72e8adb54069` passed the stock control,
+clean `syncfs`, and final member sync error cases. The stock kernel returned
+zero without forwarding opcode 50. The packaged Linux `7.3.8` kernel
+forwarded the request before any file or directory sync. The clean request
+succeeded. With one injected member error after the dirty commit, the
+request and subsequent directory sync, file sync, creation, and repeat
+`syncfs` each returned `EIO` on the same mount.
+
+Fresh read-only mounts after both VM cuts recovered the original inode and
+all 393,235 bytes, with no extra name. This recovery does not acknowledge the
+failed sync, and neither cut qualifies physical power loss. The probe checked
+the installed executable's call sites before arming on the final sync return
+address. It recognizes the commit call even when the compiler inlines
+`commit_if_dirty`; the carrier and member checks are unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `61e54e31fcf7c52a9c402c365bd71de499af6a2b0071cf32188543d52855ed8f` |
+| Packaged kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Run summary | `34ddbb5118da5aa3ebdf03a572d73100e48a27de105c89e08f6cf95e1462123b` |
+| Fault-arm request and reply trace | `14337594a7f62299eaeeaa5aeb559ccc8055bd0df0501a368e5a2b7916ec7278` |
+| Fault-arm cold read | `fe4c21d9f07435f7225a8aa1e295816d737de3794f3161262ce669f8ad185941` |

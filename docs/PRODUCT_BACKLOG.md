@@ -10909,6 +10909,12 @@ returned zero without opcode 50 in two ordinary FUSE boots. The upstream
 selftest independently failed its privileged opt-in case on the same image.
 
 **A failed final `syncfs` barrier now requires reopening the mount.**
+The [installed `tidefs/tidefs@fab4ade97` repeat](../validation/mounted-syncfs-final-barrier/README.md#signed-final-member-sync-on-fab4ade97)
+passed the forwarding, clean sync, and post-commit member error checks.
+Fresh read-only boots verified exact bytes and inode identity after both cuts.
+The stock control returned zero without forwarding and does not qualify
+mount-wide durability.
+
 On the installed `tidefs/tidefs@81b9f7b1` reference, Linux forwarded
 opcode 50 and returned `EIO` for a failed member sync after root commit.
 The same mount nevertheless acknowledged directory and file `fsync` and

@@ -44,9 +44,17 @@ def probe_ranges(ctl):
 
     calls = [(pc, insns[i+1][0], called_entry(arg))
              for i, (pc, op, arg) in enumerate(insns[:-1]) if op == 'call']
-    commit_entries = {int(row[0], 16) for row in symbols
-                      if 'PoolDatasetOwner33do_commit_with_snapshot_admission17h' in row[3] or 'PoolDatasetOwner12force_commit17h' in row[3]}
-    (commit,) = [pc for pc, _, entry in calls if entry in commit_entries]
+    # The current owner inlines commit_if_dirty into sync_mounted_barrier.
+    # Its dirty path calls do_commit_with_purpose before the final sync.
+    commit_symbols = (
+        'PoolDatasetOwner22do_commit_with_purpose17h',
+        'PoolDatasetOwner33do_commit_with_snapshot_admission17h',
+        'PoolDatasetOwner12force_commit17h',
+    )
+    commit_entries = {int(row[0], 16) for row in symbols if any(p in row[3] for p in commit_symbols)}
+    commits = [pc for pc, _, entry in calls if entry in commit_entries]
+    assert len(commits) == 1, 'syncfs fault probe requires exactly one identifiable commit call'
+    (commit,) = commits
     pool_entry = int(pool[0], 16)
     mounted = [row for row in symbols if 'PoolDatasetOwner19finish_mounted_sync17h' in row[3]]
     final_entries = {pool_entry, *(int(row[0], 16) for row in mounted)}
