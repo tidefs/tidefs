@@ -70,5 +70,19 @@ class PeerWidthReceiptTest(unittest.TestCase):
                 check(rows, ids, 42)
 
 
+    def test_owner_death_joins_old_provider_and_fresh_epoch_separately(self):
+        ids = ('01' * 16, '02' * 16, '03' * 16)
+        addresses = tuple(map(bytes.fromhex, ids[:2]))
+        old = (*addresses, 41, 1, 2, 1, 3, 2, 20, 21, 22, 23, 24, 0)
+        fresh = (*addresses, 42, 1, 3, 1, 3, 2, 40, 41, 42, 43, 44, 1)
+        check = fixture['check_width_receipt']
+        check(old, ids, 41, 1, 3, 2, 0)
+        check(fresh, ids, 42, 1, 3, 2, 1, epoch=3)
+        for row in (old, (*fresh[:2], 41, *fresh[3:]), (*fresh[:4], 2, *fresh[5:]),
+                    (*fresh[:13], 0)):
+            with self.subTest(row=row), self.assertRaises(AssertionError):
+                check(row, ids, 42, 1, 3, 2, 1, epoch=3)
+
+
 if __name__ == '__main__':
     unittest.main()

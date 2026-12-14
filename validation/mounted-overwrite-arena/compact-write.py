@@ -298,9 +298,9 @@ def last_worker(case):
     print("PASS one 256 KiB FUSE WRITE selects both grains with only one free WRITE worker", flush=True)
 
 
-def check_width_receipt(row, ids, pid, birth, grain, width, status):
+def check_width_receipt(row, ids, pid, birth, grain, width, status, *, epoch=2):
     who = (*map(bytes.fromhex, ids[:2]), pid)
-    assert row[:8] == (*who, birth, 2, birth, grain, width), row
+    assert row[:8] == (*who, birth, epoch, birth, grain, width), row
     assert row[13] == status, row
     if status == 2:
         assert row[9:12] == (0, 0, 0), row
@@ -400,6 +400,109 @@ def peer_width(case, held, protected):
             case.grain(idx, grain, original)
         case.stop(idx, owner)
     print(f"PASS held Pool {held}: peer {'wide' if protected else 'narrow'} WRITE completes", flush=True)
+
+
+def protected_owner_death(case, held):
+    peer = 1 - held
+    tail_gate = case.path / "held-tail"
+    tail_gate.mkdir()
+    case.lane("read")
+    broker = case.lane("write", hold=True, hold_tail=tail_gate, held_pool=held, protected=True)
+    old_owner, live_owner = (case.mount(idx, separate=True) for idx in (held, peer))
+    old = case.choices(held)
+    assert case.head(held) == case.head(peer) == (3, 11, 2, 0)
+    record = case.locks / case.ids[held][0]
+
+    def record_identity():
+        st = record.stat()
+        return st.st_dev, st.st_ino, record.read_bytes()
+
+    original = record_identity()
+    alpha = case.alpha(held, ord("X"))
+    until((case.path / "started").exists, "wide provider did not enter its gate")
+    beta = case.write(held, "beta", ord("Y"))
+    until((tail_gate / "started").exists, "narrow provider did not enter its gate")
+    case.check_wire(held, [2 * GRAIN, GRAIN])
+    assert alpha.poll() is None and beta.poll() is None
+    case.kill(held, old_owner)
+    for writer in (alpha, beta):
+        out, _ = writer.communicate(timeout=3)
+        assert writer.returncode != 0 and out == b""
+
+    def refuse_takeover():
+        case.mount(held, valid=False, separate=True, refusal=b"still has delegated member I/O in flight")
+        assert record_identity() == original
+        assert case.choices(held) == old
+
+    trace = case.path / "write.rows"
+    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+
+    def receipt(index, idx, owner, birth, grain, width, status, *, epoch=2):
+        until(lambda: trace.exists() and trace.stat().st_size >= (index + 1) * wire["BROKER"].size,
+              f"missing WRITE broker row {index}")
+        rows = wire["broker_rows"](trace)
+        assert len(rows) == index + 1, rows
+        check_width_receipt(rows[index], case.ids[idx], owner.pid, birth, grain, width, status, epoch=epoch)
+
+    refuse_takeover()
+    for grain in (3, 4, 5):
+        case.grain(held, grain, 0)
+    exact(case.alpha(peer, ord("Z")), b"")
+    assert case.head(peer) == (4, 15, 2, 3)
+    receipt(0, peer, live_owner, 1, 3, 2, 1)
+    case.check_alpha(peer, ord("Z"))
+    assert case.choices(held) == old
+    case.grain(held, 5, 0)
+
+    # Release just one old provider. Closing its socket suppresses the
+    # terminal send, but the broker must drain the work and keep the other
+    # provider's lock. The exact writes prove this was not a timed-out gate.
+    (case.path / "release").touch(exist_ok=False)
+    receipt(1, held, old_owner, 1, 3, 2, 0)
+    case.grain(held, 3, ord("X"))
+    case.grain(held, 4, ord("X") + 32)
+    case.grain(held, 5, 0)
+    refuse_takeover()
+    exact(case.alpha(peer, ord("Q")), b"")
+    assert case.head(peer) == (5, 16, 2, 6)
+    receipt(2, peer, live_owner, 4, 5, 2, 1)
+    case.check_alpha(peer, ord("Q"))
+    assert case.choices(held) == old
+
+    (tail_gate / "release").touch(exist_ok=False)
+    receipt(3, held, old_owner, 4, 5, 1, 0)
+    case.grain(held, 5, ord("Y"))
+    assert case.choices(held) == old and record_identity() == original
+    assert broker.poll() is None
+
+    # Preserve the old owner's wire evidence; the next process needs its
+    # own O_EXCL trace file. No member metadata or locks are edited here.
+    (case.path / f"wire-{held}").rename(case.path / f"wire-{held}-previous")
+    new_owner = case.mount(held, separate=True)
+    replaced = record_identity()
+    assert replaced[:2] != original[:2] and replaced[2] != original[2]
+    assert case.head(held) == (4, 0, 3, 0)
+    case.check_alpha(held, ord("A"), selected=False)
+    exact(case.read(held, "beta"), b"C" * GRAIN)
+    for grain, value in ((3, ord("X")), (4, ord("X") + 32), (5, ord("Y"))):
+        case.grain(held, grain, value)
+    exact(case.alpha(held, ord("W")), b"")
+    assert case.head(held) == (5, 4, 3, 3)
+    receipt(4, held, new_owner, 1, 3, 2, 1, epoch=3)
+    case.check_wire(held, [2 * GRAIN])
+    case.check_wire(peer, [2 * GRAIN, 2 * GRAIN])
+    case.stop(held, new_owner)
+    case.stop(peer, live_owner)
+    for idx, value in ((held, ord("W")), (peer, ord("Q"))):
+        selected = case.choices(idx)
+        cold = case.mount(idx, writable=False)
+        case.check_alpha(idx, value)
+        exact(case.read(idx, "beta"), b"C" * GRAIN)
+        for grain, original_byte in enumerate(b"ABC"):
+            case.grain(idx, grain, original_byte)
+        case.stop(idx, cold)
+        assert case.choices(idx) == selected
+    print(f"PASS held Pool {held}: peer publishes across owner death; takeover waits for both old providers", flush=True)
 
 
 def cut(case, stage, damage=False, fold=False):
@@ -900,8 +1003,9 @@ def main():
     peer = parser.add_mutually_exclusive_group()
     peer.add_argument("--peer-width", action="store_true", help="exercise unreserved cross-Pool WRITE contention")
     peer.add_argument("--protected-width", action="store_true", help="exercise the fixed cross-Pool WRITE reserves")
+    peer.add_argument("--protected-owner-death", action="store_true", help="exercise reserved WRITE across owner death")
     args = parser.parse_args()
-    width_trial = args.peer_width or args.protected_width
+    width_trial = args.peer_width or args.protected_width or args.protected_owner_death
     if width_trial and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group)):
         parser.error("width trial selects its own cases")
     if args.group and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback)):
@@ -948,7 +1052,9 @@ def main():
                         args.overlap or width_trial, args.write_trace or width_trial, args.writeback, args.group,
                         third_pool=args.protected_width)
             try:
-                if width_trial:
+                if args.protected_owner_death:
+                    protected_owner_death(case, held=int(entry == "hold-b"))
+                elif width_trial:
                     peer_width(case, held=int(entry == "hold-b"), protected=args.protected_width)
                 elif args.group:
                     checkpoint_group(case, entry)

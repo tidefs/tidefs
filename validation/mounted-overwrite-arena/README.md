@@ -188,7 +188,17 @@ WRITE socket. An authenticated third Pool cannot borrow idle WRITE
 credit and can still read via the separate READ service. The peer's wide
 write must complete while the leader's two writes are held. Swap the
 roles and verify all cold contents. These gates test admission and
-mounted replies, not throughput, owner turnover, or power loss.
+mounted replies, not throughput or power loss.
+
+Use `compact-write.py --protected-owner-death` to kill the mounted owner
+with both of its WRITE providers held. The peer must publish a wide
+write before either provider drains and another after only the first
+drains. A replacement must report the delegated-I/O refusal and leave
+the old import record and selectors intact until both providers release
+custody. Then check the selected predecessor's exact data, reuse the
+abandoned address under the new owner's epoch, and verify both cold
+views and retained grains. Run both Pool orders. This is a process-cut
+fixture; it does not simulate loss of power.
 
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
