@@ -4092,10 +4092,11 @@ receipt. The command now reports both UUIDs and returns no receipt. Explicit
 devices still select either owner, and name-only import works after one
 owner exports.
 
-**Taken — snajpagent 1c37, exact Pool identity in live device property JSON.**
-Bind `device get --json` reports to the selected live Pool UUID and retain
-the resolved member GUID. Verify both single-property and all-property
-reports without changing text, status, or owner selection.
+**Live device property JSON identifies the selected Pool.** On Linux,
+`device get --json` reports the opened Pool's name and UUID alongside the
+resolved member GUID, for both single-property and all-property requests.
+The CLI refuses a reply without the selected Pool identity. Same-name owner
+refusal, text output, and device status are unchanged.
 
 **Name-only Pool property commands require one reachable Pool UUID.**
 On Linux, `pool set` previously changed a property on one of two live Pools
