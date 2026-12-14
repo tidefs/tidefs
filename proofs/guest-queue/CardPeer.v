@@ -149,6 +149,15 @@ Definition finish (session opened : nat) (drained exited : bool) (record : optio
   | None => Busy session opened
   end.
 
+(* A reset may drain DMA after a storage exchange went ambiguous. That
+   drain cannot stand in for a clean storage receipt. *)
+Definition serial_block_finish session opened fenced drained exited record :=
+  finish session opened (negb fenced && drained) exited record.
+
+Theorem fenced_retirement_stays_busy session opened drained exited record :
+  serial_block_finish session opened true drained exited record = Busy session opened.
+Proof. destruct record; reflexivity. Qed.
+
 Theorem grant_is_durable last floor same synced limit probe opened issued :
   issue (Clean last floor) same synced limit probe opened = Some issued ->
   same = true /\ synced = true /\ S last <= limit /\ floor <= probe /\ probe <= opened /\

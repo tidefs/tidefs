@@ -101,10 +101,15 @@ enum tidefs_result tidefs_boot(const struct tidefs_bus *bus, const struct tidefs
     return TIDEFS_ACK;
 }
 
-enum tidefs_result tidefs_retire(const struct tidefs_bus *bus, bool files, unsigned attempts)
+static enum tidefs_result retire(const struct tidefs_bus *bus, bool files,
+                                 unsigned attempts, bool clean)
 {
     bus->enable(bus->context, files, false);
+    // Filesystem reset fences even a completed mount; its owner must
+    // independently observe DESTROY and drained lanes before handback.
+    // A block reset preserves the actual exchange fence.
     unsigned mask = LOCKED | ((BOUND | QUARANTINE | ONLINE) << files);
+    if (clean && !files) mask |= FENCED;
     CHECK(expect(bus, STATUS, mask, LOCKED | (BOUND << files)));
     // Status zero can still be draining. Only a definite refusal leaves
     // the old binding intact and permits another retirement attempt.
@@ -115,6 +120,16 @@ enum tidefs_result tidefs_retire(const struct tidefs_bus *bus, bool files, unsig
         return expect(bus, STATUS, mask, LOCKED);
     }
     return TIDEFS_REFUSED;
+}
+
+enum tidefs_result tidefs_retire(const struct tidefs_bus *bus, bool files, unsigned attempts)
+{
+    return retire(bus, files, attempts, false);
+}
+
+enum tidefs_result tidefs_clean_retire(const struct tidefs_bus *bus, bool files, unsigned attempts)
+{
+    return retire(bus, files, attempts, true);
 }
 
 enum tidefs_result tidefs_rebind(const struct tidefs_bus *bus, bool files,

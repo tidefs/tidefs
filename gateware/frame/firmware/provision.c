@@ -109,7 +109,7 @@ bool tidefs_provision_once(struct tidefs_provision *p)
         }
         clear(&next, sizeof next);
     } else {
-        rc = tidefs_retire(p->bus, files, 4096);
+        rc = tidefs_clean_retire(p->bus, files, 4096);
         p->retired[files] = rc == TIDEFS_ACK;
     }
     clear(frame + HEADER, size + 4 - HEADER);

@@ -45,7 +45,9 @@ struct tidefs_grant {
 enum tidefs_result tidefs_boot(const struct tidefs_bus *, const struct tidefs_map *,
                                const struct tidefs_grant *block, const struct tidefs_grant *file);
 // After function reset, before handing back to the old owner.
+// Detach is not evidence of clean handback. Use the clean form for a receipt.
 enum tidefs_result tidefs_retire(const struct tidefs_bus *, bool files, unsigned attempts);
+enum tidefs_result tidefs_clean_retire(const struct tidefs_bus *, bool files, unsigned attempts);
 // Only after positive retirement and manager handback. Use the actual prior grant.
 enum tidefs_result tidefs_rebind(const struct tidefs_bus *, bool files,
                                  const struct tidefs_grant *prior, const struct tidefs_grant *next);
