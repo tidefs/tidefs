@@ -5834,6 +5834,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact Pool identity in live repair JSON.**
+Publish the serving Pool name and UUID on live repair reports and check them
+before printing. Preserve the existing completion, refusal and incomplete results.
+
 **Live Pool integrity JSON validates failed findings before printing.**
 The report must identify the selected Pool, describe a live filesystem
 check, and agree with the command exit code. Genuine failed findings and
