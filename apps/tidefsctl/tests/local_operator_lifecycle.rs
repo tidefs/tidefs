@@ -4957,15 +4957,16 @@ fn offline_dataset_create_admits_before_any_member_write() {
     let name = pool.name.clone();
     let select = |leaf| format!("{name}/{leaf}");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
-    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
     let member_fd = format!("<{}>", member.display());
     let claim_path = format!("\"{}\"", claim.display());
     let trace_path = work.path().join("create.trace");
-    let run = |kind, leaf, key: Option<&str>| {
+    let run = |kind, leaf, key: Option<&str>, tmp: &Path, json: bool| {
         let mut cmd = Command::new("strace");
         cmd.args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
             .arg(&trace_path).arg(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args([kind, "create", &select(leaf), "--json"]);
+            .args([kind, "create", &select(leaf)]).env("TMPDIR", tmp)
+            .args(json.then_some("--json"));
         if kind == "volume" {
             cmd.args(["--size", "1MiB"]);
         } else {
@@ -4982,7 +4983,7 @@ fn offline_dataset_create_admits_before_any_member_write() {
     let mut before = blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
     let key = "42".repeat(32);
     let refuse = |kind, leaf, key, reason: &str, before| {
-        let (output, trace) = run(kind, leaf, key);
+        let (output, trace) = run(kind, leaf, key, work.path(), true);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["ok"], false, "{report}");
@@ -4995,8 +4996,36 @@ fn offline_dataset_create_admits_before_any_member_write() {
         refuse(kind, "missing/child", Some(&key), "parent object", before);
     }
     refuse("filesystem", "key-required", None, "root authentication key is required", before);
+    let blocked = work.path().join("create-metadata-blocked");
+    File::create_new(&blocked).unwrap();
+    let metadata = blocked.join("tidefs-offline-pools").join(&uuid);
     for (kind, leaf, key) in [("volume", "disk", None), ("filesystem", "files", Some(key.as_str()))] {
-        let (output, trace) = run(kind, leaf, key);
+        let surface = format!("{kind} create");
+        for machine in [true, false] {
+            let (output, trace) = run(kind, leaf, key, &blocked, machine);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(!claim.exists(), "{surface} left claim {}: {output:?}", claim.display());
+            assert!(!trace.contains(&claim_path), "{surface} touched the claim: {trace}");
+            assert!(!trace.contains(&member_fd), "{surface} wrote the member: {trace}");
+            let error = if machine {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["command"], surface, "{report}");
+                assert_eq!(report["operation"], "create", "{report}");
+                assert!(report.get("id").is_none(), "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(error.starts_with(&format!("tidefsctl {surface}: ")), "{error}");
+                error
+            };
+            assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+            assert!(error.contains(metadata.to_str().unwrap()), "{error}");
+        }
+        assert_eq!(blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize(), before);
+        let (output, trace) = run(kind, leaf, key, work.path(), true);
         let report: Value = serde_json::from_slice(&success(output)).unwrap();
         assert_eq!(report["name"], leaf, "{report}");
         assert_eq!(report["type"], kind, "{report}");
@@ -5019,7 +5048,7 @@ fn offline_dataset_create_admits_before_any_member_write() {
     for kind in ["filesystem", "volume"] {
         refuse(kind, "disk/child", Some(&key), "parent object 'disk' is not a filesystem", before);
     }
-    let (output, _) = run("volume", "files/child", None);
+    let (output, _) = run("volume", "files/child", None, work.path(), true);
     let nested: Value = serde_json::from_slice(&success(output)).unwrap();
     assert_eq!(nested["name"], "files/child", "{nested}");
     assert_eq!(nested["type"], "volume", "{nested}");
