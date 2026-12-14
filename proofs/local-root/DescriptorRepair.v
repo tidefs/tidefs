@@ -58,3 +58,17 @@ Proof.
 Qed.
 
 Print Assumptions json_repair_failure_has_no_receipt.
+
+(* Delivery is distinct from repair. A failed sink leaves the observed
+   outcome available for stderr, without changing the report's verdict. *)
+Definition deliver_repair_report {outcome : Type} (observed : outcome)
+    (completed written flushed : bool) :=
+  if written && flushed then (completed, None) else (false, Some observed).
+
+Theorem failed_repair_output_preserves_observed_outcome {outcome : Type}
+    (observed : outcome) completed written flushed :
+  written = false \/ flushed = false ->
+  deliver_repair_report observed completed written flushed = (false, Some observed).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_repair_output_preserves_observed_outcome.

@@ -691,9 +691,11 @@ pub fn handle_pool(cmd: PoolCommand) {
             };
             if let Err(e) = result {
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({"ok": false, "command": "pool repair", "error": e})
+                    let report = serde_json::json!({"ok": false, "command": "pool repair", "error": e});
+                    write_pool_stdout(
+                        "repair",
+                        Some(format_args!("tidefsctl pool repair: {e}")),
+                        |out| writeln!(out, "{report}"),
                     );
                 } else {
                     eprintln!("tidefsctl pool repair: {e}");
@@ -742,14 +744,23 @@ fn repair_canonical_roots(
     let (labeled, repaired) =
         LocalPool::repair_labeled(path, id, *digest.as_bytes()).map_err(|e| e.to_string())?;
     let stamp = labeled.stamp;
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({"format":labeled.format.name(), "pool_id":canonical_hex(id.pool), "member_id":canonical_hex(id.member), "generation":stamp.generation.get(), "root_digest":digest.to_hex().as_str(), "repaired_root_copies":repaired})
-        );
-    } else {
-        println!("Repaired {repaired} root descriptor copies on member {member}; preserved generation {} ({digest})", stamp.generation);
-    }
+    let generation = stamp.generation;
+    let outcome = format!("Repaired {repaired} root descriptor copies on member {member}; preserved generation {generation} ({digest})");
+    write_pool_stdout("repair", Some(format_args!("{outcome}")), |out| {
+        if json {
+            let report = serde_json::json!({
+                "format": labeled.format.name(),
+                "pool_id": canonical_hex(id.pool),
+                "member_id": canonical_hex(id.member),
+                "generation": generation.get(),
+                "root_digest": digest.to_hex().as_str(),
+                "repaired_root_copies": repaired,
+            });
+            writeln!(out, "{report}")
+        } else {
+            writeln!(out, "{outcome}")
+        }
+    });
     Ok(())
 }
 
