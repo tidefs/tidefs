@@ -27912,6 +27912,11 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
+**Taken — snajpagent a013, local `relatime` lifecycle with `O_NOATIME`.**
+Check Linux regular-file open and writeback release on descriptors opened
+with `O_NOATIME`. Keep normal relatime read handling, guest behavior, and
+whole-file clone admission unchanged.
+
 **Local Linux FUSE directory reads honor `O_NOATIME`.** `READDIR` and
 `READDIRPLUS` use the descriptor's current flag. Setting it through `F_SETFL`
 preserves the directory's atime; clearing it restores the mount's policy.
