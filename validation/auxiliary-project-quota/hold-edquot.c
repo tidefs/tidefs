@@ -12,12 +12,8 @@
 #include <time.h>
 #include <unistd.h>
 
-ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t at)
+static void observe_refusal(int fd, const char *operation)
 {
-    ssize_t result = syscall(SYS_pwrite64, fd, buf, count, at);
-    if (result != -1 || errno != EDQUOT)
-        return result;
-
     const char *tier = getenv("TIDEFS_TEST_EDQUOT_DIRECTORY");
     const char *gate = getenv("TIDEFS_TEST_EDQUOT_GATE");
     struct stat st;
@@ -34,7 +30,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t at)
                 _exit(80);
             int marker = open(seen, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
             if (marker >= 0) {
-                close(marker);
+                if (dprintf(marker, "%s %lld %lld\n", operation, (long long)st.st_size,
+                            (long long)st.st_blocks * 512) < 0 || close(marker) != 0)
+                    _exit(80);
                 for (int i = 0; access(release, F_OK) != 0; ++i) {
                     if (i == 3000)
                         _exit(81);
@@ -53,5 +51,20 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t at)
         }
     }
     errno = EDQUOT;
-    return -1;
+}
+
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t at)
+{
+    ssize_t result = syscall(SYS_pwrite64, fd, buf, count, at);
+    if (result == -1 && errno == EDQUOT)
+        observe_refusal(fd, "pwrite");
+    return result;
+}
+
+int fallocate(int fd, int mode, off_t at, off_t len)
+{
+    int result = syscall(SYS_fallocate, fd, mode, at, len);
+    if (result == -1 && errno == EDQUOT)
+        observe_refusal(fd, "fallocate");
+    return result;
 }

@@ -67,6 +67,7 @@ CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
+RESERVE = sys.argv[4:] == ['strict-reserve']
 HARD_INODE_LIMITS = sys.argv[4:] == ['hard-inode-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
@@ -97,7 +98,7 @@ INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
-                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX, RESERVE))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -755,6 +756,46 @@ def layered_quota(left, right, *, strict=False):
             exact(disk, value)
     print('PASS: independent project and group refusals; unlinked pack pins held both charges; '
           'release admitted a verified pack on the same ublk device; both members reopened exact', flush=True)
+
+
+def strict_reserve(left, right):
+    gate = ROOT / 'reserve-edquot'
+    gate.mkdir()
+    set_limit(21, 12)
+    with right.attached('reserve-sibling', follow=True, quota_identity='22:24601',
+                        quota_max_kib='40:32') as (b, _):
+        sibling = installed(right, b, 0x32)
+        sibling_inode = sibling.stat().st_ino
+        seq_b = right.diskseq
+        with left.attached('reserve-refusal', follow=True, gate=gate,
+                           quota_identity='21:24601', quota_max_kib='16:32') as (a, log):
+            seq_a = left.diskseq
+            marker = gate / 'refused'
+            try:
+                seen = until(lambda: marker.read_text().strip() if marker.is_file() else None,
+                             log.read_text)
+                print(f'kernel EDQUOT: operation apparent-bytes allocated-bytes = {seen}', flush=True)
+                assert not left.packs()
+                exact(a, 0x21)
+                assert_pack_reads(sibling, b, 0x32)
+                assert seen == 'fallocate 0 0', f'partial payload before quota refusal: {seen}'
+                assert project_charge(21) == (12, BLOCK)
+                assert project_charge(22) == (40, 4 * BLOCK)
+                set_limit(21, 16)
+            finally:
+                (gate / 'release').touch()
+            pack = installed(left, a, 0x21)
+            assert pack.stat().st_size == 3 * BLOCK and project_charge(21) == (16, 4 * BLOCK)
+            assert_pack_reads(sibling, b, 0x32)
+            assert sibling.stat().st_ino == sibling_inode
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        assert re.search(r' quota_bypasses=[1-9]\d* error=None', log.read_text()), log.read_text()
+    assert not left.packs() and not right.packs()
+    assert (quota(21), quota(22)) == (BLOCK, BLOCK)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('reserve-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: whole pack reserved before payload; same carriers and exact reopens', flush=True)
 
 
 def hard_limits(left, right):
@@ -3673,6 +3714,10 @@ if LAYERED:
 
 if HARD_LIMITS:
     hard_limits(left, right)
+    sys.exit(0)
+
+if RESERVE:
+    strict_reserve(left, right)
     sys.exit(0)
 
 if LIVE_HARD_LIMITS:
