@@ -156,6 +156,9 @@ pub use canonical_volume::CanonicalVolumeBackend;
 /// The backend translates block-number ranges into reads and writes against
 /// the concrete storage layer (file image, object store, or future backends).
 pub trait BlockVolumeStorageBackend {
+    /// Offer an idle turn. Keep any writeback error for the next barrier.
+    fn idle_writeback(&mut self) {}
+
     /// Use the original serving export for one pending administrative turn.
     #[cfg(target_os = "linux")]
     fn serve_named_pack_request(&mut self, _: u32) {}
@@ -649,6 +652,7 @@ pub struct PoolVolumeBackend {
     owner: PoolVolumeOwner,
     volume: Option<PoolVolume>,
     flush_reply: Arc<VolumeFlushReply>,
+    writeback_error: Option<BackendError>,
     geometry: BlockDeviceGeometry,
     read_only: bool,
     clustered_authority: Option<ClusteredPoolVolumeAuthority>,
@@ -803,6 +807,7 @@ impl PoolVolumeBackend {
             owner,
             volume: Some(volume),
             flush_reply: Arc::default(),
+            writeback_error: None,
             geometry,
             read_only,
             clustered_authority: None,
@@ -1019,6 +1024,15 @@ impl PoolVolumeBackend {
 }
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
+    fn idle_writeback(&mut self) {
+        let PoolVolumeOwner::Mounted(owner) = &self.owner else { return };
+        if self.read_only || self.clustered_authority.is_some() || self.writeback_error.is_some() {
+            return;
+        }
+        let volume = self.volume.as_mut().expect("live export");
+        self.writeback_error = owner.writeback_mounted_volume_if_due(volume).err().map(map_filesystem_error);
+    }
+
     #[cfg(target_os = "linux")]
     fn serve_named_pack_request(&mut self, device: u32) {
         self.service_named_pack_request(device);
@@ -1276,6 +1290,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         self.ensure_clustered_authority()?;
         if self.read_only {
             return Err(BackendError::ReadOnly);
+        }
+        if let Some(error) = self.writeback_error.take() {
+            return Err(error);
         }
         match &self.owner {
             PoolVolumeOwner::Standalone(runtime) if self.clustered_authority.is_some() => {
@@ -2044,6 +2061,39 @@ mod ublk_io_backend_tests {
         UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_OP_WRITE,
         UBLK_IO_OP_WRITE_ZEROES,
     };
+
+    #[test]
+    fn idle_writeback_error_survives_until_the_next_client_or_final_barrier() {
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+        use tidefs_local_filesystem::{PoolDatasetOwner, RootAuthenticationKey, SharedPoolDatasetOwner};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = PoolDatasetOwner::open_with_root_authentication_key(
+            dir.path(), Default::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        owner.create_volume_dataset(
+            "vol", DatasetId::from_bytes([14; 16]), 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let owner = SharedPoolDatasetOwner::new(owner);
+        let mut backend = PoolVolumeBackend::open_mounted(owner.clone(), "vol", false).unwrap();
+        let before = owner.borrow().pool_runtime().generation();
+        backend.write_blocks(0, &[0x37; 4096], 4096).unwrap();
+        backend.idle_writeback(); // No mirror pressure: this must stay buffered.
+        assert_eq!(owner.borrow().pool_runtime().generation(), before);
+
+        // Inject the result at the boundary between the idle turn and FLUSH.
+        backend.writeback_error = Some(BackendError::NoSpace);
+        backend.idle_writeback();
+        assert!(matches!(backend.flush(), Err(BackendError::NoSpace)));
+        assert_eq!(owner.borrow().pool_runtime().generation(), before);
+        assert_eq!(backend.read_blocks(0, 1, 4096).unwrap().payload.unwrap(), [0x37; 4096]);
+        backend.flush().unwrap();
+        assert!(owner.borrow().pool_runtime().generation() > before);
+
+        backend.writeback_error = Some(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO)));
+        backend.idle_writeback();
+        assert!(matches!(backend.final_flush(), Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EIO)));
+    }
 
     #[test]
     fn named_volume_corruption_is_backing_io_not_an_invalid_range() {

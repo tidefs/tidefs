@@ -1375,6 +1375,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             }
                                                         }
                                                     }
+                                                    if pending_fetch_tags.is_empty() && standalone_stop.is_none()
+                                                        && !shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                                                        && !stop_requested.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                                                    {
+                                                        backend.idle_writeback();
+                                                    }
                                                     for (q_id, tag, is_reissued_fetch) in
                                                         pending_fetch_tags
                                                     {

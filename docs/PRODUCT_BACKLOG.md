@@ -1393,7 +1393,7 @@ evidence that it used combined file preparation.
      now use the same mounted checkpoint check as volume writes and idle
      reclaim. `--file-grant mirror-first` spent and recovered all 20 MiB
      with an inventory on each member. The pending claim guard still
-     applies. The delayed FLUSH case below remains open.
+     applies.
      On `71309142a` the volume was already synced. The file exhausted
      the 1,024-root scan window after only 596 of 1,280 chunks. At
      `ENOSPC` it still had 835,584 bytes reserved. Record each eligible
@@ -1402,12 +1402,12 @@ evidence that it used combined file preparation.
      [The host check now distinguishes a seal from an inventory](../validation/power-cut/README.md#check-what-the-raw-selectors-name).
      That check alone did not fix the missed checkpoint.
      **[Delaying the block sync also broke FLUSH](../validation/local-volume-snapshot-identity/README.md#delay-the-volume-sync-until-after-the-file-writes).**
-     **Taken — session six, mounted owner:** drive writeback of a silent
-     volume before the mirror misses its inventory turn. Check the owner
-     and local block export with `--file-grant mirror-last`. Keep the
-     client barrier and pending claim guard. This excludes Runtime ledger
-     pricing (session two).
-     FUSE stopped at the same offset. The direct overwrite returned
+     **One silent export:** an idle block poll now lets the mounted owner
+     publish a small dirty image under mirror history pressure. With
+     `--file-grant mirror-last`, all 20 MiB, the later FLUSH, clean export
+     and cold reads passed. Check continuous block traffic, oversized
+     images and multiple dirty exports next. A poll is not reserved space.
+     Before this change FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
      and the old volume. Protect the cost of publishing the accepted

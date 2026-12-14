@@ -484,7 +484,7 @@ delay a sync. Do not lift the scan cap or treat an unpaid write as clean.
 checks eligibility, not completion. Require the [volume-first sync order](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
 to spend the entire 20 MiB and recover both volume versions. If the
 bounded turn cannot install, identify the first refusal before changing
-its budget. The delayed FLUSH still needs separate settlement.
+its budget. The delayed FLUSH needs separate settlement.
 
 If the next grant spend needs turnover, reserve a route to a clean turn
 **before** accepting competing work. Count the roots and receipts that
@@ -502,6 +502,37 @@ Early writeback is not a reply to a future barrier. Do not drain through
 a worker that is itself waiting for this grant. If the owner cannot take
 custody, it must provide an independent route or exclude that dependency
 at admission. An expired timer cannot free a claim.
+
+**One silent local export.** On `d3e19ed43` the volume-first run spent
+the grant. With the same binary and a delayed FLUSH, the file stopped
+851,968 bytes short. The mounted owner holds the claim, but only the
+export owns the dirty bytes. A file sync cannot publish them. Nor should
+the block worker turn every buffered write into a synchronous write.
+
+Give the backend one writeback opportunity on a poll with no fetched
+requests. Use the existing poll, not a new timer or thread. The queue
+does not choose when storage needs a checkpoint. Only a mounted local
+export with a bounded dirty image asks the Runtime. Require a selected
+file grant and the existing mirror history window. This is a hint to
+publish, never to reclaim. Release the owner before waiting for a
+preparation permit. Use the normal mounted publication, which rechecks
+the predecessor and authority, pays for sibling claims and clears its
+own only on success. A later client FLUSH still reaches the lower sync.
+Keep the first background error for the next FLUSH or final drain and
+stop automatic retries while it is outstanding. A later caller may
+retry only through normal admission. Uncertain selection still fences
+the owner. [VolumeOwnerFence.IdleWriteback](../../proofs/local-root/VolumeOwnerFence.v)
+checks that only confirmation clears the dirty state, the next clean
+barrier still syncs, and idle polls cannot erase a saved error.
+
+Clean or oversized images skip the owner. A small dirty export pays one
+owner check per empty poll and at most one prepared flush per turn. New
+requests can wait for that flush. Reject this route if the [delayed
+case](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+still misses the scan, or a failed publication can yield a clean reply.
+This does not guarantee a turn on a busy queue or a stalled worker.
+At high fan-out, measure owner contention before replacing polling with
+notification to dirty exports. Neither schedule is admission credit.
 
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of

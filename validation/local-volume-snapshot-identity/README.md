@@ -449,8 +449,18 @@ zero outstanding bytes, the updated source and the unchanged clone.
 Before removing the exported images, `selected_span` from the
 [selector check](../power-cut/README.md#check-what-the-raw-selectors-name)
 found a 233,795-byte inventory at generation 16 on each member.
-This checks recovery, not timing. It does not settle a pending block
-write in `mirror-last`.
+The optimized `d3e19ed43` repeat also passed, with 367,753-byte
+inventories. This checks recovery, not timing or a fixed inventory size.
+
+**One silent block writer.** On that same `d3e19ed43` binary, `mirror-last`
+returned `ENOSPC` on the file write and the later block FLUSH. Detach
+failed. The next owner imported `ACTIVE`, with the old page, 20,119,552
+synced file bytes and 851,968 reserved bytes. With [idle export writeback](../../docs/design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan),
+the delayed case passed. The file synced all 20 MiB, the block descriptor
+synced and detached, and the next owner imported `EXPORTED` with zero
+bytes reserved, the updated source and the unchanged clone. This run
+leaves the block queue idle during conversion. It does not test a busy
+queue, an oversized dirty map or failure during inventory selection.
 
 Both orders failed on `tidefs/tidefs@d2c3755d9` (optimized block-enabled
 build, Linux `7.0.0-44-generic`, ext4 member files, CLI SHA-256

@@ -3993,6 +3993,15 @@ impl SharedPoolDatasetOwner {
         owner.mounted_data_ranges_with_manifest(inode, retained)
     }
 
+    /// Let an otherwise idle export settle a bounded dirty image. Release
+    /// the hint's guard before normal flush admission and preparation.
+    pub fn writeback_mounted_volume_if_due(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
+        if volume.can_prepare_local_flush() && self.borrow().pool_runtime().mounted_volume_writeback_due() {
+            self.flush_mounted_volume(volume)?;
+        }
+        Ok(())
+    }
+
     /// Publish a mounted ublk flush under the selected authority. Eligible
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {

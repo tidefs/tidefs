@@ -3560,8 +3560,22 @@ impl PoolRuntime {
     /// limit before append pressure. Neither hint authorizes retirement.
     pub fn has_mounted_raw_checkpoint_work(&self) -> bool {
         self.pool.has_raw_online_checkpoint_work()
-            || (!self.raw_mirror_checkpoint_waits_for_payload_claims()
-                && self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS))
+            || (!self.raw_mirror_checkpoint_waits_for_payload_claims() && self.mounted_mirror_near_scan_limit())
+    }
+
+    fn mounted_mirror_near_scan_limit(&self) -> bool {
+        self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
+    }
+
+    /// Ask a dirty local export to publish before a file grant loses its
+    /// inventory turn. This does not admit a checkpoint under a held claim.
+    pub fn mounted_volume_writeback_due(&self) -> bool {
+        self.root.file_reservations.total != 0
+            && self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none()
+            && self.pending_metadata.is_none()
+            && !self.publication_requires_reopen()
+            && self.mounted_mirror_near_scan_limit()
     }
 
     /// Nominate obsolete Pool-owned graph objects from verified superseded

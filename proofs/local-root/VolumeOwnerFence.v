@@ -222,3 +222,64 @@ Proof. destruct r; reflexivity. Qed.
 
 Print Assumptions failed_mount_barrier_keeps_error_and_refuses_sibling.
 Print Assumptions confirmed_mount_barrier_preserves_live_sibling_requests.
+
+(* One exclusive dirty export. An empty poll can publish, not acknowledge
+   a future FLUSH. The owner rechecks authority at publication. The actual
+   ledger, poll scheduling and fit of the next inventory are not modeled. *)
+Module IdleWriteback.
+Section Export.
+Variable error : Type.
+Record image := {
+  gate : owner;
+  dirty : bool;
+  pending : option error
+}.
+
+Definition poll (eligible : bool) (s : image) (outcome : mounted_drain_result error) :=
+  match eligible, gate s, dirty s, pending s with
+  | true, Live, true, None =>
+      match outcome with
+      | BarrierConfirmed _ => {| gate := Live; dirty := false; pending := None |}
+      | RefusedBeforeBarrier _ e => {| gate := Live; dirty := true; pending := Some e |}
+      | BarrierFailed _ e => {| gate := RequiresReopen; dirty := true; pending := Some e |}
+      end
+  | _, _, _, _ => s
+  end.
+
+Definition barrier s :=
+  match pending s with
+  | Some e => inl e
+  | None => inr (admit (gate s) (Flush (dirty s)))
+  end.
+
+Theorem only_confirmation_clears_dirty eligible s result :
+  dirty s = true -> dirty (poll eligible s result) = false ->
+  eligible = true /\ result = BarrierConfirmed error /\
+  barrier (poll eligible s result) = inr LowerSync.
+Proof.
+  destruct s as [g d p]; simpl. intros ->.
+  destruct eligible, g, p, result; simpl; intuition discriminate.
+Qed.
+
+Theorem error_survives_polls s (e : error) turns :
+  pending s = Some e ->
+  fold_left (fun state r => poll true state r) turns s = s /\ barrier s = inl e.
+Proof.
+  destruct s as [g d p]; simpl. intros ->. split; [|reflexivity].
+  induction turns as [|r rest IH]; [reflexivity|].
+  now destruct g, d.
+Qed.
+
+Theorem failed_poll_keeps_claim_and_error e :
+  let s := {|gate := Live; dirty := true; pending := None|} in
+  let refused := poll true s (RefusedBeforeBarrier _ e) in
+  let lost := poll true s (BarrierFailed _ e) in
+  dirty refused = true /\ barrier refused = inl e /\ gate refused = Live /\
+  dirty lost = true /\ barrier lost = inl e /\ gate lost = RequiresReopen.
+Proof. repeat split. Qed.
+End Export.
+End IdleWriteback.
+
+Print Assumptions IdleWriteback.only_confirmation_clears_dirty.
+Print Assumptions IdleWriteback.error_survives_polls.
+Print Assumptions IdleWriteback.failed_poll_keeps_claim_and_error.
