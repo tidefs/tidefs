@@ -5593,6 +5593,10 @@ stayed usable, and offline status confirmed the same UUID after export. With
 `--no-mount`, the Pool was already exported. Creation refusals, text receipts,
 and canonical creation are unchanged.
 
+**Taken — snajpagent bb61, retain the successful ordinary Pool creation text receipt when stdout fails.**
+Preserve the created Pool's identity, owner or export state, and any
+encryption envelope location. Do not change creation or mount custody.
+
 **Ordinary Pool creation retains the mount failure when JSON delivery fails.**
 On Linux, an injected FUSE mount error followed by unwritable stdout returned
 status 1 with the created Pool's name, UUID, and startup log path on stderr.
