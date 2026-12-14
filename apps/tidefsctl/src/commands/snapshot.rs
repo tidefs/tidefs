@@ -2500,14 +2500,14 @@ fn handle_clone(cmd: SnapshotCloneCommand) {
     }
 }
 
-fn change_exported_volume_clone<A, R>(
+fn change_exported_volume_clone<A>(
     pool: &str,
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(&PoolRuntime) -> Result<A, String>,
-    apply: impl FnOnce(&mut PoolRuntime, A) -> Result<R, String>,
-) -> Result<R, String> {
+    apply: impl FnOnce(&mut PoolRuntime, A) -> Result<String, String>,
+) -> Result<String, String> {
     with_admitted_snapshot_mutation(
         pool, devices, operation, live_args,
         |pool, _| {
@@ -2516,18 +2516,18 @@ fn change_exported_volume_clone<A, R>(
             inspect(&runtime)
         },
         |pool, _, admitted| mutate_volume_snapshot(pool, |runtime| apply(runtime, admitted)),
-        |_| None,
+        Some,
     )
 }
 
-fn change_offline_volume_clone<R>(
+fn change_offline_volume_clone(
     pool: &str,
     devices: &[PathBuf],
     clone_name: &str,
     action: VolumeCloneChange,
     live_args: LivePoolAdminArgs,
-    apply: impl FnOnce(&mut PoolRuntime, &str) -> tidefs_pool_runtime::Result<R>,
-) -> R {
+    apply: impl FnOnce(&mut PoolRuntime, &str) -> tidefs_pool_runtime::Result<String>,
+) -> String {
     let operation = match action {
         VolumeCloneChange::Promote => "clone-promote",
         VolumeCloneChange::Delete => "clone-delete",
@@ -2559,12 +2559,13 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
         ("clone", LivePoolAdminArg::String(clone_name.clone())),
         ("source", LivePoolAdminArg::String(source_name.clone())),
     ]);
-    let summary = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
+    let response = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
         change_exported_volume_clone(
             &pool, devices, "clone-create", live_args,
             |runtime| runtime.check_volume_clone_creation(&clone_name, &source_name)
                 .map_err(|error| error.to_string()),
             |runtime, admitted| runtime.create_admitted_volume_clone(&clone_name, &source_name, admitted)
+                .map(|summary| format!("{} created", volume_clone_line(&summary)))
                 .map_err(|error| error.to_string()),
         )
         .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))
@@ -2577,7 +2578,6 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
             live_args,
         )
     };
-    let response = format!("{} created", volume_clone_line(&summary));
     print_exported_snapshot_confirmation("clone create", "creation", &pool, &clone_name, &response);
 }
 
@@ -2594,10 +2594,13 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
         "clone",
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
-    let result = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
+    let response = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
         change_offline_volume_clone(
             &pool, devices, &clone_name, VolumeCloneChange::Delete, live_args,
-            PoolRuntime::destroy_volume_clone,
+            |runtime, path| runtime.destroy_volume_clone(path).map(|result| format!(
+                "{} logically destroyed\n{}", volume_clone_line(&result.clone),
+                super::dataset::volume_reclaim_line(&result.reclaim),
+            )),
         )
     } else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2608,8 +2611,6 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
             live_args,
         )
     };
-    let response = format!("{} logically destroyed\n{}",
-        volume_clone_line(&result.clone), super::dataset::volume_reclaim_line(&result.reclaim));
     print_exported_snapshot_confirmation("clone delete", "deletion", &pool, &clone_name, &response);
 }
 
@@ -2626,10 +2627,11 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
         "clone",
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
-    let summary = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
+    let response = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
         change_offline_volume_clone(
             &pool, devices, &clone_name, VolumeCloneChange::Promote, live_args,
-            PoolRuntime::promote_volume_clone,
+            |runtime, path| runtime.promote_volume_clone(path)
+                .map(|summary| format!("{} promoted", volume_clone_line(&summary))),
         )
     } else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2640,7 +2642,6 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
             live_args,
         )
     };
-    let response = format!("{} promoted", volume_clone_line(&summary));
     print_exported_snapshot_confirmation("clone promote", "promotion", &pool, &clone_name, &response);
 }
 
