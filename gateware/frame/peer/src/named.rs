@@ -175,6 +175,9 @@ impl StableIo for Disk<'_> {
         self.flush()
     }
     fn flush(&mut self) -> io::Result<()> {
+        if self.read_only() {
+            return Ok(());
+        }
         match &mut self.runtime {
             Runtime::Standalone(runtime) => self.volume.flush(runtime).map_err(io::Error::other),
             Runtime::Mounted {
@@ -465,58 +468,61 @@ impl Target<'_> {
         links: [Link<'_>; 2],
         key: RootAuthenticationKey,
         persona: (u32, u32),
+        access: [bool; 2],
         probe_only: bool,
         ready: impl FnOnce(Geometry, u64) -> io::Result<(Grant, Grant)>,
     ) -> io::Result<u64> {
+        let [block_read_only, file_read_only] = access;
+        let file_path = file_target
+            .name
+            .rsplit_once('@')
+            .map_or(file_target.name, |(base, _)| base);
         if self.pool != file_target.pool
             || self.pool_name != file_target.pool_name
             || self.devices != file_target.devices
             || self.metadata != file_target.metadata
             || self.locks != file_target.locks
             || self.dataset == file_target.dataset
-            || [self, file_target]
-                .iter()
-                .any(|target| target.name.contains('@'))
+            || (self.name.contains('@') && !block_read_only)
+            || (file_target.name.contains('@') && !file_read_only)
+            || (file_read_only && !block_read_only)
             || self.confirm_root.is_some()
             || (probe_only && file_target.confirm_root.is_none())
         {
-            return Err(error(
-                "paired attachment requires one ordinary Pool roster and two live datasets",
-            ));
+            return Err(error("invalid shared Pool roster, dataset or access mode"));
         }
         let mut owner = pool_import_owned_for_filesystem_mount(
             self.devices,
             self.locks,
-            false,
+            file_read_only,
             Some((self.pool, self.pool_name)),
         )
         .map_err(error)?;
+        let view = if file_read_only {
+            AdmittedPoolOpen::ReadOnly
+        } else {
+            AdmittedPoolOpen::MountAccessProbe
+        };
         let checked = (|| {
             let probe = owner
-                .open_mounted_pool(
-                    self.metadata,
-                    &StoreOptions::default(),
-                    AdmittedPoolOpen::MountAccessProbe,
-                )
+                .open_mounted_pool(self.metadata, &StoreOptions::default(), view)
                 .map_err(error)?;
-            if PoolDatasetOwner::probe_mounted_access_on_pool(probe, file_target.name, Some(key))
+            match PoolDatasetOwner::probe_mounted_access_on_pool(probe, file_path, Some(key))
                 .map_err(error)?
-                != MountedAccessReadonlyProbe::Resolved(false)
             {
-                return Err(error("paired filesystem is not a live writable dataset"));
+                MountedAccessReadonlyProbe::Resolved(read_only) if file_read_only || !read_only => {
+                    ()
+                }
+                _ => return Err(error("wrong paired filesystem access mode")),
             }
             let probe = owner
-                .open_mounted_pool(
-                    self.metadata,
-                    &StoreOptions::default(),
-                    AdmittedPoolOpen::MountAccessProbe,
-                )
+                .open_mounted_pool(self.metadata, &StoreOptions::default(), view)
                 .map_err(error)?;
             let runtime = PoolRuntime::open(probe).map_err(error)?;
             let floor = file_target.check(&runtime)?.max(self.check(&runtime)?);
             let volume = self.volume(&runtime)?;
-            if volume.export_read_only() {
-                return Err(error("paired volume is read-only"));
+            if volume.export_read_only() != block_read_only {
+                return Err(error("wrong paired volume access mode"));
             }
             let capacity = volume.geometry().capacity_bytes;
             drop(volume);
@@ -537,7 +543,7 @@ impl Target<'_> {
             return Ok(floor);
         }
         let serial = volume_serial(self.pool, DatasetId(self.dataset));
-        let config = file_target.mount_config(owner, false, key);
+        let config = file_target.mount_config(owner, file_read_only, key);
         run_named_guest_with_owner(config, persona, |dataset, generation, owner, dispatch| {
             if dataset != file_target.dataset || generation < floor {
                 return Err(error("filesystem changed during paired open"));
@@ -546,7 +552,9 @@ impl Target<'_> {
                 let current = owner.borrow();
                 self.volume(current.pool_runtime())?
             };
-            if volume.export_read_only() || volume.geometry().capacity_bytes != capacity {
+            if volume.export_read_only() != block_read_only
+                || volume.geometry().capacity_bytes != capacity
+            {
                 return Err(error("volume changed during paired open"));
             }
             let mut disk = Disk {
@@ -558,7 +566,7 @@ impl Target<'_> {
             };
             let (block_grant, file_grant) = ready(
                 Geometry {
-                    read_only: false,
+                    read_only: block_read_only,
                     capacity,
                     serial,
                 },

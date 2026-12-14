@@ -115,13 +115,17 @@ def deployment(config, probe=False):
         ports.append((selection, history, ethernet, root_fd, approved_root(port, selection, paired, probe)))
     if paired:
         block, file = (port[0] for port in ports)
+        modes = [block['export']['Volume']['read_only'], file['export']['Filesystem']['read_only']]
         if (len(pools) != 1 or block['devices'] != file['devices']
                 or block['pool_name'] != file['pool_name'] or block['dataset'] == file['dataset']
-                or block['attachment'] == file['attachment']
-                or any('@' in selection['name'] for selection in (block, file))
-                or any(next(iter(selection['export'].values()))['read_only'] is not False
-                       for selection in (block, file))):
-            raise LaunchRefused('shared_pool requires two live writable datasets on one exact roster')
+                or block['attachment'] == file['attachment']):
+            raise LaunchRefused('shared_pool requires two distinct datasets on one exact roster')
+        if any(type(mode) is not bool for mode in modes):
+            raise LaunchRefused('expected boolean read_only flags')
+        if any('@' in selection['name'] and not mode for selection, mode in zip((block, file), modes)):
+            raise LaunchRefused('snapshot attachment requires read-only access')
+        if modes == [False, True]:
+            raise LaunchRefused('shared_pool cannot yet pair a writable block device with a read-only filesystem')
         retired = ['retired_session' in selection for selection in (block, file)]
         if (probe or any(retired)) and not all(retired):
             raise LaunchRefused('paired recovery requires both exact recorded sessions')

@@ -295,7 +295,8 @@ impl ActiveVolumeExports {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find_map(|(&id, path)| {
-                (path == ancestor || path.strip_prefix(ancestor).is_some_and(|s| s.starts_with('/')))
+                (path == ancestor
+                    || path.strip_prefix(ancestor).is_some_and(|s| s.starts_with(['/', '@'])))
                     .then_some(id)
             })
     }
@@ -3019,6 +3020,7 @@ impl PoolRuntime {
             ));
         }
         let (snapshot_id, snapshot_reference, snapshot_root) = self.open_volume_snapshot(path)?;
+        self.ensure_volume_not_exported(snapshot_id, "destroying the exported snapshot")?;
         let (source_path, source_root) =
             self.validate_volume_snapshot(path, snapshot_reference, &snapshot_root)?;
         let summary = volume_snapshot_summary(
@@ -3477,13 +3479,9 @@ impl PoolRuntime {
 
     /// Open the exact captured geometry and data map as a read-only block
     /// export. The retained source root pins all of its reachable data even
-    /// if the live volume's head has moved.
+    /// if the live volume's head has moved. A writable Pool may still
+    /// publish other datasets, but cannot mutate this pinned export.
     pub fn open_volume_snapshot_export(&self, path: &str) -> Result<PoolVolume> {
-        if !self.pool.is_read_only() {
-            return Err(PoolRuntimeError::InvalidSnapshot(
-                "volume snapshot export requires a read-only Pool",
-            ));
-        }
         let (snapshot_id, reference, snapshot) = self.open_volume_snapshot(path)?;
         let (_, root) = self.validate_volume_snapshot(path, reference, &snapshot)?;
         let source = snapshot.source_reference;
@@ -7078,6 +7076,9 @@ impl PoolVolume {
         planned: Option<PrivateVolumeChanges<'a>>,
         refused_claim: &mut Option<u64>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
+        if self.export_read_only() {
+            return Err(PoolRuntimeError::InvalidVolume("volume export is read-only"));
+        }
         runtime.ensure_writable_owner("volume write")?;
         let payload = write.payload;
         let block_size = usize::try_from(self.root.geometry.block_size_bytes)
@@ -7120,6 +7121,9 @@ impl PoolVolume {
         &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
         preserve_mappings: bool, planned: Option<PrivateVolumeChanges<'a>>, refused_claim: &mut Option<u64>,
     ) -> Result<Option<AdmittedVolumeEdit<'a>>> {
+        if self.export_read_only() {
+            return Err(PoolRuntimeError::InvalidVolume("volume export is read-only"));
+        }
         runtime.ensure_writable_owner("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
         let size = u64::from(self.root.geometry.block_size_bytes);
@@ -7714,6 +7718,9 @@ impl PoolVolume {
             ));
         }
         // The Pool fence applies before either the clean barrier or a publish.
+        if self.export_read_only() {
+            return Err(PoolRuntimeError::InvalidVolume("volume export is read-only"));
+        }
         runtime.ensure_writable_owner("volume flush")?;
         self.claim.check_owner(runtime, self.dataset_id)?;
         match &self.export_pin {
@@ -12123,6 +12130,36 @@ mod tests {
                 .unwrap()
                 .is_some());
         }
+    }
+
+    #[test]
+    fn readonly_volume_snapshot_survives_sibling_publication_on_a_writable_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 11);
+        let mut live = owner.open_volume("vol").unwrap();
+        live.write_blocks(&owner, 0, &[0x11; 4096]).unwrap();
+        live.flush(&mut owner).unwrap();
+        owner.create_volume_snapshot("vol@saved").unwrap();
+
+        let mut snapshot = owner.open_volume_snapshot_export("vol@saved").unwrap();
+        assert!(snapshot.export_read_only());
+        let generation = owner.generation();
+        assert!(snapshot.write_blocks(&owner, 0, &[0x33; 4096]).is_err());
+        assert!(snapshot.zero_blocks(&owner, 0, 1).is_err());
+        assert!(snapshot.flush(&mut owner).is_err());
+        assert!(matches!(owner.destroy_volume_snapshot("vol@saved"), Err(PoolRuntimeError::VolumeExportActive { .. })));
+        assert!(matches!(owner.rename_dataset("vol", "renamed"), Err(PoolRuntimeError::VolumeExportActive { .. })));
+        assert_eq!(owner.generation(), generation);
+
+        // Snapshot installation advances the live source's predecessor.
+        let mut live = owner.open_volume("vol").unwrap();
+        live.write_blocks(&owner, 0, &[0x22; 4096]).unwrap();
+        live.flush(&mut owner).unwrap();
+        assert!(owner.generation() > generation);
+        assert_eq!(snapshot.read_blocks(&owner, 0, 1).unwrap(), vec![0x11; 4096]);
+        drop(snapshot);
+        owner.destroy_volume_snapshot("vol@saved").unwrap();
     }
 
     #[test]

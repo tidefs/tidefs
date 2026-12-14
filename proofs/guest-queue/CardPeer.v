@@ -353,6 +353,17 @@ Theorem paired_recovery_requires_exact_approval fenced block_busy file_busy bloc
   fenced = true /\ (block_busy = true \/ file_busy = true) /\
     block_exact = true /\ file_exact = true /\ root_exact = true.
 Proof. unfold recover. rewrite !Bool.andb_true_iff, Bool.orb_true_iff. intuition. Qed.
+
+(* Pool writability is necessary but not sufficient for a guest edit.
+   A read-only pin also keeps the wire generation fixed across publications
+   by the sibling. *)
+Definition block_edit pool_writable readonly := pool_writable && negb readonly.
+Definition block_generation (readonly : bool) (before after : nat) :=
+  if readonly then before else after.
+
+Theorem paired_readonly_block_unchanged pool_writable old canonical :
+  block_edit pool_writable true = false /\ block_generation true old canonical = old.
+Proof. destruct pool_writable; cbn; auto. Qed.
 End PairedPool.
 
 (* The Wishbone slave checks the sequence and the link checks the session.

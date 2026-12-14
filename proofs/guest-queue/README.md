@@ -181,6 +181,8 @@ the existing exclusive import claim, not a second Pool writer.
 Paired recovery additionally requires a platform fence, at least one
 unresolved history, both exact recorded sessions, and a matching approval
 of the same Pool root. A clean record on one side cannot admit the pair.
+A read-only block export cannot stage or publish an edit on a writable
+Pool. File publication does not advance its attachment's block generation.
 
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)

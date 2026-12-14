@@ -873,15 +873,23 @@ By default each port uses a separate Pool. In `file`, set `root_fd` to an
 inherited pipe containing exactly 32 root key bytes followed by EOF. Put
 no keys in the JSON.
 
-For two live writable datasets in one Pool, set top-level `shared_pool`
+For two datasets in one Pool, set top-level `shared_pool`
 to `true`. Both selections must name the same Pool UUID, name, and member
 roster, but use distinct datasets, ports, and enrolled histories. The
 launcher admits both datasets before boot and uses one mounted Pool owner
 for both ports. It confirms neither handback until both ports drain and
 the worker closes and exports the Pool. Run `--shared-pool` to check
-wrong-dataset refusal and both devices across a cold reattach. This mode
-does not yet accept snapshots, read-only selections, or live replacement.
-Independent Pools keep their existing lifecycle.
+wrong-dataset refusal and both devices across a cold reattach. A writable
+filesystem can share its Pool with a read-only volume or volume snapshot.
+If both selections are read-only, either may select a snapshot, and the
+Pool is opened read-only. Set `read_only` for every snapshot; for a live
+volume it must match the effective catalog property. A writable volume
+paired with a read-only filesystem, and live replacement of a paired
+export, are not supported yet. Independent Pools keep their existing
+lifecycle.
+
+Run `linux/check.sh --paired-snapshots --wide-ddr` to verify both snapshot
+identities and a block snapshot read across a live filesystem commit.
 
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies

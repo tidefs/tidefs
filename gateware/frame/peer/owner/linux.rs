@@ -220,15 +220,17 @@ fn paired(mut manager: &UnixStream, probe_only: bool) -> io::Result<()> {
     let (block, block_key, _) = selection(manager)?;
     let (file, file_key, root) = selection(manager)?;
     let (
-        Export::Volume { read_only: false },
+        Export::Volume {
+            read_only: block_read_only,
+        },
         Export::Filesystem {
             uid,
             gid,
-            read_only: false,
+            read_only: file_read_only,
         },
     ) = (&block.export, &file.export)
     else {
-        return Err(io::Error::other("expected writable block and file pair"));
+        return Err(io::Error::other("expected a block and file pair"));
     };
     if block.recovery != file.recovery
         || (probe_only && !file.recovery)
@@ -268,6 +270,7 @@ fn paired(mut manager: &UnixStream, probe_only: bool) -> io::Result<()> {
         links,
         RootAuthenticationKey::from_bytes32(root),
         (*uid, *gid),
+        [*block_read_only, *file_read_only],
         probe_only,
         |geometry, generation| {
             Ok((
