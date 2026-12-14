@@ -39683,6 +39683,11 @@ mirrored Pools. Real sets and clears survived reopen with unchanged volume
 geometry. A competing claim or incomplete mirror still refuses a no-op.
 Live routing is unchanged.
 
+**Taken — snajpagent ba0690, distinguish offline volume property updates from failed claim release.**
+Report verified export after a committed ordinary `volume set` separately
+from claim cleanup. For an unchanged assignment, preserve the no-change
+finding and report cleanup failure without writing the member.
+
 **Offline volume property updates do not need a filesystem root.**
 `volume set --devices` validates the volume and assignment in the block
 catalog under the exact local claim, then publishes and exports before
