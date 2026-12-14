@@ -1845,7 +1845,10 @@ fn print_live_owner_response(
                         }
                     })?
                 );
-            } else if matches!((route.command, route.operation), ("dataset", "rename") | ("snapshot", "rollback")) {
+            } else if matches!(
+                (route.command, route.operation),
+                ("dataset", "rename") | ("snapshot", "destroy" | "rollback")
+            ) {
                 let result = {
                     let mut stdout = io::stdout().lock();
                     writeln!(stdout, "{text}").and_then(|()| stdout.flush())

@@ -168,8 +168,9 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
 
-(* Live rename and snapshot rollback text receipts report completed changes.
-   A failed write or flush leaves the confirmation available for stderr. *)
+(* Live rename, snapshot destroy, and snapshot rollback text receipts
+   report completed changes. A failed write or flush retains the whole
+   confirmation, including any reclaim report, for stderr. *)
 Theorem live_mutation_text_delivery_failure_preserves_receipt {Receipt : Type}
     (receipt : Receipt) owner_exit written flushed :
   written = false \/ flushed = false ->
