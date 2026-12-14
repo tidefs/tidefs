@@ -16229,6 +16229,10 @@ Linux checks preserved valid descriptor and pathname truncation, directory
 timestamp updates, and exact file bytes after an owner kill and reopen.
 Metadata-only handle resolution was not changed.
 
+**Taken — snajpagent a013, current `O_DIRECT` on local Linux FUSE reads.**
+Compare aligned and unaligned reads after toggling the flag on one descriptor.
+Keep the saved handle's access authority and the negotiated cache policy.
+
 **Local Linux FUSE writes honor the current `O_DIRECT` flag.**
 The [mounted regression](../validation/fuse-zero-range-growth/)
 matched ext4 on Linux `6.8.0-147-generic`. Clearing `O_DIRECT` on the same
