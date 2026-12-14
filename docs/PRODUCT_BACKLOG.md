@@ -6233,9 +6233,12 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, validate live snapshot inventory rows.**
-Check filesystem and volume snapshot rows before printing, and do not
-print inventory on failure. Keep snapshot get, text, and offline listing separate.
+**Live snapshot list JSON checks every row before printing.**
+The CLI rejects the whole report if a filesystem or volume snapshot row is
+invalid. A successful empty inventory is valid; failures report errors
+without inventory rows. The mounted Linux test covered secondary filesystem
+snapshots, a bookmark, and a volume snapshot. Snapshot get, text output,
+and offline listing are unchanged.
 
 **Live Pool property JSON prints values only on success.**
 The CLI requires a value field for each reported property and preserves
