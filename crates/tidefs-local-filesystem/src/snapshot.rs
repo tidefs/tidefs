@@ -1719,6 +1719,22 @@ impl LocalFileSystem {
         }).collect())
     }
 
+    /// Read one exact entry from the authenticated filesystem, even if it is
+    /// not held. A bookmark can have a zero count but cannot retain data.
+    pub fn inspect_named_filesystem_hold(
+        runtime: &mut tidefs_pool_runtime::PoolRuntime,
+        path: &str,
+        name: &str,
+        key: crate::RootAuthenticationKey,
+    ) -> Result<HoldInfo> {
+        let state = authenticated_offline_snapshot_state(runtime, path, key)?;
+        let record = state.snapshots.get(&snapshot_name_bytes(name)?)
+            .ok_or_else(|| FileSystemError::SnapshotNotFound { name: name.to_string() })?;
+        let mut row = snapshot_hold_info(record);
+        row.snapshot_name = snapshot_record_catalog_name_for_dataset(record, path);
+        Ok(row)
+    }
+
     /// List snapshot metadata only after validating the Pool catalog and
     /// typed root references that retain each snapshot.
     pub fn list_snapshots_extended_checked(&self) -> Result<Vec<SnapshotDescriptor>> {

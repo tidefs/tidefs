@@ -283,3 +283,18 @@ Proof.
 Qed.
 
 Print Assumptions exported_hold_inventory_never_reports_a_partial_result.
+
+(* One row is read from the selected authenticated filesystem. Zero is a
+   valid count, not the sentinel for a missing snapshot or unavailable root. *)
+Definition exported_hold_lookup (authenticated : bool) (selected : option nat) :=
+  if authenticated then selected else None.
+
+Theorem exported_hold_lookup_requires_authentication auth selected count :
+  exported_hold_lookup auth selected = Some count -> auth = true /\ selected = Some count.
+Proof. destruct auth; simpl; [intuition|discriminate]. Qed.
+
+Theorem exported_hold_lookup_preserves_zero : exported_hold_lookup true (Some 0) = Some 0.
+Proof. reflexivity. Qed.
+
+Print Assumptions exported_hold_lookup_requires_authentication.
+Print Assumptions exported_hold_lookup_preserves_zero.

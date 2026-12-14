@@ -467,7 +467,7 @@ pub struct SnapshotReleaseArgs {
 /// `snapshot holds <pool> [name] [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotHoldsArgs {
-    /// POOL [NAME] or a live POOL/FILESYSTEM@SNAPSHOT target
+    /// POOL [NAME] or POOL/FILESYSTEM@SNAPSHOT
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -1577,6 +1577,22 @@ fn inspect_exported_snapshot<T>(
     inspect: impl FnOnce(PoolRuntime, &StoreOptions) -> Result<T, String>,
 ) -> Result<T, String> {
     let NamedSnapshotTarget { pool, target, .. } = selector;
+    with_exported_snapshot_pool(pool, devices, operation, json, live_args, |opened, options| {
+        let runtime = PoolRuntime::open(opened).map_err(|error| error.to_string())?;
+        runtime.dataset_catalog().snapshot_lookup(target)
+            .map_err(|error| format!("snapshot '{target}' not found in the selected Pool catalog: {error}"))?;
+        inspect(runtime, options)
+    })
+}
+
+fn with_exported_snapshot_pool<T>(
+    pool: &str,
+    devices: &[PathBuf],
+    operation: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+    inspect: impl FnOnce(tidefs_local_object_store::pool::Pool, &StoreOptions) -> Result<T, String>,
+) -> Result<T, String> {
     let config = read_snapshot_pool_config(pool, devices)?;
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "snapshot", operation, pool, config.pool_uuid,
@@ -1587,13 +1603,10 @@ fn inspect_exported_snapshot<T>(
     match tidefs_pool_import::with_exported_pool(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid, &metadata_dir, &options,
         |opened| -> Result<_, String> {
-            if opened.config().name != *pool {
+            if opened.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
-            let runtime = PoolRuntime::open(opened).map_err(|error| error.to_string())?;
-            runtime.dataset_catalog().snapshot_lookup(target)
-                .map_err(|error| format!("snapshot '{target}' not found in the selected Pool catalog: {error}"))?;
-            inspect(runtime, &options)
+            inspect(opened, &options)
         },
     ) {
         Ok(result) => result,
@@ -2661,24 +2674,35 @@ fn handle_release(args: SnapshotReleaseArgs) {
     );
 }
 
-fn route_qualified_snapshot_hold(
+fn qualified_snapshot_hold_target(
+    operation: &str,
+    backing_dir: Option<&PathBuf>,
+    operands: &[String],
+) -> Option<(NamedSnapshotTarget, LivePoolAdminArgs)> {
+    let [operand] = operands else { return None };
+    if backing_dir.is_some() || !operand.split_once('@').is_some_and(|(source, _)| source.contains('/')) {
+        return None;
+    }
+    let target = parse_named_snapshot_target(operand)
+        .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    let args = super::live_owner::live_admin_args([
+        ("target", LivePoolAdminArg::String(target.target.clone())),
+        // Older owners would list all holds if name were absent. This
+        // qualified name contains a slash and cannot match a bare name.
+        ("name", LivePoolAdminArg::String(operand.clone())),
+    ]);
+    Some((target, args))
+}
+
+fn route_qualified_snapshot_hold_change(
     operation: &str,
     backing_dir: Option<&PathBuf>,
     devices: Option<&[PathBuf]>,
     operands: &[String],
 ) {
-    let [operand] = operands else { return };
-    if backing_dir.is_some() || !operand.split_once('@').is_some_and(|(source, _)| source.contains('/')) {
+    let Some((target, args)) = qualified_snapshot_hold_target(operation, backing_dir, operands) else {
         return;
-    }
-    let target = parse_named_snapshot_target(operand)
-        .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
-    let args = super::live_owner::live_admin_args([
-        ("target", LivePoolAdminArg::String(target.target)),
-        // Older owners would list all holds if name were absent. This
-        // qualified name contains a slash and cannot match a bare name.
-        ("name", LivePoolAdminArg::String(operand.clone())),
-    ]);
+    };
     if let Some(devices) = devices {
         let config = scan_device_pool_config(&target.pool, devices, operation);
         super::live_owner::route_or_refuse_active_for_uuid_with_args(
@@ -2702,7 +2726,7 @@ fn change_snapshot_hold(
         SnapshotHoldChange::Hold => ("hold", "held"),
         SnapshotHoldChange::Release => ("release", "released"),
     };
-    route_qualified_snapshot_hold(operation, backing_dir, devices, operands);
+    route_qualified_snapshot_hold_change(operation, backing_dir, devices, operands);
     let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
     let live_args =
         super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
@@ -2893,7 +2917,22 @@ fn change_exported_filesystem_snapshot<A, T>(
 }
 
 fn handle_holds(args: SnapshotHoldsArgs) {
-    route_qualified_snapshot_hold("holds", args.backing_dir.as_ref(), args.devices.as_deref(), &args.operands);
+    if let Some((target, live_args)) = qualified_snapshot_hold_target("holds", args.backing_dir.as_ref(), &args.operands) {
+        let Some(devices) = args.devices.as_deref() else {
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "snapshot", "holds", &target.pool, false, live_args,
+            );
+        };
+        let info = with_exported_snapshot_pool(&target.pool, devices, "holds", false, live_args, |opened, _| {
+            let mut runtime = PoolRuntime::open(opened)
+                .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+            let key = super::required_root_authentication_key("snapshot holds")?;
+            LocalFileSystem::inspect_named_filesystem_hold(&mut runtime, &target.source, snapshot_name_in_target(&target), key)
+                .map_err(|error| format!("failed to inspect '{}': {error}", target.target))
+        }).unwrap_or_else(|error| volume_snapshot_exit("holds", error, false));
+        println!("{info}");
+        return;
+    }
     let (pool, name) =
         parse_optional_snapshot_operand("holds", args.backing_dir.as_ref(), &args.operands);
     let live_args = super::live_owner::live_admin_args([(
@@ -2940,45 +2979,15 @@ fn inspect_exported_snapshot_holds(
     name: Option<&str>,
     live_args: LivePoolAdminArgs,
 ) -> Result<Vec<HoldInfo>, String> {
-    let config = scan_device_pool_config(pool, devices, "holds");
-    super::live_owner::route_or_refuse_active_for_uuid_with_args(
-        "snapshot",
-        "holds",
-        pool,
-        config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active,
-        live_args.clone(),
-    );
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "holds", &config.pool_uuid);
-    let options = StoreOptions::default();
-    let inspected = tidefs_pool_import::with_exported_pool(
-        devices,
-        std::path::Path::new("/run/tidefs/import"),
-        config.pool_uuid,
-        &metadata_dir,
-        &options,
-        |read_only| {
-            if read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
-            }
-            if name.is_none() {
-                return list_exported_filesystem_holds(read_only, &options);
-            }
-            let key = super::required_root_authentication_key("snapshot holds")?;
-            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            read_snapshot_holds(&fs, name)
-        },
-    );
-    match inspected {
-        Ok(holds) => holds,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            super::live_owner::route_imported_with_format_and_args(
-                "snapshot", "holds", pool, pool_uuid, false, live_args,
-            )
+    with_exported_snapshot_pool(pool, devices, "holds", false, live_args, |opened, options| {
+        if name.is_none() {
+            return list_exported_filesystem_holds(opened, options);
         }
-        Err(error) => Err(format!("offline Pool inspection refused: {error}")),
-    }
+        let key = super::required_root_authentication_key("snapshot holds")?;
+        let fs = LocalFileSystem::inspect_read_only_pool(opened, options.clone(), key)
+            .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+        read_snapshot_holds(&fs, name)
+    })
 }
 
 fn list_exported_filesystem_holds(
