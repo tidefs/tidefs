@@ -31325,10 +31325,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, read-cache sample coverage in Pool status.**
-Show how many mount read caches reported, how many were unavailable,
-and whether retired activity is complete. Keep incomplete totals null
-and keep host admission and governor charges separate.
+**Pool status shows read-cache sample coverage.** The
+[Linux mount check](../validation/mounted-ram-admission/README.md#check-read-cache-sample-coverage)
+reported two sampled caches with a child attached, one after detach,
+and zero after unmount. Activity survived both closes and reset on
+reimport. Incomplete samples still withhold the totals. Host admission
+and governor charges remain separate.
 
 **A long one-pass buffered scan leaves the mounted Pool's hot set in place.**
 In the [matched mounted check](../validation/owner-cache-scan/README.md#check-long-scan-protection-and-reuse),

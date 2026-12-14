@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::coherency_profile::CoherencyProfile;
 use crate::getattr_cache::{GetattrActivity, GetattrSample};
-use crate::read_cache::{ReadCacheReport, ReadCacheStats};
+use crate::read_cache::{ReadCacheReport, ReadCacheSample, ReadCacheStats};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -950,23 +950,57 @@ struct RetiredCacheActivity {
     attrs: Option<GetattrActivity>,
 }
 
-// One pass through the mount inventory, but independent availability.
-// A busy table must not turn its Pool total into a partial sum.
+#[derive(Clone, Copy, Serialize)]
+struct ReadCacheSampling {
+    sampled_mounts: usize,
+    unavailable_mounts: usize,
+    retired_activity_complete: bool,
+}
+
+// A busy cache must not turn its Pool total into a partial sum.
 struct MountedCacheReport {
     reads: Option<ReadCacheReport>,
+    read_sampling: ReadCacheSampling,
     attrs: Option<GetattrSample>,
 }
 
 impl MountedCacheReport {
     fn empty() -> Self {
-        Self { reads: Some(ReadCacheReport::default()), attrs: Some(GetattrSample::default()) }
+        Self {
+            reads: Some(ReadCacheReport::default()),
+            read_sampling: ReadCacheSampling {
+                sampled_mounts: 0,
+                unavailable_mounts: 0,
+                retired_activity_complete: true,
+            },
+            attrs: Some(GetattrSample::default()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn include_retired_reads(&mut self, retired: Option<ReadCacheStats>) {
+        self.read_sampling.retired_activity_complete = retired.is_some();
+        self.reads = self.reads.take().zip(retired).map(|(mut reads, previous)| {
+            reads.pool.activity = reads.pool.activity.plus(previous);
+            reads
+        });
+    }
+
+    fn include_read(&mut self, mount: Option<ReadCacheSample>) {
+        if let Some(sample) = mount {
+            self.read_sampling.sampled_mounts += 1;
+            if let Some(report) = &mut self.reads {
+                report.include(sample);
+            }
+        } else {
+            self.read_sampling.unavailable_mounts += 1;
+            self.reads = None;
+        }
     }
 
     fn include(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
-        self.reads = self.reads.take().and_then(|mut report| {
-            report.include(mount.read_cache_stats()?);
-            Some(report)
-        });
+        // Sample remaining caches even after a refusal to report coverage.
+        self.include_read(mount.read_cache_stats());
         self.attrs = self.attrs.and_then(|total| Some(total.plus(mount.getattr_cache_stats()?)));
     }
 }
@@ -1013,10 +1047,7 @@ impl SecondaryFilesystemMounts {
         } else {
             MountedCacheReport::empty()
         };
-        report.reads = report.reads.zip(self.retired.reads).map(|(mut reads, previous)| {
-            reads.pool.activity = reads.pool.activity.plus(previous);
-            reads
-        });
+        report.include_retired_reads(self.retired.reads);
         report.attrs = report.attrs.zip(self.retired.attrs).map(|(mut attrs, previous)| {
             attrs.activity = attrs.activity.plus(previous);
             attrs
@@ -4162,6 +4193,7 @@ fn pool_status(
     }
 
     let read_stats = cache_report.as_ref().and_then(|report| report.reads.as_ref());
+    let read_sampling = cache_report.as_ref().map(|report| report.read_sampling);
     let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
@@ -4282,6 +4314,7 @@ fn pool_status(
             });
             status[name]["datasets"] = serde_json::Value::Array(datasets);
             if category == DataCache {
+                status[name]["sampling"] = json!(read_sampling);
                 status[name]["activity"] = json!(read_stats.map(|s| s.pool.activity));
                 status[name]["residency"] = json!(read_stats.map(|s| s.pool.residency));
                 status[name]["history"] = json!(read_stats.map(|s| s.pool.history));
@@ -4340,6 +4373,12 @@ fn pool_status(
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
             let arc = inode_stats.as_ref().filter(|_| category == InodeState);
             if category == DataCache {
+                if let Some(sample) = read_sampling {
+                    let _ = write!(text, "\n    cache sampling: sampled_mounts={} unavailable_mounts={} retired_activity_complete={}",
+                        sample.sampled_mounts, sample.unavailable_mounts, sample.retired_activity_complete);
+                } else {
+                    text.push_str("\n    cache sampling: unavailable");
+                }
                 if let Some(report) = read_stats {
                     let stats = &report.pool;
                     let _ = write!(text, "\n    activity since import: {}", stats.activity);
@@ -5342,6 +5381,30 @@ mod tests {
             let kind: LivePoolAdminErrorKind = serde_json::from_str(&body).unwrap();
             assert_eq!(kind, LivePoolAdminError::owner_busy("pool", operation).kind);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_cache_sampling_counts_survivors_without_reporting_partial_totals() {
+        let mut report = MountedCacheReport::empty();
+        report.include_retired_reads(Some(ReadCacheStats::default()));
+        report.include_read(Some(ReadCacheSample::default()));
+        assert!(report.reads.is_some());
+        report.include_read(None);
+        report.include_read(Some(ReadCacheSample::default()));
+        assert!(report.reads.is_none());
+        assert!(report.attrs.is_some());
+        assert_eq!(json!(report.read_sampling), json!({
+            "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
+        }));
+
+        let mut report = MountedCacheReport::empty();
+        report.include_retired_reads(None);
+        report.include_read(Some(ReadCacheSample::default()));
+        assert!(report.reads.is_none());
+        assert_eq!(json!(report.read_sampling), json!({
+            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
+        }));
     }
 
     #[test]

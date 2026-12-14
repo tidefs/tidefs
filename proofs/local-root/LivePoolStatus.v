@@ -134,3 +134,48 @@ Section CountedIndex.
     (rest_objects + next_objects, rest_bytes + next_bytes).
   Proof. now rewrite !replacing_counted_entry_preserves_total. Qed.
 End CountedIndex.
+
+(* Each indexed mount yields one observation. Count failures even after
+   a previous failure made the numeric total unavailable. *)
+From Stdlib Require Import List.
+Import ListNotations.
+
+Fixpoint sampled_mounts (mounts : list (option nat)) : nat :=
+  match mounts with
+  | [] => 0
+  | Some _ :: rest => S (sampled_mounts rest)
+  | None :: rest => sampled_mounts rest
+  end.
+
+Fixpoint unavailable_mounts (mounts : list (option nat)) : nat :=
+  match mounts with
+  | [] => 0
+  | Some _ :: rest => unavailable_mounts rest
+  | None :: rest => S (unavailable_mounts rest)
+  end.
+
+Fixpoint pool_read_activity (mounts : list (option nat)) (retired : option nat) : option nat :=
+  match mounts with
+  | [] => retired
+  | Some current :: rest => option_map (Nat.add current) (pool_read_activity rest retired)
+  | None :: _ => None
+  end.
+
+Theorem coverage_accounts_for_each_mount mounts :
+  sampled_mounts mounts + unavailable_mounts mounts = length mounts.
+Proof. induction mounts as [|[sample|] rest IH]; simpl; lia. Qed.
+
+Theorem pool_total_requires_complete_read_sampling mounts retired :
+  pool_read_activity mounts retired <> None <->
+    unavailable_mounts mounts = 0 /\ retired <> None.
+Proof.
+  induction mounts as [|[sample|] rest IH]; simpl.
+  - tauto.
+  - destruct (pool_read_activity rest retired) eqn:Result; simpl in *.
+    + split; [intros _; apply IH; discriminate | intros _; discriminate].
+    + split; [tauto | intros Complete; apply IH in Complete; contradiction Complete; reflexivity].
+  - split; [tauto | intros [Impossible _]; discriminate].
+Qed.
+
+Print Assumptions coverage_accounts_for_each_mount.
+Print Assumptions pool_total_requires_complete_read_sampling.

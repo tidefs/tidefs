@@ -1272,6 +1272,20 @@ Check that reading 32 files once shows 28 summarized files and four
 detailed files with no payload, that a write drops only the matching
 file, and that reimport starts empty. Status must not change demand.
 
+### Show the coverage of the Pool read-cache sample
+
+`pool status` shows how many read-cache tables responded and how many it
+could not sample without waiting. JSON reports those counts under
+`mounted_read_cache.sampling` as `sampled_mounts` and `unavailable_mounts`.
+It also reports `retired_activity_complete`: whether the owner collected
+read activity from each carrier it has closed since import.
+
+If a table is unavailable or retirement lost a sample, the Pool's read
+activity, residency, and history remain unavailable. Read-cache charges
+come from the governor and remain separate. Zero retained bytes with a
+complete sample means the cache is empty; check
+`mounted_cache_host_admission` to see whether it can retain data.
+
 ### Show refused files and windows before a first charge
 
 At `tidefs/tidefs@a00ba7722` a dataset could have eight refused files
