@@ -1969,6 +1969,59 @@ fn background_import_reports_persisted_read_only_access() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn headless_owner_requires_a_complete_status_request() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use tidefs_vfs_engine::{
+        LivePoolAdminCommand, LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse,
+        LivePoolAdminResponseBody,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-request-framing");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let uuid = imported["pool_uuid"].as_str().unwrap();
+    let socket = Path::new("/run/tidefs/pools").join(uuid).join("owner.sock");
+    let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolStatus, &pool.name);
+    request.pool_uuid = Some(uuid.to_owned());
+    request.output = LivePoolAdminOutput::MachineJson;
+    let request = serde_json::to_string(&request).unwrap();
+    let exchange = |frame: &str| {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(8))).unwrap();
+        stream.write_all(frame.as_bytes()).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.ends_with('\n'), "{reply:?}");
+        serde_json::from_str::<LivePoolAdminResponse>(&reply).unwrap()
+    };
+    let incomplete = exchange(&request);
+    let complete = exchange(&format!("{request}\n"));
+    pool.export();
+
+    assert_eq!(incomplete.exit_code, 2, "{incomplete:?}");
+    let LivePoolAdminResponseBody::Error { message, .. } = incomplete.body else {
+        panic!("expected a malformed request error: {incomplete:?}");
+    };
+    assert!(message.contains("missing newline terminator"), "{message}");
+    assert_eq!(complete.exit_code, 0, "{complete:?}");
+    let LivePoolAdminResponseBody::MachineJson(status) = complete.body else {
+        panic!("expected a Pool status report: {complete:?}");
+    };
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["pool_name"], pool.name);
+    assert_eq!(status["pool_uuid"], uuid);
+    assert_eq!(status["pid"], imported["pid"]);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "headless");
