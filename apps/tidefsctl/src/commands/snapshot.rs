@@ -751,11 +751,11 @@ pub struct SnapshotExportArgs {
     #[arg(short = 'd', long = "devices", num_args = 1.., conflicts_with = "store_path")]
     pub devices: Option<Vec<PathBuf>>,
 
-    /// Legacy development store directory for the root of a single-member Pool
+    /// Legacy development store directory for the root of an exported single-member Pool
     #[arg(
         long = "store",
         value_name = "STORE_PATH",
-        help = "Legacy development store directory for the root of a single-member Pool"
+        help = "Legacy development store directory for the root of an exported single-member Pool"
     )]
     pub store_path: Option<PathBuf>,
 }
@@ -2997,29 +2997,21 @@ fn handle_export(args: SnapshotExportArgs) {
             .unwrap_or_else(|error| volume_snapshot_exit("export", error, false));
     let (_, snapshot_name) = target.split_once('@').expect("canonical snapshot target");
 
-    // Explicit members never route to a live owner. Keep the legacy store
-    // lookup separate so it cannot substitute a roster for --devices.
+    // Both selectors require an exported Pool. The legacy store directory
+    // only locates a development member; it does not select a live owner.
     let members = if let Some(members) = args.devices {
         members
     } else if let Some(ref store_path) = args.store_path {
         if source != "root" {
             volume_snapshot_exit("export", "named filesystem snapshot exports require --devices".into(), false);
         }
-        super::live_owner::route_if_owner_exists_for_backing_dir_with_args(
-            "snapshot",
-            "export",
-            store_path,
-            super::live_owner::live_admin_args([
-                (
-                    "export_path",
-                    LivePoolAdminArg::String(args.export_path.display().to_string()),
-                ),
-                (
-                    "snapshot_name",
-                    LivePoolAdminArg::String(snapshot_name.to_owned()),
-                ),
-            ]),
-        );
+        if super::offline_pool::is_runtime_pool_path(store_path) {
+            volume_snapshot_exit(
+                "export",
+                "--store cannot name imported-Pool runtime state; use exported Pool members".into(),
+                false,
+            );
+        }
         vec![LocalFileSystem::default_development_device_path(store_path)]
     } else {
         volume_snapshot_exit("export", "provide --devices MEMBER... or a legacy --store DIRECTORY".into(), false);

@@ -87,7 +87,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `snapshot prune-scheduled refusals` | `public-operator` | `live-owner` | `unguarded` | `visible` | inspect live scheduled snapshot prune refusal reasons |
 | `snapshot prune-scheduled results` | `public-operator` | `live-owner` | `unguarded` | `visible` | inspect live scheduled snapshot prune result summaries |
 | `snapshot destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy snapshots through the live owner or explicit offline devices |
-| `snapshot export` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | register runtime-pending read-only snapshot export mount surface |
+| `snapshot export` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | mount a retained snapshot read-only from exported Pool members |
 | `snapshot extract` | `public-operator` | `live-owner` | `local-only` | `visible` | extract one regular file from a snapshot through the live owner |
 | `snapshot get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query read-only properties of an exact committed snapshot through the live owner or explicit exported members |
 | `snapshot scrub` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | verify a retained filesystem or volume snapshot without repair through the live owner or explicit exported members |

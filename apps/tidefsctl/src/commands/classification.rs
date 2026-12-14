@@ -487,8 +487,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "snapshot export",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "register runtime-pending read-only snapshot export mount surface",
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "mount a retained snapshot read-only from exported Pool members",
     },
     CommandSurface {
         path: "snapshot extract",
@@ -1325,15 +1325,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_export_classification_is_runtime_pending_surface() {
+    fn snapshot_export_classification_requires_offline_input() {
         let surface = find_surface("snapshot export").expect("snapshot export classified");
         assert_eq!(surface.class, CommandClass::PublicOperator);
-        assert_eq!(surface.routing, RoutingSemantics::LiveOwnerOrOfflineInput);
-        assert!(
-            surface.summary.contains("runtime-pending"),
-            "snapshot export summary must not claim implemented runtime behavior: {}",
-            surface.summary
-        );
+        assert_eq!(surface.routing, RoutingSemantics::OfflineDiscoveryOrImportInput);
+        assert!(surface.summary.contains("exported Pool members"));
     }
 
     #[test]

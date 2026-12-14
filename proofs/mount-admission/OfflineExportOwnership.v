@@ -28,6 +28,18 @@ Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.
 
+(* Snapshot export has no live-owner command. Legacy --store selects an
+   offline member outside the imported-Pool runtime tree. Other paths must
+   still pass the ordinary exported-member and claim checks. *)
+Definition admits_legacy_snapshot_export (runtime_path exported_member : bool) :=
+  negb runtime_path && exported_member.
+
+Theorem legacy_snapshot_export_refuses_runtime_state exported_member :
+  admits_legacy_snapshot_export true exported_member = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions legacy_snapshot_export_refuses_runtime_state.
+
 (* Explicit offline export requires every input and every member declared
    by the held labels, with supported features and usable layout records on
    every selected copy. The name on every held copy must still match the
