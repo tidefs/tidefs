@@ -6686,15 +6686,24 @@ fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
 
 #[test]
 fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
-    check_snapshot_rollback_selects_discarded_payload(1);
+    check_snapshot_rollback_selects_discarded_payload(1, None);
 }
 
 #[test]
 fn mirror_snapshot_rollback_selects_discarded_payload_with_its_queue() {
-    check_snapshot_rollback_selects_discarded_payload(2);
+    check_snapshot_rollback_selects_discarded_payload(2, None);
 }
 
-fn check_snapshot_rollback_selects_discarded_payload(copies: u8) {
+#[test]
+fn named_snapshot_rollback_selects_its_own_queue() {
+    for copies in [1, 2] {
+        check_snapshot_rollback_selects_discarded_payload(copies, Some("child"));
+    }
+}
+
+fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&str>) {
+    use tidefs_pool_runtime::ROOT_DATASET_ID;
+
     let work = tempfile::tempdir().unwrap();
     let members: Vec<_> = (0..copies)
         .map(|index| {
@@ -6711,13 +6720,63 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8) {
     } else {
         PoolRedundancyPolicy::replicated(copies)
     };
-    let open = |policy| {
+    let open_root = |policy| {
         let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
             work.path(),
             &members,
             "tidefs",
             redundancy,
             StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+            policy,
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs
+    };
+    let parent_keyspace = FilesystemObjectKeyspace::new(ROOT_DATASET_ID);
+    let parent = named.map(|path| {
+        let mut root = open_root(RecoveryPolicy::default());
+        root.create_file("/witness", 0o644).unwrap();
+        root.write_file("/witness", 0, b"parent witness").unwrap();
+        root.sync_all().unwrap();
+        root.create_filesystem_dataset(
+            path,
+            DatasetId::from_bytes([0x42; 16]),
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+        (
+            *root.store.dataset_root(ROOT_DATASET_ID).unwrap(),
+            reclaim_persistence::load(&root.store, parent_keyspace)
+                .unwrap()
+                .entries(),
+        )
+    });
+    let open = |policy: RecoveryPolicy| {
+        let Some(path) = named else {
+            return open_root(policy);
+        };
+        let options = StoreOptions::default();
+        let runtime = if policy.allows_any_mutation() {
+            PoolRuntime::open_block_devices(work.path(), &members, "tidefs", redundancy, &options)
+        } else {
+            PoolRuntime::open_block_devices_read_only(
+                work.path(),
+                &members,
+                "tidefs",
+                redundancy,
+                &options,
+            )
+        }
+        .unwrap();
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            runtime.into_pool(),
+            path,
+            options,
+            Default::default(),
             RootAuthenticationKey::demo_key(),
             policy,
         )
@@ -6812,6 +6871,15 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8) {
 
     let cold = open(RecoveryPolicy::ReadOnly);
     assert_eq!(selected_queue(&cold).entries(), queue.entries());
+    if let Some((root, entries)) = &parent {
+        assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(root));
+        assert_eq!(
+            reclaim_persistence::load(&cold.store, parent_keyspace)
+                .unwrap()
+                .entries(),
+            *entries
+        );
+    }
     assert_eq!(cold.read_file("/witness").unwrap(), b"witness");
     assert!(matches!(
         cold.read_file("/discarded"),
@@ -6829,6 +6897,11 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8) {
         .get_with_current_receipt(DeviceIoClass::Data, pinned)
         .unwrap()
         .is_some());
+    drop(recovered);
+    if parent.is_some() {
+        let primary = open_root(RecoveryPolicy::ReadOnly);
+        assert_eq!(primary.read_file("/witness").unwrap(), b"parent witness");
+    }
 }
 
 #[test]

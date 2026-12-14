@@ -15931,6 +15931,58 @@ fn live_filesystem_rollback_refuses_sync_of_a_discarded_file() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_named_filesystem_rollback_preserves_the_parent_and_later_snapshot() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "named-rollback-data");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let dataset = format!("{}/child", pool.name);
+    let child = pool.mount.join("child");
+    assert_eq!(
+        json(ctl().args(["filesystem", "create", &dataset]))["mountpoint"],
+        child.to_str().unwrap(),
+    );
+    let write = |path: &Path, bytes: &[u8]| {
+        fs::write(path, bytes).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+    };
+    let parent_file = pool.mount.join("payload");
+    let child_file = child.join("payload");
+    write(&parent_file, b"parent data");
+    write(&child_file, b"captured child data");
+    let base = format!("{dataset}@before");
+    let later = format!("{dataset}@later");
+    success(ctl().args(["snapshot", "create", &base]).output().unwrap());
+    write(&child_file, b"later child data");
+    success(ctl().args(["snapshot", "create", &later]).output().unwrap());
+
+    success(
+        ctl()
+            .args(["snapshot", "rollback", &base])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&parent_file).unwrap(), b"parent data");
+    assert_eq!(fs::read(&child_file).unwrap(), b"captured child data");
+    pool.export();
+
+    pool.mount_dataset_again(Some("child"), &["--read-only"], &[]);
+    assert_eq!(
+        fs::read(pool.mount.join("payload")).unwrap(),
+        b"captured child data"
+    );
+    assert_eq!(
+        success(bounded_mount_ctl(
+            &pool.mount,
+            &["snapshot", "extract", &later, "/payload"]
+        )),
+        b"later child data",
+    );
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
     use std::io::Read;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
