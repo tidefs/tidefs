@@ -1704,19 +1704,30 @@ fn offline_snapshot_inspection_preserves_both_failures() {
                     } else {
                         assert_eq!(report["pass"], !failed, "{report}");
                         assert_eq!(report["snapshot"], target, "{report}");
-                        if !fail_release {
+                        assert_eq!(report["repair_attempted"], false, "{report}");
+                        if !fail_release || !fail_inspection {
                             assert_eq!(report["pool_uuid"], created["pool_guid"], "{report}");
                             assert_eq!(report["scope"], "retained-filesystem-snapshot", "{report}");
                         } else {
                             assert!(report.get("pool_uuid").is_none(), "{report}");
                             assert!(report.get("scope").is_none(), "{report}");
                         }
-                        if !failed {
+                        if !fail_inspection {
                             assert!(report["source_transaction_id"].is_u64(), "{report}");
-                            continue;
+                            assert!(report["source_generation"].is_u64(), "{report}");
+                            assert!(report.get("scan_error").is_none(), "{report}");
+                            if fail_release {
+                                assert_eq!(report["scan_pass"], true, "{report}");
+                                report["claim_release_error"].as_str().unwrap().to_owned()
+                            } else {
+                                assert!(report.get("scan_pass").is_none() && report.get("claim_release_error").is_none(), "{report}");
+                                continue;
+                            }
+                        } else {
+                            assert!(report.get("source_transaction_id").is_none(), "{report}");
+                            assert!(report.get("scan_pass").is_none() && report.get("claim_release_error").is_none(), "{report}");
+                            report["scan_error"].as_str().unwrap().to_owned()
                         }
-                        assert!(report.get("source_transaction_id").is_none(), "{report}");
-                        report["scan_error"].as_str().unwrap().to_owned()
                     }
                 }
             };
@@ -1725,7 +1736,7 @@ fn offline_snapshot_inspection_preserves_both_failures() {
         }
     }
 
-    for (key, fail_release) in [("42", false), ("43", false), ("43", true)] {
+    for (key, fail_release) in [("42", false), ("42", true), ("43", false), ("43", true)] {
         let scrub = |full_stdout: bool| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
             command.env("TMPDIR", work.path())
@@ -1770,6 +1781,27 @@ fn offline_snapshot_inspection_preserves_both_failures() {
     assert!(normal.status.success(), "{normal:?}");
     let report = String::from_utf8(normal.stdout).unwrap();
     assert!(report.contains(&format!("{target} verified on exported Pool (transaction")), "{report}");
+    for full_stdout in [false, true] {
+        let mut command = text_scrub("42");
+        command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        if full_stdout {
+            command.stdout(File::options().write(true).open("/dev/full").unwrap());
+        }
+        let output = command.output().unwrap();
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("release import lock"), "{stderr}");
+        assert_eq!(stderr.contains("failed to write text report to stdout:"), full_stdout, "{stderr}");
+        if full_stdout {
+            assert!(stderr.contains(&report), "{stderr}");
+        } else {
+            assert_eq!(output.stdout, report.as_bytes(), "{output:?}");
+        }
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(digest(&member), before);
+    }
     for (key, verified) in [("42", true), ("43", false)] {
         let full = File::options().write(true).open("/dev/full").unwrap();
         let output = text_scrub(key).stdout(Stdio::from(full)).output().unwrap();

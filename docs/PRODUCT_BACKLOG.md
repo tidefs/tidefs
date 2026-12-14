@@ -5416,10 +5416,13 @@ holds` authentication error. Offline `holds`, `get`, and `scrub` now report
 both failures and withhold success output if either step fails. A clean
 retry succeeded for all three commands without changing the member image.
 
-**Taken — snajpagent ba0690, preserve completed offline snapshot scrub findings on claim release failure.**
-Distinguish verified scan evidence from failed cleanup, keep the command
-unsuccessful, and preserve the existing dual-failure behavior for incomplete
-scans. Leave live scrub, property lookup, and holds unchanged.
+**Offline snapshot scrub preserves completed findings when claim release fails.**
+On Linux, a completed filesystem snapshot scrub retained the selected Pool,
+scope, transaction, and generation after an injected claim-removal failure.
+JSON reported `pass: false`, `scan_pass: true`, and `claim_release_error`;
+text reported the findings and release error separately. Both exited 1 and
+preserved the findings with stdout directed to `/dev/full`. The member bytes,
+incomplete scans, property lookup, holds, and live routing are unchanged.
 
 **Offline snapshot holds reports stdout failures without panicking.** Linux
 verified Pool-wide, bare-name, and qualified hold reports with a full stdout
