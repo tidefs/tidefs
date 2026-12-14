@@ -11487,6 +11487,14 @@ manifest SHA-256 `51648b81f22184d67e0160802f0f0c0db91b032fd6fd29f1421e57c1bfaf03
 This does not extend the earlier result to physical power loss or the
 native performance gate.
 
+**Taken — session b851, M3 native `O_SYNC` at exact EOF.**
+Check the installed ordinary native VFS on the existing bounded EOF
+extension path, including a positive short vectored write and a selector
+failure. Verify the selected length, bytes and timestamps on cold native
+and FUSE mounts without a separate file sync. Reuse the existing
+publication protocol; do not extend positioned-gap, append-flag, detached
+inode, or clustered admission, or change the native growth cost model.
+
 **M3 native `O_SYNC` overwrites now complete on a selected metadata root.**
 For bounded single-extent files on the ordinary native writer, full sync
 uses the existing exact metadata checkpoint under the write lock. The file
