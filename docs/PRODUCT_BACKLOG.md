@@ -13625,6 +13625,18 @@ acceptance. The measured cold path now has one full scalar digest per
 miss; do not remove it. Exact bench and fault logs SHA-256:
 `41bdf7ac38b4eee0f84b4197d8d6ddb2e8d79340842047ed19d98a45a00659ad`.
 
+**Taken — session three, cache an already-verified native read extent.**
+On the matched 42 MiB file and Linux `7.0.0-44-generic`, a fresh guest
+reading one random 4 KiB page per 128 KiB extent favored TideFS (50 versus
+20 MiB/s). Reading every page in shuffled order favored OpenZFS (178 versus
+52 MiB/s). A native cache miss already verifies the full record, but Linux
+may retain only the requested page. Try filling more locked pages of the
+same selected extent with that one verification. Bound the addition to the
+existing clean fill batch and stop at holes and other extents; retain
+Linux-managed allocation, exact fault behavior, and the original fallback.
+This owns clean native readahead only, not mounted FUSE retention, BLAKE3
+or raw admission, and does not qualify writes or timed xfstests.
+
 **Native raw checkpoint digest stack.**
 The Ubuntu `7.0.0-44-generic` comparator hit its worker stack guard in
 multi-chunk BLAKE3 while opening a clean checkpointed 128 MiB member.
