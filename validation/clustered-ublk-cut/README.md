@@ -2766,3 +2766,43 @@ runtime did not.
 | 4: control | `b6079be052ddf5bbb1d865754eb7a27d72da607fb07bfe84e853886ed362b1e9` |
 | 5: control | `48b07d47715a6d2e7fdba037235ddd85d420ba9db43fd70df5f3e3494f9b9c0e` |
 | 6: device | `949fe1703773a302172032ecd4cca08edc332cbc4122eb5f3636bf96a76c716c` |
+
+## Order disk credit with the read grant
+
+Use `experiment/clustered-disk-credit` at `tidefs/tidefs@9c2a751d9`.
+Run `--cluster-disk-credit return` and `--cluster-disk-credit loss` with
+`--rxe-root`, `--blocks 3`, and the matching quota modules. The deployment
+configures `--peer-disk-slots 1` and `--peer-cache-slots 0` for one canonical
+volume. Each disk allowance covers one 64 KiB disposable extent. The reader
+host's page policy and ext4 project and group quotas have room for two extents.
+
+The first reader allocates an extent and serves a verified direct read with
+16 cache-device sectors and no RXE payload. A concurrent reader allocates
+nothing: its repeated reads are exact over RXE, with no cache-device sectors.
+The already admitted contender stays on RXE even after the first reader exits.
+
+| First reader exit | Quorum grants after voter restart | Next reader's repeated direct read | Writer after surviving readers return |
+| --- | --- | --- | --- |
+| Exact committed return | None | 16 cache-device sectors, no RXE payload | Writes and reads exact bytes |
+| SIGKILL, no return | Original grant 4 | No cache-device sectors; RXE carries exact bytes | Refused by the original grant |
+
+Both exits return local disk usage to the original baseline. The loss of the
+anonymous extent is not proof of a committed return. Both runs cut all three
+voter kernels, reopen a majority on the original journals, and check the
+quorum-reported grant set before admitting the next reader. The actors are
+separate grant holders on one reader node; the trial does not cover readers
+on separate nodes, voter membership replacement, live budget changes,
+clustered filesystem caches, physical NVMe, or competitive performance.
+
+The full cluster-delegation Rocq audit passed. The focused Rust tests checked
+independent RAM and disk decisions, retry and replay of the exact acquisition
+intent, and authenticated journal binding. The installed CLI came from
+`tidefs/tidefs@88dcf2df1`; the carrier fixture ran at `tidefs/tidefs@7eedc9c27`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Optimized Linux CLI | `9e74ad26c6b393e148b4747a519d75c0a16c0a68651e2de49cd49376ecfcdcc2` |
+| Clean-return summary | `a0da309a4b5152843ffaa1e00c0a9c3f1685749cf9d5786c4112bbe131bb2b05` |
+| SIGKILL summary | `e5e38852abb99bede4c445955943587bec2ad5eb033bccaf6ddedba5c7c67125` |
+| Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
+| Focused Linux tests | `11ff7e43f45a0cbaf650a383040968083694804168a622ef3473ddc3366825d4` |
