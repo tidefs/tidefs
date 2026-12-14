@@ -2225,6 +2225,37 @@ mod tests {
     }
 
     #[test]
+    fn background_readiness_requires_the_launched_pool_identity() {
+        let mountpoint = Path::new("/fixture/mount");
+        let uuid = "42424242424242424242424242424242";
+        for (name, reply_uuid, ready) in [
+            ("other", uuid, false),
+            ("tank", "aabbccddeeff00112233445566778899", false),
+            ("tank", uuid, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("owner.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            write_owner_manifest(root.path(), &path);
+            let server = spawn_owner_response(listener, LivePoolAdminResponse::ok_machine_json(
+                serde_json::json!({
+                    "pool_name": name, "pool_uuid": reply_uuid, "pid": 4800,
+                    "owner_kind": "fuse", "mountpoint": mountpoint,
+                }).to_string(),
+            ));
+            let actual = launched_owner_ready_at(
+                root.path(), "tank", [0x42; 16], 4800, Some(mountpoint), Duration::from_secs(2),
+            );
+            let request = server.join().unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
+            assert_eq!(request.output, LivePoolAdminOutput::MachineJson);
+            assert_eq!(request.pool, "tank");
+            assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
+            assert_eq!(actual, ready, "reply for {name} ({reply_uuid})");
+        }
+    }
+
+    #[test]
     fn owner_interface_requires_decodable_manifest_and_reachable_socket() {
         let dir = tempfile::tempdir().unwrap();
         let uuid = [0x42; 16];
