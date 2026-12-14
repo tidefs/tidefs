@@ -3446,6 +3446,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, effective access in explicit filesystem mount replies.**
+Report the read-only or writable mode actually selected by the local Linux
+FUSE owner, including a read-only Pool or dataset property. Compare the reply
+with real writes. Leave Pool import reuse, automatic mounts, and kernel mount
+replies unchanged.
+
 **Offline `pool set` rejects invalid assignments before opening writable.**
 On a fresh exported Linux file member, the previous command reported a syntax
 error but changed the member. The corrected CLI rejected invalid syntax,
