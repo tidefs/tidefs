@@ -670,10 +670,12 @@ fn ordinary_create_reports_unconfirmed_member_initialization() {
 
     let dir = tempfile::tempdir().unwrap();
     let pool = "create-unconfirmed";
-    for (name, json, encrypted) in [
-        ("plain", true, false),
-        ("encrypted", true, true),
-        ("text", false, false),
+    for (name, json, encrypted, full_stdout) in [
+        ("plain", true, false, false),
+        ("plain-full", true, false, true),
+        ("encrypted", true, true, false),
+        ("encrypted-full", true, true, true),
+        ("text", false, false, false),
     ] {
         let path = dir.path().join(format!("{name}.img"));
         let envelope = dir.path().join(format!("{name}.envelope"));
@@ -691,6 +693,10 @@ fn ordinary_create_reports_unconfirmed_member_initialization() {
         }
         // The leading label write fits; the trailing write returns EFBIG.
         limit_child_file_size(&mut command, 1 << 20);
+        if full_stdout {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            command.stdout(std::process::Stdio::from(full));
+        }
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_ne!(digest(&path), before);
@@ -710,7 +716,7 @@ fn ordinary_create_reports_unconfirmed_member_initialization() {
         assert_eq!(selected["pool_name"], pool, "{scan}");
         let guid = selected["pool_guid"].as_str().unwrap();
 
-        if json {
+        if json && !full_stdout {
             let report: serde_json::Value =
                 serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
                     panic!("expected a JSON unconfirmed creation report ({error}): {output:?}")
@@ -752,6 +758,15 @@ fn ordinary_create_reports_unconfirmed_member_initialization() {
                 "{output:?}"
             );
             assert!(error.contains("members may have changed"), "{output:?}");
+            assert!(error.contains("creation is unconfirmed"), "{output:?}");
+            assert!(error.contains("inspect the supplied members before retrying"), "{output:?}");
+            if full_stdout {
+                assert!(error.contains("failed to write JSON report to stdout:") && error.contains("No space left on device"), "{output:?}");
+            }
+            if encrypted {
+                assert!(error.contains("retain the encryption envelope"), "{output:?}");
+                assert!(envelope.is_file());
+            }
         }
         if !encrypted {
             let retry = create(pool, &[&path], false);
