@@ -49402,6 +49402,11 @@ passed for aliases, occupied targets, name reuse and lost edit replies.
 A warm rename with three names used 28 fewer observation bytes overall.
 The verification walk and the edit format are unchanged.
 
+**Taken — session 6952, ordinary clustered FUSE open at leader loss.**
+Cut the current leader after the kernel sends `OPEN` but before the
+mount handles it. Check the first non-truncating open, retained bytes,
+and minority refusal independently of pathname lookup.
+
 **Clustered FUSE file attributes after leader loss.** A file `GETATTR`
 can now wait for a new leader after a connection refusal and two closed
 routes. In [three mounted trials](../validation/clustered-filesystem/README.md#stat-an-open-file-during-a-leader-election),
