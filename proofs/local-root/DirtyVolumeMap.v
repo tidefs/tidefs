@@ -1850,3 +1850,73 @@ Proof.
     apply Nat.leb_le in E. repeat split; assumption || reflexivity.
   - change (used <= 4) in Hbudget. lia.
 Qed.
+
+(* One plan is either parked, admitted, or absent. A file owner may
+   authorize a parked plan only against the exact selected graph. The
+   identity abstracts the import, export, root and ordered member slots.
+   Raw generation pins exclude reuse (LeasedRawRead.admitted_address_preserved).
+   Failed acquisition of the pair does not leave a partial lease. *)
+Module FileTurnRead.
+Inductive slot := Empty | Parked (graph : nat) | Offered (graph : nat)
+                        | Reading (graph : nat) (open : bool).
+Definition offer s current eligible :=
+  match s with
+  | Parked graph => if eligible && Nat.eqb graph current then Offered graph else Empty
+  | _ => s
+  end.
+Definition take s clean_match left right :=
+  match s with
+  | Offered graph => if clean_match && left && right then Reading graph true else Empty
+  | _ => s
+  end.
+Definition close s := match s with Offered graph => Parked graph | Reading graph _ => Reading graph false | _ => s end.
+Definition held s := match s with Reading _ _ => true | _ => false end.
+Definition finish s fresh_path receipts whole :=
+  match s with
+  | Reading graph open =>
+      match mirror_payload_result receipts true fresh_path true whole graph with
+      | Some id => ((if open then Offered id else Parked id), Some id)
+      | None => (Empty, None)
+      end
+  | _ => (s, None)
+  end.
+
+Theorem admitted_at_selected_graph old current eligible clean left right graph :
+  take (offer (Parked old) current eligible) clean left right = Reading graph true ->
+  old = current /\ graph = current /\ eligible = true /\ clean = true /\
+  left = true /\ right = true.
+Proof.
+  unfold offer. destruct (eligible && (old =? current)) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [-> E]. apply Nat.eqb_eq in E. subst old.
+  unfold take. destruct (clean && left && right) eqn:E; [|discriminate].
+  rewrite !andb_true_iff in E. intros H. inversion H. tauto.
+Qed.
+
+Theorem close_preserves_only_existing_pins s clean left right :
+  held (take (close s) clean left right) = held s /\
+  take (close s) clean left right = close s.
+Proof. destruct s; now split. Qed.
+
+Theorem failed_pair_releases_both graph clean left right :
+  left = false \/ right = false ->
+  held (take (Offered graph) clean left right) = false.
+Proof. destruct clean, left, right; simpl; intuition discriminate. Qed.
+
+Theorem completion_unpins_and_requires_fresh_checks s path receipts whole :
+  held (fst (finish s path receipts whole)) = false /\
+  forall id, snd (finish s path receipts whole) = Some id ->
+    (exists open, s = Reading id open) /\ path = true /\ receipts = true /\ whole = true.
+Proof.
+  destruct s as [|g|g|g open]; try destruct open; destruct path, receipts, whole;
+    simpl; split; try reflexivity; intros id H; inversion H; eauto 6.
+Qed.
+Theorem only_same_turn_can_repeat graph :
+  fst (finish (Reading graph true) true true true) = Offered graph /\
+  fst (finish (close (Reading graph true)) true true true) = Parked graph.
+Proof. now split. Qed.
+End FileTurnRead.
+Print Assumptions FileTurnRead.admitted_at_selected_graph.
+Print Assumptions FileTurnRead.close_preserves_only_existing_pins.
+Print Assumptions FileTurnRead.failed_pair_releases_both.
+Print Assumptions FileTurnRead.completion_unpins_and_requires_fresh_checks.
+Print Assumptions FileTurnRead.only_same_turn_can_repeat.

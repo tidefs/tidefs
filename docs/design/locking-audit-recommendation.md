@@ -429,6 +429,61 @@ same dirty image throughout. Complete the map with the existing detached
 verification or guarded capture; a private pack does not grant capacity or
 select a Pool root. Preserve the final predecessor, credit and barrier checks.
 
+### Admit a repeated volume read during a file operation
+
+On `bb34de897`, [the first owner acquisition](../../validation/local-volume-snapshot-identity/README.md#where-the-busy-reader-waits)
+accounted for nearly all the time in 747 slow mounted reads. Moving more
+payload work outside the second acquisition cannot address that wait.
+Keeping a verified page in the block adapter could hide damage. Keeping
+raw pins between requests could stop the very inventory that let the file
+finish. Instead, test one parked **plan**, not data, per imported Pool.
+
+1. **Runtime:** Start from a successful clean mounted mirror read. Keep
+   the export incarnation, selected volume root, range, authenticated path
+   through one leaf and one plain allocation of at most 64 KiB. Park both
+   member leases. Do not retain decoded payloads. A different request or
+   a dirty leaf takes the ordinary route. The exclusive export and logical
+   read pin must outlive the request.
+2. **Mounted owner:** Before a file-only operation, check the selected
+   volume root, complete local mirror, exact current births and checksums
+   against the parked plan. Never grant a clustered, pending or fenced
+   owner this shortcut. Admit only during that operation. Close before
+   servicing the checkpoint, on error and on unwind. Do not wait for
+   media under the slot lock. A file operation cannot edit the volume.
+3. **Pool and Store:** Take the plan and pin both saved raw generations
+   together with admission. A failed second pin must release the first.
+   Reread the selected path on both members, both allocation receipts
+   and the whole preferred allocation. Use the same verifiers as a cold
+   read. A refusal drops both pins before the ordinary guarded fallback,
+   including peer selection. A successful read can linearize at admission.
+   Closing stops new requests, not the physical protection of accepted
+   I/O. Only unpinned plans can be parked again. Reopen starts empty.
+
+[FileTurnRead](../../proofs/local-root/DirtyVolumeMap.v) checks admission,
+partial pin failure, closure and completion. A verified plan can serve
+again in the same file turn. If that turn closed during the read, park
+it until the owner checks it again. The model assumes correct graph
+identity, verification and [physical pin protection](../../proofs/local-root/LeasedRawRead.v).
+
+This trades one bounded path check per eligible file turn for avoiding a
+Pool wait on repeated reads. It neither changes placement nor saves the
+media reads. Reuse existing plan storage and member handles. On small
+machines bound retained descriptors and memory independently of request
+count. On wide machines distinct readers can evict each other. Do not
+multiply slots by exports or sites without a demonstrated benefit and
+credit for every retained plan. Checkpoint pressure, no locality or a
+busy slot must still permit the ordinary reader to make progress.
+
+Reject the trial if a repeated eligible read cannot finish while an
+unrelated file operation holds the owner, if stale or damaged data passes,
+or if a parked plan prevents inventory installation. Repeat `mirror-busy`
+on the same Linux FUSE and ublk stack. The late median must fall below the
+10 ms inter-request pause without losing file syncs, delayed FLUSH, clean
+export or cold recovery. Track stalls separately: a faster reader issues
+more requests, so pooled percentiles can hide missed turns. Compare file
+completion and total work as well. This is a rejection test for the owner
+handoff, not the OpenZFS comparison or a fix for the quadratic file scan.
+
 ### Standalone FLUSH: do not join an unfinished pack
 
 The ready slot bounds one leader and one follower. At owner admission
