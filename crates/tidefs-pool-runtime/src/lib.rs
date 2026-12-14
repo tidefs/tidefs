@@ -15688,6 +15688,81 @@ mod tests {
     }
 
     #[test]
+    fn guarded_idle_writeback_limits_payload_and_per_leaf_rounding() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 5);
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        let chunk = usize::from(BLOCKS);
+        volume.write_blocks(&owner, 0, &vec![7; chunk * BLOCK]).unwrap();
+        assert!(volume.take_mounted_writeback_turn(true));
+        volume.write_blocks(&owner, chunk as u64, &[8; BLOCK]).unwrap();
+        assert!(!volume.take_mounted_writeback_turn(true));
+        let held = volume.claim.reserved_bytes();
+        assert_eq!(owner.pending_payload.total(), held);
+        assert_eq!(volume.read_blocks(&owner, chunk as u64 - 1, 2).unwrap(), [[7; BLOCK], [8; BLOCK]].concat());
+        drop(volume);
+
+        // Four leaves: 15 + 1 + 1 + 1 payloads, four leaves and ten
+        // reserved nodes fit exactly. One more edit needs a new object.
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        volume.write_blocks(&owner, 0, &vec![3; 240 * BLOCK]).unwrap();
+        for leaf in 1..=3 {
+            volume.write_blocks(&owner, leaf * chunk as u64, &[9; BLOCK]).unwrap();
+        }
+        assert!(volume.take_mounted_writeback_turn(true));
+        volume.write_blocks(&owner, 240, &[1; BLOCK]).unwrap();
+        assert!(!volume.take_mounted_writeback_turn(true));
+        assert_eq!(owner.pending_payload.total(), volume.claim.reserved_bytes());
+    }
+
+    #[test]
+    fn guarded_idle_writeback_keeps_mirror_grant_and_sibling_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for image in &images {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap().set_len(64 << 20).unwrap();
+        }
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 }, &StoreOptions::default(),
+        ).unwrap();
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        create_volume(&mut owner, "left", 31);
+        create_volume(&mut owner, "right", 32);
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
+        let mut left = owner.open_volume_export("left").unwrap();
+        let mut right = owner.open_volume_export("right").unwrap();
+        let body = vec![3; 256 << 10];
+        left.write_blocks(&owner, 0, &body).unwrap();
+        right.write_blocks(&owner, 0, &[4; 4096]).unwrap();
+        let held = owner.pending_payload.total();
+        let prior = owner.pool().raw_member_next_records();
+        let generation = owner.generation();
+        assert!(left.take_mounted_writeback_turn(true));
+        // Force a refusal that only the protected publication sees.
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 64 << 20).unwrap();
+        assert!(matches!(left.flush(&mut owner), Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.pool().raw_member_next_records(), prior);
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pending_payload.total(), held);
+        assert!(!owner.publication_requires_reopen());
+        assert_eq!(left.read_blocks(&owner, 0, 64).unwrap(), body);
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
+        left.flush(&mut owner).unwrap();
+        assert_eq!(owner.pending_payload.total(), right.claim.reserved_bytes());
+        right.flush(&mut owner).unwrap();
+        drop((left, right));
+        let owner = reopen(owner);
+        assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), 4096);
+        assert_eq!(owner.open_volume("left").unwrap().read_blocks(&owner, 0, 64).unwrap(), body);
+        assert_eq!(owner.open_volume("right").unwrap().read_blocks(&owner, 0, 1).unwrap(), [4; 4096]);
+    }
+
+    #[test]
     fn prepared_flush_bounds_total_edits_and_payloads_separately() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();

@@ -424,12 +424,14 @@ fresh mirror, not a byte-identical copy of the other run's reservation.
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-first
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-last
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-wide
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-large
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-busy
 ```
 
 Each case checks the reopened 20 MiB reservation and reads the whole file
 as zeros. Issue a direct overwrite **before** filling the file. The first
-two cases and `mirror-busy` write 4 KiB. `mirror-wide` writes 128 KiB of distinct data.
+two cases and `mirror-busy` write 4 KiB. `mirror-wide` writes 128 KiB
+of distinct data and `mirror-large` writes 256 KiB.
 `mirror-first` syncs immediately. The other cases sync after file close,
 even if a file write failed. The same block descriptor
 stays open across the file writes. Every 16 KiB of file data gets its own
@@ -446,7 +448,7 @@ It also checks the snapshot properties, catalog IDs, full source and
 clone, and the unspent reservation when the two counts agree. If the
 delayed flush fails, the test reports whether the old or new image
 survived. Neither outcome changes the failed sync into a pass. Require
-exit zero and `FILE-GRANT-PASS` in all four runs.
+exit zero and `FILE-GRANT-PASS` in all five runs.
 
 **The volume-first case now finishes.** On `d17472a76` the dev build
 again stopped at 20,135,936 bytes with 835,584 still reserved. After

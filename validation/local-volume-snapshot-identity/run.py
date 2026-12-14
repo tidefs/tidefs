@@ -24,7 +24,7 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
-case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-busy'),
+case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-large', 'mirror-busy'),
                   help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
@@ -37,8 +37,9 @@ cli = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 original = b'S' * 4096
 modified = b'W' * 4096
-if args.file_grant == 'mirror-wide':
-    original = hashlib.shake_256(b'saved volume').digest(128 << 10)
+if args.file_grant in ('mirror-wide', 'mirror-large'):
+    size = 128 if args.file_grant == 'mirror-wide' else 256
+    original = hashlib.shake_256(b'saved volume').digest(size << 10)
     modified = hashlib.shake_256(b'live volume').digest(len(original))
 
 
