@@ -893,7 +893,7 @@ fn handle_pool_create(
             match &err {
                 CreateError::EnvelopePublication { path, created_by_attempt, .. } => {
                     let recovery = "a new envelope file was created but publication could not be confirmed; inspect it before retrying";
-                    if json {
+                    let output_error = if json {
                         let mut report = serde_json::json!({
                             "ok": false,
                             "created": false,
@@ -908,11 +908,20 @@ fn handle_pool_create(
                         if *created_by_attempt {
                             report["recovery"] = serde_json::json!(recovery);
                         }
-                        println!("{report}");
+                        try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")).err()
                     } else {
-                        eprintln!("tidefsctl: pool create failed: {err}");
+                        None
+                    };
+                    if !json || output_error.is_some() {
+                        let mut stderr = io::stderr().lock();
+                        let _ = writeln!(stderr, "tidefsctl: pool create failed: {err}");
                         if *created_by_attempt {
-                            eprintln!("Pool member initialization did not start; {recovery}");
+                            let _ = writeln!(stderr, "Pool member initialization did not start; {recovery}");
+                        } else if output_error.is_some() {
+                            let _ = writeln!(stderr, "Envelope publication was refused; Pool member initialization did not start");
+                        }
+                        if let Some(error) = output_error {
+                            let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON report to stdout: {error}");
                         }
                     }
                     process::exit(1);
