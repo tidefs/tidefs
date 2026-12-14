@@ -19,6 +19,7 @@ if ! test -w /run/tidefs/import || ! test -w /run/tidefs/pools; then
     echo "prepare disposable writable /run/tidefs/{import,pools} directories" >&2
     exit 2
 fi
+busybox --list | grep -qx mke2fs
 pkg-config --exists fuse3
 qemu-system-x86_64 --version | grep '^QEMU emulator version 8\.2\.'
 qemu-system-x86_64 -device x-pci-proxy-dev,help | grep 'fd=<str>'

@@ -51141,13 +51141,22 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: mount a Linux filesystem on the card's block volume.**
-The Linux card workload still treats virtio-blk as a small raw disk.
-In `gateware/frame`, mount a filesystem on a named TideFS volume through
-virtio-blk, write and sync files, then replace the owner and driver and
-read them back. Keep virtio-fs live. Check the actual guest requests and
-resolve any refusal in its owning layer. Keep the existing raw-sector
-fault and recovery checks.
+**Taken — FPGA gateware maintainer: provision both guest devices from board firmware.**
+Only the Linux simulator knows how to turn owner grants into a working
+card configuration. In `gateware/frame`, provide a freestanding driver
+for the trusted LiteX management bus. Use it for both initial grants and
+independent replacement in the Linux boot. Check that bad grants and bus
+errors can't bring a function online. Keep the manager out of guest I/O.
+
+Linux [formatted and mounted ext2](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+on the card's virtio-blk device. It copied 128 KiB from virtio-fs, synced
+the file and directory, then verified every byte after replacing the disk
+driver and storage owner. The new read-only session left the member
+unchanged. The second resize exposed a provisioning bug: `volume resize`
+reports the volume generation. After growth the provisioner now requires
+a Pool generation above the previous handback and checks size separately.
+This tests clean unmount and reattachment on simulated hardware, not
+power loss or filesystem repair.
 
 The [LiteX card](../gateware/frame/README.md#provision-the-card-from-litex)
 now takes the guest mount tag from trusted management instead of naming

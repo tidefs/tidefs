@@ -102,9 +102,9 @@ def boot(kernel, initrd, card, peer, cli, *links):
                     pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=sp.DEVNULL, stdout=serial)
         for sock in sockets:
             sock.close()
-        # The full directory workload crosses the cycle model for each
-        # lookup, including revalidation on both sides of a rename.
-        deadline = time.monotonic() + 1800
+        # Format, copy and remount run on the same cycle model as the
+        # raw-sector and directory workloads, including all metadata I/O.
+        deadline = time.monotonic() + 2700
         children = (board, volume, filesystem, vm)
         try:
             while any(p.poll() is None for p in children):

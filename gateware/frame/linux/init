@@ -40,6 +40,31 @@ for mode in restricted inherited; do
     $bb grep "^$tag /mnt virtiofs rw," /proc/mounts
     if [ "$mode" = restricted ]; then reprobe 0; fi
     /bin/probe "$mode"
-    $bb umount /mnt
+    if [ "$mode" = restricted ]; then $bb umount /mnt; fi
 done
+
+# The raw test is complete. Replace only the disk, leaving the inherited
+# read-only virtio-fs mount available as an independent source of bytes.
+reprobe 0
+[ "$( $bb cat /sys/block/vda/size )" = 4096 ]
+[ "$( $bb cat /sys/block/vda/ro )" = 0 ]
+$bb mkdir /disk
+$bb mke2fs -b 4096 -i 32768 -I 256 /dev/vda
+$bb mount -t ext2 -o rw /dev/vda /disk
+$bb grep '^/dev/vda /disk ext2 rw,' /proc/mounts
+$bb cat /mnt/work/ready > /disk/tmp
+$bb sync /disk/tmp
+$bb mv /disk/tmp /disk/copy
+$bb sync /disk
+$bb umount /disk
+reprobe 0
+[ "$( $bb cat /sys/block/vda/ro )" = 1 ]
+$bb mount -t ext2 -o ro /dev/vda /disk
+$bb grep '^/dev/vda /disk ext2 ro,' /proc/mounts
+[ ! -e /disk/tmp ]
+[ "$( $bb stat -c %s /disk/copy )" = 131072 ]
+$bb cmp /mnt/work/ready /disk/copy
+$bb umount /disk
+$bb umount /mnt
+echo 'Linux: ext2 copy from virtio-fs survived disk driver and owner replacement'
 echo 'PASSED Linux virtio-blk and virtio-fs'

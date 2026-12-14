@@ -102,11 +102,20 @@ struct Mac {
             ++refusals;
         }
     }
-    // Check the requests on the first attachment, independently of the
-    // dispatch counts that the worker returns after exporting the Pool.
+    // Check the initial raw sequence separately from the later format,
+    // file copy and read-only remount. Linux chooses the filesystem extents.
     unsigned writes = 0;
     bool need_flush = false, need_read = false;
+    uint64_t disk_written = 0, disk_read = 0;
+    bool disk_flushed = false;
     void check_block(uint8_t op, uint64_t sector, uint32_t length) {
+        require(op != 1 || !read_only, "write on read-only grant");
+        if (grants != 1) {
+            if (grants == 3 && op == 1) disk_written += length;
+            if (grants == 3 && op == 2 && disk_written) disk_flushed = true;
+            if (grants == 4 && !op) disk_read += length;
+            return;
+        }
         if (need_flush) {
             require(op == 2 && !sector && !length, "expected flush after write");
             need_flush = false;
@@ -146,7 +155,7 @@ struct Mac {
             memcpy(&length, request.data()+56, sizeof length);
             check_block(request[62], sector, length);
         }
-        if (!files && request[62] == 1 && sector == 32) {
+        if (!files && grants == 1 && request[62] == 1 && sector == 32) {
             // Linux issued an asynchronous single-sector write at 16 KiB.
             // Neither the original reply nor the cached retry reaches RX.
             require(retried && withheld < 2 && (reply[63] & 2), "unexpected block loss");
@@ -485,7 +494,7 @@ struct Board {
     // A reprobe can reset more than once. Only replace after actual I/O.
     // The test manager, not the guest, selects the next grant.
     void replace(bool files) {
-        if (!files) {
+        if (!files && net.grants == 1) {
             require(net.writes == 4 && !net.need_flush && !net.need_read, "missing block sequence");
             require(saw_fence && c.net_fenced && file.packets > file_at_fence,
                     "no file traffic while block fenced");
@@ -520,7 +529,7 @@ struct Board {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
-            if (released && port.grants < (function ? 3 : 2)) replace(function);
+            if (released && port.grants < (function ? 3 : 4)) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
@@ -554,7 +563,11 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
-        require(file.grants == 3 && net.grants == 2, "missing driver replacement");
+        require(file.grants == 3 && net.grants == 4, "missing driver replacement");
+        require(net.disk_written >= 131072 && net.disk_flushed && net.disk_read >= 131072,
+                "missing disk filesystem traffic");
+        cerr << "Disk filesystem block bytes written/remounted " << net.disk_written << '/'
+             << net.disk_read << endl;
         require(file.refusals >= 3, "missing inherited EROFS replies");
         require(file.full_write && file.full_read, "missing full-size FUSE transfer");
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");

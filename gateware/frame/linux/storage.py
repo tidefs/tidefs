@@ -96,6 +96,22 @@ def member_state(member):
         return member.stat().st_mtime_ns, hashlib.file_digest(disk, 'sha256').digest()
 
 
+def volume_grant(cli, member, selection, attempt, closed):
+    # First recover and check the raw test disk read-only. Only then may
+    # the guest reformat this same volume and recover it read-only again.
+    if attempt == 3:
+        command(cli, member, b'', 'volume', 'set', 'cardblk/disk', 'access.readonly=off')
+    if attempt in (2, 3):
+        size = 136 if attempt == 2 else 2048
+        resized = command(cli, member, b'', 'volume', 'resize', 'cardblk/disk', '--size', f'{size}KiB')
+        require(resized['size'] == size * 1024, 'wrong offline volume size')
+        # Resize reports the volume generation. The attachment pins a Pool
+        # generation, which also advances on independent property changes.
+        selection['minimum_generation'] = closed + 1
+    if attempt in (2, 4):
+        command(cli, member, b'', 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
+
+
 def manage(peer, cli, directory, kind):
     files = kind == 'file'
     selection, root, member = provision(cli, directory, files)
@@ -108,7 +124,7 @@ def manage(peer, cli, directory, kind):
     shutil.copyfile(member, older)
     counts = [0] * 5
     with socket.socket(fileno=1) as board:
-        for attempt in range(1, 4 if files else 3):
+        for attempt in range(1, 4 if files else 5):
             if attempt == 2:
                 # No generation or session from the previous grant is sent
                 # to the next manager. Only its local record can reject this.
@@ -122,17 +138,15 @@ def manage(peer, cli, directory, kind):
                 selection['export']['Filesystem']['read_only'] = attempt == 2
             if files and attempt == 3:
                 command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
-            if not files and attempt == 2:
-                resized = command(cli, member, root, 'volume', 'resize', 'cardblk/disk', '--size', '136KiB')
-                require(resized['size'] == 136 * 1024 and resized['generation'] > closed,
-                        'offline volume growth did not advance the Pool')
-                selection['minimum_generation'] = resized['generation']
-                command(cli, member, root, 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
-            if attempt > 1:
+            if not files and attempt > 1:
+                volume_grant(cli, member, selection, attempt, closed)
+            read_only = attempt > 1 if files else attempt in (2, 4)
+            if read_only:
                 before = member_state(member)
-            if not files and attempt == 2:
-                refused(peer, history, selection, root, b'wrong volume access mode')
-                selection['export']['Volume']['read_only'] = True
+            if not files:
+                if read_only:
+                    refused(peer, history, selection, root, b'wrong volume access mode')
+                selection['export']['Volume']['read_only'] = read_only
             with manager(peer, history, selection, root, board) as (child, report, errors):
                 if child.wait() != 0:
                     errors.seek(0)
@@ -142,18 +156,21 @@ def manage(peer, cli, directory, kind):
                 require(not report.recv(1) and session == last + attempt and closed >= opened,
                         'wrong manager handback')
                 writes = ops[0 if files else 1]
-                require(attempt == 1 or writes == 0, 'replacement replayed a write')
+                if not files and attempt == 1:
+                    require(ops[0] and writes == 4 and ops[2], 'wrong raw read/write/flush counts')
+                if not files and attempt == 3:
+                    require(all(ops[:3]) and closed > opened, 'missing disk filesystem publication')
+                if not files and attempt == 4:
+                    require(ops[0], 'no disk filesystem reads on replacement')
                 counts = [a + b for a, b in zip(counts, ops)]
-                if attempt > 1:
-                    require(opened == closed and before == member_state(member),
+                if read_only:
+                    require(not writes and opened == closed and before == member_state(member),
                             'read-only service changed the Pool')
                     print(f'PASSED {kind} session {session} read-only member unchanged', file=sys.stderr)
             print(f'{kind} manager {child.pid}: session {session} generation {opened} -> {closed}, '
                   f'writes {writes}', file=sys.stderr)
     if files:
         require(counts[0] == 2 and all(counts), 'wrong write/barrier/forget counts')
-    else:
-        require(counts[0] and counts[1] == 4 and counts[2], 'wrong read/write/flush counts')
     print(f'PASSED Linux named Pool {kind} reopen, dispatches {counts}', file=sys.stderr)
 
 

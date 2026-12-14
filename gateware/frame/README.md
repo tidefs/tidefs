@@ -279,13 +279,15 @@ members with another deployment. Discard the runtime after the test.
 In addition to the Python
 environment above and the repository Rust toolchain, install pkg-config,
 libfuse3 development headers, Verilator, Make, GCC and G++, static libc,
-static BusyBox, cpio, zstd and QEMU with the PCI proxy. The test ran
+static BusyBox with `mke2fs`, `sync`, `stat` and `cmp`, cpio, zstd and
+QEMU with the PCI proxy. The test ran
 with QEMU 8.2.2, Verilator 5.020 and Ubuntu's `6.8.0-155-generic` kernel.
 The proxy uses QEMU's internal message layout. The test refuses other
 QEMU minor versions.
 
-Pass a readable kernel image with native AIO, FUSE, virtio PCI and block support built
-in and its matching compressed `virtiofs` module. For example:
+Pass a readable kernel image and its matching compressed `virtiofs` module.
+Build native AIO, FUSE, virtio PCI, virtio block and ext2 support into the
+kernel. The tested kernel uses `CONFIG_EXT4_USE_FOR_EXT2`. For example:
 
 ```sh
 release=6.8.0-155-generic
@@ -400,9 +402,25 @@ checks the link target and reads the file and attribute through the link.
 An undersized buffer must give `ERANGE` and the removed attribute must
 give `ENODATA`. The test compares the member digest, modification time
 and generation across each read-only session. All three mounts must finish
-`DESTROY`. The board must report that both MACs drained. A dropped connection
-without that confirmation is an error. Expect `PASSED Linux` from both
-owners and the guest, and a zero exit status.
+`DESTROY` before their owners can return cleanly.
+
+After checking the entire raw disk, the guest leaves the third virtio-fs
+mount in place. The provisioner clears the volume's read-only property
+and grows the same disk to 2 MiB while its driver is detached. Linux
+formats `/dev/vda` as ext2 with 4 KiB blocks. It copies `work/ready` from
+virtio-fs to the new filesystem, syncs the file, renames it and syncs
+the directory. Only the guest formats a device. Never run the init script
+on the host.
+
+Linux unmounts ext2 and detaches the disk driver again. The provisioner
+sets the volume read-only, tries the stale writer and starts a fresh
+read-only owner. Linux remounts ext2 read-only and compares all 128 KiB
+against the live virtio-fs file. The temporary name must be gone. The
+board checks for writes and a subsequent flush on the third block grant
+and fresh reads on the fourth. The worker reports actual storage calls,
+not the number of frames. This tests a clean unmount, not ext2 crash
+recovery. Expect `PASSED Linux` from both owners and the guest, both
+MACs drained and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
@@ -670,11 +688,15 @@ A block driver reset alone changes neither access mode nor capacity.
 
 Use the sector count returned by the pinned owner. The first grant must
 match the boot map. A replacement can keep the same count or increase it
-at a strictly newer Pool generation. Check the same serial before every
-install. The card rejects shrink, partial grants and counts outside the
-initial alignment and size limits. Both capacity words change on the
-same successful install edge. There is no live resize notification: detach
-the driver before retiring the grant and reprobe after installation.
+at a strictly newer Pool generation. After growth, require the next
+owner to open above the previous closing **Pool** generation. Don't use
+`volume resize`'s `generation` as the floor: it describes the volume root,
+not Pool changes such as setting `access.readonly`. Check the requested
+size and the same serial before installing the grant. The card rejects
+shrink, partial grants and counts outside the initial alignment and size
+limits. Both capacity words change on the same successful install edge.
+There is no live resize notification: detach the driver before retiring
+the grant and reprobe after installation.
 
 For the first grant after lock, start at step 3. To replace one session:
 
