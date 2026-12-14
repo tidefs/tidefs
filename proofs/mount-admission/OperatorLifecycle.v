@@ -1015,6 +1015,22 @@ Qed.
 
 Print Assumptions live_device_property_report_requires_selected_pool_and_member.
 
+(* Row counts can both be zero; identity and both row arrays are still required. *)
+Definition live_snapshot_inventory expected reply (filesystem_rows volume_rows : bool) :=
+  lists_pool true expected reply && filesystem_rows && volume_rows.
+
+Theorem live_snapshot_inventory_requires_identity_and_both_arrays
+    expected reply filesystem_rows volume_rows :
+  live_snapshot_inventory expected reply filesystem_rows volume_rows = true ->
+  reply = Some expected /\ filesystem_rows = true /\ volume_rows = true.
+Proof.
+  unfold live_snapshot_inventory. repeat rewrite andb_true_iff.
+  intros [[Pool Filesystems] Volumes].
+  apply pool_list_requires_matching_live_identity in Pool. intuition congruence.
+Qed.
+
+Print Assumptions live_snapshot_inventory_requires_identity_and_both_arrays.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.

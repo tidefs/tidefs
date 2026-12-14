@@ -1510,6 +1510,8 @@ pub fn volume_snapshot_json(summary: &tidefs_pool_runtime::VolumeSnapshotSummary
 
 /// Render a checked ordinary snapshot inventory without changing row order.
 pub fn snapshot_inventory_json(
+    pool_name: &str,
+    pool_uuid: [u8; 16],
     snapshots: &[SnapshotDescriptor],
     volumes: &[tidefs_pool_runtime::VolumeSnapshotSummary],
 ) -> serde_json::Value {
@@ -1526,7 +1528,12 @@ pub fn snapshot_inventory_json(
         }))
         .collect();
     let volume_snapshots: Vec<_> = volumes.iter().map(volume_snapshot_json).collect();
-    serde_json::json!({"snapshots": snapshots, "volume_snapshots": volume_snapshots})
+    serde_json::json!({
+        "pool_name": pool_name,
+        "pool_uuid": crate::vfs_engine_impl::live_admin_hex_encode(&pool_uuid),
+        "snapshots": snapshots,
+        "volume_snapshots": volume_snapshots,
+    })
 }
 
 fn ensure_snapshot_authority_consistent(

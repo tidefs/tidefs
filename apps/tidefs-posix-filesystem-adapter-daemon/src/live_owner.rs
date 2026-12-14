@@ -3690,7 +3690,9 @@ fn standalone_block_admin_request(
         }
         LivePoolAdminCommand::SnapshotList => match runtime.list_volume_snapshots() {
             Ok(snapshots) if wants_json => LivePoolAdminResponse::ok_machine_json(
-                tidefs_local_filesystem::snapshot_inventory_json(&[], &snapshots).to_string(),
+                tidefs_local_filesystem::snapshot_inventory_json(
+                    &runtime.pool().config().name, runtime.pool().pool_guid(), &[], &snapshots,
+                ).to_string(),
             ),
             Ok(snapshots) if snapshots.is_empty() => LivePoolAdminResponse::ok_text("no snapshots"),
             Ok(snapshots) => LivePoolAdminResponse::ok_text(

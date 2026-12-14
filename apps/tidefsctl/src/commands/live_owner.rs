@@ -1285,6 +1285,11 @@ fn print_live_owner_response(
                 println!("{value:#}");
                 return Ok(exit_code);
             }
+            ("snapshot", "list") if route.json => {
+                let value = parse_live_snapshot_inventory(&response.body, route)?;
+                println!("{value:#}");
+                return Ok(exit_code);
+            }
             _ => {}
         }
     }
@@ -1763,6 +1768,24 @@ fn parse_live_pool_property_report(
         || !matches_selector
     {
         return Err(malformed("live Pool property report did not confirm the requested property selection"));
+    }
+    Ok(value)
+}
+
+fn parse_live_snapshot_inventory(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON snapshot inventory"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) {
+        return Err(malformed("live snapshot inventory did not confirm the requested Pool name and UUID"));
+    }
+    if !value["snapshots"].is_array() || !value["volume_snapshots"].is_array() {
+        return Err(malformed("live snapshot inventory is missing its row arrays"));
     }
     Ok(value)
 }
@@ -3039,6 +3062,27 @@ mod tests {
 
         assert_eq!(request.command, LivePoolAdminCommand::PoolScrub);
         assert_eq!(exit_code, 1);
+    }
+
+    #[test]
+    fn snapshot_inventory_requires_the_selected_pool_even_with_no_rows() {
+        let route = LivePoolRoute {
+            command: "snapshot",
+            operation: "list",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: true,
+            args: LivePoolAdminArgs::default(),
+        };
+        let reply = |uuid| LivePoolAdminResponse::ok_machine_json(serde_json::json!({
+            "pool_name": "tank", "pool_uuid": uuid,
+            "snapshots": [], "volume_snapshots": [],
+        }).to_string());
+        let other_pool = reply(hex_uuid(&[0x43; 16]));
+        assert!(matches!(print_live_owner_response(other_pool, &route),
+            Err(LiveOwnerRequestError::Owner { message, .. }) if message.contains("requested Pool name and UUID")));
+        let expected = reply(hex_uuid(&[0x42; 16]));
+        assert_eq!(print_live_owner_response(expected, &route).unwrap(), 0);
     }
 
     #[test]

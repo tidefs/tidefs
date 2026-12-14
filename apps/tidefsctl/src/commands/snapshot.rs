@@ -2222,7 +2222,7 @@ fn handle_list(args: SnapshotListArgs) {
         );
     }
 
-    let (mut snapshots, volume_snapshots) =
+    let mut inventory =
         if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
             list_exported_pool_snapshots(pool, devices, args.json)
         } else {
@@ -2236,15 +2236,35 @@ fn handle_list(args: SnapshotListArgs) {
             list_filesystem_pool_snapshots(&fs)
                 .unwrap_or_else(|error| volume_snapshot_exit("list", error, args.json))
         };
-    snapshots.sort_by(|a, b| {
+    inventory.filesystems.sort_by(|a, b| {
         a.created_at_generation
             .cmp(&b.created_at_generation)
             .then_with(|| a.name.cmp(&b.name))
     });
     if args.json {
-        println!("{}", tidefs_local_filesystem::snapshot_inventory_json(&snapshots, &volume_snapshots));
+        println!("{}", tidefs_local_filesystem::snapshot_inventory_json(
+            &inventory.pool_name, inventory.pool_uuid, &inventory.filesystems, &inventory.volumes,
+        ));
     } else {
-        print_snapshot_list(snapshots, volume_snapshots);
+        print_snapshot_list(inventory.filesystems, inventory.volumes);
+    }
+}
+
+struct SnapshotInventory {
+    pool_name: String,
+    pool_uuid: [u8; 16],
+    filesystems: Vec<SnapshotDescriptor>,
+    volumes: Vec<VolumeSnapshotSummary>,
+}
+
+impl SnapshotInventory {
+    fn new(pool: &Pool) -> Self {
+        Self {
+            pool_name: pool.config().name.clone(),
+            pool_uuid: pool.pool_guid(),
+            filesystems: Vec::new(),
+            volumes: Vec::new(),
+        }
     }
 }
 
@@ -2252,7 +2272,7 @@ fn list_exported_pool_snapshots(
     pool: &str,
     devices: &[PathBuf],
     json: bool,
-) -> (Vec<SnapshotDescriptor>, Vec<VolumeSnapshotSummary>) {
+) -> SnapshotInventory {
     let config = read_snapshot_pool_config(pool, devices)
         .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
@@ -2276,6 +2296,7 @@ fn list_exported_pool_snapshots(
             if read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
+            let mut inventory = SnapshotInventory::new(&read_only);
             let mut runtime = PoolRuntime::open(read_only)
                 .map_err(|error| format!("read-only Pool open failed: {error}"))?;
             let has_root = runtime
@@ -2290,16 +2311,15 @@ fn list_exported_pool_snapshots(
                 })
                 .map(|(path, ..)| path)
                 .collect();
-            let volumes = runtime
+            inventory.volumes = runtime
                 .list_volume_snapshots()
                 .map_err(|error| format!("failed to list volume snapshots: {error}"))?;
             if !has_root && named.is_empty() {
-                return Ok((Vec::new(), volumes));
+                return Ok(inventory);
             }
             let key = super::required_root_authentication_key("snapshot list")?;
-            let mut filesystems = Vec::new();
             for path in named {
-                filesystems.extend(
+                inventory.filesystems.extend(
                     LocalFileSystem::inspect_named_filesystem_snapshots(&mut runtime, &path, key)
                         .map_err(|error| {
                         format!("failed to inspect filesystem '{path}' snapshots: {error}")
@@ -2313,12 +2333,12 @@ fn list_exported_pool_snapshots(
                     key,
                 )
                 .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-                filesystems
+                inventory.filesystems
                     .extend(fs.list_snapshots_extended_checked().map_err(|error| {
                         format!("failed to list filesystem snapshots: {error}")
                     })?);
             }
-            Ok((filesystems, volumes))
+            Ok(inventory)
         },
     );
     match inspected {
@@ -2344,12 +2364,13 @@ fn list_exported_pool_snapshots(
 
 fn list_filesystem_pool_snapshots(
     fs: &LocalFileSystem,
-) -> Result<(Vec<SnapshotDescriptor>, Vec<VolumeSnapshotSummary>), String> {
-    let filesystems = fs.list_snapshots_extended_checked()
+) -> Result<SnapshotInventory, String> {
+    let mut inventory = SnapshotInventory::new(fs.pool_runtime().pool());
+    inventory.filesystems = fs.list_snapshots_extended_checked()
         .map_err(|error| format!("failed to list filesystem snapshots: {error}"))?;
-    let volumes = fs.list_volume_snapshot_datasets()
+    inventory.volumes = fs.list_volume_snapshot_datasets()
         .map_err(|error| format!("failed to list volume snapshots: {error}"))?;
-    Ok((filesystems, volumes))
+    Ok(inventory)
 }
 
 fn print_snapshot_list(

@@ -3378,14 +3378,18 @@ impl SharedPoolDatasetOwner {
             Ok(snapshots) => snapshots,
             Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
         };
+        let pool = fs.pool_runtime().pool();
+        let identity = wants_json.then(|| (pool.config().name.clone(), pool.pool_guid()));
         drop(fs);
         snapshots.sort_by(|a, b| {
             a.created_at_generation
                 .cmp(&b.created_at_generation)
                 .then_with(|| a.name.cmp(&b.name))
         });
-        if wants_json {
-            return live_admin_ok_json(crate::snapshot_inventory_json(&snapshots, &volume_snapshots));
+        if let Some((pool_name, pool_uuid)) = identity {
+            return live_admin_ok_json(crate::snapshot_inventory_json(
+                &pool_name, pool_uuid, &snapshots, &volume_snapshots,
+            ));
         }
         if snapshots.is_empty() && volume_snapshots.is_empty() {
             return live_admin_ok_text("no snapshots");

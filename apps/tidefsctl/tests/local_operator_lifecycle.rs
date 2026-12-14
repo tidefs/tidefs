@@ -3292,7 +3292,14 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
             create.arg(&peer).args(["--redundancy", "replicated=2"]);
             members.push(peer);
         }
-        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let created = json(create.arg("--no-mount"));
+        assert_eq!(created["state"], "EXPORTED");
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let empty = json(ctl().args(["snapshot", "list", &pool.name, "--devices"]).args(&members));
+        assert_eq!(empty["pool_name"], pool.name, "{empty}");
+        assert_eq!(empty["pool_uuid"], uuid, "{empty}");
+        assert_eq!(empty["snapshots"], serde_json::json!([]), "{empty}");
+        assert_eq!(empty["volume_snapshots"], serde_json::json!([]), "{empty}");
         let volume = format!("{}/vol", pool.name);
         let snapshot = format!("{volume}@vol-saved");
         success(ctl().args(["volume", "create", &volume, "--size", "1MiB", "--devices"])
@@ -3326,6 +3333,8 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
         assert!(text.contains("volume snapshot 'vol@vol-saved'"), "{text}");
         assert_eq!(text.contains("snapshot entry 'fs-saved'"), mixed, "{text}");
         let report = json(&mut list());
+        assert_eq!(report["pool_name"], pool.name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
         let snapshots = report["snapshots"].as_array().unwrap();
         assert_eq!(snapshots.len(), usize::from(mixed), "{report}");
         if mixed {
@@ -13827,6 +13836,13 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     assert!(candidates.contains(&Value::String(first_uuid.clone())));
     assert!(candidates.contains(&Value::String(second_uuid.clone())));
     assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    for (pool, uuid) in [(&first, first_uuid.as_str()), (&second, second_uuid.as_str())] {
+        let report = json(list().arg("--devices").arg(&pool.member));
+        assert_eq!(report["pool_name"], pool_name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["snapshots"][0]["name"], "saved", "{report}");
+        assert_eq!(report["volume_snapshots"], serde_json::json!([]), "{report}");
+    }
     let scrub = |pool: &Pool<'_>, selector: &str, uuid: &str, passed: bool| {
         let output = ctl().args(["snapshot", "scrub", selector, "--json", "--devices"])
             .arg(&pool.member).output().unwrap();
