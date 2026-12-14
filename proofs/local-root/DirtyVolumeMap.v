@@ -1184,6 +1184,16 @@ Theorem flush_pair_reopens_only_after_both_leave leader_live follower_live :
   leader_live = false /\ follower_live = false.
 Proof. now destruct leader_live, follower_live. Qed.
 
+(* A lone paid pack can move from the pair slot to the existing
+   serial slot. A draining follower or occupied serial slot forbids it. *)
+Definition transfer_lone_flush draining serial_busy :=
+  if draining || serial_busy then (true, serial_busy) else (false, true).
+
+Theorem reopened_pair_slot_keeps_serial_credit draining busy serial :
+  transfer_lone_flush draining busy = (false, serial) ->
+  draining = false /\ busy = false /\ serial = true.
+Proof. now destruct draining, busy; cbn; intros H; inversion H. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}

@@ -497,6 +497,10 @@ impl ReadyFlushLeader<'_> {
         let mut peer = WaitingVolumeFlush { volume: None, reply };
         peer.receive_ready(&mut ready).then_some(peer)
     }
+
+    fn can_transfer_to_serial(&self) -> bool {
+        matches!(*self.0.lock().unwrap(), ReadyVolumeFlush::Publishing)
+    }
 }
 
 impl Drop for ReadyFlushLeader<'_> {
@@ -1604,13 +1608,23 @@ fn flush_ready_volume(
             }
         }
     }
-    if let Some(prepared) = early {
+    let mut leader = Some(leader);
+    if let Some(mut prepared) = early {
         if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-            let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
-            guard = next;
+            let mut serial = None;
+            if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
+                if leader.as_ref().is_some_and(ReadyFlushLeader::can_transfer_to_serial) {
+                    if let Ok(permit) = runtime.early_serial.try_lock() {
+                        serial = Some(permit);
+                        drop(leader.take());
+                    }
+                }
+                (guard, prepared) = read_standalone_early_map(runtime, prepared, guard, pinned)?;
+            }
             if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
                 return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
             }
+            drop(serial);
         }
     }
     drop(leader);
@@ -1653,12 +1667,21 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
 // A ready slot or serial permit still owns the leaf pack across this read.
 fn verify_standalone_early_map<'owner, 'volume>(
     runtime: &'owner SharedPoolRuntime,
-    mut prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
+    prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
     guard: MutexGuard<'owner, PoolRuntime>,
 ) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
     let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? else {
         return Ok((guard, prepared));
     };
+    read_standalone_early_map(runtime, prepared, guard, pinned)
+}
+
+fn read_standalone_early_map<'owner, 'volume>(
+    runtime: &'owner SharedPoolRuntime,
+    mut prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
+    guard: MutexGuard<'owner, PoolRuntime>,
+    pinned: tidefs_pool_runtime::PinnedLocalFlushMap,
+) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     drop(guard);
     let read = pinned.read();
