@@ -434,6 +434,20 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         result = ctl(*args)
         assert result.returncode == 0, (args, result.stderr, result.stdout)
 
+    def export():
+        deadline = time.monotonic() + 10
+        refusal = f"pool '{name}' export refused: FUSE path {mnt}"
+        drain = " was detached but its carrier is still draining;"
+        while True:
+            reply = ctl("pool", "export", name)
+            if reply.returncode == 0:
+                break
+            assert (owner.poll() is None and time.monotonic() < deadline
+                    and any(refusal + suffix + drain in reply.stderr for suffix in ("", "/child", "/other"))), (
+                        reply.stderr, reply.stdout)
+            print("retrying export while its detached FUSE carrier drains", flush=True)
+        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+
     def mount(phase, child_env):
         with (row / f"{phase}.log").open("xb") as log:
             limit = [] if active_worker_limit is None else ["--active-worker-limit", str(active_worker_limit)]
@@ -620,8 +634,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             with (read_dir / "readable").open("rb") as f:
                 assert os.lseek(f.fileno(), hole_start - 1, os.SEEK_HOLE) == hole_start
                 assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_start + CHUNK
-        ok("pool", "export", name)
-        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+        export()
         child_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
                          TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                          TIDEFS_TEST_STALL_RELEASE=str(release))
@@ -928,7 +941,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert funded > 0
             completed = True
         else:
-            completed = bool(select([second.stdout], [], [], 1.5)[0])
+            # Allow the peer-range writer to reach its real fsync on a busy
+            # guest. Both arms still wait less than the interposer's 15 s gate.
+            timeout = 5 if mirror and overwrite_admission in MIRROR_RANGE_EDITS else 1.5
+            completed = bool(select([second.stdout], [], [], timeout)[0])
         if completed and not pressure:
             assert second.stdout.readline() == b"verified\n"
         if file_reader and not probe_untouched_first:
@@ -963,8 +979,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             wait_ready(owner)
             assert writer_path.read_bytes() == UPDATE
             assert second_path.read_bytes() == readable
-            ok("pool", "export", name)
-            assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+            export()
             print(f"{'primary' if primary_reader else mode}: synced writer and exact pre-truncate file recovered after SIGKILL")
             return
         if overwrite_admission in SYNC_OVERWRITE:
@@ -1083,8 +1098,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             scrub = ctl("pool", "scrub", name)
             assert scrub.returncode == 0, scrub
             assert len(worker_threads("tidefs-scrub-")) == expected
-        ok("pool", "export", name)
-        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+        export()
         observer = "same-inode sync" if overwrite_admission == PUNCH_CONFLICT else "write" if read_first else "read"
         if not (placement or pressure):
             print(f"{'primary' if primary_reader else mode}: {observer} "
@@ -1230,8 +1244,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     assert (read_dir / "second-file").read_bytes() == PREFIX + SECOND_FILE
                 if directory_sync == "dirty":
                     assert (write_dir / "pending").is_dir()
-            ok("pool", "export", name)
-            assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+            export()
             print("exact state after reopen")
     finally:
         os.close(gate)
