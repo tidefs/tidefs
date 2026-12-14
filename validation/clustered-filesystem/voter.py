@@ -2775,6 +2775,11 @@ def main():
                 os.fsync(retained)
                 expected = b'KEPT' + DATA[4:]
                 check_reuse(mount, expected)
+            if args.range_cell:
+                # Wider reads above replaced the one cell. Prime this exact
+                # range again before cutting the majority.
+                require(cached_read() == expected[7:24] and cached_read() == expected[7:24],
+                        'could not populate the exact range before cutting the majority')
             spare = next(i for i in running if reported(i, 'confirmed a fresh majority'))
             for i in tuple(running):
                 if i != spare:
