@@ -2269,6 +2269,26 @@ explain that later failure or the earlier intermittent `fstat` error.
 | First file `GETATTR` failure | `d2f3493f154ebab80c82dd9c5e102cda5b58385df403b3d1a9ef151d06016238` |
 | Directory report regression | `75bda3e52dbdc83d3e0965b55fa03d0ed0b5c9bbcbab70a6d3553d6ea58f38d7` |
 
+#### Trace the first reopen after quorum returns
+
+In three mounted controls on the same CLI, a test shim matched FUSE
+requests to replies by request ID and recorded only the headers needed
+to identify the operation and result. The gated `OPEN` and subsequent
+file `GETATTR` returned `EIO` with one voter alive. After all three
+journals agreed on the new term, the first reopen succeeded in every
+run. The two `GETATTR` requests, `LOOKUP`, and `OPEN` all received
+successful replies. The reopen did not advance the commit index. Both
+descriptors reported the expected inode and read the expected bytes.
+The holder returned its grant without a filesystem edit.
+
+These traces do not explain the earlier `EIO` after quorum returned.
+The product and the default fixture are unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| First traced reopen run | `46231632b95c72bb9090664926bf029f97b18b5f89b9a56039c97bd1f92f901c` |
+| First run's FUSE header trace | `a498eddcdff84977961402879688899d6e0a3dc998db429ebe7f2ed018014624` |
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one
