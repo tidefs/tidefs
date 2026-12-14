@@ -228,7 +228,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service|old-surrender-config|old-surrender-journal|new-surrender-unenrolled)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
