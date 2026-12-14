@@ -1802,8 +1802,37 @@ present and absent pathname lookup, pending `fsync` without republishing,
 and cold bytes and grant return. The two 96-write runs are smoke checks,
 not sustained performance evidence. Combined log SHA-256:
 `607de0d3ac505f1b6bc12e9f1ce20858590ced663566f6979772e4cd29247faa`.
-The implementation landed at `tidefs/tidefs@d55536629`; these measurements
-are from the candidate, not the exact shipped revision.
+The implementation landed at `tidefs/tidefs@d55536629`. The candidate
+measurements above are separate from the shipped-revision repeat below.
+
+#### Signed repeat on the shipped overwrite revision
+
+The [disconnected install](../offline-transfer/README.md#offline-verified-333038d3e)
+from `tidefs/tidefs@333038d3e8d5162ffca43102ba0fdc1f38df0b32` passed all
+12 mounted checks on Linux `6.8.0-147-generic`. With the Raft routes cut
+until 2.781 seconds, two survivor pairs split their vote for two terms.
+The first overwrites returned in 4.052 and 4.029 seconds; the first resize
+returned in 4.027 seconds. The command history had no edit from these
+calls while the routes were closed. The original descriptors succeeded
+without a second call. Each cut verified minority sync refusal, cold
+bytes on all three voters, and committed grant return.
+
+An observation-only cut of 4.75 seconds still refused before submission
+in 4.004 seconds. A 3.78-second cut let the original overwrite finish in
+4.031 seconds; sync retained its previous wait and returned in 2.506
+seconds with a 2.2-second cut. The same signed CLI passed retained `fstat`
+and directory reads, present and absent pathname lookup, compact rename,
+and pending `fsync` without republishing the edit.
+
+Rocq checked the fresh applied-inode rule and retry bound with the
+existing quorum observation rules. It does not prove election liveness
+or wall time. The three voter processes shared one host; the healthy
+96-write arms did not test sustained load or separate failure domains.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Mounted checks | `676ebf628a0142af5a921069c16581985ff5e2c761047d0acb20ce4a9de006b2` |
+| Rocq and `rocqchk` | `794faf8d517003679d4debeac894e79ee0992d3bc13932d8248fe7a40439939b` |
 
 <a id="late-observation-on-offline-5466ee2c"></a>
 
