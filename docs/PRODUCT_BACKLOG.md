@@ -5094,11 +5094,26 @@ QA, a change to the second selected root left both targets and the selected
 generation unchanged, even though the names still matched. Fresh admission
 deleted the expected snapshots. No-op, live, and scheduled pruning are unchanged.
 
-**Taken — snajpagent 841f, manual snapshot prune on named filesystems.**
-Apply the existing retention policy only to the filesystem named by
-`snapshot prune POOL/FILESYSTEM`: use its visible mounted engine on a live
-Pool or exact filesystem identity under the explicit exported member claim.
-Keep bare Pool targets root-only and leave scheduled pruning unchanged.
+**Named manual snapshot pruning awaits faster root pruning.** In five
+alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
+at `fc22fb2cc` pruned eight snapshots in a median of 596 ms (13.43 snapshots/s),
+versus 180 ms (44.33 snapshots/s) with OpenZFS 2.2.2. The median time was
+3.30 times as long; the five-sample nearest-rank p95 was 742 ms versus 818 ms.
+Both sides retained the newest four snapshots and the live file byte for byte.
+
+Each run used a fresh 1 GiB file-backed pool on ext4 and twelve snapshots of
+successive 1 MiB writes synced before capture. The timed commands were
+`tidefsctl snapshot prune POOL --keep-latest 4` on the mounted FUSE root and
+`zfs destroy POOL@s00%s07` followed by `zpool sync POOL` on OpenZFS (BLAKE3,
+compression off, 128 KiB records). TideFS samples in ms: 255, 596, 393, 742,
+657. OpenZFS samples: 180, 150, 818, 334, 173. This is an operator-command
+comparison, not a generic xfstests row or a power-loss check.
+
+The named-filesystem feature did not land. Measure the cost of the existing
+per-snapshot authority checks and durable publications before choosing a
+grouped deletion design. Preserve held snapshots and the current reporting
+of completed deletions on interruption, or explicitly define and verify a
+replacement failure contract before changing it.
 
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
