@@ -1008,6 +1008,9 @@ fn start_userspace(
     if let Err(error) = tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
         .and_then(|()| tidefs_pool_import::verify_selected_device_layouts(&selected))
         .and_then(|()| tidefs_pool_import::verify_selected_pool_states(&selected))
+        .and_then(|()| tidefs_pool_import::verify_selected_device_classes(&selected))
+        .and_then(|()| tidefs_pool_import::verify_selected_label_feature_agreement(&selected))
+        .and_then(|()| tidefs_pool_import::verify_selected_pool_lifecycle(&selected))
     {
         eprintln!("tidefsctl {operation}: {error}");
         process::exit(1);
