@@ -192,3 +192,11 @@ returns `EAGAIN` despite spare capacity in that Pool. Releasing a read
 on the other Pool lets the retry proceed. The runner tests release in
 both directions and compares the member images before and after the
 reads. This is an admission test, not a fairness or throughput test.
+
+Run `compact-write.py --authority` to exercise exact cold selection.
+It injects `EIO` at each `fdatasync`, corrupts a selected successor after
+one normal copy moves, and reinstalls saved authenticated witnesses. It
+checks that the owner fences on either sync error, and that recovery
+refuses a damaged winner or a stale witness with a generation gap. A
+failed sync does not undo bytes already visible in this process-cut
+fixture. The test does not model power loss or qualify a new selector.

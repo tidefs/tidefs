@@ -77,7 +77,7 @@ class Case:
                     TIDEFS_ARENA_QA_RELEASE=str(self.path / "cut-release"),
                     TIDEFS_ARENA_QA_FAIL=str(self.path / "cut-fail"))
 
-    def mount(self, idx, writable=True, cut=None, generation=None):
+    def mount(self, idx, writable=True, cut=None, generation=None, valid=True):
         target = self.targets[idx]
         env = self.cut_env(idx, cut) if cut else None
         if generation is not None:
@@ -91,6 +91,9 @@ class Case:
         proc = self.launch("tidefs-compact-qa-mount", self.members[idx], target,
                            self.locks, self.sockets, f"compact-qa-{idx}", *self.ids[idx],
                            *flags, key=True, env=env)
+        if not valid:
+            assert proc.wait(timeout=4) != 0 and not attached(target)
+            return proc
         until(lambda: proc.poll() is not None or mounted(target), "compact mount startup")
         assert proc.poll() is None
         return proc
@@ -409,14 +412,103 @@ def overlap(case, cut=None, generation=None, die=False, lost=False):
     label = "lost terminal" if lost else f"generation {generation} {cut}" if die else f"held {'body' if body_gate else 'publisher'}"
     print(f"PASS overlap {label}: cold alpha {'new' if newer_alpha else 'old'}, beta {'new' if newer_beta else 'old'}", flush=True)
 
+
+def reopen_barrier_error(case, stage):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0, cut=stage, generation=4)
+    old = case.choices(0)[0]
+    (case.path / "arm").touch()
+    writer = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "cut-ready").exists(), f"missing {stage} call")
+    assert writer.poll() is None
+    case.grain(0, 3, ord("X"))
+    case.grain(0, 4, ord("X") + 32)
+    a, b, w = case.choices(0)
+    assert a == b and w != old
+    successor = stage == "normal-sync"
+    assert a == (w if successor else old)
+    (case.path / "cut-fail").touch()
+    (case.path / "cut-release").touch()
+    fails(writer, errno.EIO)
+    fails(case.read(0, "beta"), errno.EIO)
+    case.stop(0, owner, clean=False)
+    assert case.choices(0) == [a, b, w]
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("X" if successor else "A"), selected=successor)
+    exact(case.read(0, "beta"), b"C" * GRAIN)
+    case.stop(0, owner)
+    print(f"PASS {stage} EIO fences; reopen selects {'new' if successor else 'old'} pair", flush=True)
+
+
+def corrupt_selected(case):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0, cut="one-normal", generation=4)
+    old = case.choices(0)[0]
+    (case.path / "arm").touch()
+    writer = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "cut-ready").exists(), "missing selecting copy")
+    new, previous, witness = case.choices(0)
+    assert previous == old and new == witness and new != old
+    case.kill(0, owner)
+    writer.communicate(timeout=4)
+    assert writer.returncode != 0
+    before = case.physical(0, 4)
+    assert before == bytes([ord("X") + 32]) * GRAIN
+    helpers["mutate"](case.members[0], DATA + 4 * GRAIN)
+    case.mount(0, writable=False, valid=False)
+    case.mount(0, valid=False)
+    assert case.choices(0) == [new, previous, witness]
+    # The predecessor is intact. Damage to the selected successor did not
+    # authorize even the writable import to repair toward that predecessor.
+    case.grain(0, 0, ord("A"))
+    case.grain(0, 1, ord("B"))
+    helpers["mutate"](case.members[0], DATA + 4 * GRAIN)
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("X"))
+    case.stop(0, owner)
+    print("PASS selected successor damage refuses both opens; no predecessor fallback", flush=True)
+
+
+def stale_witness(case):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0)
+    older = case.choices(0)[2]
+    exact(case.alpha(0, ord("X")), b"")
+    recent = case.choices(0)[2]
+    exact(case.alpha(0, ord("Y")), b"")
+    newest = case.choices(0)[2]
+    assert older != recent != newest
+    case.stop(0, owner)
+
+    def write_witness(frame):
+        with case.members[0].open("r+b", buffering=0) as f:
+            assert os.pwrite(f.fileno(), frame, SELECTOR[2]) == len(frame)
+            os.fsync(f.fileno())
+
+    write_witness(older)
+    case.mount(0, writable=False, valid=False)
+    assert case.choices(0) == [newest, newest, older]
+    write_witness(recent)
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("Y"))
+    case.stop(0, owner)
+    assert case.choices(0) == [newest, newest, recent]
+    print("PASS stale authenticated witness refuses a gap; adjacent predecessor leaves winner intact", flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
     parser.add_argument("--disposable-host", required=True)
     parser.add_argument("--pair", action="store_true", help="exercise one two-grain host job per WRITE")
     parser.add_argument("--overlap", action="store_true", help="exercise ordered same-Pool body overlap")
+    parser.add_argument("--authority", action="store_true", help="exercise failed barriers and exact cold authority")
     args = parser.parse_args()
-    if args.overlap:
+    if args.overlap and args.authority:
+        parser.error("--authority and --overlap select different runs")
+    if args.overlap or args.authority:
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -432,12 +524,21 @@ def main():
             entries.extend(("last-worker", "short-second", "fold-witness", "fold-one-normal"))
         if args.overlap:
             entries = ("held-body", "held-publisher", "first-witness", "first-normal", "second-witness", "second-normal", "first-eof")
+        if args.authority:
+            entries = ("witness-sync", "normal-sync", "corrupt-selected", "stale-witness")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
             case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap)
             try:
-                if args.overlap:
+                if args.authority:
+                    if entry.endswith("-sync"):
+                        reopen_barrier_error(case, entry)
+                    elif entry == "corrupt-selected":
+                        corrupt_selected(case)
+                    else:
+                        stale_witness(case)
+                elif args.overlap:
                     if entry == "held-body":
                         overlap(case)
                     elif entry == "held-publisher":

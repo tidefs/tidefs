@@ -18,7 +18,8 @@
 #define NORMAL_B 286720
 #define WITNESS 290816
 
-static _Thread_local int witness_fd = -1;
+static _Thread_local int cut_sync_fd = -1;
+static _Thread_local int cut_before_sync;
 
 static int selected_member(int fd, const char *member)
 {
@@ -77,7 +78,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
         memcmp(buf, "TIDERNG1", 8) || !selected_generation(buf) || access(arm, F_OK) || !selected_member(fd, member)) return written;
-    if (!strcmp(stage, "witness") && offset == WITNESS) witness_fd = fd;
+    if (offset == WITNESS && !strcmp(stage, "witness")) cut_sync_fd = fd;
+    if ((offset == WITNESS && !strcmp(stage, "witness-sync")) ||
+        (offset != WITNESS && !strcmp(stage, "normal-sync"))) {
+        cut_sync_fd = fd;
+        cut_before_sync = 1;
+    }
     // Do not add a barrier here. This cut tests process death, with the
     // kernel retaining the just-written normal copy, not loss of power.
     if (!strcmp(stage, "one-normal") && offset != WITNESS) park();
@@ -88,10 +94,16 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(193);
-    int result = real(fd);
-    if (!result && fd == witness_fd) {
-        witness_fd = -1;
+    if (fd != cut_sync_fd) return real(fd);
+    cut_sync_fd = -1;
+    int before = cut_before_sync;
+    cut_before_sync = 0;
+    if (before) {
         park();
+        const char *fail = getenv("TIDEFS_ARENA_QA_FAIL");
+        if (fail && !access(fail, F_OK)) { errno = EIO; return -1; }
     }
+    int result = real(fd);
+    if (!result && !before) park();
     return result;
 }
