@@ -3701,6 +3701,22 @@ pub mod blake3 {
 
     #[inline(never)]
     fn hash_with_key_depth<const N: usize>(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {
+        let mut frontier = [[0u32; 8]; N];
+        hash_with_frontier(data, key_words, flags, &mut frontier)
+    }
+
+    /// Use the same one-shot tree reduction with caller-provided scratch.
+    /// A 64-entry frontier covers the complete byte-slice domain.
+    #[allow(dead_code)]
+    #[inline(never)]
+    pub(crate) fn hash_with_scratch(data: &[u8], frontier: &mut [[u32; 8]; 64]) -> Hash {
+        Hash(hash_with_frontier(data, IV, 0, frontier))
+    }
+
+    #[inline(never)]
+    fn hash_with_frontier(
+        data: &[u8], key_words: [u32; 8], flags: u32, frontier: &mut [[u32; 8]],
+    ) -> [u8; OUT_LEN] {
         let chunk_count = if data.is_empty() {
             1
         } else {
@@ -3711,7 +3727,6 @@ pub mod blake3 {
             return chunk_output(data, 0, key_words, flags).root_hash();
         }
 
-        let mut stack = [[0u32; 8]; N];
         let mut stack_len = 0usize;
 
         for chunk_index in 0..(chunk_count - 1) {
@@ -3720,7 +3735,7 @@ pub mod blake3 {
             let cv = chunk_output(&data[start..end], chunk_index as u64, key_words, flags)
                 .chaining_value();
             add_chunk_cv(
-                &mut stack,
+                frontier,
                 &mut stack_len,
                 cv,
                 chunk_index + 1,
@@ -3739,7 +3754,7 @@ pub mod blake3 {
 
         while stack_len > 0 {
             stack_len -= 1;
-            output = parent_output(stack[stack_len], output.chaining_value(), key_words, flags);
+            output = parent_output(frontier[stack_len], output.chaining_value(), key_words, flags);
         }
 
         output.root_hash()

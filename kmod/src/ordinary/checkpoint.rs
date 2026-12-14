@@ -98,7 +98,7 @@ pub(crate) fn select(
     let at = offset + raw_receipt_wire::ALIGN;
     let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
     member.read_exact(at, payload.as_mut_slice())?;
-    if blake3::hash(payload.as_slice()).as_bytes() != &digest {
+    if !checkpoint_digest_matches(&payload, &digest)? {
         return Err(corrupt(at, "selected raw checkpoint digest differs"));
     }
     let inventory = Inventory::decode(payload.as_slice()).map_err(|why| corrupt(at, why))?;
@@ -161,6 +161,15 @@ pub(crate) fn select(
         selection: span,
         metadata_end,
     })
+}
+
+// Keep the full BLAKE3 frontier out of this deep admission stack. Allocation
+// failure cannot select the inventory, and scratch is private to this read.
+#[inline(never)]
+fn checkpoint_digest_matches(bytes: &[u8], expected: &[u8; 32]) -> Result<bool> {
+    let mut scratch = KVVec::from_elem([0u32; 8], 64, GFP_KERNEL)?;
+    let frontier = scratch.as_mut_slice().try_into().map_err(|_| dirty())?;
+    Ok(blake3::hash_with_scratch(bytes, frontier).as_bytes() == expected)
 }
 
 // Only cold admission and a retaining rollover use this path. The horizon includes
