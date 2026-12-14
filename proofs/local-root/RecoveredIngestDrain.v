@@ -214,6 +214,24 @@ Print Assumptions no_startup_write_with_an_unverified_hold.
 Print Assumptions startup_charges_share_one_budget.
 Print Assumptions funded_exact_fit_defers_both_cleanup_queues.
 
+(* The closed owner has no allocator cursor. Its quote must nevertheless
+   leave room for the first cold writer's generation refill. *)
+Definition cold_startup_credit tail floor receipt refill :=
+  tail - refill - floor - receipt.
+
+Theorem cold_quote_keeps_the_refill_out_of_the_hold tail floor receipt refill debt :
+  0 < debt -> debt <= cold_startup_credit tail floor receipt refill ->
+  refill + floor + receipt + debt <= tail.
+Proof. unfold cold_startup_credit. lia. Qed.
+
+Theorem borrowing_the_refill_cannot_fund_a_hold tail floor receipt refill debt :
+  0 < debt -> tail < refill + floor + receipt + debt ->
+  cold_startup_credit tail floor receipt refill < debt.
+Proof. unfold cold_startup_credit. lia. Qed.
+
+Print Assumptions cold_quote_keeps_the_refill_out_of_the_hold.
+Print Assumptions borrowing_the_refill_cannot_fund_a_hold.
+
 (* First singleton carrier: a verified hold is not a serving capability.
    A pending handoff blocks the assigned operation only if its keys or
    ranges overlap. The caller must establish that disjointness. *)

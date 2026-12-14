@@ -18292,8 +18292,13 @@ impl Pool {
     pub fn raw_data_append_credit(&self) -> Result<Option<u64>> {
         let required = self.properties.redundancy_policy.total_targets()?;
         let receipt = self.placement_receipt_record_bytes()?;
-        let extends_generation_bound = self.next_placement_receipt_generation
-            > self.reserved_placement_receipt_generation_through;
+        // Inspection does not arm a generation allocator. A subsequent cold
+        // writer must start above the durable ceiling, not at the zero cursor.
+        if self.ingest_startup_inspection && self.reserved_placement_receipt_generation_through >= u64::MAX - 1 {
+            return Ok(Some(0));
+        }
+        let extends_generation_bound = self.ingest_startup_inspection
+            || self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
         let mut all_can_publish_receipt = true;
         let mut count = 0;
         let mut sum = 0_u64;
