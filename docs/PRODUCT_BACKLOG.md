@@ -37698,6 +37698,13 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
+**Taken — session three, keep indexed Pool reads on current record framing.**
+After the raw Store has admitted a Pool member, reject an indexed record
+whose observed header would bypass the current production-integrity
+trailer. Test a valid older frame substituted after mounted admission on
+a disposable member; verify the exact restored file and unchanged guard.
+Do not change non-Pool readers, native I/O, or the on-media layout.
+
 **Landed — refuse nonzero bytes throughout the ordinary trailer suffix.**
 Userspace now rejects bytes 80–83 when nonzero, as native admission
 already did. No writer populated them: EC placement labels are in Pool
