@@ -15,12 +15,13 @@ from pathlib import Path
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
+read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if cross_only or link_only or unlink_only or read_only_prefix_only:
+if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -983,7 +984,7 @@ def prepared_pool_root(disk):
     arm.unlink()
 
 
-def selected_before_retirement(disk):
+def selected_before_retirement(disk, read_only=False):
     arm = work / 'selected-before-retirement.raw'
     sp.run(['cp', '--sparse=always', disk, arm], check=True)
     slots = (282624, 286720, 290816)
@@ -1029,6 +1030,26 @@ def selected_before_retirement(disk):
         f'old-root={root} selected-root={new_root} active-head={head} '
         f'append-stop={stop} restored-export-labels={labels != clean_labels}\n')
     boot(arm, 'inline', 'foldchecked')
+    if read_only:
+        def digest():
+            with arm.open('rb') as member:
+                return hashlib.file_digest(member, 'sha256').hexdigest()
+
+        before = digest()
+        states = []
+        for attempt in (1, 2):
+            out = boot(arm, 'inline', 'fuseview', f'fold-selected-fuse-read-only-{attempt}')
+            state, = re.findall(r'^M3:readonly-fuse-bytes=([a-z]+)$', out, re.MULTILINE)
+            states.append(state)
+            assert digest() == before, f'selected FUSE observation {attempt} wrote the member'
+        boot(arm, 'inline', 'foldchecked', 'fold-selected-native-read-only-again')
+        assert digest() == before
+        (evidence / 'fold-selected-read-only-view.txt').write_text(
+            f'covered-active-head=32 selected-member={before} native=acknowledged fuse={states}\n')
+        if states != ['acknowledged'] * 2:
+            raise SystemExit(f'M3 covered read-only FUSE: expected acknowledged, observed {states}')
+        arm.unlink()
+        return
     broken = work / 'after-head-before-reuse.raw'
     sp.run(['cp', '--sparse=always', arm, broken], check=True)
     config = evidence / 'fold-head-retired.conf'
@@ -1299,6 +1320,16 @@ def read_only_fuse_prefix():
     expected = 'refused' if read_only_refusal_only else 'acknowledged'
     if seen != [expected] * 2:
         raise SystemExit(f'M3 read-only FUSE: expected {expected}, observed {seen[0]} for the acknowledged prefix')
+
+
+if read_only_covered_only:
+    disk = work / 'same-member-before-retirement.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    boot(disk, 'inline', 'cut')
+    selected_before_retirement(disk, read_only=True)
+    raise SystemExit(0)
 
 
 if read_only_prefix_only:
