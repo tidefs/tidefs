@@ -355,6 +355,15 @@ impl<FS: Filesystem> Session<FS> {
                     // Normal unmount. If abort errors were negotiated, an
                     // aborted Linux connection instead reports ECONNABORTED.
                     Some(ENODEV) => break,
+                    // Linux may report ECONNABORTED when unmount closes the
+                    // processing queue after a read has selected a request.
+                    // Read the same device once more. A disconnected input
+                    // queue returns ENODEV on unmount, but keeps returning
+                    // ECONNABORTED after a negotiated fusectl abort.
+                    #[cfg(target_os = "linux")]
+                    Some(libc::ECONNABORTED)
+                        if self.ch.receive(buf).err().and_then(|next| next.raw_os_error())
+                            == Some(ENODEV) => break,
                     // Unhandled error
                     _ => {
                         eprintln!(

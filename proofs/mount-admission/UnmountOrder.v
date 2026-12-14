@@ -133,3 +133,21 @@ Qed.
 
 Print Assumptions own_parent_is_not_a_cover.
 Print Assumptions separate_sibling_still_covers.
+
+(* One more receive on the same connection can distinguish Linux closing
+   the processing queue during unmount from an explicit negotiated abort.
+   This models the device result, independently of filesystem close and
+   the requirements for clean label export. *)
+Inductive carrier_receive := DeviceGone | ConnectionAborted | OtherResult.
+
+Definition clean_carrier_exit first (confirmation : option carrier_receive) :=
+  match first, confirmation with
+  | DeviceGone, _ | ConnectionAborted, Some DeviceGone => true
+  | _, _ => false
+  end.
+
+Theorem connection_abort_requires_device_gone_confirmation observation :
+  clean_carrier_exit ConnectionAborted observation = true -> observation = Some DeviceGone.
+Proof. destruct observation as [[] | ]; simpl; congruence. Qed.
+
+Print Assumptions connection_abort_requires_device_gone_confirmation.
