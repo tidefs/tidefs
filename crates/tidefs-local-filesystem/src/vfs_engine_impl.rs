@@ -8196,17 +8196,18 @@ impl VfsEngine for VfsLocalFileSystem {
         fh: &EngineFileHandle,
         offset: u64,
         size: u32,
-    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+    ) -> std::result::Result<tidefs_vfs_engine::FixedDirectRead, tidefs_vfs_engine::FixedReadRefusal> {
+        use tidefs_vfs_engine::FixedReadRefusal;
         if self.timestamp_policy != TimestampPolicy::Noatime
             || !crate::content::MemberReadPlan::detached_request_size(size as usize)
         {
-            return None;
+            return Err(FixedReadRefusal::Unavailable);
         }
-        let live = self.validate_file_handle(fh).ok()?;
+        let live = self.validate_file_handle(fh).map_err(|_| FixedReadRefusal::Unavailable)?;
         if !open_flags_allow_read(live.open_flags)
             || live.open_flags & tidefs_posix_semantics::O_DIRECT == 0
         {
-            return None;
+            return Err(FixedReadRefusal::Unavailable);
         }
         self.fs.prepare_fixed_open_read(
             fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only,

@@ -29,6 +29,17 @@ impl Budget {
     }
 }
 
+/// The first admission check that refused an optional worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OptionalWorkerRefusal {
+    /// Both Pool and Linux host limits must be configured and usable.
+    Unconfigured,
+    /// The Pool cannot admit another optional worker and keep headroom.
+    PoolCredit,
+    /// No eligible host slot could be acquired.
+    HostCredit,
+}
+
 /// Keep this reservation until the admitted work has joined.
 #[must_use]
 pub struct WorkerPermit {
@@ -105,19 +116,26 @@ impl WorkerBudget {
     /// exist. On refusal, defer rather than run inline. Keep the permit
     /// until the work has terminated and been collected.
     pub fn try_reserve_optional(&self) -> Option<WorkerPermit> {
+        self.reserve_optional().ok()
+    }
+
+    /// Attempt the same reservation, preserving the refusing scope for status.
+    pub fn reserve_optional(&self) -> Result<WorkerPermit, OptionalWorkerRefusal> {
         #[cfg(target_os = "linux")]
         {
-            let pool = self.pool.as_ref()?;
-            let node = self.node.as_ref()?;
+            use OptionalWorkerRefusal::{HostCredit, PoolCredit, Unconfigured};
+            let pool = self.pool.as_ref().ok_or(Unconfigured)?;
+            let node = self.node.as_ref().ok_or(Unconfigured)?;
+            let cap = pool.cap.checked_sub(1).ok_or(PoolCredit)?;
             let mut permit = WorkerPermit {
-                pool: Some(pool.try_reserve(1, pool.cap.checked_sub(1)?)?),
+                pool: Some(pool.try_reserve(1, cap).ok_or(PoolCredit)?),
                 node: None,
             };
-            permit.node = Some((Arc::clone(node), node.try_reserve_optional()?));
-            Some(permit)
+            permit.node = Some((Arc::clone(node), node.try_reserve_optional().ok_or(HostCredit)?));
+            Ok(permit)
         }
         #[cfg(not(target_os = "linux"))]
-        None
+        Err(OptionalWorkerRefusal::Unconfigured)
     }
 }
 

@@ -130,6 +130,16 @@ this workload. It does not establish a throughput gain or Ceph parity.
 The held-overwrite regression, four focused filesystem tests, Clippy,
 and the Rocq check of `CachedWholeFileRead.v` also passed.
 
+### Check pinned read credit across two Pools
+
+Run `read-credit.py TIDEFSCTL SCRATCH` in the same private mount
+namespace. The test holds a pinned read on one Pool with a two-slot
+host roster. The other Pool must return exact bytes inline, report
+one host-credit refusal, and dispatch after the hold releases. The
+test checks that the reserved slot stays free and that zero Pool credit
+and an absent Pool limit report different reasons. Check the existing
+unavailable totals, the Pool and dataset rows, and text status.
+
 ### Check child manifest reuse and retirement
 
 Run `child-manifest.py TIDEFSCTL SCRATCH` in the same private mount

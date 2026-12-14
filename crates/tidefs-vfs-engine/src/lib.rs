@@ -597,6 +597,19 @@ pub type FixedReadReply = alloc::boxed::Box<dyn FnOnce(Result<Vec<u8>, Errno>) +
 #[cfg(feature = "alloc")]
 pub type FixedDirectRead = alloc::boxed::Box<dyn FnOnce(FixedReadReply) + Send>;
 
+/// Reason a direct read uses the ordinary inline path instead of a worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FixedReadRefusal {
+    /// The request, view, or executor cannot use pinned worker dispatch.
+    Unavailable,
+    /// The Pool or host has no usable optional worker configuration.
+    WorkerUnconfigured,
+    /// The Pool's optional worker credit was unavailable.
+    PoolWorkerCredit,
+    /// The host could not admit the optional worker.
+    HostWorkerCredit,
+}
+
 /// The canonical VFS Engine trait — one contract, many surfaces.
 ///
 /// Every frontend adapter implements this trait. The engine operates in inode space:
@@ -941,8 +954,8 @@ pub trait VfsEngine {
         _fh: &EngineFileHandle,
         _offset: u64,
         _size: u32,
-    ) -> Option<FixedDirectRead> {
-        None
+    ) -> Result<FixedDirectRead, FixedReadRefusal> {
+        Err(FixedReadRefusal::Unavailable)
     }
 
     /// Record an automatic read access timestamp update for `inode`.

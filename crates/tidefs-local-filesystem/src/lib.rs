@@ -3332,15 +3332,21 @@ impl SharedPoolDatasetOwner {
     // read-only VFS wrapper alone does not make the backing store fixed.
     fn prepare_fixed_open_read(
         &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
-    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+    ) -> std::result::Result<tidefs_vfs_engine::FixedDirectRead, tidefs_vfs_engine::FixedReadRefusal> {
+        use tidefs_local_object_store::worker_budget::OptionalWorkerRefusal;
+        use tidefs_vfs_engine::FixedReadRefusal;
         // A read-only child mount does not fix a writable Pool's view.
         if !self.supports_open_read() || (self.attached && read_only) {
-            return None;
+            return Err(FixedReadRefusal::Unavailable);
         }
-        let permit = self.worker_budget.try_reserve_optional()?;
+        let permit = self.worker_budget.reserve_optional().map_err(|refusal| match refusal {
+            OptionalWorkerRefusal::Unconfigured => FixedReadRefusal::WorkerUnconfigured,
+            OptionalWorkerRefusal::PoolCredit => FixedReadRefusal::PoolWorkerCredit,
+            OptionalWorkerRefusal::HostCredit => FixedReadRefusal::HostWorkerCredit,
+        })?;
         let selected = self.borrow();
         if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
-            return None;
+            return Err(FixedReadRefusal::Unavailable);
         }
         let pin = || self.pin_open_range(inode, binding.0, binding.1, len);
         let (view, reader) = pin().or_else(|| {
@@ -3351,12 +3357,12 @@ impl SharedPoolDatasetOwner {
             // open's clean-state and budget checks under this owner turn.
             self.publish_open_read_selected(&selected, inode, binding);
             pin()
-        })?;
+        }).ok_or(FixedReadRefusal::Unavailable)?;
         drop(selected);
-        self.member_read_worker_pool()?;
+        self.member_read_worker_pool().ok_or(FixedReadRefusal::Unavailable)?;
         let owner = self.clone();
         let workers = Arc::clone(&self.member_read_workers);
-        Some(Box::new(move |reply| {
+        Ok(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(

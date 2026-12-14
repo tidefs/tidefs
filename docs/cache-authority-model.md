@@ -894,10 +894,13 @@ read syscall counts on the live child path before timing mixed reads.
 
 For a valid Linux fixed-view direct request, count one disposition near
 handoff: admitted to the worker, kept inline because the session is
-busy, or kept inline because the engine declined. Engine refusal covers
-missing credit, an unavailable view, and unsupported requests. It is not
-a count of exhausted worker slots. Invalid handles and other mount modes
-do not count as dispatch attempts.
+busy, or kept inline because the engine declined. Keep the total engine
+refusal count. Split out the first refusing worker credit check: missing
+or unusable configuration, Pool credit, or host credit. A disabled
+configured limit also declines credit; the counters are not queue depths
+or counts of occupied slots. An unavailable view and unsupported requests
+remain in the total. The limits, reserved slot, and inline path do not
+change. Invalid carrier handles do not count as dispatch attempts.
 
 Count pending work from handoff until the worker returns a result to the
 carrier. Do not retain that gauge in the Pool's retired-mount totals.

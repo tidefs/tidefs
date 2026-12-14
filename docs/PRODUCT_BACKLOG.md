@@ -29350,9 +29350,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, distinguish direct-read worker credit refusals.**
-Show Pool and host credit separately when a pinned read stays inline.
-Verify independent mounted Pools under the same bounded host roster.
+**Pool status distinguishes pinned read worker credit refusals.**
+When one Pool held the optional host credit, a second Pool returned exact
+bytes inline and reported a host refusal. It dispatched the next read
+once the slot was released. The Pool limit and missing configuration
+have separate counters; admission and the reserved slot are unchanged.
 
 **Writable child workers retain verified manifests.**
 The child dataset pays for its open view's manifest. The live row drops

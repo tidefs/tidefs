@@ -413,6 +413,19 @@ and the generation check. It ends after copying a hit or recording demand
 on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
+If pinned direct reads stay inline, check `mounted_read_cache.activity`
+or the dataset's `mount_activity` in Pool status. Inside
+`fixed_reads_inline_unavailable`, three counters identify the first
+worker credit check that declined the request:
+
+- `fixed_reads_inline_pool_credit`: the Pool could not admit the worker.
+- `fixed_reads_inline_host_credit`: no eligible host slot could be acquired.
+- `fixed_reads_inline_unconfigured`: either worker limit was missing or unusable.
+
+The counts are subsets of the unavailable total, not separate reads.
+`fixed_reads_inline_busy` still counts an occupied mount session slot.
+An available worker credit doesn't guarantee that a usable view exists.
+
 To check whether direct-read workers reuse metadata, look for `pinned
 manifest cache` in `tidefsctl pool status POOL`. JSON reports the Pool
 sample in `mounted_direct_manifest_cache.pool` and active filesystem

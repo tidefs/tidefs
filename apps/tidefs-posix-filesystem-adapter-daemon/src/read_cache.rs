@@ -412,6 +412,9 @@ pub(crate) struct ReadCacheStats {
     fixed_reads_deferred: u64,
     fixed_reads_inline_busy: u64,
     fixed_reads_inline_unavailable: u64,
+    fixed_reads_inline_pool_credit: u64,
+    fixed_reads_inline_host_credit: u64,
+    fixed_reads_inline_unconfigured: u64,
     hit_probe_ns: u64,
     miss_probe_ns: u64,
     hit_bytes: u64,
@@ -462,6 +465,9 @@ impl ReadCacheStats {
             fixed_reads_deferred: self.fixed_reads_deferred.saturating_add(other.fixed_reads_deferred),
             fixed_reads_inline_busy: self.fixed_reads_inline_busy.saturating_add(other.fixed_reads_inline_busy),
             fixed_reads_inline_unavailable: self.fixed_reads_inline_unavailable.saturating_add(other.fixed_reads_inline_unavailable),
+            fixed_reads_inline_pool_credit: self.fixed_reads_inline_pool_credit.saturating_add(other.fixed_reads_inline_pool_credit),
+            fixed_reads_inline_host_credit: self.fixed_reads_inline_host_credit.saturating_add(other.fixed_reads_inline_host_credit),
+            fixed_reads_inline_unconfigured: self.fixed_reads_inline_unconfigured.saturating_add(other.fixed_reads_inline_unconfigured),
             hit_probe_ns: self.hit_probe_ns.saturating_add(other.hit_probe_ns),
             miss_probe_ns: self.miss_probe_ns.saturating_add(other.miss_probe_ns),
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
@@ -509,6 +515,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
         write!(f, " fixed_reads_deferred={} fixed_reads_inline_busy={} fixed_reads_inline_unavailable={}",
             self.fixed_reads_deferred, self.fixed_reads_inline_busy, self.fixed_reads_inline_unavailable)?;
+        write!(f, " fixed_reads_inline_pool_credit={} fixed_reads_inline_host_credit={} fixed_reads_inline_unconfigured={}",
+            self.fixed_reads_inline_pool_credit, self.fixed_reads_inline_host_credit, self.fixed_reads_inline_unconfigured)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
@@ -1507,11 +1515,19 @@ impl ReadCache {
     }
 
     // Keep timing and counts under the same lock. Bypasses record neither.
-    pub(super) fn record_fixed_read_inline(&mut self, session_busy: bool) {
-        let count = if session_busy {
-            &mut self.stats.fixed_reads_inline_busy
-        } else {
-            &mut self.stats.fixed_reads_inline_unavailable
+    pub(super) fn record_fixed_read_busy(&mut self) {
+        self.stats.fixed_reads_inline_busy = self.stats.fixed_reads_inline_busy.saturating_add(1);
+    }
+
+    pub(super) fn record_fixed_read_refusal(&mut self, refusal: tidefs_vfs_engine::FixedReadRefusal) {
+        use tidefs_vfs_engine::FixedReadRefusal;
+        let stats = &mut self.stats;
+        stats.fixed_reads_inline_unavailable = stats.fixed_reads_inline_unavailable.saturating_add(1);
+        let count = match refusal {
+            FixedReadRefusal::PoolWorkerCredit => &mut stats.fixed_reads_inline_pool_credit,
+            FixedReadRefusal::HostWorkerCredit => &mut stats.fixed_reads_inline_host_credit,
+            FixedReadRefusal::WorkerUnconfigured => &mut stats.fixed_reads_inline_unconfigured,
+            FixedReadRefusal::Unavailable => return,
         };
         *count = count.saturating_add(1);
     }
@@ -2539,13 +2555,20 @@ mod tests {
         let cache = Arc::new(Mutex::new(ReadCache::new(4)));
         let pending = PendingFixedRead::start(Arc::clone(&cache));
         let mut state = cache.lock().unwrap();
-        state.record_fixed_read_inline(true);
-        state.record_fixed_read_inline(false);
+        use tidefs_vfs_engine::FixedReadRefusal;
+        state.record_fixed_read_busy();
+        for reason in [FixedReadRefusal::PoolWorkerCredit, FixedReadRefusal::HostWorkerCredit,
+                       FixedReadRefusal::WorkerUnconfigured, FixedReadRefusal::Unavailable] {
+            state.record_fixed_read_refusal(reason);
+        }
         let mut sample = state.sample();
         assert_eq!(sample.history.fixed_reads_pending, 1);
         assert_eq!(sample.activity.fixed_reads_deferred, 1);
         assert_eq!(sample.activity.fixed_reads_inline_busy, 1);
-        assert_eq!(sample.activity.fixed_reads_inline_unavailable, 1);
+        assert_eq!(sample.activity.fixed_reads_inline_unavailable, 4);
+        assert_eq!(sample.activity.fixed_reads_inline_pool_credit, 1);
+        assert_eq!(sample.activity.fixed_reads_inline_host_credit, 1);
+        assert_eq!(sample.activity.fixed_reads_inline_unconfigured, 1);
         assert_eq!(state.used_bytes(), 0);
         drop(state);
         drop(pending);
@@ -2561,7 +2584,10 @@ mod tests {
         let retired = sample.activity.plus(sample.activity);
         assert_eq!(retired.fixed_reads_deferred, 2);
         assert_eq!(retired.fixed_reads_inline_busy, 2);
-        assert_eq!(retired.fixed_reads_inline_unavailable, 2);
+        assert_eq!(retired.fixed_reads_inline_unavailable, 8);
+        assert_eq!(retired.fixed_reads_inline_pool_credit, 2);
+        assert_eq!(retired.fixed_reads_inline_host_credit, 2);
+        assert_eq!(retired.fixed_reads_inline_unconfigured, 2);
     }
 
     #[test]

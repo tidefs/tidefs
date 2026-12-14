@@ -3868,19 +3868,22 @@ impl FuseVfsAdapter {
         if let Some(done) = self.fixed_read_completion.as_mut() {
             if matches!(done.done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                 if let Ok(mut cache) = self.page_cache.lock() {
-                    cache.record_fixed_read_inline(true);
+                    cache.record_fixed_read_busy();
                 }
                 return None;
             }
             self.fixed_read_completion = None;
         }
-        let start = self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size);
-        if start.is_none() {
-            if let Ok(mut cache) = self.page_cache.lock() {
-                cache.record_fixed_read_inline(false);
+        let admission = self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size);
+        match admission {
+            Ok(start) => Some(start),
+            Err(refusal) => {
+                if let Ok(mut cache) = self.page_cache.lock() {
+                    cache.record_fixed_read_refusal(refusal);
+                }
+                None
             }
         }
-        start
     }
 
     fn getattr_reply_ttl(&self) -> Duration {
