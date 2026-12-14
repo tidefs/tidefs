@@ -54871,6 +54871,10 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
+**Taken — session 6952, trace clustered filesystem cold-pair append progress.**
+Distinguish a missing append reply from a reply that reaches the leader
+without advancing the durable commit position. Keep the trace in QA.
+
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
