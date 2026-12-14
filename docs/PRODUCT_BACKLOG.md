@@ -20703,6 +20703,10 @@ File and loop-device tests recover the same exclusion across both mixed
 selector orders and a successor append. No production installer, ingest
 publisher, or release path is enabled.
 
+**Taken — snajpagent: bind closed ingest inspection to the installed hold.**
+Require exact equality between the selected envelope's range and the
+range recovered from the settled inventory. Keep installation test-only.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
