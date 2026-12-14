@@ -5800,9 +5800,10 @@ or reports no mount when the caller supplied `--mountpoint`. Both text and
 JSON refuse those receipts. An alias of the requested directory still works,
 and the real FUSE mount can be reused by relative or absolute path.
 
-**Taken — snajpagent bb61, reject contradictory live Pool import replies.**
-Do not print a reuse receipt from a failed response. Keep typed owner
-refusals and successful exact receipts unchanged in text and JSON.
+**Failed live Pool import replies cannot report reuse.** On Linux, a
+nonzero owner reply with a report body now returns a protocol error instead
+of printing a reuse receipt. Text and JSON preserve typed owner refusals
+and successful exact receipts. Scrub findings on failure are unchanged.
 
 **Explicit Linux Pool import reuse checks for a covered parent.**
 A bind mount over a parent directory previously let `pool import --mountpoint`
