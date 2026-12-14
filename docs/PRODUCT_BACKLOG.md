@@ -7533,6 +7533,11 @@ and findings on stderr. Linux verified passing and failed committed-volume
 scans without member writes. Normal text, JSON, refusals, repair, and offline
 scrub are unchanged.
 
+**Taken — snajpagent 326b, retain validated live scrub JSON findings.**
+If the stdout delivery of a live Pool, volume, or snapshot scrub report
+fails, preserve the owner's verified report on stderr, including a failed
+scan's verdict and findings. Keep refusal and offline handling unchanged.
+
 **Live scrub JSON reports stdout errors without panicking.**
 Pool, volume, and snapshot scrub check the JSON write and flush for findings
 and refusals. If stdout fails, the CLI exits 1 and reports the failure and
