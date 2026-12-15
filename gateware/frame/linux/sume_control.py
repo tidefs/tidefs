@@ -11,6 +11,7 @@ import select
 import socket
 import stat
 import struct
+import subprocess as sp
 import termios
 import time
 import zlib
@@ -119,9 +120,12 @@ def supervisor_request(control):
 
 
 def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None,
-          paired_grants=None, paired_prior=None, prepared_block=None, file_guest_lost=None):
+          paired_grants=None, paired_prior=None, prepared_block=None, file_guest_lost=None,
+          handback_unresolved=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
+    if handback_unresolved is not None and (control is not None or paired_grants is not None):
+        raise ValueError('independent retirement requires separate owners')
     # Keep only public identity, session and generation off the board.
     live, retired, pending = {}, {}, []
     boot = []
@@ -156,6 +160,7 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
     if admitted is not None:
         admitted(tuple(int.from_bytes(entry[2], 'little') for entry in live.values()))
     successors = []
+    missing_return = False
     try:
         while live or retired:
             readers, _, _ = select.select([fences, *(entry[0] for entry in live.values()),
@@ -202,12 +207,12 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
             exchange(fd, RETIRE_BLOCK if key == ord('B') else RETIRE_FILE)
             guest_lost = request == b'X'
             action = b'X' if guest_lost else (b'C' if replacing else b'D')
-            owner.sendall(action)
             if paired_grants is not None:
                 # The shared import is still serving the other port after
                 # the first drain. Do not wait for a receipt until both stop.
                 if replacing:
                     raise ValueError('paired owner cannot replace only one port')
+                owner.sendall(action)
                 pending.append((key, owner, session, opened))
                 if live:
                     continue
@@ -216,13 +221,27 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
                         raise ValueError('unexpected data after paired retirement')
                     handed_back(given, int.from_bytes(number, 'little'), int.from_bytes(generation, 'little'))
                 continue
-            receipt = receive(owner, REPORT.size) if replacing else None
-            if owner.recv(1):
-                raise ValueError('unexpected data after retirement')
-            if guest_lost:
-                file_guest_lost(int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
-            elif handed_back is not None:
-                handed_back(key, int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
+            number, generation = (int.from_bytes(raw, 'little') for raw in (session, opened))
+            try:
+                owner.sendall(action)
+                receipt = receive(owner, REPORT.size) if replacing else None
+                if owner.recv(1):
+                    raise ValueError('unexpected data after retirement')
+                if guest_lost:
+                    file_guest_lost(number, generation)
+                elif handed_back is not None:
+                    handed_back(key, number, generation)
+            except InterruptedError:
+                raise
+            except (OSError, EOFError, ValueError, struct.error, sp.TimeoutExpired):
+                if handback_unresolved is None:
+                    raise
+                # The serial acknowledgement above is not a storage receipt.
+                # Do not retry this port or close the sibling's owner stream.
+                missing_return = True
+                handback_unresolved(key, number)
+                owner.close()
+                continue
             if replacing:
                 given, first, closed, *_ = REPORT.unpack(receipt)
                 if struct.pack('<QQ', given, first) != session + opened or closed < first:
@@ -232,6 +251,8 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
             if owner in successors:
                 successors.remove(owner)
                 owner.close()
+        if missing_return:
+            raise ValueError('one or more quorum owner receipts unresolved after retirement')
     finally:
         for successor in successors:
             successor.close()

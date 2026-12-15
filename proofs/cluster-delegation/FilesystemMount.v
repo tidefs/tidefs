@@ -360,6 +360,19 @@ Qed.
 
 Print Assumptions abandoned_card_guest_requires_idle_fenced_exact_return.
 
+(* The controller can proceed after a storage receipt is lost only when
+   the serial retirement was positively acknowledged on an independent port. *)
+Definition independent_handoff independent serial_ack receipt :=
+  (serial_ack && receipt, independent && serial_ack).
+
+Theorem lost_owner_receipt_allows_only_independent_acknowledged_retirement
+    independent serial_ack :
+  independent_handoff independent serial_ack false = (false, true) <->
+  independent = true /\ serial_ack = true.
+Proof. destruct independent, serial_ack; simpl; split; intuition discriminate. Qed.
+
+Print Assumptions lost_owner_receipt_allows_only_independent_acknowledged_retirement.
+
 (* Startup refusal does not report a card handback. An attempted grant
    send counts as exposure, even if the manager did not acknowledge it. *)
 Definition return_unused_card s exposed cap hist trace :=

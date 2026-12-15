@@ -279,10 +279,14 @@ def launch(config, fences, probe=False, replace_pair=False):
                 raise ValueError('invalid fenced guest-loss return')
             emit('guest-loss-handback', device='file', session=session, opened=opened, closed=receipt[2])
 
+        def handback_unresolved(key, session):
+            emit('handback-unresolved', device='block' if key == ord('B') else 'file', session=session)
+
         serve(serial, mapping, owners, fences, admitted=lambda sessions: emit('admitted',
               block=sessions[0], file=sessions[1]), handed_back=handed_back,
               prepared_block=abandoned_block if 'QuorumVolume' in ports[0][0]['export'] else None,
-              file_guest_lost=file_guest_lost if 'QuorumFilesystem' in ports[1][0]['export'] else None)
+              file_guest_lost=file_guest_lost if 'QuorumFilesystem' in ports[1][0]['export'] else None,
+              handback_unresolved=handback_unresolved if dual_quorum else None)
         if reports:
             raise ValueError('incomplete owner handback')
 

@@ -278,6 +278,16 @@ owner `D`; a clean storage result also requires the manager's own report.
 Preserve the other link through individual retirement. The firmware and
 controller do not treat serial disconnect as a fence or a clean export.
 
+After the card positively acknowledges retirement of one of two independent
+quorum ports, a missing owner receipt is a storage error for that port,
+not an ambiguous board command. Emit `handback-unresolved` for its exact
+session, with no closing index. Keep its recorded history for inspection
+and exact receipt recovery. Wait for the supervisor's separate fence for
+the other function, acknowledge its retirement, and verify its own receipt
+as usual. The launcher still exits unsuccessfully. Do not retry the first
+command, continue after an uncertain serial response, or split the return
+of a shared Pool.
+
 In the LiteX Linux carrier, unmount the virtio-fs source normally, then
 kill and reap QEMU after it syncs a rename on the still-mounted ext4
 volume. Keep the card and both owners alive until the existing FLR, DMA,
