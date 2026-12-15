@@ -511,10 +511,19 @@ In both cases the root control and same-named replacement were exact after a
 second reopen. Rocq rechecked
 `OfflineFilesystemDestroy.durable_payload_keeps_exact_owner_across_selection`.
 
-This proves the mounted cut reaches exact logical retirement. It does not
-show when the raw inventory makes those spans writable or how many additional
-bytes a pressured writer can sync. The private process cut and probes are a
-test carrier, not production behavior.
+The private follow-up `44c3bb8f2a` added a `--refill` mode with distinct
+64 KiB files, small enough to measure the effect of retiring two chunks.
+After the 20-second worker window and a cold probe, each of four runs
+synced exactly 581 files (38,076,416 bytes) before `ENOSPC`. The two pairs
+reversed the custody-on and custody-off order. Every synced file matched
+after another reopen, as did the root control and replacement after refill.
+
+No raw inventory checkpoint was selected at the post-retirement probe
+or after refill. At `ENOSPC`, the cold probe read zero raw append credit
+in every run. Only the tagged records disappeared; the untagged births
+remained exact. This fixture shows no increase in writable capacity from
+logical retirement alone. It does not tell us why no checkpoint installed.
+The private process cut and probes are a test carrier, not production behavior.
 
 ### Earlier reclaim worker trials
 

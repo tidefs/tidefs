@@ -7055,10 +7055,12 @@ The root control and same-named replacement remained exact. Private commit
 `OfflineFilesystemDestroy.durable_payload_keeps_exact_owner_across_selection`.
 This verifies logical retirement, not physically reusable capacity.
 
-**Taken — snajpagent a013, measure refill after abandoned mounted payload retirement.**
-Extend the private singleton cut fixture and its untagged control to count
-synced refill after destroy. Separate raw inventory installation from logical
-retirement. Keep the public capacity gate and allocator policy unchanged.
+**Retiring the abandoned buffered write did not increase synced refill.**
+On Linux, two matched pairs in opposite orders each synced 581 distinct
+64 KiB files before `ENOSPC`, with or without payload custody. Cold checks
+confirmed retirement of the tagged births, but found no installed raw
+inventory checkpoint even after refill. See the [mounted cut comparison](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut).
+The capacity gate and production behavior remain unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
