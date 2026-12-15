@@ -31615,6 +31615,10 @@ reuse hints. The owner replaced four clean records in the same dataset.
 The quiet sibling kept its charge. All five attribute values matched
 after read-only reimport.
 
+**Taken — session 1550, choose a fundable cold sibling victim.**
+A cold entry can fit the read yet leave its donor smaller than the recipient.
+Check nearby smaller candidates within the same bounded probe and governor turn.
+
 **Alternating reads can reclaim cold sibling space under Pool pressure.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)
 saw 36 further refusals for two files on `tidefs/tidefs@5cfbe8435`.
