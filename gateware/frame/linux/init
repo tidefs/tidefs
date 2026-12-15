@@ -173,10 +173,10 @@ case " $cmdline " in
     finish_pair
     echo "$mark"
     exit 0 ;;
-*\ tidefs-quorum-file\ *|*\ tidefs-quorum-file-read\ *|*\ tidefs-quorum-lost-edit\ *|*\ tidefs-quorum-resize\ *|*\ tidefs-quorum-resize-read\ *)
+*\ tidefs-quorum-file\ *|*\ tidefs-quorum-file-read\ *|*\ tidefs-quorum-file-crash\ *|*\ tidefs-quorum-lost-edit\ *|*\ tidefs-quorum-lost-edit-crash\ *|*\ tidefs-quorum-resize\ *|*\ tidefs-quorum-resize-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     case " $cmdline " in
-        *\ tidefs-quorum-lost-edit\ *) /bin/probe quorum-lost-edit ;;
+        *\ tidefs-quorum-lost-edit\ *|*\ tidefs-quorum-lost-edit-crash\ *) /bin/probe quorum-lost-edit ;;
         *\ tidefs-quorum-file-read\ *) check_quorum_file ;;
         *\ tidefs-quorum-resize\ *) /bin/probe quorum-resize ;;
         *\ tidefs-quorum-resize-read\ *) /bin/probe quorum-resize-read ;;
@@ -196,6 +196,13 @@ case " $cmdline " in
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /payload /observed
     case " $cmdline " in
+    *\ tidefs-quorum-file-crash\ *)
+        check_quorum_file
+        step 'QUORUM: filesystem rename synced before guest loss'
+        exit 1 ;;
+    *\ tidefs-quorum-lost-edit-crash\ *)
+        step 'QUORUM: filesystem edit returned EIO before guest loss'
+        exit 1 ;;
     *\ tidefs-quorum-resize\ *)
         $bb umount /mnt
         echo 'Linux unmounted quorum virtio-fs without detaching either function'

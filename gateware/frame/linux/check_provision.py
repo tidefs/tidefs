@@ -742,9 +742,10 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     config['file']['timeout'] = 1_000_000_000
     raw = json.dumps(config).encode()
     lost_edit = selected.get('lost_edit', False)
+    guest_loss = selected.get('file_guest_loss', False)
     resize = selected.get('resize', False)
     successor = selected.get('successor_args')
-    require(not (lost_edit and successor), 'choose one quorum file fault')
+    require(not (lost_edit and successor) and not (guest_loss and resize), 'choose one quorum file fault')
     args = selected['holder_args']
 
     def boot(mode, session, marker, holder, cut=None):
@@ -766,7 +767,15 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
                           b'PASSED Linux read exact resized file and block payload after cold handback', successor), 2)
         return
 
-    if lost_edit:
+    if guest_loss and not lost_edit:
+        require(successor, 'guest loss requires a different holder for cold readback')
+        check_return(boot('quorum-file-crash', 1, b'QUORUM: filesystem rename synced before guest loss', args), 1)
+        check_return(boot('quorum-file-read', 2, b'PASSED Linux read both ports after quorum file handback', successor), 2)
+        return
+
+    if lost_edit and guest_loss:
+        boot('quorum-lost-edit-crash', 1, b'QUORUM: filesystem edit returned EIO before guest loss', args)
+    elif lost_edit:
         boot('quorum-lost-edit', 1, b'PASSED Linux saw quorum edit EIO and synced local virtio-blk', args)
     else:
         reports = boot('quorum-file', 1, b'PASSED Linux synced quorum virtio-fs and local virtio-blk', args,

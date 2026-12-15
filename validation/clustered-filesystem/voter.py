@@ -184,6 +184,8 @@ def main():
                    help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
     p.add_argument('--litex-card-lost-edit', action='store_true',
                    help='withhold an edit reply and check retained card and quorum custody')
+    p.add_argument('--litex-card-file-guest-loss', action='store_true',
+                   help='kill the mounted guest, then recover quorum virtio-fs or refuse an unresolved edit')
     p.add_argument('--litex-card-lost-return', action='store_true',
                    help='withhold a clean handback receipt and recover the original card history')
     p.add_argument('--litex-card-resize', action='store_true',
@@ -481,6 +483,9 @@ def main():
                       args.litex_card_resize)
     if any(card_scenarios) and not args.litex_card:
         p.error('card scenarios require --litex-card')
+    if args.litex_card_file_guest_loss and (not args.litex_card or args.litex_card_both or
+            args.litex_card_unused or args.litex_card_lost_return or args.litex_card_resize):
+        p.error('--litex-card-file-guest-loss requires an independent quorum file run, optionally with --litex-card-lost-edit')
     if sum(card_scenarios) > 1:
         p.error('select one card scenario')
     if args.litex_card_both and (not args.litex_card or any(card_scenarios)
@@ -2785,7 +2790,8 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as holder_dir:
                 private = Path(holder_dir)
                 owners = []
-                cold_guest = args.litex_card_lost_return or args.litex_card_resize
+                cold_guest = (args.litex_card_lost_return or args.litex_card_resize or
+                              (args.litex_card_file_guest_loss and not args.litex_card_lost_edit))
                 for holder in ((1, 2) if args.litex_card_both or cold_guest else (1,)):
                     flags = holder_options(holder)
                     state = private / f'state{holder}'
@@ -2802,6 +2808,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 spec = private / 'selection.json'
                 spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
                                                 lost_edit=args.litex_card_lost_edit,
+                                                file_guest_loss=args.litex_card_file_guest_loss,
                                                 resize=args.litex_card_resize,
                                                 successor_args=owners[1] if cold_guest else None,
                                                 holder_args=owners if args.litex_card_both else owners[0])))
@@ -2834,7 +2841,8 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                             '--kill-child', '--mount-proc', '--',
                             'setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--no-new-privs',
                             *workload],
-                           stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=900, check=True)
+                           stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT,
+                           timeout=1800 if args.litex_card_file_guest_loss else 900, check=True)
             if args.litex_card_lost_edit:
                 cutting.clear()
                 with dropped.mutex:
@@ -2859,7 +2867,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 print('cluster LiteX card: one committed edit, unresolved handback and cold successor refusal',
                       flush=True)
                 return
-            if args.litex_card_lost_return:
+            if args.litex_card_lost_return or args.litex_card_file_guest_loss:
                 print('cluster LiteX card: a different holder read the exact voted file after cold boot', flush=True)
                 return
             if args.litex_card_resize:

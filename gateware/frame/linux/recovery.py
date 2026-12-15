@@ -100,15 +100,17 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     block_commit_loss = mode == 'quorum-block-loss'
-    guest_loss = mode == 'quorum-crash-write'
+    file_guest_loss = mode in ('quorum-file-crash', 'quorum-lost-edit-crash')
+    guest_loss = mode == 'quorum-crash-write' or file_guest_loss
     require(not guest_loss or (configured and not paired and board_map is not None
-                               and set(quorum or ()) == {'block', 'file'}),
-            'guest loss requires both independent quorum ports')
+                               and 'file' in (quorum or {})
+                               and (file_guest_loss or 'block' in quorum)),
+            'guest loss requires the configured quorum file owner')
     require(cut_return is None or (configured and not paired and cut_return in (quorum or {})),
             'receipt cut requires an independent quorum port')
     block_fault = bridge_loss or block_commit_loss or cut_return == 'block'
     file_sync_loss = mode == 'file-sync-loss'
-    lost_edit = mode == 'quorum-lost-edit'
+    lost_edit = mode in ('quorum-lost-edit', 'quorum-lost-edit-crash')
     file_fault = file_sync_loss or lost_edit or cut_return == 'file'
     failed_return = block_fault or file_fault
     require(not file_sync_loss or (configured and board_map is not None),
@@ -361,7 +363,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         order = (b'F', b'B') if block_fault else (b'B', b'F')
                         for device in order:
                             require(fences.recv(1) == device, 'wrong model fence receipt')
-                            fence_input.sendall(device)
+                            fence_input.sendall(b'X' if device == b'F' and file_guest_loss else device)
                         if replace_pair:
                             fence_input.shutdown(socket.SHUT_WR)
                         require((broker.wait(timeout=120) != 0) == failed_return,
@@ -405,7 +407,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             name, successor = ('block', 'file')[index], sessions[index]
                             token = attachments[index][3]
                             floor = ROOT.unpack(token)[0] if token is not None else 1
-                            require(report['event'] == 'handback' and report['device'] == name and
+                            event = 'guest-loss-handback' if name == 'file' and file_guest_loss else 'handback'
+                            require(report['event'] == event and report['device'] == name and
                                     report['session'] == successor and report['closed'] >= report['opened'] >= floor,
                                     'wrong launcher handback report')
                         if block_ranges is not None:
