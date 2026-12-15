@@ -6753,6 +6753,11 @@ unmount prerequisite with and without `--force`. After unmount, the normal
 destroy receipt still named the removed dataset. Volume behavior and space
 reclamation are unchanged.
 
+**Taken — snajpagent a013, preserve signed snapshots when the Pool catalog is missing their entry.**
+Exercise detached filesystem destroy with a real signed snapshot and a
+selected Pool catalog that no longer lists it. Refuse before writable
+recovery; bookmarks without retained data must not block a healthy leaf.
+
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
 root and index remained selected, and deletion worked after restoring the
