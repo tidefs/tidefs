@@ -60499,6 +60499,11 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: honor live Linux descriptor status on local virtio-fs.**
+Check ordinary READ and WRITE on a registered handle after `F_SETFL`
+changes `O_APPEND` or `O_DIRECT`. Keep handle permissions, mmap writeback,
+`COPY_FILE_RANGE`, and quorum exports unchanged.
+
 **Fixed: local virtio-fs writes mapped pages at their original offsets.**
 Linux reported successful syncs but extended the file when `MAP_SHARED`
 writeback used a descriptor opened with `O_APPEND`. The local owner now
