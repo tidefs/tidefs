@@ -37928,6 +37928,13 @@ performance qualification. Keep the upstream test unchanged. The next
 local M3 work is to fix its missing unlink and timestamp paths and rerun
 that row; rename and hard-link behavior remain separate.
 
+**Taken — session b851, ordinary native last-symlink unlink.** Fix the
+cleanup failure on the same reader/writer, including a nofollow handle
+held over the last unlink and cold handback to FUSE. Use the existing
+retirement and prepared-recovery path, and retain the target only for
+open handles. Do not change mapped singleton open-unlink, FUSE,
+clustered custody, aliases, rename or explicit timestamp policy here.
+
 Private source `f58e49e82fddd0169534faf480f3af855b1f6b8a`;
 module input `0e23ec8699f67317571ec73743797517ee029caf`.
 Evidence manifests on the authorized guest (SHA-256):
