@@ -13,7 +13,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission'))
-from run import Pool, configure, require_private_runtime
+from run import Pool, ROOT, configure, require_private_runtime
 
 PAGE, CHUNK = 4096, 128 << 10
 FILLERS, FILLER_BYTES = 170, 96 << 10
@@ -27,9 +27,31 @@ def populate(path, data):
         os.fsync(writer.fileno())
 
 
-def run(pool, name, candidate, padding):
+def check_forward_stats(pool, cache, expected):
+    lines = [line.strip() for line in pool.status(text=True).splitlines()]
+    [activity] = [line for line in lines if line.startswith('activity since import: ')]
+    dataset_activity = [line for line in lines if line.startswith(f'{ROOT}: ') and ', active mounts: ' in line]
+    rows = [row['mount_activity'] for row in cache['datasets'] if row['dataset_id'] == ROOT]
+    assert len(rows) == len(dataset_activity)
+    for row, text in [(cache['activity'], activity), *zip(rows, dataset_activity)]:
+        fields = dict(token.split('=', 1) for token in text.split() if '=' in token)
+        for key, value in expected.items():
+            if value is None:
+                assert key not in row and key not in fields, (row, fields)
+            else:
+                assert row[key] == value and fields[key] == str(value), (row, fields, expected)
+
+
+def run(pool, name, candidate, padding, *, check_stats=False, pages=4):
     pool.mount(name, '--read-only', '--active-worker-limit', '3')
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
+    fresh = {
+        'forward_fill_attempts': 0, 'forward_fill_fallbacks': 0,
+        'forward_extra_offered_bytes': 0, 'forward_extra_retained_bytes': 0,
+    }
+    if check_stats:
+        check_forward_stats(pool, pool.status()['mounted_read_cache'],
+                            fresh if candidate else dict.fromkeys(fresh))
     with ExitStack() as stack:
         hot = stack.enter_context(pool.file.open('rb', buffering=0)).fileno()
         target = stack.enter_context((pool.mnt / 'target').open('rb', buffering=0)).fileno()
@@ -46,7 +68,7 @@ def run(pool, name, candidate, padding):
         seeded = snapshot()
         assert seeded['residency']['whole_files'] == 1 + FILLERS, seeded
         room = seeded['dataset_limit_bytes'] - seeded['retained_bytes']
-        n = room // PAGE - 4
+        n = room // PAGE - pages
         assert n in padding, (n, room)
         f = stack.enter_context((pool.mnt / f'pad-{n}').open('rb', buffering=0)).fileno()
         assert os.pread(f, n * PAGE, 0) == padding[n]
@@ -54,7 +76,7 @@ def run(pool, name, candidate, padding):
         assert before['residency']['whole_files'] == 2 + FILLERS, before
         room = before['dataset_limit_bytes'] - before['retained_bytes']
         funded = room // PAGE
-        assert 2 <= funded < 8, (funded, room)
+        assert funded == pages, (funded, room)
 
         def read(at, fd, data):
             os.posix_fadvise(fd, at, PAGE, os.POSIX_FADV_DONTNEED)
@@ -68,7 +90,7 @@ def run(pool, name, candidate, padding):
             read(0, hot, pool.payload)
             read(OFFSET, target, PAYLOAD[OFFSET:OFFSET + PAGE])
         filled = snapshot()
-        want = funded if candidate else 1
+        want = funded if candidate or check_stats else 1
         assert filled['residency']['window_bytes'] == want * PAGE, (room, want, filled)
         assert filled['retained_bytes'] == before['retained_bytes'] + want * PAGE, (before, filled)
         assert filled['retained_bytes'] <= before['dataset_limit_bytes'], filled
@@ -82,6 +104,13 @@ def run(pool, name, candidate, padding):
         hits = after['activity']['window_hits'] - before['activity']['window_hits']
         misses = after['activity']['misses'] - before['activity']['misses']
         assert (hits, misses) == (want - 1, 10 - want), (hits, misses, after)
+        if check_stats:
+            assert any(row['dataset_id'] == ROOT for row in after['datasets']), after
+            expected = {
+                'forward_fill_attempts': 1, 'forward_fill_fallbacks': int(want == 1),
+                'forward_extra_offered_bytes': 7 * PAGE, 'forward_extra_retained_bytes': (want - 1) * PAGE,
+            }
+            check_forward_stats(pool, after, expected if candidate else dict.fromkeys(expected))
         assert os.pread(target, PAGE, len(PAYLOAD) - 97) == PAYLOAD[-97:]
         assert os.pread(target, PAGE, len(PAYLOAD)) == b''
     pool.export()
@@ -117,8 +146,10 @@ def main(args):
             for label, cli in choices if trial % 2 == 0 else reversed(choices):
                 if cli is not None:
                     pool.cli = cli
-                    result = run(pool, f'{trial}-{label}', label == 'after', padding)
-                    print(json.dumps(dict(build=label, round=trial, **result)), flush=True)
+                    for pages in ((4, 1) if args.forward_stats else (4,)):
+                        result = run(pool, f'{trial}-{label}-{pages}', label == 'after', padding,
+                                     check_stats=args.forward_stats, pages=pages)
+                        print(json.dumps(dict(build=label, round=trial, **result)), flush=True)
 
 
 if __name__ == '__main__':
@@ -126,6 +157,7 @@ if __name__ == '__main__':
     for name in ('before', 'after', 'scratch'):
         p.add_argument(name, type=Path)
     p.add_argument('--rounds', type=int, default=4)
+    p.add_argument('--forward-stats', action='store_true', help='check live counters, using the prefix-fill build as BEFORE')
     args = p.parse_args()
     args.before = args.before.resolve(strict=True)
     args.after = None if args.after == Path('-') else args.after.resolve(strict=True)

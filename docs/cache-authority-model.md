@@ -1326,6 +1326,20 @@ or `uncharged_history` does not appear there. Use the same governor rows
 for all three sections. Show no retained bytes or payload gauges in the
 new list. The text view labels these rows `uncharged activity`.
 
+### Show forward-fill activity
+
+The Pool's mounted read-cache activity and each active dataset's activity
+report `forward_fill_attempts` and `forward_fill_fallbacks`. Count one
+attempt when a live fill ticket offers extra verified pages. Count a
+fallback when the wider fill cannot proceed and the ordinary one-page
+policy takes over, regardless of its result. A revoked ticket counts
+as neither.
+
+`forward_extra_offered_bytes` and `forward_extra_retained_bytes` count
+only bytes after the requested page. Partial admission increases the
+retained counter by the extra bytes installed. These counters accumulate
+since import. They do not measure current residency, reuse, or disk I/O.
+
 ### Show the buffered manifest charge
 
 `mounted_read_cache.buffered_manifest_bytes` is the charge for the

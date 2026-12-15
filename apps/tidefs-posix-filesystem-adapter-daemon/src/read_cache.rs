@@ -450,9 +450,17 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
             let shape = FillShape::Window(page);
-            if let Some(len) = cache.try_insert_forward(pending.inode, shape, data) {
+            let len = cache.try_insert_forward(pending.inode, shape, data);
+            let stats = &mut cache.stats;
+            stats.forward_fill_attempts = stats.forward_fill_attempts.saturating_add(1);
+            stats.forward_extra_offered_bytes = stats.forward_extra_offered_bytes
+                .saturating_add((data.len() - PAGE_BYTES) as u64);
+            if let Some(len) = len {
+                stats.forward_extra_retained_bytes = stats.forward_extra_retained_bytes
+                    .saturating_add((len - PAGE_BYTES) as u64);
                 cache.record_fill(pending.inode, shape, len, FillFunding::Local);
             } else {
+                stats.forward_fill_fallbacks = stats.forward_fill_fallbacks.saturating_add(1);
                 cache.fill_shape(pending.inode, shape, &data[..PAGE_BYTES], LIVE_HISTORY_TAG);
             }
         }
@@ -597,6 +605,11 @@ pub(crate) struct ReadCacheStats {
     window_fills: u64,
     window_fill_bytes: u64,
     window_refused_fills: u64,
+    // Wider fill decisions only; only bytes beyond the demanded page.
+    forward_fill_attempts: u64,
+    forward_fill_fallbacks: u64,
+    forward_extra_offered_bytes: u64,
+    forward_extra_retained_bytes: u64,
     // Misses that found demand history, and fills that replaced a
     // distinct third window. A history match supplies no payload.
     window_history_misses: u64,
@@ -646,6 +659,10 @@ impl ReadCacheStats {
             window_fills: self.window_fills.saturating_add(other.window_fills),
             window_fill_bytes: self.window_fill_bytes.saturating_add(other.window_fill_bytes),
             window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
+            forward_fill_attempts: self.forward_fill_attempts.saturating_add(other.forward_fill_attempts),
+            forward_fill_fallbacks: self.forward_fill_fallbacks.saturating_add(other.forward_fill_fallbacks),
+            forward_extra_offered_bytes: self.forward_extra_offered_bytes.saturating_add(other.forward_extra_offered_bytes),
+            forward_extra_retained_bytes: self.forward_extra_retained_bytes.saturating_add(other.forward_extra_retained_bytes),
             window_history_misses: self.window_history_misses.saturating_add(other.window_history_misses),
             window_displacements: self.window_displacements.saturating_add(other.window_displacements),
             window_summary_repeats: self.window_summary_repeats.saturating_add(other.window_summary_repeats),
@@ -664,6 +681,9 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={}",
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
             self.window_refused_fills)?;
+        write!(f, " forward_fill_attempts={} forward_fill_fallbacks={} forward_extra_offered_bytes={} forward_extra_retained_bytes={}",
+            self.forward_fill_attempts, self.forward_fill_fallbacks,
+            self.forward_extra_offered_bytes, self.forward_extra_retained_bytes)?;
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
         write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
@@ -2987,10 +3007,20 @@ mod tests {
             cache.lock().unwrap().invalidate(7);
             old.install_forward(page, &data);
             assert_eq!(governor.total_used(), 0);
+            assert_eq!(cache.lock().unwrap().stats.forward_fill_attempts, 0);
             FillTicket::reserve(&cache, 7).unwrap().install_forward(page, &data);
             let mut state = cache.into_inner().unwrap();
             assert_eq!(state.used_bytes(), expected);
             assert_eq!(state.stats.window_fill_bytes, expected as u64);
+            assert_eq!(state.stats.forward_fill_attempts, 1);
+            assert_eq!(state.stats.forward_fill_fallbacks, u64::from(expected == PAGE_BYTES));
+            assert_eq!(state.stats.forward_extra_offered_bytes, (data.len() - PAGE_BYTES) as u64);
+            assert_eq!(state.stats.forward_extra_retained_bytes, (expected - PAGE_BYTES) as u64);
+            let summed = state.stats.plus(state.stats);
+            assert_eq!(summed.forward_fill_attempts, 2);
+            assert_eq!(summed.forward_fill_fallbacks, 2 * state.stats.forward_fill_fallbacks);
+            assert_eq!(summed.forward_extra_offered_bytes, 2 * state.stats.forward_extra_offered_bytes);
+            assert_eq!(summed.forward_extra_retained_bytes, 2 * state.stats.forward_extra_retained_bytes);
             assert_eq!(state.stats.sibling_grants, 0);
             assert_eq!(governor.total_used(), (expected + state.table_bytes()) as u64);
             assert_eq!(state.get_through_eof(7, offset, PAGE_BYTES as u32, 0).unwrap(), &data[..PAGE_BYTES]);

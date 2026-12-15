@@ -288,6 +288,14 @@ those seven reads was 5.11 ms before and 5.21 ms after, with ranges of
 pressure point, not the throughput of a full scan or physical I/O.
 With spare room, the existing eight-page fill still passed.
 
+### Check live forward-fill counters
+
+Run `fixed-forward-fit.py BEFORE AFTER SCRATCH --forward-stats --rounds 1`
+in a private runtime. Use `tidefs/tidefs@98271e9625` for `BEFORE`. The
+fixture checks one partial fill and one fallback with the same exact
+bytes and charges on both builds. It checks Pool and dataset counters
+in text and JSON, and confirms that a new import starts at zero.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

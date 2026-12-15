@@ -185,3 +185,21 @@ Qed.
 
 Print Assumptions forward_prefix_is_funded.
 Print Assumptions forward_prefix_is_maximal.
+
+(* One live wider fill offers bytes beyond the demanded page. The
+   fallback adds nothing to the wider fill's retained-byte counter. *)
+Definition forward_fill_activity (live : bool) (offered retained : nat) :=
+  if live then (1, (offered, retained)) else (0, (0, 0)).
+
+Theorem revoked_forward_fill_records_nothing offered retained :
+  forward_fill_activity false offered retained = (0, (0, 0)).
+Proof. reflexivity. Qed.
+
+Theorem forward_activity_sum_bounds_retention live offered retained previous_offered previous_retained :
+  retained <= offered -> previous_retained <= previous_offered ->
+  let '(_, (extra_offered, extra_retained)) := forward_fill_activity live offered retained in
+  previous_retained + extra_retained <= previous_offered + extra_offered.
+Proof. intros. destruct live; simpl; lia. Qed.
+
+Print Assumptions revoked_forward_fill_records_nothing.
+Print Assumptions forward_activity_sum_bounds_retention.
