@@ -602,3 +602,55 @@ not establish optimized release speed or qualify small changes.
 | `9ec979d1634517e950fa39b4602fedf5d4a184bb3b0b049fe2ce9588301d6090` | CLI |
 | `a6ff637d2395a77bbcfd01e5c0f5764d78b43c9612e73fd189f5c470995fdef9` | `mounted-refill-working/public-delay-05fb3e847f-matched.log` |
 | `b73fbbae6aa29483222035804047b00eeaec012700d5d222de7e380dc62e0d10` | `shared-prefix-match/writes-head-device.py` |
+
+### Repeat with optimized storage crates on `f33af3c099`
+
+VM 104, Linux `7.0.0-44-generic`, OpenZFS userspace `2.4.1-1` and
+kernel `2.4.1-1ubuntu5.1`. The same fixture used `--split` and imported
+OpenZFS by the exact scratch loop member. It ran four alternating pairs
+per profile, with 192 direct 4 KiB overwrites and one successful `fsync`
+per overwrite. Every arm reopened the complete 8 MiB volume byte-exact.
+This was a clean export and fresh attachment, not a crash or refill test.
+
+Each build used the same `f33af3c099` userspace sources. The first used
+`opt-level=0` for LocalObjectStore, PoolRuntime, and LocalFilesystem;
+the next optimized just LocalObjectStore at level 2; the last used
+level 2 for all three. Codegen-unit and linker overrides kept these
+builds within VM memory. None is the default installed binary. The
+builds ran in separate batches, each with its own alternating reference.
+
+| Storage optimization | Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 |
+| --- | --- | ---: | ---: |
+| None in the three crates | Strict | 626 / 1.690 ms | 3,067 / 0.345 ms |
+| None in the three crates | Writeback | 621 / 1.693 ms | 3,072 / 0.346 ms |
+| Store only | Strict | 1,005 / 1.048 ms | 3,134 / 0.347 ms |
+| Store only | Writeback | 998 / 1.052 ms | 3,090 / 0.350 ms |
+| All three | Strict | 1,127 / 1.067 ms | 3,187 / 0.341 ms |
+| All three | Writeback | 1,093 / 0.989 ms | 3,117 / 0.344 ms |
+
+All three TideFS builds issued 960 loop writes and 384 loop flushes and
+wrote 4,820,992 bytes per batch. OpenZFS issued 384 writes and 192
+flushes and wrote 1,572,864 bytes. Those are loop completions, not
+physical drive traffic. Only the first set kept every arm within 5%
+of its median. The comparisons identify a large remaining gap; they
+are not a release-speed qualification or a verdict on small differences.
+
+In separate 24-operation traces of the unoptimized build, the owner
+issued 22 positioned reads, four positioned writes and two `fdatasync`s
+on the member descriptor per overwrite. The two syncs together took
+451 µs (Strict) and 504 µs (Writeback) per operation on average; together
+the positioned calls took about 41 µs. A separate instrumented build
+placed the prepublication batch plan and append at 277–281 µs median
+and the post-barrier prefix check at 82–84 µs. These timings apply to
+the unoptimized diagnostic only. They explain why removing a small
+read is not a credible route to parity; they do not justify skipping
+readback or either barrier. The candidate must reduce the work required
+for one acknowledged overwrite, including any fold and drain it defers.
+
+| SHA-256 | VM 104 artifact in `mounted-refill-working/named-durability` |
+| --- | --- |
+| `488f6f6b2973f9253af6a7a6d39aa89f2db758a71dffaeb02b1a1c34867e8d25` | `head.log` |
+| `968ac7c210b3d3676aed2bf3ecbee185620f7faad4fdb7342e129cea0241932a` | `store-opt.log` |
+| `6030b4865e054f4db6d99aae0360f459988f52f4d4999985c5fad65cba9a0e80` | `storage-opt.log` |
+| `0f44f4637c274daf5ec561c173ce7d5f4d02a9cfa5514a9a8ea152611540aac5` | Member trace archive |
+| `6743fa22179490499b7de93abf3135d1d9957f56fa96f90c68c22afe9c49d35c` | Instrumented phase archive |

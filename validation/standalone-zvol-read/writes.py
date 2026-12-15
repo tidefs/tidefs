@@ -168,7 +168,7 @@ def zfs(pool, member, work, zvol_id):
 
     @contextlib.contextmanager
     def attached(_label):
-        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', scan, pool)
+        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', member, pool)
         try:
             yield fixture.zvol_device(pool, 'vol', zvol_id)
         finally:
@@ -177,7 +177,7 @@ def zfs(pool, member, work, zvol_id):
     try:
         yield attached
     finally:
-        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', scan, pool)
+        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', member, pool)
         command('zpool', 'destroy', pool)
 
 

@@ -53508,6 +53508,16 @@ throughput and p95 on the same host and media. Check exact data after reopen. Ke
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+The [matched singleton repeat](../validation/standalone-zvol-read/README.md#repeat-with-optimized-storage-crates-on-f33af3c099)
+on `f33af3c099` separates the reduced-optimization build penalty from
+publisher work. With all three storage crates at optimization level 2,
+TideFS reached 1,093–1,127 IOPS versus 3,117–3,187 for OpenZFS. All arms
+reopened byte-exact. The same 192 overwrites still caused twice the loop
+flushes and about three times the bytes. Do not retry a stop-read or
+selector-only change for parity. Compare a cheaper durable transaction
+through its required fold and export, retaining exact cold recovery.
+Some arms exceeded 5% variation; this is not a release-speed result.
+
 **Installed — a read-only named ublk volume opens after a proven split reservation.**
 The default Nix install from `tidefs/tidefs@a82246bcf` served all 8 MiB of
 the persisted `access.readonly=on` volume on Linux `7.0.0-44-generic`.
