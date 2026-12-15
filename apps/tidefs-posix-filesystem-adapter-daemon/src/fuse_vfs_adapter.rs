@@ -9623,6 +9623,12 @@ impl FuseVfsAdapter {
             self.dentry_policy.positive_entry_ttl,
             self.dentry_policy.positive_attr_ttl,
         );
+        let fixed_child_ttls = self.fixed_host_reader().then(|| {
+            fuser::DirectoryEntryTtls::new(
+                self.lookup_reply_policy().positive_entry_ttl,
+                self.getattr_reply_ttl(),
+            )
+        });
         for (i, entry) in entries.iter().enumerate() {
             let name = OsStr::from_bytes(&entry.name);
             // No cookie or attribute work for a row that won't reach this
@@ -9637,12 +9643,23 @@ impl FuseVfsAdapter {
             };
             let cookie = fuse_dir_offset(cookie, requested_offset, i)?;
             let attr = getattr(entry.inode_id)?;
+            let (entry_ttls, file_attr) = match fixed_child_ttls.filter(|_| i >= dots) {
+                // Linux can satisfy stat from this row, so use the same
+                // attribute projection as the ordinary GETATTR reply.
+                Some(fixed) => {
+                    let stat = crate::workers_meta::fuse_attr_out(
+                        entry.inode_id.get(), &attr.posix, attr.kind,
+                    );
+                    (fixed, file_attr_from_fuse_attr(&stat.attr))
+                }
+                None => (ttls, file_attr_from_inode_attr(&attr)),
+            };
             if reply.add_with_ttls(
                 entry.inode_id.get(),
                 cookie,
                 name,
-                ttls,
-                &file_attr_from_inode_attr(&attr),
+                entry_ttls,
+                &file_attr,
                 entry.generation.get(),
             ) {
                 return Err(Errno::EIO);

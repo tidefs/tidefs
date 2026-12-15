@@ -722,6 +722,45 @@ This explains why page negotiation alone did not eliminate those
 requests. Reusing the plus attributes needs its own fixed-mount trial,
 with strict behavior and fresh imports as controls.
 
+### Verify fixed directory plus reuse
+
+Run `directory-plus-lifetime.py TIDEFSCTL SCRATCH --retained` in the
+private Linux mount namespace. The wire check requires five-second
+entry and attribute lifetimes for a real buffered child and checks
+that its first descriptor-relative stat sends neither lookup nor
+getattr. The strict control retains zero lifetimes and revalidates.
+The fixture also edits a child on a writable import, then checks its
+new name, mode, size, and contents after read-only reimport.
+
+Use `fixed-plus-comparison.py BASELINE CANDIDATE SCRATCH` to time
+fresh and repeated listings, then count requests in separate traced
+cases. Both builds use adaptive plus. In two runs of eight and 12 paired
+rounds on Linux 7.0.0-44 against `tidefs/tidefs@293769f7f8`, the fixture
+checked 851,968 entries across 160 timing batches and 32 traced listings.
+All times below are milliseconds. Warm p95 is the median of each
+four-list batch's p95.
+
+| Listing | First median before | First p95 before | Warm p95 before | First median with retention | First p95 with retention | Warm p95 with retention |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Names only | 3.62 | 4.50 | 0.53 | 3.82 | 5.56 | 0.52 |
+| With attributes | 183.48 | 204.48 | 5.78 | 16.10 | 21.33 | 5.68 |
+
+The first buffered attribute listing sent 2,051 lookup and getattr
+requests before and three after. Trace lengths for those operations
+and directory reads fell from 658,112 to 255,680 bytes. The kernel
+requested nine plus pages instead of five plus and four plain pages,
+without a negotiation change. Strict request and byte counts matched.
+Warm buffered listings still sent only open and release requests.
+
+The first two names-only comparisons had higher candidate p95s
+(4.17 to 5.74 ms and 5.27 to 5.50 ms). A separate 40-block run paired
+the candidate with the baseline and interleaved same-build controls.
+Candidate p95 was 5.49 ms versus 5.77 ms on the baseline. The two
+unchanged groups measured 4.81 and 5.35 ms. The slowdown did not
+reproduce in that control; the earlier tail difference remains part
+of the result. These are TideFS comparisons, not a rerun of the
+OpenZFS or CephFS references.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

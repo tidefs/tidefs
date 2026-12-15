@@ -111,7 +111,7 @@ def inspect(capture, name, st):
                     from_plus.append(row)
                 offset = (start + size + 7) & ~7
             assert offset == len(data), (offset, len(data))
-    assert len(from_plus) == 1 and from_lookup, (requests.keys(), replies.keys(), from_plus, from_lookup)
+    assert len(from_plus) == 1, (requests.keys(), replies.keys(), from_plus)
     for row in from_plus + from_lookup:
         assert (row['inode'], row['attr_inode'], row['size'], row['mode'], row['links']) == (
             st.st_ino, st.st_ino, st.st_size, st.st_mode, st.st_nlink), row
@@ -134,7 +134,7 @@ def traced(instance, fn):
     return value, dict(sorted(Counter(requests).items()))
 
 
-def main(cli, scratch, rounds):
+def main(cli, scratch, rounds, retained):
     workload.require_private_runtime()
     workload.configure('one')
     with tempfile.TemporaryDirectory(prefix='plus-lifetime-', dir=scratch) as root, ExitStack() as stack:
@@ -164,12 +164,39 @@ def main(cli, scratch, rounds):
                                 assert stat.S_ISREG(st.st_mode) and st.st_nlink == 1
                                 assert (stat.S_IMODE(st.st_mode), st.st_size) == NAMES['first']
                                 stats.append(requests)
-                        print(json.dumps(dict(round=seq, strict=strict, listing=page, stats=stats,
-                                              **inspect(capture, 'first', st))), flush=True)
+                        wire = inspect(capture, 'first', st)
+                        if retained and not strict:
+                            assert stats == [{}, {}] and not wire['lookup'], (stats, wire)
+                            assert wire['plus']['entry_ttl_ns'] == wire['plus']['attr_ttl_ns'] == 5_000_000_000, wire
+                        else:
+                            assert wire['lookup'] and stats[0].get('FUSE_LOOKUP') == 1, (stats, wire)
+                            assert wire['plus']['entry_ttl_ns'] == wire['plus']['attr_ttl_ns'] == 0, wire
+                            if strict:
+                                assert stats[0] == stats[1], stats
+                        print(json.dumps(dict(round=seq, strict=strict, listing=page, stats=stats, **wire)), flush=True)
                     finally:
                         os.close(fd)
                 finally:
                     pool.export()
+
+        if retained:
+            pool.mount('edit', '--options', 'noatime')
+            child = pool.mnt / 'listing' / 'first'
+            child.chmod(0o600)
+            with child.open('ab') as out:
+                out.write(b'changed')
+            child.rename(child.with_name('replacement'))
+            pool.export()
+            pool.mount('reimport', '--read-only', '--options', 'noatime')
+            try:
+                expected = (NAMES | {'replacement': (0o600, 84)})
+                del expected['first']
+                path = pool.mnt / 'listing'
+                reference.check(reference.listing(path, True), expected, True)
+                assert not (path / 'first').exists()
+                assert (path / 'replacement').read_bytes() == bytes(77) + b'changed'
+            finally:
+                pool.export()
 
 
 if __name__ == '__main__':
@@ -177,6 +204,7 @@ if __name__ == '__main__':
     p.add_argument('tidefs', type=Path)
     p.add_argument('scratch', type=Path)
     p.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
+    p.add_argument('--retained', action='store_true', help='require fixed buffered plus lifetimes')
     args = p.parse_args()
     assert __debug__ and os.uname().machine == 'x86_64'
-    main(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)
+    main(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.retained)

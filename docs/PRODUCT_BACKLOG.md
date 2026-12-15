@@ -32856,9 +32856,13 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, fixed plus reply lifetime trial.**
-Try fixed host lookup and stat lifetimes for real plus children. Match the
-stat projection and leave adaptive selection, other modes and references alone.
+**Fixed buffered directory-plus replies retain child names and attributes.**
+The [mounted comparison](../validation/local-read-progress/README.md#verify-fixed-directory-plus-reuse)
+cut the first attribute listing from 183.48 to 16.10 ms at the median.
+The trace went from 2,051 lookup and attribute requests to three.
+Names-only tails varied across runs; the interleaved same-build control
+and candidate comparison did not reproduce a slowdown. Adaptive page
+selection and strict reply lifetimes stay in place.
 
 **Measured — fixed buffered plus replies give child names and attributes zero lifetime.**
 The [wire trace](../validation/local-read-progress/README.md#check-child-lifetimes-in-directory-plus-replies)

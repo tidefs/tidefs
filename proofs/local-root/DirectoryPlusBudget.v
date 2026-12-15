@@ -73,3 +73,20 @@ Print Assumptions refused_fit_cannot_publish.
 Print Assumptions failed_delivery_has_no_refs.
 Print Assumptions success_accounts_only_the_delivered_children.
 Print Assumptions suffix_cannot_change_full_reply.
+
+(* Only a real child on the fixed host mount borrows the reusable reply
+   lifetimes. Page fitting and publication of lookup references are unchanged. *)
+Definition plus_lifetime (fixed_host child : bool) (ordinary reusable : nat * nat) :=
+  if andb fixed_host child then reusable else ordinary.
+
+Theorem other_plus_rows_keep_lifetime fixed_host child ordinary reusable :
+  fixed_host = false \/ child = false ->
+  plus_lifetime fixed_host child ordinary reusable = ordinary.
+Proof. intros [H | H]; unfold plus_lifetime; rewrite H; destruct fixed_host; reflexivity. Qed.
+
+Theorem fixed_plus_child_uses_lookup_and_stat_lifetimes ordinary reusable :
+  plus_lifetime true true ordinary reusable = reusable.
+Proof. reflexivity. Qed.
+
+Print Assumptions other_plus_rows_keep_lifetime.
+Print Assumptions fixed_plus_child_uses_lookup_and_stat_lifetimes.

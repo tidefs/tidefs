@@ -593,12 +593,18 @@ ordinary lookup of that child gives its name five seconds and leaves
 attributes for `GETATTR`. This explains why adding plus pages alone
 need not make those rows reusable by the following stat.
 
-Test reuse under the existing fixed host reader gate before changing
-these lifetimes. Use the same attributes as the fixed `GETATTR` reply,
-and keep the permission check, kernel references, and strict lifetimes.
-Show that the first child stat drops requests, that names-only cost stays
-within the existing budget, and that reimport observes changed metadata.
-Do not change adaptive negotiation for this test.
+On a fixed buffered Linux import, a real plus child now uses the
+positive name lifetime from lookup and the attribute lifetime and
+projection from `GETATTR`. Synthetic dot entries keep their old
+lifetimes. The import owns a fixed view; writable, strict, and guest
+mounts keep their existing reply policy. The extra retention is in
+Linux, not a new Pool cache or a grant from the inode budget.
+
+Keep adaptive page selection, the directory open permission check,
+and lookup references for delivered rows. The mounted check verifies
+that a child stat can use the plus reply without its own requests. An
+export followed by a writable edit and reimport observes the changed
+name, mode, size, and data.
 
 ### Close a clean reader without a synchronous flush
 
