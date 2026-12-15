@@ -160,9 +160,7 @@ impl<'q, 'h> Adapter<'q, 'h> {
         if name.len() > MAX_NAME_BYTES {
             return Err(libc::ENAMETOOLONG);
         }
-        match self
-            .runtime
-            .block_on(self.queue.lookup(name.as_bytes()))
+        match observe_until_stop(self.runtime, self.stop, self.queue.lookup(name.as_bytes()))
             .map_err(|error| {
                 self.report.first_lookup_failure.get_or_insert_with(|| {
                     routed_failure(
@@ -171,7 +169,9 @@ impl<'q, 'h> Adapter<'q, 'h> {
                     )
                 });
                 libc::EIO
-            })? {
+            })?
+            .ok_or(libc::EINTR)?
+        {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
@@ -214,8 +214,7 @@ impl<'q, 'h> Adapter<'q, 'h> {
     }
     fn confirmed_inode(&mut self, node: u64, operation: &str) -> Result<NamedFile, i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
-        self.runtime
-            .block_on(self.queue.mounted_inode(inode))
+        observe_until_stop(self.runtime, self.stop, self.queue.mounted_inode(inode))
             .map_err(|error| {
                 self.report.first_inode_failure.get_or_insert_with(|| {
                     routed_failure(
@@ -228,6 +227,7 @@ impl<'q, 'h> Adapter<'q, 'h> {
                 });
                 libc::EIO
             })?
+            .ok_or(libc::EINTR)?
             .ok_or(libc::ENOENT)
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
@@ -373,9 +373,13 @@ impl Filesystem for Adapter<'_, '_> {
             // Linux checks root permissions before OPENDIR. Only the fixed
             // mount attributes are available on the way to a recovery sync.
             if !self.queue.pending() {
-                if let Err(error) = self.runtime.block_on(self.queue.check_mounted_view()) {
-                    self.remember_directory_failure("root GETATTR", error.kind());
-                    return reply.error(libc::EIO);
+                match observe_until_stop(self.runtime, self.stop, self.queue.check_mounted_view()) {
+                    Ok(Some(())) => (),
+                    Ok(None) => return reply.error(libc::EINTR),
+                    Err(error) => {
+                        self.remember_directory_failure("root GETATTR", error.kind());
+                        return reply.error(libc::EIO);
+                    }
                 }
             }
             Ok(super::canonical_mount::file_attr(

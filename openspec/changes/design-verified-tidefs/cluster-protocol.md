@@ -87,14 +87,15 @@ change local filesystem capacity reporting or edit admission.
 ### Return a filesystem grant during an election
 
 On a native FUSE mount, a stop signal interrupts the quorum wait for a
-range read, a fresh directory capture, or a retained directory listing
-with `EINTR`. The interrupted request publishes no bytes, handle, or
-names. Leave the signal pending so the session stops before dispatching
-more work. A listing still needs a fresh majority before it can serve
-its captured names. Guest operations and sync-only directory opens are
-unchanged. The stop does not cancel a dispatched edit or resolve a
-pending edit. The holder follows the existing session teardown and
-exact grant-return path.
+range read, directory capture or listing, pathname lookup, attribute
+query, or ordinary file open. The interrupted request returns `EINTR`
+without publishing data, names, attributes, or a handle. Leave the signal
+pending so the session stops before dispatching more work. Live listings
+still need a fresh majority to serve captured names. Guest operations,
+fixed root attributes during pending-edit recovery, and sync-only
+directory opens are unchanged. The stop does not cancel a dispatched
+edit or resolve a pending edit. The holder follows the existing session
+teardown and exact grant-return path.
 
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after
 leader loss left both surviving voters with the old grant. The mount

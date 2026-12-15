@@ -786,6 +786,27 @@ Proof.
   intros [= <-]. repeat split; try assumption. now exists size.
 Qed.
 
+(* Stopping a native metadata observation does not settle a pending edit. *)
+Definition finish_native_metadata {A} (stopped : bool) (s : state) (verified : option A) :=
+  (s, if stopped then None else verified).
+
+Theorem stopped_metadata_publishes_no_result_and_preserves_return_gate
+    {A} s (verified : option A) destroyed :
+  snd (finish_native_metadata true s verified) = None /\
+  may_return (fst (finish_native_metadata true s verified)) destroyed = may_return s destroyed.
+Proof. split; reflexivity. Qed.
+
+Definition native_root_attr fixed s barrier stopped :=
+  match s with
+  | Idle => snd (finish_native_metadata stopped s (root_attr fixed s barrier))
+  | _ => root_attr fixed s barrier
+  end.
+
+Theorem stopped_root_observation_preserves_fixed_recovery_attrs fixed barrier :
+  native_root_attr fixed Idle barrier true = None /\
+  native_root_attr fixed Pending barrier true = Some fixed.
+Proof. split; reflexivity. Qed.
+
 (* Resize shares the overwrite observation, not the edit. Only the last
    sweep can supply an inode. Some false skips the edit at equal size. *)
 Definition resize_preflight s live fenced wanted trace reply target :=
