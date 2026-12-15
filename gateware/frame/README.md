@@ -958,7 +958,11 @@ roster, but use distinct datasets, ports, and enrolled histories. The
 launcher admits both datasets before boot and uses one mounted Pool owner
 for both ports. It confirms neither handback until both ports drain and
 the worker closes and exports the Pool. Run `--shared-pool` to check
-wrong-dataset refusal and both devices across a cold reattach. Either
+wrong-dataset refusal and both devices across a cold reattach. Linux
+writes and syncs an unnamed `O_TMPFILE` inode, verifies the destination
+name is absent, and publishes the same inode with `linkat`. After a
+directory sync and clean handback, a fresh guest checks the exact file
+and the block payload written by the sibling device. Either
 device can serve a read-only dataset or snapshot while its sibling is
 writable. The Pool is opened read-only when both selections are read-only.
 Set `read_only` for every snapshot; for a live volume it must match the

@@ -59490,11 +59490,14 @@ model. Linux then synced and cold-read both quorum-backed devices. The
 check can reject a candidate endpoint's configuration layout, but does
 not implement that endpoint or qualify its DMA, reset, or physical links.
 
-**Taken — FPGA gateware maintainer: publish a synced anonymous file from
-Linux virtio-fs.** Exercise the existing local filesystem adapter's
-`O_TMPFILE` and `linkat` path on one writable named Pool with virtio-blk.
-Check that the name is absent before publication and that the file and
-the sibling volume survive a cold import.
+**Linux publishes an unnamed file through FPGA virtio-fs.** The
+[`--shared-pool` test](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
+synced an `O_TMPFILE` inode, checked that the name was absent, and linked
+that exact inode while virtio-blk wrote to the same named Pool. After both
+devices handed back cleanly, a fresh Linux guest verified the linked
+file's exact bytes, link count, and sibling block payload. This exercises
+the existing local adapter in the wide-DDR LiteX model, not quorum
+namespace creation or a physical card.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
