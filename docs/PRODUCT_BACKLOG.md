@@ -59466,6 +59466,12 @@ model. Linux then synced and cold-read both quorum-backed devices. The
 check can reject a candidate endpoint's configuration layout, but does
 not implement that endpoint or qualify its DMA, reset, or physical links.
 
+**Taken — FPGA gateware maintainer: publish a synced anonymous file from
+Linux virtio-fs.** Exercise the existing local filesystem adapter's
+`O_TMPFILE` and `linkat` path on one writable named Pool with virtio-blk.
+Check that the name is absent before publication and that the file and
+the sibling volume survive a cold import.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
