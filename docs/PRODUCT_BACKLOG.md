@@ -42595,6 +42595,14 @@ investigate the admitted Writeback write separately from a clean refusal
 before accepting bytes. VM 104 combined log SHA-256:
 `ba05f4c0fb51177c147c7e1f399485a64e69956c6811abacafd1b3a24666254b`.
 
+**Taken — session three, preserve the flush funding of an accepted mapped volume edit.**
+Reproduce the observed `pwrite` success followed by `fsync` `ENOSPC`
+on VM 104. Locate the first refusing check before changing admission.
+Keep prior acknowledged bytes, file grants, and the same reserve.
+This covers already accepted writes on the private local raw singleton,
+not clustered block handback, buffered filesystem manifest pricing,
+or cold sibling victim selection.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
