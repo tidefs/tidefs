@@ -571,3 +571,34 @@ that patch for speed. It changed neither loop writes nor durability work.
 | `ba5ec1d695b394ffe025b36be2a97c33c6a5ff6562f69cfb5c7e5fe826ffdf49` | Installed control CLI |
 | `9ed42714df8f8d38a391c8df581561fad6672a713eb07ce5dd883858bef793d4` | Private stop-read trial CLI |
 | `1cfc933ab4add041502d42de97d20165e6a54709041994409c11d42cd0ed9429` | Scripts, per-run samples, traces, and fault logs |
+
+### Repeat on `05fb3e847f`
+
+VM 104, Linux `7.0.0-44-generic`, OpenZFS kernel `2.4.1-1ubuntu5.1`.
+Four alternating 192-operation pairs per profile used the same sparse
+8 MiB volume and fresh ext4-backed 256 MiB loop members. The runner used
+`--split` and `zpool import -d <exact-member>` instead of scanning a
+symlink directory. All arms matched the entire expected image on clean
+reopen. This was not a crash or sustained refill test.
+
+| Profile and carrier | IOPS across four runs (median) | p95 ms across four runs (median) |
+| --- | --- | --- |
+| Strict ublk | 669, 669, 622, 625 (**647**) | 1.556, 1.555, 1.691, 1.705 (**1.623**) |
+| Strict zvol | 3,266, 3,510, 3,344, 3,015 (**3,305**) | 0.331, 0.340, 0.330, 0.350 (**0.335**) |
+| Writeback ublk | 655, 658, 622, 663 (**656**) | 1.670, 1.621, 1.690, 1.609 (**1.646**) |
+| Writeback zvol | 3,338, 2,958, 3,000, 3,763 (**3,169**) | 0.326, 0.359, 0.357, 0.291 (**0.342**) |
+
+Across eight pairs, 88.1–88.7% of the excess mean time fell between
+`pwrite` return and `fsync` return. A TideFS batch issued 960 writes and
+384 flushes and wrote 4,820,992 bytes. A zvol batch issued 384 writes and
+192 flushes and wrote 1,572,864 bytes. These are loop completions, not
+physical drive traffic. Run variation exceeded 5% in some arms. TideFS
+used `opt-level=0` for LocalObjectStore, PoolRuntime, and LocalFilesystem
+so the build would fit on the guest. The split locates the gap; it does
+not establish optimized release speed or qualify small changes.
+
+| SHA-256 | VM 104 artifact |
+| --- | --- |
+| `9ec979d1634517e950fa39b4602fedf5d4a184bb3b0b049fe2ce9588301d6090` | CLI |
+| `a6ff637d2395a77bbcfd01e5c0f5764d78b43c9612e73fd189f5c470995fdef9` | `mounted-refill-working/public-delay-05fb3e847f-matched.log` |
+| `b73fbbae6aa29483222035804047b00eeaec012700d5d222de7e380dc62e0d10` | `shared-prefix-match/writes-head-device.py` |

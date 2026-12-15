@@ -42975,6 +42975,24 @@ a quote for the next file's body is not a bound on the drain for earlier
 writes. Require the unchanged mixed gate and cold recovery for a full
 refill claim.
 
+**Taken — session three, isolate the raw-singleton FUSE metadata commit regression.**
+After the intent selector cutover, `4dda25e34d` on VM 104 passed the
+second-pass `O_TRUNC` without replacing the inode. The rest of the mixed
+Writeback gate failed: first fill 253,231,104 bytes (required 257,687,552),
+then 198,967,296 / 173,539,328 / 159,907,840 / 46,792,704 / 0. The first
+named `pwrite` refused before accepting data. The seed volume and surviving
+file bytes and metadata recovered exactly; no overlapping named flush was
+accepted. Trace archive SHA-256:
+`2929b080a72786e29affae93b03583a46f2f9aca080dcaee5bc504191baecc3b`.
+
+The cutover refuses the old grouped create/setattr intent calls and drives
+ordinary FUSE metadata edits through immediate full checkpoints. Isolate
+that scheduling change without re-enabling forward discovery or writing an
+unselected intent. Session b851 retains the exact intent selector and
+recovery; session five retains buffered write admission; session eight
+retains manifest construction. Do not change any synchronous request's
+durability contract. The 256 MiB mixed gate remains open.
+
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
 filesystem root. Add the Pool-side ability for an exact, bounded candidate
@@ -44779,6 +44797,14 @@ build lowered optimization in the three storage crates to fit the VM;
 use this as an I/O diagnosis, not a release-speed comparison or a
 verdict on a small change. Some Writeback variation exceeded 5%.
 Evidence: `4b1f4decd6b03d42bc6be31a3da77a4768d741bc4d2106ebe814fa3645546e8a`.
+
+On `05fb3e847f`, all 16 arms of the same VM 104 comparison recovered the
+exact 8 MiB after clean reopen. Strict reached 647 IOPS / 1.623 ms p95 vs
+3,305 / 0.335; Writeback 656 / 1.646 vs 3,169 / 0.342. The interval after
+`pwrite` accounted for 88.1–88.7% of the paired mean gap. Member counts
+were still five writes and two flushes per overwrite vs two and one.
+This was a reduced-optimization diagnosis, not release-speed or power-cut
+evidence. [Per-run results and settings](../validation/standalone-zvol-read/README.md#repeat-on-05fb3e847f).
 
 **Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
 With free space on fresh 256 MiB loop members on the same Linux guest,
