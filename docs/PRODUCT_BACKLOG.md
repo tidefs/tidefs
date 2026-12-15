@@ -6846,8 +6846,10 @@ pairs; the trial refilled 87/101 and 87/87 MiB. A same-turn nonblocking
 handoff on the same off-owner implementation refilled 87/90 MiB in both
 orders, below the 8 MiB gain required by the fixture. The mandatory extra
 turn was not enough to explain the shortfall. Keep payload checks under
-the owner for now. Reclaim latency, remaining abandoned objects, larger
-manifests, and native admission remain open. No production reclaim
+the owner. [Separate worker admission, durable handoff, and inventory reuse](design/pool-writeback-and-reuse.md#measure-detached-reclaim-before-moving-it-into-writer-admission)
+before testing a pressure hint. Do not extend the stock singleton write
+admission hook in this slice. Reclaim latency, remaining abandoned objects,
+larger manifests, and native admission remain open. No production reclaim
 behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux

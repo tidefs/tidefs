@@ -1569,6 +1569,59 @@ birth is covered by the exact published manifest or reclaim queue, or keep
 its debt. Initial create, payload and queue publication still use the old
 paths. Legacy import and receipt relocation also remain unqualified.
 
+#### Measure detached reclaim before moving it into writer admission
+
+The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
+show why timely reuse and foreground latency need separate checks. The
+opt-in worker recovered 16 MiB of extra refill capacity in three pairs.
+Moving candidate reads off-owner lost that gain in one pair. Trying the
+handoff on the same turn still recovered only 3 MiB in both orders. These
+runs do not show whether the worker missed a clean opportunity, refused an
+unfunded deletion, or retired the objects without reclaiming their spans.
+
+The trial worker at `fa899b0782` uses a scratch cursor over the selected
+detached root and queue. `MountedIdleReclaim` yields to mounted work between
+turns. `try_retire_detached_filesystem_data` checks the exact births and
+prices Prepared, Committed, and raw retirement before appending. A
+completed handoff removes the objects from the live index. The subsequent
+raw inventory checkpoint makes the retired space available for reuse. A
+count of deleted objects is not a count of writable bytes.
+
+First distinguish those stops with the existing 128 MiB owner-loss fixture.
+Count clean opportunities, exact durable handoffs, and completed inventory
+checkpoints that return space. Separate the paced window from refill.
+Include a held-read or unfunded refusal and verify it advances neither
+retirement nor the writer's admission. Compare the same build with and
+without detached work before using latency to select a mechanism. Do not
+change lock timing or the batch budget in this diagnostic.
+
+Keep idle-only service as the control. If a funded handoff is waiting for
+service, test one bounded request to the same worker at a clean capacity
+refusal, before any new dirty data or claim. The request would be a hint,
+not a grant: no full manifest read or scan on that path, no new allocator,
+and no retry unless the installed checkpoint creates space and ordinary
+admission succeeds again. Keep the existing worker as the sole cursor
+owner. Do not extend the mounted writer hook while the stock singleton
+admission work owns it. If the measured limit is append runway or inventory
+installation rather than service, fix that limit instead; requesting the
+same unfunded batch earlier does not make it safe.
+
+A small Pool must not spend the reserve needed by older grants or block a
+writer behind a scan. Under many writers, coalesce requests to one Pool
+worker rather than creating one reclaim attempt per writer. A refused
+request leaves the selected debt intact. A cut after either handoff barrier
+must replay the same birth; uncertainty still fences mutation. This proposal
+changes neither the on-disk format nor the compatibility requirements.
+
+Reject a candidate if foreground writes bypass ordinary admission, if a
+clean refusal advances debt, or if any cut loses the old or replacement
+identity. For the matched Linux singleton fixture require at least 8 MiB
+of extra synced refill in both orders, with exact witnesses and no
+repeatable foreground p95 regression, including the first retry at pressure.
+This screens a trial; production qualification still needs the applicable
+performance comparisons and format admission. Leave the behavior off when
+that evidence is missing.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
