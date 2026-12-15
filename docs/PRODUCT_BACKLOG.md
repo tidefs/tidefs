@@ -32909,6 +32909,10 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
+**Taken — session 1550, second fixed direct reply slot.**
+Try two fixed direct replies with existing Pool and host credits. Compare
+owner progress with both transfers held, saturated fallback and close.
+
 **Measured — an inline direct read delays unrelated requests to the same owner.**
 The [mounted progress test](../validation/local-read-progress/README.md#check-owner-progress-during-an-inline-direct-read)
 held one deferred read and, in the second case, a disjoint inline
