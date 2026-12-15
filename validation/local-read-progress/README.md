@@ -628,6 +628,45 @@ and coherence policies. The read-only reference does not match durability
 or replication: CephFS uses one loopback OSD and one replica. These
 results do not establish an overall lead over OpenZFS or CephFS.
 
+### Trace the first directory listing
+
+Run `cold-directory-trace.py TIDEFSCTL SCRATCH --rounds 4` in the
+private Linux mount namespace with tracefs available. The fixture uses
+one disposable Pool with the same 1,024 entries as the directory
+reference. Each case takes a fresh read-only mount for its first listing
+and then repeats the listing on that mount. The trace verifies every
+name and, for attribute listings, file type, mode, size, and link count.
+It counts FUSE sends from the calling process and rejects dropped events
+or sends from a second connection within a case.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@684402323e`, four rounds checked
+32,768 entries. Request counts and page order agreed across all four
+rounds. Every listing sent one `OPENDIR` and one `RELEASEDIR`, omitted
+from the table. The timing column reports the median wall-clock time
+with tracing enabled; use the untraced carrier comparison for latency
+comparisons.
+
+| Coherence | Listing | Phase | `READDIRPLUS` | `READDIR` | `LOOKUP` | `GETATTR` | Median ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Buffered | names | first | 1 | 8 | 1 | 2 | 4.09 |
+| Buffered | names | warm | 0 | 0 | 0 | 0 | 0.59 |
+| Buffered | attributes | first | 5 | 4 | 1025 | 1026 | 189.80 |
+| Buffered | attributes | warm | 0 | 0 | 0 | 0 | 7.83 |
+| Strict | names | first | 1 | 8 | 1 | 3 | 3.71 |
+| Strict | names | warm | 1 | 8 | 1 | 3 | 2.22 |
+| Strict | attributes | first | 5 | 4 | 2049 | 3075 | 417.14 |
+| Strict | attributes | warm | 1 | 8 | 2049 | 3075 | 394.23 |
+
+The first attribute listing alternated plus and plain requests, starting
+and ending with plus, in both modes. The first names-only listing used
+plus once, followed by eight plain requests. The warm buffered case
+retained both listing and attribute replies in the kernel. The warm
+strict attribute case still made 5,124 lookup and attribute requests.
+A separate comparison must measure whether requesting plus on every
+page helps cold buffered attribute listings enough to justify the extra
+work on names-only listings. The trace does not justify changing strict
+cache lifetimes.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

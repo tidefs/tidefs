@@ -32843,9 +32843,13 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, mount-cold directory requests.**
-Trace first names and attribute listings separately on fresh mounts. Count
-page and per-child requests before proposing a different plus policy.
+**Measured — first directory attribute listings alternate plus and plain pages.**
+Across four [mount-cold traces](../validation/local-read-progress/README.md#trace-the-first-directory-listing),
+TideFS used five `READDIRPLUS` and four `READDIR` requests for the first
+buffered attribute listing. Each listing also sent 1,025 `LOOKUP` and
+1,026 `GETATTR` requests. The names-only listing needed one plus page.
+Measure the cost to that path before changing Linux capability negotiation.
+No runtime change.
 
 **Measured — directory listing reuse helps buffered mounts, but not strict attribute reads.**
 The [mounted directory comparison](../validation/local-read-progress/README.md#compare-mounted-directory-listings)
