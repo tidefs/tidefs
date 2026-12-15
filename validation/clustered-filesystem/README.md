@@ -3198,6 +3198,26 @@ before the holder started.
 | Passing 64-handle logs (identical output) | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
 | 64-handle run stopped before mounting | `d171779684f787b5f6b699d50ede4c33242361e2b72ac13c52716c1d6bc8646d` |
 
+#### Trace directory capture at the kernel boundary
+
+Four `--mounted --shared-directories` runs on Linux 7.4-rc6 passed
+rename, cold readback, and grant return. The FUSE trace paired replies
+by connection, `INIT` generation, and request number. On the holder
+that performed the rename, each run recorded 65 successful `OPENDIR`
+replies and one intentional `EMFILE` before rename, with no `GETATTR`
+or `READDIR` errors in that interval. The later minority test caused the
+first directory failure in the stopped-holder report. The traces
+reported no dropped events.
+
+An initial guest boot had a group-writable `/run`. TideFS refused to
+retain the first capture and returned `ENOMEM` before the handle-limit
+test. The four runs above used a root-owned `/run` with mode `0755`.
+Neither result explains the earlier intermittent failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Serial log with all four trace hashes | `23414ca3c3a91c1c85153982118c35c8f912f481c95ebb0e833766522e26da15` |
+
 ### Stat an open file during a leader election
 
 Run `--mounted --resize --stat-election`. Resize the file on the original

@@ -56712,9 +56712,9 @@ directory observation failed. With the
 three more runs passed the 64-handle workload, and one stopped before
 mounting. Capture a failing run before changing the retry policy.
 
-**Taken — session 6952, trace intermittent clustered FUSE directory capture.**
-Pair the kernel's directory requests and replies with the stopped-holder
-report. Keep the handle limit, retry policy and grant fencing unchanged.
+Four [kernel traces](../validation/clustered-filesystem/README.md#trace-directory-capture-at-the-kernel-boundary)
+on Linux 7.4-rc6 showed only the intentional `EMFILE` before rename.
+The intermittent failure did not recur. No retry or grant rules changed.
 
 **Fresh clustered FUSE directory capture after leader loss.** The
 [mounted test](../validation/clustered-filesystem/README.md#open-a-new-directory-handle-during-a-leader-election)
