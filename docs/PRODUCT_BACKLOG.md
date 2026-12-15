@@ -55035,6 +55035,11 @@ The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
 
+**Taken — session 6952, verify clustered FUSE stop after a parent directory moves.**
+Rename the parent of an attached mount, stop the holder, and check the
+mount table and grant independently. Do not detach a replacement mount
+at the original pathname.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
