@@ -6753,10 +6753,13 @@ unmount prerequisite with and without `--force`. After unmount, the normal
 destroy receipt still named the removed dataset. Volume behavior and space
 reclamation are unchanged.
 
-**Taken — snajpagent a013, preserve signed snapshots when the Pool catalog is missing their entry.**
-Exercise detached filesystem destroy with a real signed snapshot and a
-selected Pool catalog that no longer lists it. Refuse before writable
-recovery; bookmarks without retained data must not block a healthy leaf.
+**Detached filesystem destroy checks signed snapshot retention independently of the Pool catalog.**
+On Linux, destroy previously removed a filesystem after its selected catalog
+lost a retained snapshot entry while the authenticated filesystem root still
+owned that snapshot. It now refuses without member writes. Restoring the
+catalog recovered the exact snapshot bytes; deleting the snapshot left its
+bookmark, and the same filesystem then destroyed normally. Clone retention
+uses the same signed-state guard; space reclamation is unchanged.
 
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
