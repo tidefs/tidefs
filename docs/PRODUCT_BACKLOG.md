@@ -55784,6 +55784,11 @@ returned its grant before the reply arrived. A successor listed and read
 the exact file. Directory opens, guest listings, and grant fencing are
 unchanged.
 
+**Taken — session 6952, stop a native clustered FUSE directory open.**
+Hold the directory-capture reply after the kernel sends `OPENDIR` and
+test that stop returns without publishing a handle. Preserve sync-only
+opens, directory retention accounting, and guest behavior.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
