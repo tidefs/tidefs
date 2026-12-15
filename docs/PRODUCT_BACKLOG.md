@@ -32076,6 +32076,11 @@ intervals, not CPU profiles. Compare a verifier that retains all digest
 and receipt checks against the untraced mixed workload. No runtime
 policy changed.
 
+**Taken — session 1550, grouped frame digest inputs.**
+Test fewer hash updates for the same framed bytes. Preserve all digests,
+receipt checks, and durable bytes. Use matched untraced mixed reads as
+the performance gate.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
