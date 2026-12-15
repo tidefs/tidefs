@@ -8,15 +8,15 @@ use super::{
     placement_receipt_wire::{Prefix, ReceiptEncoder, Replay, ReplayTarget, Target},
     pool_keys_wire,
     pool_root_wire::{self, Dataset},
-    raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth, WITNESS},
+    raw_receipt_wire::{self, BlockStoreIdentity, Choice, WITNESS},
     raw_span_wire,
-    receipt::{read_plain, read_selected_receipt, VerifiedPoolRoot, WriteCursor},
+    receipt::{read_plain, read_selected_receipt, selected_receipt_birth, VerifiedPoolRoot, WriteCursor},
     record_wire as wire,
-    replay_seal_wire::Seal,
+    replay_seal_wire,
     unsupported, Member,
 };
 use crate::blake3;
-use kernel::{error::code, prelude::*};
+use kernel::{alloc::KBox, error::code, prelude::*};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectRef {
@@ -55,11 +55,17 @@ pub(crate) struct WriteBase {
 impl WriteBase {
     /// Capture the exact row already resolved against the selected catalog.
     pub(crate) fn from_held(
-        held: VerifiedPoolRoot<'_>,
+        mut held: KBox<VerifiedPoolRoot<'_>>,
         row: usize,
         reference: Dataset,
     ) -> Result<Self> {
-        let write = held.write.ok_or(code::EROFS)?;
+        if held.intent_repair.is_some() || held.empty_window_header.is_some() {
+            return Err(dirty());
+        }
+        let write = held.write.as_ref().ok_or(code::EROFS)?;
+        if write.choice.intent.is_some_and(|intent| intent.dataset != reference.id) {
+            return Err(unsupported());
+        }
         let root = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
         let (row, frontier) = root
             .singleton_dataset_offsets(row, reference.kind)
@@ -82,8 +88,8 @@ impl WriteBase {
             reference,
             row,
             frontier,
-            pool_root: held.bytes,
-            index: held.index,
+            pool_root: core::mem::take(&mut held.bytes),
+            index: core::mem::replace(&mut held.index, Index::new()),
             reserved: held.reserved,
             last_used_generation: held.reserved,
         })
@@ -92,6 +98,7 @@ impl WriteBase {
     pub(crate) fn objects<'a>(&'a self, member: &'a Member) -> Objects<'a> {
         Objects {
             index: &self.index,
+            intent: self.choice.intent.as_ref(),
             member,
             end: self.member_end,
             canonical_receipt_key: pool_keys_wire::placement_receipt_key(
@@ -111,13 +118,15 @@ impl WriteBase {
         self,
         member: &'a Member,
         pool: &str,
-    ) -> Result<VerifiedPoolRoot<'a>> {
+    ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
         self.check_frontier(member, pool)?;
-        Ok(VerifiedPoolRoot {
+        let verified = KBox::new_uninit(GFP_KERNEL)?;
+        Ok(verified.write(VerifiedPoolRoot {
             member,
             id: self.id,
             epoch: self.placement_epoch,
             index: self.index,
+            intent: self.choice.intent,
             end: self.member_end,
             canonical_receipt_key: pool_keys_wire::placement_receipt_key(
                 pool_keys_wire::canonical_root_key(),
@@ -134,8 +143,10 @@ impl WriteBase {
                 space_end: self.space_end,
                 records: self.records,
             }),
+            empty_window_header: None,
             prepared: None,
-        })
+            intent_repair: None,
+        }))
     }
 
     #[inline(never)]
@@ -261,9 +272,7 @@ fn receipt(
         epoch,
     ];
     let policy = [0, 1]; // Mirror(1), same device-level singleton planner decision.
-    let mut seal = Seal::new();
-    seal.prefix(scalars, &policy, 0, true, 1);
-    seal.target(0, 0, 0, device, device);
+    let seal = replay_seal_wire::singleton(scalars, policy, 0, true, device, device);
     let mut out = [0; super::placement::SINGLETON_V3_BYTES];
     let mut cursor = 0;
     let mut encoder = ReceiptEncoder(|bytes: &[u8]| {
@@ -303,7 +312,7 @@ fn receipt(
         device,
         domain: device,
     });
-    encoder.seal(&seal.finish());
+    encoder.seal(&seal);
     debug_assert_eq!(cursor, out.len());
     out
 }
@@ -322,8 +331,51 @@ pub(crate) fn verify_copy(
     Ok(())
 }
 
-fn write_copy(member: &Member, slot: usize, id: BlockStoreIdentity, choice: Choice) -> Result<()> {
+pub(crate) fn write_copy(member: &Member, slot: usize, id: BlockStoreIdentity, choice: Choice) -> Result<()> {
     member.write_exact(raw_receipt_wire::OFFSETS[slot], &choice.encode(id))
+}
+
+/// First round is already durable: the consumer verified the exact staged
+/// frames (if any) and the raw witness. Join the unchanged normals and
+/// publish one successor. A started failure always requires new admission.
+#[inline(never)]
+pub(crate) fn settle_witness(
+    member: &Member,
+    id: BlockStoreIdentity,
+    predecessor: Choice,
+    successor: Choice,
+) -> Result<()> {
+    for slot in 0..WITNESS {
+        verify_copy(member, slot, id, predecessor)?;
+    }
+    verify_copy(member, WITNESS, id, successor)?;
+    let first = successor.first_normal();
+    write_copy(member, first, id, successor)?;
+    write_copy(member, first ^ 1, id, successor)?;
+    member.sync()?;
+    for slot in 0..raw_receipt_wire::OFFSETS.len() {
+        verify_copy(member, slot, id, successor)?;
+    }
+    Ok(())
+}
+
+/// Drop only the exact prefix certified by the already selected and
+/// authenticated filesystem graph. Never retarget the Pool receipt here.
+#[inline(never)]
+pub(crate) fn clear_folded_intent(
+    member: &Member, id: BlockStoreIdentity, choice: &mut Choice,
+    dataset: [u8; 16], coverage: [u8; 32], started: &mut bool,
+) -> Result<()> {
+    let next = choice.after_intent_fold(dataset, coverage).ok_or_else(dirty)?;
+    for slot in 0..raw_receipt_wire::OFFSETS.len() {
+        verify_copy(member, slot, id, *choice)?;
+    }
+    *started = true;
+    write_copy(member, WITNESS, id, next)?;
+    member.sync()?;
+    settle_witness(member, id, *choice, next)?;
+    *choice = next;
+    Ok(())
 }
 
 pub(crate) fn zero_tail(member: &Member, at: u64) -> Result<()> {
@@ -352,36 +404,69 @@ pub(crate) struct Credit {
     pub(crate) bytes: u64,
 }
 impl Credit {
-    pub(crate) fn graph(base: &WriteBase, objects: &[NewObject]) -> Result<Self> {
-        let receipts = objects.len().checked_add(1).ok_or(code::EOVERFLOW)?;
-        let last = base
-            .first_placement_generation()?
-            .checked_add(objects.len() as u64)
-            .ok_or(code::EOVERFLOW)?;
-        let refill = last > base.reserved;
-        let records = receipts
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(usize::from(refill)))
-            .ok_or(code::EOVERFLOW)?;
-        let total = (records as u64)
-            .checked_mul(wire::RECORD_OVERHEAD_BYTES)
+    fn graph_framing(pool_root_bytes: usize, n: usize, refill: bool) -> Result<Self> {
+        let receipts = n.checked_add(1).ok_or(code::EOVERFLOW)?;
+        let records = receipts.checked_mul(2)
+            .and_then(|n| n.checked_add(usize::from(refill))).ok_or(code::EOVERFLOW)?;
+        let bytes = (records as u64).checked_mul(wire::RECORD_OVERHEAD_BYTES)
             .and_then(|n| n.checked_add(wire::RECORD_HEADER_LEN_U64))
-            .and_then(|n| n.checked_add((receipts * super::placement::SINGLETON_V3_BYTES) as u64))
-            .and_then(|n| n.checked_add(base.pool_root.len() as u64))
-            .and_then(|n| {
-                n.checked_add(if refill {
-                    pool_keys_wire::encode_generation_high_water(base.id.pool_guid, last).len()
-                        as u64
-                } else {
-                    0
-                })
-            })
+            .and_then(|n| n.checked_add((receipts as u64).checked_mul(super::placement::SINGLETON_V3_BYTES as u64)?))
+            .and_then(|n| n.checked_add(pool_root_bytes as u64))
+            .and_then(|n| n.checked_add(if refill {
+                pool_keys_wire::encode_generation_high_water([0; 16], 0).len() as u64
+            } else { 0 }))
             .ok_or(code::EOVERFLOW)?;
-        let bytes = objects.iter().try_fold(total, |n, obj| {
-            n.checked_add(obj.bytes.len() as u64).ok_or(code::EOVERFLOW)
-        })?;
         Ok(Self { records, bytes })
     }
+
+    pub(crate) fn graph(base: &WriteBase, objects: &[NewObject]) -> Result<Self> {
+        let last = base.first_placement_generation()?
+            .checked_add(objects.len() as u64).ok_or(code::EOVERFLOW)?;
+        let mut quote = Self::graph_framing(base.pool_root.len(), objects.len(), last > base.reserved)?;
+        for object in objects {
+            quote.bytes = quote.bytes.checked_add(object.bytes.len() as u64).ok_or(code::EOVERFLOW)?;
+        }
+        Ok(quote)
+    }
+
+    /// Intent admission cannot depend on a volatile reservation still being
+    /// available after a reboot. Price a refill even if none is needed now.
+    pub(crate) fn cold_fold(pool_root_bytes: usize, graph: &[NewObject]) -> Result<Self> {
+        let mut quote = Self::graph_framing(pool_root_bytes, graph.len(), true)?;
+        for object in graph {
+            quote.bytes = quote.bytes.checked_add(object.bytes.len() as u64).ok_or(code::EOVERFLOW)?;
+        }
+        Ok(quote)
+    }
+
+    /// Count records that replace the last zero, not a second concurrently
+    /// live terminator. All phases leave this quote's final zero in place.
+    pub(crate) fn with_tombstones(self, records: usize) -> Result<Self> {
+        Ok(Self {
+            records: self.records.checked_add(records).ok_or(code::EOVERFLOW)?,
+            bytes: self.bytes.checked_add((records as u64).checked_mul(wire::RECORD_OVERHEAD_BYTES)
+                .ok_or(code::EOVERFLOW)?).ok_or(code::EOVERFLOW)?,
+        })
+    }
+}
+
+/// Check the graph and its placement proofs without staging writes. Intent
+/// admission and publication must use the same immutable name rules.
+pub(crate) fn verify_graph_vacancy(index: &Index, objects: &[NewObject]) -> Result<()> {
+    let root = pool_keys_wire::canonical_root_key();
+    let receipt = pool_keys_wire::placement_receipt_key(root);
+    let marker = pool_keys_wire::generation_high_water_key();
+    let mut seen = KVVec::new();
+    for object in objects {
+        let key = object.reference.key;
+        for k in [key, pool_keys_wire::placement_receipt_key(key)] {
+            if [root, receipt, marker].contains(&k) || seen.contains(&k) || index.contains(k) {
+                return Err(code::EEXIST);
+            }
+            seen.push(k, GFP_KERNEL)?;
+        }
+    }
+    Ok(())
 }
 
 /// Publish one immutable graph under the selected successor Pool root.
@@ -464,21 +549,10 @@ pub(crate) fn publish<T>(
     let mut payloads = KVVec::new();
     let mut cursor = frame_start;
     let mut seq = first;
-    let mut seen = KVVec::new();
+    verify_graph_vacancy(&base.index, objects)?;
     for (i, object) in objects.iter().enumerate() {
         let key = object.reference.key;
         let receipt_key_for_object = pool_keys_wire::placement_receipt_key(key);
-        for k in [key, receipt_key_for_object] {
-            // No shadowing an existing immutable object, a live key or any
-            // authority component. This lane cannot reuse canonical objects.
-            if [root_key, receipt_key, marker_key].contains(&k)
-                || seen.contains(&k)
-                || base.index.contains(k)
-            {
-                return Err(code::EEXIST);
-            }
-            seen.push(k, GFP_KERNEL)?;
-        }
         let payload = object.bytes.as_slice();
         let put = Frame::put(cursor, seq, base.window_epoch, key, None, payload)?;
         cursor = put.range.end_offset;
@@ -511,12 +585,9 @@ pub(crate) fn publish<T>(
     )?;
     let successor = base
         .choice
-        .successor(Some(ReceiptBirth::from_record(
-            choose.header.sequence,
-            parent,
-            true,
-            &root_receipt,
-        )))
+        .successor(Some(selected_receipt_birth(
+            choose.header.sequence, parent, true, &root_receipt,
+        )?))
         .ok_or(code::EOVERFLOW)?;
     let stop = choose.range.end_offset;
     let end = stop
@@ -603,17 +674,7 @@ pub(crate) fn publish<T>(
     if observed.as_slice() != append.as_slice() {
         return Err(dirty());
     }
-    for slot in 0..WITNESS {
-        verify_copy(member, slot, base.id, base.choice)?;
-    }
-    verify_copy(member, WITNESS, base.id, successor)?;
-    let first = successor.first_normal();
-    write_copy(member, first, base.id, successor)?;
-    write_copy(member, first ^ 1, base.id, successor)?;
-    member.sync()?;
-    for slot in 0..raw_receipt_wire::OFFSETS.len() {
-        verify_copy(member, slot, base.id, successor)?;
-    }
+    settle_witness(member, base.id, base.choice, successor)?;
     drop(framed);
     for node in staged.into_iter() {
         base.index.install(node);

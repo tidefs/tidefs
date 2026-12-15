@@ -1,6 +1,8 @@
 import mmap, re, subprocess as sp, sys, time
 from pathlib import Path
 
+RAW_CHOICE_BYTES = 216
+
 pack_case = sys.argv[2]
 volatile_leaves = {'volatile-backing': 'ram0', 'null-blk-backing': 'nullb0',
                    'null-blk-named-backing': 'tidevolatile', 'scsi-debug-backing': 'sdb'}
@@ -163,7 +165,7 @@ if pack_case in ('large-root', 'retirement-over-budget'):
     # any cold owner can replace it. The fixture's partition starts at 1 MiB.
     with open('member.raw', 'rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as media:
         partition = 1 << 20
-        selectors = [media[partition + x:partition + x + 80] for x in (282624, 286720, 290816)]
+        selectors = [media[partition + x:partition + x + RAW_CHOICE_BYTES] for x in (282624, 286720, 290816)]
         assert selectors[0] == selectors[1] == selectors[2]
         birth = int.from_bytes(selectors[0][8:16], 'little')
         sizes = []

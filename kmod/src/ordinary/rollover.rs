@@ -19,18 +19,18 @@ use super::{
     Member,
 };
 use core::ops::Range;
-use kernel::{error::code, prelude::*};
+use kernel::{alloc::KBox, error::code, prelude::*};
 
 /// Install a retaining inventory only after the carrier verifies its named
 /// view under the same exclusive claim. No new Pool choice is published.
 #[inline(never)]
 pub(crate) fn promote_serial<'a>(
-    held: VerifiedPoolRoot<'a>,
+    held: KBox<VerifiedPoolRoot<'a>>,
     pool: &str,
     row: usize,
     reference: Dataset,
     started: &mut bool,
-) -> Result<VerifiedPoolRoot<'a>> {
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     if held.prepared.is_some()
         || !held
             .write
@@ -450,6 +450,11 @@ pub(crate) fn rotate_quoted(
     quote: Option<Credit>,
     project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
 ) -> Result<()> {
+    // A held prefix names this exact span, not just its object keys.
+    // Do not relocate it; the admitting writer must leave fold credit.
+    if base.choice.intent.is_some() {
+        return Err(code::ENOSPC);
+    }
     let permits = |rows: usize, window: &Range<u64>| {
         quote.is_none_or(|ask| {
             let width = window.end - window.start;

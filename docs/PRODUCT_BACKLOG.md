@@ -15734,6 +15734,234 @@ Pool receipt's root placement, inventory turnover, block redo, or the
 filesystem manifest layout. Keep the EOF intent writer disabled until
 both carriers can recover and fold the selected prefix.
 
+Private Store prototype `f3a0194db`: a witness alone did not choose the
+head. Both open modes refused three damaged-prefix images without
+altering the selector. A complete later head and tombstone affected
+only generic discovery; the intent reader still used the selected
+head and dependency. Offline test checkset SHA-256
+`5e8efbc721e0d14f1eb8e9f97398193f5092a4cc5597a0c60991ef348d470e85`.
+Root transcript framing tests on `f0bc5e1f1` passed (checkset
+`94c9390b9da6ed6a02ba483a735d11626351e3ed23356d3e5cac536f05fee450`).
+The offline raw-image test at `16fa43fa8` also rejected a wrong coverage
+digest with all selector copies unchanged. Exact coverage cleared the
+prefix; reopen kept the same canonical receipt. The root-authentication
+test rejected a changed nonzero coverage digest after summary roundtrip.
+Seven focused tests passed in this run (checkset SHA-256
+`fff978352b303aad7f3a9b02cb586839485fe881ae86f41b0f60604ac2d48b1e`).
+The offline Cargo run at `af44d0935` passed nine focused tests, including
+same-receipt split-copy classification and a funded Store append on a
+raw image. Insufficient reserve left the cursor and selector unchanged;
+two successive publications reopened with their exact head and the same
+canonical receipt. Checkset SHA-256
+`2e15d4a11fa9fc3f634da83377409dbcbcf43b3dbcb99c32188144d844cdd05d`.
+The model at `0165059b8` reserves bytes and record slots separately for
+fold and cleanup; Coq 8.18 checked 14 closed obligations (proof log
+`50b3d0ef3d541ed0b128048408daabe37e46153e6aa1b2ee6c28bf65054de38e`).
+These focused tests are not mounted evidence. The Store call still
+accepts a caller's byte quote; it does not prove that FUSE can fold that
+graph. FUSE can read and fold native prefixes but does not publish them.
+
+Private signed revision `156261b1c` installed on a disconnected receiver.
+The 20-boot mounted prefix gate passed: 32 native overwrite acknowledgments
+advanced only the intent selector. Both carriers read the exact last
+acknowledged bytes; both refused each of five damaged selected-frame
+images in read-only and writable imports, without changing those images.
+Writable FUSE folded the prefix; both carriers reopened the same bytes.
+Checkset SHA-256
+`c25d4fbd2d31727c949727257e92966686f9645aad43df49fb258acdce353423`;
+signed package SHA-256
+`f9af29e08eed86f09b46421fcb7c39051522e2f2ea882690102881a964a0e4a4`.
+The independently run native full-sync growth gate hit a kernel oops on
+its first writable arm. This revision must not land. The retry needs to
+prove the growth path, all selector cuts, erased headers, and 64 MiB
+reuse, not just repeat the surviving prefix test.
+
+Private signed revision `df4fd3996` installed on an empty disconnected
+receiver. The 31-boot mounted prefix gate passed, including witness-only,
+one-normal, and settled selector cuts; 32 native overwrite acknowledgments
+kept the same canonical Pool receipt. Both carriers rejected all six
+selected-data corruption shapes in both access modes without changing the
+images. Writable FUSE folded the acknowledged prefix. The signed archive
+SHA-256 was `57f7870a749d257c6201d164398717b3ce07ac34bf20137ddb9f34ddb934b763`;
+carrier checkset SHA-256
+`95058adc81155b65d7f1c80f36c87cb4a5b6bf5e3d2c89eeb33b410fbd2fa346`.
+
+The full-sync growth gate passed live and repaired native-to-FUSE handoff
+for shape 0, including matching nanosecond timestamps. A fresh VM for shape
+2 reported a NULL instruction fetch in `kworker/0:0H` with no usable task
+backtrace. A separate diagnostic run also reproduced the oops in the shape
+2 seed boot; these are distinct booted images, not repeated mounts in one
+kernel. The cause is not yet established. The signed revision must not land.
+
+Mounted 64 MiB FUSE reuse again produced a selected empty inventory with
+stale data at its first byte. FUSE read the unchanged image, but native
+headless read-only import returned `EUCLEAN`. The same refusal persisted on
+an isolated clone with only the first header zeroed. The two label copies
+also differed; native admission requires exact agreement before it checks
+any raw record. FUSE clean export passed native headless import but moved
+the inventory. Restoring only the matching exported labels on a separate
+copy also passed native import with the original inventory and stale bytes
+unchanged. The fixture now tests that exact raw cut behind clean labels;
+this does not qualify unclean FUSE-to-native ownership transfer. Diagnostic
+checkset SHA-256 `5c9429eda5f407ace92897e2602f0cefdfe9cd539e8467d70c9d9f86e7a75f91`.
+The same diagnostic reproduced the growth oops under TCG. Three KVM
+trials of the shape 2 seed and live write passed, so neither the cause
+nor a fix is established by rerunning that pair.
+
+The clean-label rerun with the same signed binaries mounted both read-only
+carriers without mutation, including the injected old-epoch header. The
+first native writable `pwrite` failed with `EOPNOTSUPP` after successful
+import and mount. A captured rerun confirmed that writable admission had
+zeroed the stale header but left all three receipt selectors unchanged. The
+selected Pool had no reclaim cursors; its inline filesystem manifest held
+one extent map for the target and another for the independent guard.
+The old fold planner required the target to be the only map, so it could
+not quote this ordinary overwrite. The captured media and inspection
+checkset SHA-256 is
+`6ff07632d99f09ee650aaf1f1e620eeba146d3850435704e43fdf09dfb4145c0`.
+
+The candidate checks each receipted allocator map against its immutable
+key and edits only the unique target row. Its fresh locator is beyond the
+ends of the checked maps in that dataset. Coq and coqchk checked ten closed
+`OrdinaryNativeFold` obligations, including exact preservation of unrelated
+rows and refusal of a missing or duplicate target (proof log SHA-256
+`3efc2c91d5ad353bf5666e95e8546d97821acdec5848670eca84f6ff7d2c0c98`).
+The expanded reuse gate checks exact append selection and unchanged native
+and FUSE reads of the guard and overwrite before and after the native fold.
+The signed `1e165479a` candidate built the workspace and both native
+modules, installed on a disconnected receiver, and passed the 31-boot
+mounted prefix gate. The full-sync growth seed passed, but the live
+shape-0 guest faulted at instruction address zero before acknowledging a
+write. In the clean-label reused-inventory gate, both carriers read the
+unmodified clone and FUSE read the foreign-epoch clone. Native read-only
+import, mount, content checks, unmount and export on the foreign-epoch
+clone returned successfully, then the guest faulted at instruction address
+zero before verifying the post-export member hash. Native overwrite and
+fold were not reached. Neither gate passed.
+
+| Exact signed candidate evidence | SHA-256 |
+| --- | --- |
+| Transfer archive | `31a58fa699c5637479bb3a1d7b6c2c9055695d055254d0d33ef3552a3cf73960` |
+| Receiver checkset | `ea16a2afa8291e31db937e572d92cc5b6fba929ccc859104225ab6deaf0fc58c` |
+| Mounted carrier checkset | `a5b45f8db2e6fa326b98fa8276eeb2418dcd192f75c27903c762661f4b4b72285b` |
+| Native VFS module | `7de13f0ae488da8c8413283c5971cfc614cc8b5263eaa68057bf78ac4f0705f6` |
+| Full-sync growth fault console | `d72fd903c2fe22c8b90a40df79321cb77a576cf240b33b34265a59c1448e1449` |
+| Foreign-epoch native read-only fault console | `78cc577840d7b4f3a4c2b9f981f353bbf79b0ce83f2a6b98474bc12afde38a1a` |
+
+Disassembly of that module shows 16,336 bytes of fixed reservations on
+`open_owned → verify_root → verify_root_once → select_mount → admit →
+checkpoint::select`, before saved registers, return addresses, worker
+frames, or lower I/O. This is a stack-budget defect on this 16 KiB x86
+kernel, not an attribution of either instruction-fetch fault. Four paired
+read-only boots through FUSE and native VFS on the earlier retained
+foreign-epoch fixture passed with these same binaries; that repeat did
+not reproduce the fault and does not qualify the actual reused-inventory
+gate. Keep the candidate private until both failing gates pass again.
+
+**Stack-budget correction on installed candidate `93d96a825`.** Native
+verification allocates its result before admission can repair or publish,
+and materializes the owned return value only after admission unwinds. This
+removes the measured overlap without changing selection or fence order.
+The signed candidate passed a disconnected install, canonical FUSE/ublk
+VM recovery, both native handoff gates, and all eight mirror prepare versus
+acknowledgment arms with one erased normal selector. The installed binaries
+passed the 31-boot prefix check, 15-boot full-sync growth check, and 20-boot
+reused-inventory check. The reused window started at byte 294912 and still
+held an epoch-zero frame under an empty epoch-five inventory. Native append
+and fold preserved the unrelated guard, and FUSE read the same bytes.
+
+| Exact candidate evidence | SHA-256 |
+| --- | --- |
+| Transfer archive | `43b79b551ba6e5e69d1f16570f1b24c66cc7ebbcb864597dbd94820e65e39201` |
+| Receiver checkset | `caff7b25e0ee69fb9e860e353b371f1f05abba2695aa674909eb3853520a1a85` |
+| Mirror erasure checkset | `806d8c9e66e093c349adc3f5d77698cba77cdbb5279c361684bef78ab1ca7424` |
+| Mounted carrier checkset | `e19b3d56d9ef7562984a183bd097d7d6ea7dca27eed915706d0ab9a042451a3b` |
+
+The VM runs do not attribute either earlier instruction-fetch fault or
+qualify physical power loss. They do not cover the later native clean
+read-only chunk reread or the updated mirror reclaim classification.
+
+**Combined candidate `cff75f1a4`: rejected.** Its installed VM recovery,
+both native handoffs, mirror erasure, full-sync growth, and live read damage
+checks passed. The first native overwrite failed with `EUCLEAN` in both the
+prefix and reused-window histories. The new clean read-only chunk path also
+ran inside overwrite credit admission, where the fold quote requires
+resident bytes. Keep that admission read-only but request resident extents;
+stream chunks only for clean read-only mounts. Both overwrite arms and the
+live read damage case must pass together before landing the change.
+
+**Installed correction `47b215cb0`.** Offline install, canonical VM
+recovery and corruption refusal, both native handoffs, and all eight mirror
+selector erasure cases passed on the same signed package. All 69 boots of
+the four mounted checks passed: 31 prefix, 15 full-sync growth, 20 reused
+inventory, and three live read damage and restoration. The reused window
+had descriptor 66748416, started at byte 294912 and retained an epoch-zero
+record under an empty epoch-five inventory. The after-mount damage check
+still denied the native read without copying bytes or modifying the member.
+
+The same package passed named and pinned virtiofs reset and host handback,
+including a replacement guest with reused, scrubbed RAM. It passed
+vhost-user-blk reset in flight, barrier failure and selector failure,
+with host readback and successor recovery. These are VM histories, not
+physical power-loss or on-board qualification.
+
+| Exact candidate evidence | SHA-256 |
+| --- | --- |
+| Signed transfer archive | `e3efbbef9d0fa8ea52964ce753afc8a6ad18596d8c5e33db99aeab2724b53b2c` |
+| Offline receiver checkset | `3bc3fecee6302da59933ece63d56103424882ff3364a1d7d05d2ad60f00c1052` |
+| Mirror erasure checkset | `728b3903c8df7c4b4608f95386431ef3db703c9a6d1bb1c5b0c99e34792eb838` |
+| Mounted carrier checkset | `0a8f9941ad2792a0ad4bd8b2619f3e4aab014bc94280f8f99056dd003584a193` |
+| Retained guest checkset | `25e9c71e85ad6724094486b48313292da0e0e77926598284bd6382426d68965f` |
+
+**Exact ordered overwrite window.** The singleton selector binds the
+same Pool receipt, dataset, base filesystem authentication tag, active span,
+and the exact contiguous data, entry, and historical head records. Linux VFS
+and FUSE authenticate the same window and refuse before repair if any of
+those records differ. Signed coverage does not waive that check; a folded
+prefix must also reproduce the verified checkpoint bytes. FUSE can read and
+fold the native prefix but does not publish it. The EOF intent writer stays
+disabled.
+
+Signed QA revision `04d1b2454` installed disconnected on Linux 7.3.8.
+The 17-boot covered-prefix suite included valid same-seed substitutions of
+the last row and a fully overwritten row, before and after the covering
+checkpoint. Both carriers refused both substitutions in both states without
+changing the member. All 15 sync-growth boots passed, including expected
+`EUCLEAN` at the previous NULL instruction fetch, and all 10 full-sync boots
+passed. Cross-inode full-sync reopened both files and the exact timestamps
+through native VFS and read-only FUSE without changing the member.
+
+The native `receipt::admit` prologue reserves 3,944 bytes in this package,
+compared with 7,208 in the failing `7ecf99a69` package. This is not a bound
+on total stack depth or proof of the earlier crash's cause. Coq and coqchk
+checked exact window arithmetic and the modeled admission and scratch
+properties. The ordered digest theorem assumes the fixed-format step is
+collision resistant; it does not prove that premise or kernel behavior.
+
+| Exact QA evidence for `04d1b2454` | SHA-256 |
+| --- | --- |
+| Signed transfer | `3357973f6783b736ad8d9077a8aa2f39fe05d1bde893e881df8bedb50a7772e5` |
+| Disconnected installation | `767942bec5a0afab7ddb0678331dc15b7c66c5f2fe42699a606f06be7a9e631b` |
+| Covered prefix | `6af64f27b0f0006fe1fd87662d5543cb2ead48a8e4222a2870b43b6ab8b1ada0` |
+| Sync-growth | `4892268dd9d23dfc9455a4879a4a25e328031fdb78582e1fd9df4598d53327cb` |
+| Full-sync | `fdd17846df2a1c24bf901db5b435cd6be989dbd84df71977896dd44e5e71bd2c` |
+| Prologue disassembly | `38fe0aaacbdc273b41a9f9c99f14647fa2d42669041f6df6e78dfa28fc845ada` |
+| Model check | `ce40bb5504655f3ff3ec4ee326e5ec97332f7171f7e68d9f3fd8c8005c140d21` |
+
+The broader alias/unlink cut rejected `04d1b2454`: after mounted range-write
+admission, the pending-prefix fault arm hit an instruction fetch fault. The
+trace reached the streaming derive-key constructor. That constructor held a
+second 1,728-byte frontier on the stack and copied it into the return place.
+Changing aggregate syntax did not eliminate that frame in the installed
+`19e53cb84` module; alias/unlink again reached the same bad instruction
+address. The next candidate routes ordinary placement seals through the
+same 81-byte singleton transcript without a tree frontier and reserves
+private fallible scratch for the variable selected-receipt transcript. The
+QA results above cannot qualify the rejected revisions.
+
+These local virtual cuts do not qualify physical power loss, clustered
+native ownership, sustained performance, or physical FPGA operation.
+
 **Rejected: mount refusal based only on the active scan stop.** A private
 signed `f321b6fdb` build installed on a disconnected receiver and passed 58
 focused VM boots. Ordinary native VFS and FUSE reopened the clean cut; all

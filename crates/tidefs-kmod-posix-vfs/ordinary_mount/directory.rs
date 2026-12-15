@@ -8,7 +8,7 @@ use super::{
 use crate::{
     blake3,
     ordinary::{
-        dirty, object::Objects, pool_root_wire::scope_filesystem_key, record_wire::checksum64,
+        dirty, object::Objects, pool_keys_wire::scope_filesystem_key, record_wire::checksum64,
     },
     root_authentication_wire as wire,
 };

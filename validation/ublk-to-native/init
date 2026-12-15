@@ -322,10 +322,10 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     else
         if [ "$mode" = ordinary-native-write-cut ]; then
             raw_choice() {
-                $bb od -An -v -tx1 -j "$1" -N 80 /dev/vda | $bb tr -d ' \n'
+                $bb od -An -v -tx1 -j "$1" -N 216 /dev/vda | $bb tr -d ' \n'
             }
             choice=$(raw_choice 282624)
-            [ "${#choice}" = 160 ]
+            [ "${#choice}" = 432 ]
             [ "$choice" = "$(raw_choice 286720)" ]
             [ "$choice" = "$(raw_choice 290816)" ]
             echo "M3B:ordinary-before-write-choice=$choice"
@@ -446,7 +446,7 @@ if [ "$mode" = ordinary-native-refusal ]; then
     tidefsctl volume create ordinary/other --size 16777216 --devices /dev/vda
     tidefsctl filesystem create ordinary/fs --devices /dev/vda
     # Capture an actual earlier selected receipt, not a forged checksum.
-    echo "M3B:pre-seed-receipt=$($bb dd if=/dev/vda bs=4096 skip=69 count=1 2>/dev/null | $bb head -c 80 | $bb od -An -v -tx1 | $bb tr -d ' \n')"
+    echo "M3B:pre-seed-receipt=$($bb dd if=/dev/vda bs=4096 skip=69 count=1 2>/dev/null | $bb head -c 216 | $bb od -An -v -tx1 | $bb tr -d ' \n')"
     previous=0
     for phase in seed reopen; do
         tidefsctl block attach "$target" --devices /dev/vda --queue-depth 8 \

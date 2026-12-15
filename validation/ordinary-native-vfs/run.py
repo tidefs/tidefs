@@ -12,19 +12,23 @@ import time
 import sys
 from pathlib import Path
 
+RAW_CHOICE_BYTES = 216
+FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
+
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
 sync_growth_only = sys.argv[-1] == '--sync-growth-only'
+reuse_empty_only = sys.argv[-1] == '--reuse-empty-only'
 full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only:
+if live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--live-read-damage-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -70,6 +74,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'blockwrite': 'M3:ordinary-block-write-ack',
               'publishfault': 'M3:ordinary-block-publication-fenced',
               'foldcut': 'M3:ordinary-fold-before-head-retire',
+              'foldcutclear': 'M3:ordinary-fold-before-intent-clear',
               'foldretire': 'M3:ordinary-foldretire-cut',
               'whole': 'M3:ordinary-whole-cut',
               'wholefold': 'M3:ordinary-wholefold-cut',
@@ -102,6 +107,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'live': 'M3:ordinary-live-cut',
               'livefault': 'M3:ordinary-livefault-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
+              'reuseempty': 'M3:ordinary-reuseempty-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'fault': 'M3:ordinary-native-write-fenced',
@@ -176,14 +182,12 @@ def fixture_targets(image, shape):
     at = image.find(b'VLOSREC1')
     while at >= 0:
         body = at + 96
-        if image[at + 12:at + 16] == b'\x60\0\0\0' and body + 192 <= len(image):
+        if image[at + 12:at + 16] == b'\x60\0\0\0' and body + FILESYSTEM_AUTHENTICATED_ROOT_BYTES <= len(image):
             candidates.append((at, body))
         at = image.find(b'VLOSREC1', at + 8)
     roots = [(at, body) for at, body in candidates
              if image[body:body + 12] == b'VFSROOT1\x06\0\0\0'
-             # Ordinary v6 has 192 bytes; the folded-intent variant
-             # appends its 32-byte coverage identity to that root.
-             and u64(image, at + 24) in (192, 224)
+             and u64(image, at + 24) == FILESYSTEM_AUTHENTICATED_ROOT_BYTES
              and image[body + 76:body + 84] == b'VFSRATH1'
              and u64(image, body + 44) == num_inodes]
     _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
@@ -372,7 +376,7 @@ def native_create(seed, kind, fill=0):
 
     def selectors(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
 
     def inode(log):
         return re.findall(r'^M3:ordinary-created-inode=(\d+)$', log, flags=re.MULTILINE)
@@ -478,7 +482,7 @@ def native_sync_growth(seed):
 
     def select(path):
         with path.open('rb') as f:
-            return [os.pread(f.fileno(), 80, at) for at in slots]
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, at) for at in slots]
 
     def stamps(log, event):
         values = re.findall(rf'^M3:grow-times-{event}=(-?\d+\.\d{{9}}:-?\d+\.\d{{9}})$', log, re.M)
@@ -525,7 +529,7 @@ def native_growth(seed):
 
     def select(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
 
     def clone(src, dst):
         sp.run(['cp', '--sparse=always', src, dst], check=True)
@@ -707,12 +711,42 @@ def native_retained_frontier(seed):
         image.unlink()
 
 
+def fail_first_fold_normal(config, start_generation, appends):
+    # Each acknowledged overwrite needs two lower flushes; this fold burns
+    # a fresh placement reservation, then flushes its frames and witness.
+    # Actual configured cut is checked against all three durable selectors.
+    flushes = 2 * appends + 2
+    first_normal = (start_generation + appends + 1) & 1
+    states = ''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                     f'new_state = "{i + 1}"\n\n' for i in range(1, flushes + 1))
+    config.write_text(states + '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                      f'state = "{flushes + 1}"\nsector = "{(282624, 286720)[first_normal] // 512}"\n')
+
+
+def assert_prepared_intent_fold(prior, staged, appends):
+    a, b, witness = staged
+    assert a == b and a[8:48] == prior[8:48]
+    assert u64(a, 0) == u64(prior, 0) + appends
+    assert any(a[48:184]) and witness[48:184] == a[48:184]
+    assert u64(witness, 0) == u64(a, 0) + 1 and u64(witness, 8) > u64(a, 8)
+    return witness
+
+
+def assert_settled_checkpoint(prior, selected, advances, folded=None):
+    a, b, witness = selected
+    assert a == b == witness and a[48:184] == bytes(136)
+    assert u64(a, 0) == u64(prior, 0) + advances and u64(a, 8) > u64(prior, 8)
+    if folded is not None:
+        assert a[8:48] == folded[8:48] and u64(a, 0) == u64(folded, 0) + 1
+    return a
+
+
 def native_metadata_sync(seed, full_sync=False):
     slots = (282624, 286720, 290816)
 
     def selected(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
 
     def stamps(log, event):
         prefix = f'M3:mtime-ctime-{event}='
@@ -721,12 +755,10 @@ def native_metadata_sync(seed, full_sync=False):
         return values
 
     original = selected(seed)
-    assert original == [original[0]] * 3
+    assert original == [original[0]] * 3 and original[0][48:184] == bytes(136)
     generation, birth = struct.unpack_from('<QQ', original[0])
-    sector = slots[(generation + 1) & 1] // 512
     conf = evidence / 'native-metadata-sync-fault.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
-                    f'sector = "{sector}"\n')
+    fail_first_fold_normal(conf, generation, 2)
     for armed in (False, True):
         phase = ('fullsync' if full_sync else 'metasync') + ('fault' if armed else '')
         image = work / f'{phase}.raw'
@@ -739,13 +771,15 @@ def native_metadata_sync(seed, full_sync=False):
             assert len(expected) == 1 and before != expected
         else:
             assert expected == []
-        stage = selected(image)
-        assert u64(stage[2], 0) == generation + 1 and u64(stage[2], 8) > birth
+        folded = None
         if armed:
             assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live
-            assert stage[:2] == original[:2]
-            cold = boot(image, 'inline', 'metacold', 'metasync-original-selector')
-            assert stamps(cold, 'observed') == before
+            staged = selected(image)
+            folded = assert_prepared_intent_fold(original[0], staged, 2)
+            cold = boot(image, 'inline', 'metacold', 'metasync-acknowledged-overwrites')
+            # Native read-only retains the committed inode timestamps before
+            # the selected checkpoint, but must return both overwrite bytes.
+            assert stamps(cold, 'observed') == before and selected(image) == staged
             repaired = boot(image, 'inline', 'metarepair')
             observed = stamps(repaired, 'observed')
             if full_sync:
@@ -754,12 +788,13 @@ def native_metadata_sync(seed, full_sync=False):
                 expected = observed
             else:
                 assert observed == expected
-        assert selected(image) == [stage[2]] * 3
+        settled = assert_settled_checkpoint(original[0], selected(image), 4, folded)
         cold = boot(image, 'inline', 'metahandoff', f'{phase}-native-fuse')
         assert stamps(cold, 'observed') == expected * 2
-        assert selected(image) == [stage[2]] * 3
+        assert selected(image) == [settled] * 3
         (evidence / f'{phase}-selectors.txt').write_text(
-            f'old={generation}/{birth} new={u64(stage[2], 0)}/{u64(stage[2], 8)} repaired={armed}\n')
+            f'old={generation}/{birth} overwrites={generation + 1},{generation + 2} '
+            f'fold={generation + 3}/{u64(settled, 8)} clear={u64(settled, 0)}/{u64(settled, 8)} repaired={armed}\n')
         image.unlink()
 
 
@@ -767,7 +802,7 @@ def native_live_fold(seed):
     slots = (282624, 286720, 290816)
     def selected(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
     original = selected(seed)
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
@@ -805,7 +840,7 @@ def native_partial_fold(full):
     slots = (282624, 286720, 290816)
     def selected(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
     original = selected(full)
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
@@ -843,7 +878,7 @@ def native_whole_fold(disk):
     offsets = (282624, 286720, 290816)
     def selected(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in offsets]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in offsets]
     original = selected(arm)
     boot(arm, 'inline', 'whole')
     assert selected(arm) == original
@@ -878,13 +913,13 @@ def native_whole_fold(disk):
             media.flush()
             os.fdatasync(f.fileno())
         try:
-            media[offsets[2]:offsets[2] + 80] = original[2]
+            media[offsets[2]:offsets[2] + RAW_CHOICE_BYTES] = original[2]
             media.flush()
             os.fdatasync(f.fileno())
             out = boot(broken, 'inline', 'repairbad', 'repair-missing-witness')
             assert 'unwitnessed newer Pool root' in out
         finally:
-            media[offsets[2]:offsets[2] + 80] = incomplete[2]
+            media[offsets[2]:offsets[2] + RAW_CHOICE_BYTES] = incomplete[2]
             media.flush()
             os.fdatasync(f.fileno())
     # Construct the exact stopped state by persisting only the encoded
@@ -955,9 +990,9 @@ def native_block_publication(disk):
         generation, birth = struct.unpack_from('<QQ', media, slots[0])
     boot(arm, 'inline', 'blockwrite')
     with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        observed = media[slots[0]:slots[0] + 80]
+        observed = media[slots[0]:slots[0] + RAW_CHOICE_BYTES]
         final_generation, final_birth = struct.unpack_from('<QQ', observed)
-        assert all(media[o:o + 80] == observed for o in slots)
+        assert all(media[o:o + RAW_CHOICE_BYTES] == observed for o in slots)
         assert final_generation == generation + 2 and final_birth > birth
     boot(arm, 'inline', 'blockchecked')
     arm.unlink()
@@ -968,8 +1003,8 @@ def prepared_pool_root(disk):
     sp.run(['cp', '--sparse=always', disk, arm], check=True)
     offsets = (282624, 286720, 290816)
     with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        old = media[offsets[0]:offsets[0] + 80]
-        assert all(media[o:o + 80] == old for o in offsets)
+        old = media[offsets[0]:offsets[0] + RAW_CHOICE_BYTES]
+        assert all(media[o:o + RAW_CHOICE_BYTES] == old for o in offsets)
         generation, birth = struct.unpack_from('<QQ', old)
         assert generation and birth
     config = evidence / 'pool-root-prepare.conf'
@@ -981,8 +1016,8 @@ def prepared_pool_root(disk):
     out = boot(arm, 'inline', 'publishfault', fault=f'blkdebug:{config}:{arm}')
     assert 'I/O error, dev vda' in out
     with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        assert all(media[o:o + 80] == old for o in offsets[:2])
-        witness = media[offsets[2]:offsets[2] + 80]
+        assert all(media[o:o + RAW_CHOICE_BYTES] == old for o in offsets[:2])
+        witness = media[offsets[2]:offsets[2] + RAW_CHOICE_BYTES]
         new_generation, new_birth = struct.unpack_from('<QQ', witness)
         assert new_generation == generation + 1 and new_birth > birth
         receipts = {}
@@ -1054,15 +1089,15 @@ def prepared_pool_root(disk):
     arm.unlink()
 
 
-def selected_before_retirement(disk, read_only=False, donor=None):
+def selected_before_retirement(disk, read_only=False, donors=()):
     arm = work / 'selected-before-retirement.raw'
     sp.run(['cp', '--sparse=always', disk, arm], check=True)
     slots = (282624, 286720, 290816)
     label = 256 << 10
     def read_state(path):
         with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            selector = media[slots[0]:slots[0] + 80]
-            assert all(media[o:o + 80] == selector for o in slots)
+            selector = media[slots[0]:slots[0] + RAW_CHOICE_BYTES]
+            assert all(media[o:o + RAW_CHOICE_BYTES] == selector for o in slots)
             head, root, stop, frames = None, None, 294912, {}
             while media[stop:stop + 8] == b'VLOSREC1':
                 length = u64(media, stop + 24)
@@ -1080,10 +1115,15 @@ def selected_before_retirement(disk, read_only=False, donor=None):
             labels = media[:label], media[-label:]
             return selector, head, key, root, stop, labels
     old, head, key, root, _, clean_labels = read_state(arm)
-    boot(arm, 'inline', 'foldcut', extra=f'tidefs_head_key={key.hex()}')
+    boot(arm, 'inline', 'foldcutclear' if read_only else 'foldcut', extra=f'tidefs_head_key={key.hex()}')
     new, head_after, key_after, new_root, stop, labels = read_state(arm)
     assert u64(new, 0) > u64(old, 0) and u64(new, 8) > u64(old, 8)
     assert (head, key) == (head_after, key_after) and new_root > root
+    if read_only:
+        assert u64(new, 0) == u64(old, 0) + 1
+        assert old[48:184] == new[48:184] and any(new[48:184])
+        assert u64(new, 136) == head + 232
+        assert u64(new, 144) == u64(old, 144) and any(new[152:184])
     with arm.open('r+b', buffering=0) as f:
         f.seek(stop)
         assert f.read(96) == bytes(96)
@@ -1118,34 +1158,42 @@ def selected_before_retirement(disk, read_only=False, donor=None):
             f'covered-active-head=32 selected-member={before} native=acknowledged fuse={states}\n')
         if states != ['acknowledged'] * 2:
             raise SystemExit(f'M3 covered read-only FUSE: expected acknowledged, observed {states}')
-        if donor is not None:
-            # Keep the covered head, selected Pool root and successor exactly
-            # as produced by the real fold. Replace only the last payload and
-            # entry with ordinary native records from the same seed image.
-            # Unlike a flipped byte, both carry valid framing and digests.
+        for variant, slot, donor in donors:
+            # Both alternate frames were emitted and acknowledged by a real
+            # writer on the same member. The exact head and selector survive.
+            # Slot 3 is completely overwritten: the final projection alone
+            # cannot distinguish it, even on the already folded clone.
+            at = head - (31 - slot) * (225 + 325 + 232) - (225 + 325)
             with donor.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                final = head - (224 + 101) - (224 + 1)
-                assert staged(media, final, 31, 0, b'X') == head
-                alternate = media[final:head]
+                end = staged(media, at, slot, 0, b'X')
+                assert end == at + 225 + 325
+                alternate = media[at:end]
             with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                assert staged(media, final, 31, 0, b'O') == head
+                assert staged(media, at, slot, 0, b'O') == end
                 for relative in (0, 225):
-                    start = final + relative
+                    start = at + relative
                     assert media[start + 16:start + 32] == alternate[relative + 16:relative + 32]
                     assert media[start + 56:start + 88] == alternate[relative + 56:relative + 88]
-            with arm.open('r+b') as member:
-                member.seek(final)
-                member.write(alternate)
-                member.flush()
-                os.fsync(member.fileno())
-            assert read_state(arm)[:5] == (new, head, key, new_root, stop)
-            disagreeing = digest()
-            assert disagreeing != before
-            out = boot(arm, 'inline', 'fuseviewmismatch', 'selected-valid-tail-disagreement')
-            assert 'M3:readonly-fuse-covered-disagreement-denied' in out
-            assert digest() == disagreeing, 'refusal wrote the member'
-            with (evidence / 'fold-selected-read-only-view.txt').open('a') as log:
-                log.write(f'valid-different-tail={disagreeing} fuse=refused selectors-and-head=unchanged\n')
+            for state, good in (('covered', arm), ('pending', disk)):
+                bad = work / f'{state}-selected-{variant}.raw'
+                sp.run(['cp', '--sparse=always', good, bad], check=True)
+                with bad.open('r+b') as member:
+                    member.seek(at)
+                    assert member.write(alternate) == len(alternate)
+                    member.flush()
+                    os.fsync(member.fileno())
+                assert read_state(bad) == read_state(good)
+                with bad.open('rb') as member:
+                    changed = hashlib.file_digest(member, 'sha256').hexdigest()
+                stem = f'{state}-valid-{variant}'
+                boot(bad, 'inline', 'foldcoveredbad', stem + '-native')
+                out = boot(bad, 'inline', 'fuseprefixbad', stem + '-fuse')
+                assert 'selected intent prefix identity differs' in out
+                with bad.open('rb') as member:
+                    assert hashlib.file_digest(member, 'sha256').hexdigest() == changed
+                with (evidence / 'fold-selected-read-only-view.txt').open('a') as log:
+                    log.write(f'{stem}={changed} native=refused fuse=refused selectors-and-head=unchanged\n')
+                bad.unlink()
         arm.unlink()
         return
     broken = work / 'after-head-before-reuse.raw'
@@ -1156,7 +1204,7 @@ def selected_before_retirement(disk, read_only=False, donor=None):
     output = boot(broken, 'inline', 'foldretirefault', fault=f'blkdebug:{config}:{broken}')
     assert 'I/O error, dev vda' in output
     with broken.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        assert all(media[o:o + 80] == new for o in slots)
+        assert all(media[o:o + RAW_CHOICE_BYTES] == new for o in slots)
         assert media[stop:stop + 12] == b'VLOSREC1\3\0\2\0'
         assert media[stop + 56:stop + 88] == key and u64(media, stop + 24) == 0
         assert media[stop + 224:stop + 320] == bytes(96)
@@ -1164,7 +1212,7 @@ def selected_before_retirement(disk, read_only=False, donor=None):
     broken.unlink()
     boot(arm, 'inline', 'foldretire')
     with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        assert all(media[o:o + 80] == new for o in slots)
+        assert all(media[o:o + RAW_CHOICE_BYTES] == new for o in slots)
         assert all(media[stop + i * 224:stop + i * 224 + 12] == b'VLOSREC1\3\0\2\0'
                    for i in range(65))
         reused = stop + 65 * 224
@@ -1193,7 +1241,7 @@ def native_cross_rename(fill, replace, link=None):
 
     def selectors(image):
         with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
 
     with seed.open('xb') as f:
         f.truncate(96 << 20)
@@ -1293,7 +1341,7 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
 
     def selected(disk):
         with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            return [media[o:o + 80] for o in slots]
+            return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
 
     for phase in ('crosssync', 'crosssyncfault', 'crosssyncunlink', 'crosssyncpending', 'crosssyncpendingfault'):
         disk = work / f'{tag}-{phase}.raw'
@@ -1302,11 +1350,11 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
         label = phase.removeprefix('crosssync') or 'sync'
         if phase.endswith('fault'):
             cfg = evidence / f'{tag}-checkpoint-{label}-cut.conf'
-            cfg.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
-                           f'sector = "{slots[(generation + 1) & 1] // 512}"\n')
-            run(disk, phase, label, f'blkdebug:{cfg}:{disk}')
+            fail_first_fold_normal(cfg, generation, 1)
+            fault = run(disk, phase, label, f'blkdebug:{cfg}:{disk}')
+            assert 'I/O error, dev vda' in fault
             stage = selected(disk)
-            assert stage[:2] == old[:2] and u64(stage[2], 0) == generation + 1
+            folded = assert_prepared_intent_fold(old[0], stage, 1)
             before = digest(disk)
             assert observed(run(disk, 'crosssynccold', label + '-old'), 2)[0] == identity[0]
             assert digest(disk) == before
@@ -1316,8 +1364,8 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
                 # The prepared whole chunk differs from both the old chunk and
                 # the acknowledged one-byte intent. Damage just that dependency.
                 needle = b'Cross parent durable bytes\n'
-                at = image.find(needle)
-                assert at >= 96 + 44 and image.find(needle, at + 1) < 0
+                at = image.find(needle, u64(stage[0], 136))
+                assert at >= u64(stage[0], 136) + 96 + 44 and image.find(needle, at + 1) < 0
                 assert image[at-44:at-36] == b'VFSCHNK1'
                 image[at] ^= 0x80
                 image.flush()
@@ -1327,11 +1375,10 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
             assert digest(damaged) == damaged_hash
             damaged.unlink()
             live = run(disk, 'crosssyncpendingrepair' if gone else 'crosssyncrepair', label + '-repair')
-            assert selected(disk) == [stage[2]] * 3
+            assert_settled_checkpoint(old[0], selected(disk), 3, folded)
         else:
             live = run(disk, phase, phase)
-            stage = selected(disk)
-            assert stage == [stage[2]] * 3 and u64(stage[2], 0) == generation + 1 + (phase == 'crosssyncunlink')
+            assert_settled_checkpoint(old[0], selected(disk), 3 + (phase == 'crosssyncunlink'))
         before = digest(disk)
         count = 1 if gone else 2
         cold = run(disk, 'crosssyncgone' if gone else 'crosssynccold', phase + '-cold')
@@ -1369,21 +1416,66 @@ def read_only_fuse_prefix():
     boot(disk, 'inline', 'seed')
     before = disk.read_bytes()
     assert outcome(read_only(disk, 'fuseview', 'clean-fuse-read-only')) == 'predecessor'
+    slots = (282624, 286720, 290816)
+    if not read_only_refusal_only:
+        # Use the exact bytes emitted by one acknowledged writer. Preserve
+        # all frames and choose real selector copies from either side of
+        # the transition, rather than inventing a checksum or a mock head.
+        single = work / 'same-member-first-overwrite.raw'
+        sp.run(['cp', '--sparse=always', disk, single], check=True)
+        boot(single, 'inline', 'resumezero', 'acknowledge-first-overwrite')
+        previous = before[slots[0]:slots[0] + RAW_CHOICE_BYTES]
+        with single.open('rb') as f:
+            successor, mate, witness = [os.pread(f.fileno(), RAW_CHOICE_BYTES, at) for at in slots]
+        assert successor == mate == witness
+        assert u64(successor, 0) == u64(previous, 0) + 1 and successor[8:48] == previous[8:48]
+        first_normal = u64(successor, 0) & 1
+        for label, selected_slots, expect in (
+            ('unselected-frames', (), 'predecessor'),
+            ('witness-only', (2,), 'predecessor'),
+            ('one-normal-and-witness', (first_normal, 2), 'first-overwrite'),
+            ('settled-overwrite', (0, 1, 2), 'first-overwrite'),
+        ):
+            arm = work / f'{label}.raw'
+            sp.run(['cp', '--sparse=always', single, arm], check=True)
+            with arm.open('r+b') as member:
+                for i, at in enumerate(slots):
+                    member.seek(at)
+                    member.write(successor if i in selected_slots else previous)
+                member.flush()
+                os.fsync(member.fileno())
+            read_only(arm, 'pendingold' if expect == 'predecessor' else 'pendingselected', f'{label}-native')
+            assert outcome(read_only(arm, 'fuseview', f'{label}-fuse')) == expect
+            arm.unlink()
+        single.unlink()
     boot(disk, 'inline', 'cut')
     after = disk.read_bytes()
-    slots = (282624, 286720, 290816)
+    old, chosen = (image[slots[0]:slots[0] + RAW_CHOICE_BYTES] for image in (before, after))
     for slot in slots:
-        assert before[slot:slot + 80] == after[slot:slot + 80], 'seed Pool selector changed'
-    start = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
+        assert before[slot:slot + RAW_CHOICE_BYTES] == old
+        assert after[slot:slot + RAW_CHOICE_BYTES] == chosen
+    assert chosen[8:48] == old[8:48] and old[48:184] == bytes(136)
+    assert u64(chosen, 0) == u64(old, 0) + 32
+    assert any(chosen[64:96])  # keyed committed-root identity of the intent base
+    assert after[274432:274432 + 88] == before[274432:274432 + 88]
+    for i, stop in enumerate((*slots, 294912)):
+        begin = 0 if i == 0 else slots[i - 1] + RAW_CHOICE_BYTES
+        assert before[begin:stop] == after[begin:stop]
+    start = next(i for i in range(294912, len(before)) if before[i] != after[i])
     cursor = start
     writes = [(9, b'fresh'), (11, b'ZY'), (15, b'FS')]
     writes += [(0, b'O' if i & 1 else b'o') for i in range(3, 32)]
     for entry, (offset, payload) in enumerate(writes):
-        payload_at = cursor + 96
-        cursor = staged(after, cursor, entry, offset, payload)
-        assert after[cursor:cursor + 8] == b'VLOSREC1' and u64(after, cursor + 24) == 8
-        assert u64(after, cursor + 96) == entry + 1
-        cursor += 96 + 8 + 16 + 112
+        data_at = cursor
+        entry_at = data_at + 224 + len(payload)
+        head_at = staged(after, cursor, entry, offset, payload)
+        assert after[head_at:head_at + 8] == b'VLOSREC1' and u64(after, head_at + 24) == 8
+        assert u64(after, head_at + 96) == entry + 1
+        cursor = head_at + 232
+    assert u64(chosen, 136) == cursor
+    assert u64(chosen, 144) == u64(after, head_at + 16)
+    assert any(chosen[152:184]) and chosen[152:184] != after[cursor - 64:cursor - 32]
+    assert before[294912:start] == after[294912:start]
     assert before[cursor:] == after[cursor:] and after[cursor:cursor + 96] == bytes(96)
     assert digest(disk) == hashlib.sha256(after).hexdigest()
     read_only(disk, 'pending', 'cut-native-read-only')
@@ -1391,26 +1483,31 @@ def read_only_fuse_prefix():
     assert seen[0] == seen[1]
     read_only(disk, 'pending', 'cut-native-read-only-again')
     if not read_only_refusal_only:
-        damaged = work / 'same-member-selected-damage.raw'
-        sp.run(['cp', '--sparse=always', disk, damaged], check=True)
-        with damaged.open('r+b') as member:
-            member.seek(payload_at)
-            original = member.read(1)
-            assert original == writes[-1][1]
-            member.seek(payload_at)
-            member.write(bytes([original[0] ^ 0x80]))
-            member.flush()
-            os.fsync(member.fileno())
-        assert 'M3:readonly-fuse-selected-damage-denied' in read_only(
-            damaged, 'fuseviewbad', 'selected-last-payload-damaged')
-        damaged.unlink()
+        for name, pos in (
+            ('data-header', data_at), ('data-body', data_at + 96),
+            ('data-footer', entry_at - 128), ('entry-body', entry_at + 96),
+            ('head-body', head_at + 96),
+            ('erased-data-header', data_at),
+        ):
+            damaged = work / f'same-member-selected-{name}.raw'
+            sp.run(['cp', '--sparse=always', disk, damaged], check=True)
+            with damaged.open('r+b') as member:
+                member.seek(pos)
+                original = member.read(1)
+                member.seek(pos)
+                member.write(bytes(96) if name.startswith('erased-') else bytes([original[0] ^ 0x80]))
+                member.flush()
+                os.fsync(member.fileno())
+            read_only(damaged, 'pendingbad', f'selected-{name}-native-denied')
+            read_only(damaged, 'fuseprefixbad', f'selected-{name}-fuse-denied')
+            damaged.unlink()
     assert digest(disk) == hashlib.sha256(after).hexdigest()
     boot(disk, 'inline', 'replay', 'cut-fuse-writable-fold')
     assert digest(disk) != hashlib.sha256(after).hexdigest()
     assert outcome(read_only(disk, 'fuseview', 'folded-fuse-read-only')) == 'acknowledged'
     read_only(disk, 'folded', 'folded-native-read-only')
     (evidence / 'readonly-range-view.txt').write_text(
-        f'acknowledged-head=32 unchanged-pool-selectors=3 first-data={start} stop={cursor}\n'
+        f'acknowledged-head=32 unchanged-pool-receipt=3 first-data={start} stop={cursor}\n'
         f'native-read-only=acknowledged fuse-read-only={seen[0]} fuse-writable=acknowledged\n'
         f'before={hashlib.sha256(before).hexdigest()} pending={hashlib.sha256(after).hexdigest()} '
         f'folded={digest(disk)}\n')
@@ -1418,6 +1515,120 @@ def read_only_fuse_prefix():
     expected = 'refused' if read_only_refusal_only else 'acknowledged'
     if seen != [expected] * 2:
         raise SystemExit(f'M3 read-only FUSE: expected {expected}, observed {seen[0]} for the acknowledged prefix')
+
+
+if reuse_empty_only:
+    disk = work / 'inventory-reuse.raw'
+    with disk.open('xb') as f:
+        f.truncate(64 << 20)
+    boot(disk, 'inline', 'seed')
+    label_len = 256 << 10
+    back = disk.stat().st_size - label_len
+    with disk.open('rb') as f:
+        prior = os.pread(f.fileno(), 96, 294912)
+        labels = tuple(os.pread(f.fileno(), label_len, at) for at in (0, back))
+    assert labels[0][:4096] == labels[1][:4096] and labels[0][297] == 1
+    boot(disk, 'inline', 'reuseempty', seconds=180)
+    image = disk.read_bytes()
+    slots = [274432, 278528]
+    assert image[slots[0]:slots[0] + 88] == image[slots[1]:slots[1] + 88]
+    desc = u64(image, slots[0] + 16)
+    start = u64(image, desc + 16)
+    epoch = u64(image, desc + 8)
+    assert image[desc:desc + 8] == b'TFRAWDES' and u64(image, desc + 72) > 0 and epoch > 1
+    assert prior[:8] == b'VLOSREC1' and u64(prior, 88) < epoch
+    stop = image[start:start + 96]
+    assert stop != bytes(96) and (stop[:8] != b'VLOSREC1' or u64(stop, 88) != epoch)
+    before = hashlib.sha256(image).hexdigest()
+    raw_digest = hashlib.sha256(memoryview(image)[label_len:back]).hexdigest()
+    dirty_labels = (image[:label_len], image[back:])
+    print(f'epoch={epoch} descriptor={desc} start={start} stop-magic={stop[:8]!r} stop-epoch={u64(stop, 88)}', flush=True)
+    del image
+    boot(disk, 'inline', 'reuseview', 'actual-fuse-selected-inventory')
+    with disk.open('rb') as member:
+        assert hashlib.file_digest(member, 'sha256').hexdigest() == before
+    # The unclean FUSE owner's labels are not native clean-export custody.
+    # Supply the fixture's original exported identity without changing any
+    # post-cut byte between the two labels, even if a real FUSE export
+    # would rotate the inventory and lose this exact test boundary.
+    with disk.open('r+b') as member:
+        for at, data in zip((0, back), labels):
+            assert os.pwrite(member.fileno(), data, at) == len(data)
+        os.fdatasync(member.fileno())
+    with disk.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        middle = memoryview(media)[label_len:back]
+        assert hashlib.sha256(middle).hexdigest() == raw_digest
+        del middle
+        clean_digest = hashlib.sha256(media).hexdigest()
+    boot(disk, 'inline', 'reusenative', 'actual-native-selected-inventory')
+    with disk.open('rb') as member:
+        assert hashlib.file_digest(member, 'sha256').hexdigest() == clean_digest
+    (evidence / 'inventory-reuse-cut.txt').write_text(
+        f'epoch={epoch} first-header={start} unchanged-raw-region={raw_digest}\n'
+        f'cut={before} exported-label-fixture={clean_digest} labels-restored={dirty_labels != labels}\n')
+    def read_at(path, at, size):
+        with path.open('rb') as member:
+            data = os.pread(member.fileno(), size, at)
+        assert len(data) == size
+        return data
+
+    def image_digest(path):
+        with path.open('rb') as member:
+            return hashlib.file_digest(member, 'sha256').hexdigest()
+
+    def reuse_selectors(path):
+        choice, mate, witness = [read_at(path, at, RAW_CHOICE_BYTES)
+                                 for at in (282624, 286720, 290816)]
+        assert choice == mate == witness
+        return choice
+
+    predecessor = reuse_selectors(disk)
+    span = read_at(disk, slots[0], 88)
+    assert u64(span, 8) == epoch and predecessor[48:184] == bytes(136)
+    for label, header in [('foreign-epoch', prior), ('stale-bytes', bytes([0xA7]) * 96)]:
+        arm = work / f'reuse-{label}.raw'
+        sp.run(['cp', '--sparse=always', disk, arm], check=True)
+        with arm.open('r+b') as member:
+            member.seek(start)
+            member.write(header)
+            member.flush()
+            os.fsync(member.fileno())
+        with arm.open('rb') as member:
+            before = hashlib.file_digest(member, 'sha256').hexdigest()
+        boot(arm, 'inline', 'reuseview', f'{label}-fuse-read-only')
+        boot(arm, 'inline', 'reusenative', f'{label}-native-read-only')
+        with arm.open('rb') as member:
+            assert hashlib.file_digest(member, 'sha256').hexdigest() == before
+        boot(arm, 'inline', 'resumezero', f'{label}-native-append')
+        chosen = reuse_selectors(arm)
+        assert u64(chosen, 0) == u64(predecessor, 0) + 1 and chosen[8:48] == predecessor[8:48]
+        assert read_at(arm, slots[0], 88) == read_at(arm, slots[1], 88) == span
+        assert u64(chosen, 96) == epoch and chosen[104:136] == span[24:56]
+        end = u64(chosen, 136)
+        assert start < end <= u64(read_at(arm, desc, 32), 24)
+        frames = read_at(arm, start, end - start)
+        head = staged(frames, 0, 0, 9, b'other')
+        assert head + 232 == len(frames) and frames[head:head + 8] == b'VLOSREC1'
+        assert u64(frames, head + 96) == 1 and u64(chosen, 144) == u64(frames, head + 16)
+        assert any(chosen[152:184]) and read_at(arm, end, 96) == bytes(96)
+        pending = image_digest(arm)
+        extra = 'tidefs_reuse=1'
+        boot(arm, 'inline', 'pendingselected', f'{label}-native-acknowledged', extra=extra)
+        result = boot(arm, 'inline', 'fuseview', f'{label}-fuse-acknowledged', extra=extra)
+        assert 'M3:readonly-fuse-bytes=first-overwrite' in result and image_digest(arm) == pending
+        boot(arm, 'inline', 'reusefold', f'{label}-native-fold')
+        folded = reuse_selectors(arm)
+        assert folded[8:48] != predecessor[8:48] and folded[48:184] == bytes(136)
+        after = image_digest(arm)
+        assert after != pending
+        boot(arm, 'inline', 'pendingselected', f'{label}-native-folded', extra=extra)
+        result = boot(arm, 'inline', 'fuseview', f'{label}-fuse-folded', extra=extra)
+        assert 'M3:readonly-fuse-bytes=first-overwrite' in result and image_digest(arm) == after
+        (evidence / f'{label}-reuse.txt').write_text(
+            f'epoch={epoch} first-data={start} end={end} receipt={u64(chosen, 8)}\n'
+            f'before={before} pending={pending} folded={after}\n')
+        arm.unlink()
+    raise SystemExit(0)
 
 
 if sync_growth_only:
@@ -1440,18 +1651,27 @@ if full_sync_only:
         f.truncate(96 << 20)
     boot(peer, 'inline', 'seed', 'full-sync-peer-seed', extra='tidefs_fullsync_peer=1')
     before = peer.read_bytes()
-    boot(peer, 'inline', 'fullsyncforeign')
+    live = boot(peer, 'inline', 'fullsyncforeign')
+    expected = re.findall(r'^M3:mtime-ctime-expected=([^\r\n]+)$', live, re.M)
+    assert len(expected) == 1
     after = peer.read_bytes()
-    start = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
-    assert start >= 294912 and before[start:start + 96] == bytes(96)
-    cursor = start
-    for entry, (offset, payload) in enumerate(((9, b'fresh'), (11, b'ZY'))):
-        cursor = staged(after, cursor, entry, offset, payload)
-        assert after[cursor:cursor + 8] == b'VLOSREC1' and u64(after, cursor + 24) == 8
-        assert u64(after, cursor + 96) == entry + 1
-        cursor += 224 + 8
-    assert before[cursor:] == after[cursor:]
-    boot(peer, 'inline', 'fullsynccold')
+    slots = (282624, 286720, 290816)
+    old, chosen = (image[slots[0]:slots[0] + RAW_CHOICE_BYTES] for image in (before, after))
+    assert all(before[o:o + RAW_CHOICE_BYTES] == old for o in slots)
+    assert all(after[o:o + RAW_CHOICE_BYTES] == chosen for o in slots)
+    # First peer overwrite, fold and clear; main O_SYNC overwrite, fold
+    # and clear; second peer overwrite selects the new lane's slot zero.
+    assert u64(chosen, 0) == u64(old, 0) + 7 and u64(chosen, 8) > u64(old, 8)
+    assert old[48:184] == bytes(136) and any(chosen[48:184])
+    end = u64(chosen, 136)
+    start = end - (3 * 224 + 2 + 101 + 8)
+    assert start >= 294912 and u64(after, start + 16) > u64(chosen, 8)
+    head = staged(after, start, 0, 11, b'ZY')
+    assert head + 232 == end and after[head:head + 8] == b'VLOSREC1'
+    assert u64(after, head + 24) == 8 and u64(after, head + 96) == 1
+    assert u64(chosen, 144) == u64(after, head + 16) == u64(after, start + 16) + 2
+    cold = boot(peer, 'inline', 'fullsynccold')
+    assert re.findall(r'^M3:mtime-ctime-observed=([^\r\n]+)$', cold, re.M) == expected * 2
     assert hashlib.sha256(after).digest() == hashlib.sha256(peer.read_bytes()).digest()
     raise SystemExit(0)
 
@@ -1461,11 +1681,14 @@ if read_only_covered_only:
     with disk.open('xb') as f:
         f.truncate(96 << 20)
     boot(disk, 'inline', 'seed')
-    donor = work / 'same-seed-alternate-before-fold.raw'
-    sp.run(['cp', '--sparse=always', disk, donor], check=True)
+    donors = []
+    for variant, label, slot in ((1, 'last-overwrite', 31), (2, 'overwritten-row', 3)):
+        donor = work / f'same-seed-alternate-{label}.raw'
+        sp.run(['cp', '--sparse=always', disk, donor], check=True)
+        boot(donor, 'inline', 'cut', f'alternate-{label}-cut', extra=f'tidefs_alternate={variant}')
+        donors.append((label, slot, donor))
     boot(disk, 'inline', 'cut')
-    boot(donor, 'inline', 'cut', 'alternate-last-overwrite-cut', extra='tidefs_alternate=1')
-    selected_before_retirement(disk, read_only=True, donor=donor)
+    selected_before_retirement(disk, read_only=True, donors=donors)
     raise SystemExit(0)
 
 

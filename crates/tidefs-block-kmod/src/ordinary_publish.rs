@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Native block graph and read-view adapter to the ordinary Pool publisher.
 use super::{
-    ordinary_object::{Object, Objects},
+    ordinary_object::Object,
     ordinary_volume::Verified,
     ordinary_write_graph::overwrite,
-    pool_keys_wire,
     volume_root_wire::BLOCK,
     Member,
 };
@@ -26,16 +25,7 @@ pub(super) fn advance(
     started: &mut bool,
     window_full: &mut bool,
 ) -> Result<()> {
-    let receipt_key = pool_keys_wire::placement_receipt_key(pool_keys_wire::canonical_root_key());
-    let authority = Objects {
-        index: &base.index,
-        member,
-        end: base.member_end,
-        canonical_receipt_key: receipt_key,
-        device: base.id.device_guid,
-        epoch: base.placement_epoch,
-        reserved: base.reserved,
-    };
+    let authority = base.objects(member);
     let edit = overwrite(
         &authority,
         &graph.volume,

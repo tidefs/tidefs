@@ -1229,6 +1229,9 @@ pub struct RootAuthenticationRecord {
     pub policy_epoch: u64,
     pub superblock_digest: RootAuthenticationDigest,
     pub manifest_digest: RootAuthenticationDigest,
+    /// Digest of the exact selected raw intent bound consumed by this root.
+    /// Zero means this root does not authorize retirement of a bound.
+    pub intent_coverage: RootAuthenticationDigest,
     pub authentication_code: RootAuthenticationCode,
 }
 
@@ -1276,6 +1279,7 @@ pub struct CommittedRootSummary {
     pub root_authentication_algorithm_suite_id: Option<u16>,
     pub superblock_digest: Option<RootAuthenticationDigest>,
     pub manifest_digest: Option<RootAuthenticationDigest>,
+    pub intent_coverage: Option<RootAuthenticationDigest>,
     pub root_authentication_code: Option<RootAuthenticationCode>,
 }
 

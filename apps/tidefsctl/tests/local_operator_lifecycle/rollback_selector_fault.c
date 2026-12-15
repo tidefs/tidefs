@@ -7,6 +7,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define RAW_CHOICE_BYTES 216
+
 static int target_member(int fd, const char *path)
 {
     struct stat target, opened;
@@ -38,7 +40,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     int inventory = getenv("TIDEFS_TEST_ROLLBACK_INVENTORY") != NULL;
     int selected = inventory
         ? count == 88 && (offset == 274432 || offset == 278528) && !memcmp(buf, "TFRAWSEL", 8)
-        : count == 80 && (offset == 282624 || offset == 286720);
+        : count == RAW_CHOICE_BYTES && (offset == 282624 || offset == 286720);
     if (selected) {
         const char *path = getenv("TIDEFS_TEST_ROLLBACK_MEMBER");
         if (target_member(fd, path)) {

@@ -18,6 +18,8 @@ import time
 
 from summarize_trace import load
 
+RAW_CHOICE_BYTES = 216
+
 BASE = Path('/run/tidefs')
 PINNED_CLI = 'eae05464f94745824e898bb0ab72585b0afe8a0868216143464ebf5151e9bbd9'
 PINNED_PROVIDER = 'aa18372d7502d860bdffd09dd13acbe86ef0727d7199e848e1ce32f9c97b93dc'
@@ -107,7 +109,7 @@ class Pool:
 
     def choices(self):
         with self.member.open('rb', buffering=0) as f:
-            return [os.pread(f.fileno(), 80, offset) for offset in CHOICES]
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, offset) for offset in CHOICES]
 
     def kill(self):
         if self.owner is not None and self.owner.poll() is None:

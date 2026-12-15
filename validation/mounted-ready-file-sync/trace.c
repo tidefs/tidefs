@@ -13,6 +13,8 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#define RAW_CHOICE_BYTES 216
+
 /* Fixed-size events, no payload capture. One ordinary foreground owner. */
 enum { REQUEST = 1, REPLY, SELECTOR };
 struct event {
@@ -91,12 +93,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t n = real_pwrite64(fd, buf, count, offset);
     const int saved = errno;
-    if (sink >= 0 && count == 80 && (offset == 282624 || offset == 286720 || offset == 290816)) {
+    if (sink >= 0 && count == RAW_CHOICE_BYTES && (offset == 282624 || offset == 286720 || offset == 290816)) {
         struct stat s;
         if (!fstat(fd, &s) && s.st_dev == member.st_dev && s.st_ino == member.st_ino) {
             uint64_t gen;
             memcpy(&gen, buf, sizeof gen);
-            if (n != 80) _exit(197);
+            if (n != RAW_CHOICE_BYTES) _exit(197);
             emit((struct event){SELECTOR, 0, 0, (uint64_t)offset, le64toh(gen)});
         }
     }

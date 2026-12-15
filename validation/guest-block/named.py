@@ -14,6 +14,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import runpy
 
+RAW_CHOICE_BYTES = 216
+
 HERE = Path(__file__).resolve().parent
 HELPERS = runpy.run_path(str(HERE / 'reset.py'))
 child, until, lines, qmp_reset = (HELPERS[n] for n in ('child', 'until', 'lines', 'qmp_reset'))
@@ -192,7 +194,7 @@ def run(opts, scratch):
                     a, b = int(written[1]), int(failed[1])
                     assert {a, b} == {282624, 286720} and written[2] == failed[2], observations
                     with member.open('rb', buffering=0) as f:
-                        copies = [os.pread(f.fileno(), 80, offset) for offset in (a, b)]
+                        copies = [os.pread(f.fileno(), RAW_CHOICE_BYTES, offset) for offset in (a, b)]
                     generations = [int.from_bytes(copy[:8], 'little') for copy in copies]
                     assert generations == [int(written[2]), int(written[2]) - 1], generations
                     (dest / 'receipt-generations.json').write_text(json.dumps(generations) + '\n')
@@ -201,7 +203,7 @@ def run(opts, scratch):
                     marker = re.fullmatch(r'guest-block armed member sync EIO after payload generation=(\d+)', armed)
                     assert marker, observations
                     with member.open('rb', buffering=0) as f:
-                        copies = [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720, 290816)]
+                        copies = [os.pread(f.fileno(), RAW_CHOICE_BYTES, offset) for offset in (282624, 286720, 290816)]
                     generations = [int.from_bytes(copy[:8], 'little') for copy in copies]
                     predecessor = int(marker[1])
                     assert copies[0] == copies[1] and generations == [predecessor, predecessor, predecessor + 1], generations

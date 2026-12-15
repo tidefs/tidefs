@@ -17,6 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#define RAW_CHOICE_BYTES 216
+
 #define FRAME 4096
 static const char old[] = "target bytes before replacement";
 static const char new[] = "M2 acknowledged replacement e71f3e8b: exact bytes";
@@ -298,7 +300,7 @@ static void verify_idle_checkpoint_retry(int raw, int omission)
     if (omission) CHECK(fscanf(observed, "%llu", &omitted) == 1 && omitted > 0);
     CHECK(fclose(observed) == 0 && birth > 0);
     wait_for_inventory_retry(raw, before);
-    unsigned char first[80], second[80];
+    unsigned char first[RAW_CHOICE_BYTES], second[RAW_CHOICE_BYTES];
     uint64_t selected;
     CHECK(pread(raw, first, sizeof first, 282624) == sizeof first);
     CHECK(pread(raw, second, sizeof second, 286720) == sizeof second);
@@ -564,10 +566,10 @@ static void volume_check_sparse(const char *path, unsigned char data, unsigned c
 // Lose the current mate while the owner is live. Neither a clean barrier
 // nor a dirty publication may overwrite the surviving choice or repair the
 // erased copy behind the owner's back.
-static void volume_receipt_peer(const char *path, unsigned char choices[3][80], int verify)
+static void volume_receipt_peer(const char *path, unsigned char choices[3][RAW_CHOICE_BYTES], int verify)
 {
     int fd = open(path, O_RDONLY | O_NOFOLLOW);
-    unsigned char observed[80], zero[80] = {0};
+    unsigned char observed[RAW_CHOICE_BYTES], zero[RAW_CHOICE_BYTES] = {0};
     CHECK(fd >= 0);
     for (off_t slot = 0; slot < 3; slot++) {
         CHECK(pread(fd, observed, sizeof observed, 282624 + slot * 4096) == sizeof observed);
@@ -618,7 +620,7 @@ static void volume_group(const char *const paths[3], int cut, const char *peer)
     map_page(fd[1], 2 * FRAME, edit[1], 1);
     const char *members[] = {"/dev/vda", peer};
     for (size_t i = 0; i < (peer ? 2 : 1); ++i) {
-        unsigned char choices[3][80];
+        unsigned char choices[3][RAW_CHOICE_BYTES];
         volume_receipt_peer(members[i], choices, 0);
         uint64_t generation;
         memcpy(&generation, choices[0], sizeof generation);
@@ -665,7 +667,7 @@ static void volume_group(const char *const paths[3], int cut, const char *peer)
 }
 
 static size_t damage_selected_body(int raw, unsigned char *image, size_t size,
-                                   const unsigned char choice[80], int root)
+                                   const unsigned char choice[RAW_CHOICE_BYTES], int root)
 {
     uint64_t capacity;
     CHECK(ioctl(raw, BLKGETSIZE64, &capacity) == 0 && capacity == size);
@@ -714,7 +716,7 @@ static void volume_receipt_body_lost(const char *volume, const char *member,
     CHECK(fdatasync(fd) == 0);
     const size_t size = 16 << 20;
     const char *paths[2] = {member, peer};
-    unsigned char choices[2][3][80];
+    unsigned char choices[2][3][RAW_CHOICE_BYTES];
     unsigned char *images[2], *after = malloc(size);
     int raw[2], count = peer ? 2 : 1;
     size_t offsets[2] = {0, 0};
@@ -763,8 +765,8 @@ static void volume_receipt_mate(const char *volume, const char *member, const ch
                                 int dirty, int damage)
 {
     const off_t first = 282624, stride = 4096;
-    unsigned char current[80], mate[80], check[80], erased[80] = {0};
-    unsigned char peer_choices[3][80];
+    unsigned char current[RAW_CHOICE_BYTES], mate[RAW_CHOICE_BYTES], check[RAW_CHOICE_BYTES], erased[RAW_CHOICE_BYTES] = {0};
+    unsigned char peer_choices[3][RAW_CHOICE_BYTES];
     _Alignas(FRAME) unsigned char page[FRAME];
     int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
     int raw = open(member, O_RDWR | O_NOFOLLOW);
@@ -996,7 +998,7 @@ static void volume_span_repair(const char *volume, const char *member,
 static void volume_receipt_repair(const char *volume, const char *member, int fault, int clean)
 {
     const off_t base = 282624, stride = 4096;
-    unsigned char copies[2][80], before[80], erased[80] = {0};
+    unsigned char copies[2][RAW_CHOICE_BYTES], before[RAW_CHOICE_BYTES], erased[RAW_CHOICE_BYTES] = {0};
     _Alignas(FRAME) unsigned char page[FRAME];
     int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
     int raw = open(member, O_RDONLY | O_NOFOLLOW);

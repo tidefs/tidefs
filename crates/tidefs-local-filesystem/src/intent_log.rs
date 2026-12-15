@@ -745,7 +745,9 @@ impl IntentLogRawStateAuthority {
         store: &LocalObjectStore,
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<u64> {
-        match store.get(keyspace.intent_log_head())? {
+        match store.get_filesystem_intent_object(
+            *keyspace.dataset_id().as_bytes(), keyspace.intent_log_head(),
+        )? {
             Some(ref bytes) if bytes.len() == 8 => {
                 Ok(u64::from_le_bytes(bytes[..8].try_into().map_err(|_| {
                     FileSystemError::CorruptState {
@@ -766,7 +768,7 @@ impl IntentLogRawStateAuthority {
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<Option<IntentLogEntry>> {
         store
-            .get(keyspace.intent_log_entry(entry_id))?
+            .get_filesystem_intent_object(*keyspace.dataset_id().as_bytes(), keyspace.intent_log_entry(entry_id))?
             .map(|bytes| decode_intent_log_entry(&bytes))
             .transpose()
     }
@@ -820,7 +822,9 @@ impl IntentLogRawStateAuthority {
         entry_id: u64,
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<Option<Vec<u8>>> {
-        Ok(store.get(keyspace.intent_log_data(entry_id))?)
+        Ok(store.get_filesystem_intent_object(
+            *keyspace.dataset_id().as_bytes(), keyspace.intent_log_data(entry_id),
+        )?)
     }
 
     #[cfg(test)]
@@ -1205,6 +1209,19 @@ impl IntentLog {
         dataset_id: DatasetId,
     ) -> Result<Self> {
         Self::load_with_config_for_dataset(store, IntentLogConfig::default(), dataset_id)
+    }
+
+    /// Raw singleton mount/recovery must not treat a forward-discovered
+    /// head as authority. An exact held prefix uses the existing checked
+    /// decoder, not a second representation.
+    pub(crate) fn load_for_mounted_dataset(pool: &Pool, dataset_id: DatasetId) -> Result<Self> {
+        let raw = pool.raw_primary_store();
+        if pool.has_single_raw_filesystem_intent_lane()
+            && raw.filesystem_intent_authority(*dataset_id.as_bytes()).is_none()
+        {
+            return Ok(Self::with_config_for_dataset(IntentLogConfig::default(), dataset_id));
+        }
+        Self::load_for_dataset(raw, dataset_id)
     }
 
     /// Load the intent log from the object store during mount/recovery
@@ -1629,10 +1646,38 @@ impl IntentLog {
         self.flush_and_sync(store)
     }
 
+    /// The caller authenticated the currently selected filesystem root and
+    /// checked its complete manifest. Clear independent selection first;
+    /// generic retirement alone cannot prove that the intent was folded.
+    pub(crate) fn clear_folded_prefix(
+        &mut self, store: &mut LocalObjectStore, selected_root: &CommittedRootSummary,
+    ) -> Result<()> {
+        let dataset = *self.keyspace.dataset_id().as_bytes();
+        let Some((_, coverage)) = store.filesystem_intent_authority(dataset) else {
+            return self.clear(store);
+        };
+        if selected_root.intent_coverage.is_none_or(|digest| digest.as_bytes32() != coverage) {
+            return Err(FileSystemError::CorruptState {
+                reason: "selected filesystem root does not authorize retirement of this exact prefix",
+            });
+        }
+        let result = store.clear_folded_filesystem_intent(dataset, coverage);
+        if let Err(error) = result {
+            self.requires_reopen = true;
+            return Err(error.into());
+        }
+        self.clear(store)
+    }
+
     /// Clear the intent log (after a successful full commit has persisted all
     /// intended mutations through the normal transaction-root path).
     pub fn clear(&mut self, store: &mut LocalObjectStore) -> Result<()> {
         self.ensure_usable()?;
+        if store.filesystem_intent_authority(*self.keyspace.dataset_id().as_bytes()).is_some() {
+            return Err(FileSystemError::CorruptState {
+                reason: "a generic retirement cannot clear a selected raw intent prefix",
+            });
+        }
         #[cfg(test)]
         maybe_inject_intent_log_clear_failure_before_retire(store)?;
 
@@ -3120,6 +3165,30 @@ fn pool_replay_key_is_mechanically_absent(pool: &Pool, key: ObjectKey) -> Result
     }
 }
 
+/// Only created by checking the exact on-media prefix against the
+/// authenticated predecessor, then successfully replaying every entry.
+#[derive(Clone, Copy)]
+pub(crate) struct FoldedRawIntentPrefix {
+    dataset: [u8; 16],
+    base: [u8; 32],
+    coverage: [u8; 32],
+}
+
+impl FoldedRawIntentPrefix {
+    pub(crate) fn authenticate_for_signing(
+        self, store: &LocalObjectStore, dataset: DatasetId, base: [u8; 32],
+    ) -> Result<crate::types::RootAuthenticationDigest> {
+        if self.dataset != *dataset.as_bytes() || self.base != base
+            || store.filesystem_intent_authority(self.dataset) != Some((base, self.coverage))
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "staged fold no longer matches the held raw intent prefix",
+            });
+        }
+        Ok(crate::types::RootAuthenticationDigest::from_bytes32(self.coverage))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PoolReplaySelection {
     AfterCommittedBase,
@@ -3505,12 +3574,12 @@ pub(crate) fn read_only_overwrite_projection(
     log: &IntentLog,
     state: &crate::FileSystemState,
     pool: &Pool,
-    committed_base: &IntentLogRootAnchor,
-    mut allocated: impl FnMut(&InodeRecord, u64, usize) -> Result<bool>,
-    mut matches_committed: impl FnMut(&InodeRecord, u64, &[u8]) -> Result<bool>,
+    selected_root: &CommittedRootSummary,
 ) -> Result<BTreeMap<InodeId, crate::write_buffer::WriteBuffer>> {
+    use crate::content::{find_chunk_in_manifest, MountedContentReadAuthority};
     use crate::root_authentication_wire::{ORDINARY_SYNC_RANGE_BYTES, ORDINARY_SYNC_RANGE_ENTRIES};
     use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
+    use crate::ContentLayout;
 
     let unsupported = || FileSystemError::Unsupported {
         operation: "observe mounted read-only intent prefix",
@@ -3519,9 +3588,22 @@ pub(crate) fn read_only_overwrite_projection(
     if log.entries.len() > ORDINARY_SYNC_RANGE_ENTRIES || log.pending_flush_count() != 0 {
         return Err(unsupported());
     }
-    let Some(first) = log.entries.first() else { return Ok(BTreeMap::new()); };
+    let committed_base = &IntentLogRootAnchor::from_committed_root_summary(selected_root);
+    let held = pool.raw_primary_store().filesystem_intent_authority(*log.keyspace.dataset_id().as_bytes());
+    let Some(first) = log.entries.first() else {
+        return if held.is_some() { Err(unsupported()) } else { Ok(BTreeMap::new()) };
+    };
     let prior = &first.root_anchor;
     let pending = prior == committed_base;
+    if let Some((base, coverage)) = held {
+        if pending {
+            if selected_root.root_authentication_code.is_none_or(|tag| tag.as_bytes32() != base) {
+                return Err(unsupported());
+            }
+        } else if selected_root.intent_coverage.is_none_or(|tag| tag.as_bytes32() != coverage) {
+            return Err(unsupported());
+        }
+    }
     let IntentLogEntryKind::SyncWriteRange { data_version: target, .. } = &first.entry_kind else {
         return Err(unsupported());
     };
@@ -3540,7 +3622,9 @@ pub(crate) fn read_only_overwrite_projection(
         return Err(unsupported());
     }
 
+    let reader = MountedContentReadAuthority::for_dataset(pool, log.keyspace.dataset_id());
     let mut bases = BTreeMap::new();
+    let mut layouts = BTreeMap::new();
     let mut projection = BTreeMap::new();
     for entry in &log.entries {
         let IntentLogEntryKind::SyncWriteRange {
@@ -3558,10 +3642,28 @@ pub(crate) fn read_only_overwrite_projection(
         if !pending && record.data_version < target { return Err(unsupported()); }
         if record.kind() != NodeKind::File || record.mode & 0o6000 != 0
             || state.corrupted_inodes.contains(inode_id)
-            || !allocated(record, *offset, *length as usize)?
         {
             return Err(unsupported());
         }
+        let layout = match layouts.entry(*inode_id) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(reader.read_layout(*inode_id, record)?)
+            }
+        };
+        let end = offset.checked_add(*length).filter(|end| *end <= record.size)
+            .ok_or_else(unsupported)?;
+        let allocated = match layout {
+            ContentLayout::Inline(inline) => end <= inline.bytes.len() as u64,
+            ContentLayout::Chunked(manifest) => {
+                let size = u64::from(manifest.chunk_size);
+                let index = offset / size;
+                find_chunk_in_manifest(manifest, index).is_some_and(|chunk| {
+                    !chunk.is_hole() && end - index * size <= u64::from(chunk.len)
+                })
+            }
+        };
+        if !allocated { return Err(unsupported()); }
         let data = validated_pool_replay_payload(pool, entry, *offset, *length, *payload_digest, log.keyspace)?;
         projection.entry(*inode_id)
             .or_insert_with(|| WriteBuffer::new(WriteBufferConfig::default()))
@@ -3577,9 +3679,9 @@ pub(crate) fn read_only_overwrite_projection(
     // overwrite. Older versions and admissible geometry alone do not prove
     // coverage. Never install a patch over a selected successor.
     for (inode, bytes) in projection {
-        let record = &state.inodes[&inode];
+        let layout = &layouts[&inode];
         for (start, expected) in bytes.segments() {
-            if !matches_committed(record, start, expected)? {
+            if reader.read_range(layout, start, expected.len())? != expected {
                 return Err(FileSystemError::CorruptState {
                     reason: "selected root disagrees with final covered overwrite bytes",
                 });
@@ -3587,6 +3689,126 @@ pub(crate) fn read_only_overwrite_projection(
         }
     }
     Ok(BTreeMap::new())
+}
+
+impl IntentLog {
+    pub(crate) fn check_selected_raw_fold_before_repair(
+        &self, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
+    ) -> Result<()> {
+        let dataset = *self.keyspace.dataset_id().as_bytes();
+        let Some((_, coverage)) = pool.raw_primary_store().filesystem_intent_authority(dataset) else {
+            return Ok(());
+        };
+        if root.intent_coverage.is_some_and(|digest| digest.as_bytes32() == coverage) {
+            return check_covered_raw_intent_bytes(self, state, pool, root);
+        }
+        self.selected_raw_fold(pool.raw_primary_store(), root)?
+            .ok_or_else(|| FileSystemError::CorruptState { reason: "raw intent repair lost its exact fold" })?;
+        plan_pool_replay(&self.entries.iter().collect::<Vec<_>>(), state,
+            &IntentLogRootAnchor::from_committed_root_summary(root))?;
+        for entry in &self.entries {
+            let IntentLogEntryKind::SyncWriteRange { offset, length, payload_digest, .. } = entry.entry_kind else {
+                return Err(FileSystemError::CorruptState { reason: "raw intent repair has an unsupported entry" });
+            };
+            validated_pool_replay_payload(pool, entry, offset, length, payload_digest, self.keyspace)?;
+        }
+        Ok(())
+    }
+
+    fn selected_raw_fold(
+        &self, store: &LocalObjectStore, root: &CommittedRootSummary,
+    ) -> Result<Option<FoldedRawIntentPrefix>> {
+        let dataset = *self.keyspace.dataset_id().as_bytes();
+        let Some((base, coverage)) = store.filesystem_intent_authority(dataset) else {
+            return Ok(None);
+        };
+        let anchor = IntentLogRootAnchor::from_committed_root_summary(root);
+        let invalid = || FileSystemError::CorruptState {
+            reason: "selected raw intent prefix lacks a complete fold against its authenticated base",
+        };
+        if root.root_authentication_code.is_none_or(|tag| tag.as_bytes32() != base)
+            || self.entries.is_empty()
+            || self.flushed_entry_count != self.entries.len()
+            || IntentLogRawStateAuthority::read_head_entry_id(store, self.keyspace)? != self.entries.len() as u64
+        {
+            return Err(invalid());
+        }
+        for (i, entry) in self.entries.iter().enumerate() {
+            if entry.entry_id != i as u64 || entry.root_anchor != anchor
+                || !matches!(entry.entry_kind, IntentLogEntryKind::SyncWriteRange { .. })
+                || !selected_for_pool_replay(entry, PoolReplaySelection::AfterCommittedBase, &anchor)
+            {
+                return Err(invalid());
+            }
+            // Live intent structs are not authority. Compare each with the
+            // exact selected frame, not with generic latest-object lookup.
+            let disk = store.get_filesystem_intent_object(dataset, self.keyspace.intent_log_entry(entry.entry_id))?;
+            if disk.as_deref() != Some(try_encode_intent_log_entry(entry)?.as_slice()) {
+                return Err(invalid());
+            }
+        }
+        Ok(Some(FoldedRawIntentPrefix { dataset, base, coverage }))
+    }
+}
+
+fn check_covered_raw_intent_bytes(
+    log: &IntentLog, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
+) -> Result<()> {
+    if !read_only_overwrite_projection(log, state, pool, root)?.is_empty() {
+        return Err(FileSystemError::CorruptState {
+            reason: "covered raw intent prefix still requires replay",
+        });
+    }
+    Ok(())
+}
+
+/// The ordinary replay engine verifies and consumes every selected payload
+/// before the fold token can escape to the root signer.
+pub(crate) fn fold_selected_raw_intents(
+    log: &IntentLog,
+    state: &mut crate::FileSystemState,
+    pool: &mut Pool,
+    selected_root: &CommittedRootSummary,
+) -> Result<Option<FoldedRawIntentPrefix>> {
+    let dataset = *log.keyspace.dataset_id().as_bytes();
+    if pool.raw_primary_store().filesystem_intent_authority(dataset)
+        .is_some_and(|(_, coverage)| selected_root.intent_coverage.is_some_and(|digest| digest.as_bytes32() == coverage))
+    {
+        check_covered_raw_intent_bytes(log, state, pool, selected_root)?;
+        return Ok(None);
+    }
+    let Some(fold) = log.selected_raw_fold(pool.raw_primary_store(), selected_root)? else {
+        return Ok(None);
+    };
+    let anchor = IntentLogRootAnchor::from_committed_root_summary(selected_root);
+    let count = replay_uncommitted_with_pool(log, state, pool, &anchor)?;
+    if count != log.entries.len() as u64 {
+        return Err(FileSystemError::CorruptState {
+            reason: "raw intent fold did not consume every selected entry",
+        });
+    }
+    Ok(Some(fold))
+}
+
+pub(crate) fn fold_live_raw_intents(
+    log: &IntentLog,
+    state: &mut crate::FileSystemState,
+    pool: &mut Pool,
+    root: &CommittedRootSummary,
+    allocator: &mut tidefs_extent_map::ExtentAllocator,
+) -> Result<(PoolReplayResult, Option<FoldedRawIntentPrefix>)> {
+    let fold = log.selected_raw_fold(pool.raw_primary_store(), root)?;
+    let anchor = IntentLogRootAnchor::from_committed_root_summary(root);
+    let replay = replay_live_data_with_pool(log, state, pool, &anchor, allocator)?;
+    if fold.is_some() && replay.entries != log.entries.len() as u64 {
+        if let Some(undo) = replay.undo {
+            undo.restore(state, allocator);
+        }
+        return Err(FileSystemError::CorruptState {
+            reason: "live fold did not consume every selected entry",
+        });
+    }
+    Ok((replay, fold))
 }
 
 /// Replay mounted intents newer than the selected committed root. Content is

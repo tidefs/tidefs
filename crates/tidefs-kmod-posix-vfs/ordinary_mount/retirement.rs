@@ -185,7 +185,7 @@ fn walk(
     protect: bool,
     key: &[u8; 32],
 ) -> Result<bool> {
-    let Some(signed) = src.object(root.key, frontier, 192)? else {
+    let Some(signed) = src.object(root.key, frontier, wire::AUTHENTICATED_COMMIT_BYTES)? else {
         return Ok(!protect);
     };
     if blake3::hash(&signed).as_bytes() != &root.digest {

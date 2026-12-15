@@ -483,7 +483,7 @@ fn prepare(
     for (at, value) in [(12, o.tx), (20, o.generation), (28, count as u64)] {
         set64(&mut manifest, at, value);
     }
-    let signed = successor(o.tx, o.generation, &sb, &manifest, secret)?;
+    let signed = successor(o.tx, o.generation, &sb, &manifest, [0; 32], secret)?;
     let digest = *blake3::hash(&signed).as_bytes();
     for (bytes, key) in [
         (inode, o.inode_key),

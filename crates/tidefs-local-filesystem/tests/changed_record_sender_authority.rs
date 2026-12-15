@@ -21,6 +21,7 @@ fn root_summary(transaction_id: u64, generation: u64) -> CommittedRootSummary {
         root_authentication_algorithm_suite_id: None,
         superblock_digest: None,
         manifest_digest: None,
+        intent_coverage: None,
         root_authentication_code: None,
     }
 }

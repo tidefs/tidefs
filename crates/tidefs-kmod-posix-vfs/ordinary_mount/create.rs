@@ -371,7 +371,7 @@ pub(super) fn plan(
     if manifest.len() > wire::MANIFEST_INLINE_BYTES {
         return Err(unsupported());
     }
-    let signed = successor(tx, generation, &sb, &manifest, key)?;
+    let signed = successor(tx, generation, &sb, &manifest, [0; 32], key)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let root_key = volume_keys_wire::semantic(&id, 1, generation, &digest, name_key);
     push(&mut graph, parent_inode.ok_or_else(dirty)?, pino)?;

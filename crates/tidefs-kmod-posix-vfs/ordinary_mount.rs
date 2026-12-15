@@ -107,7 +107,7 @@ fn prepared_commit(
     let bytes = held
         .objects()
         .locate(next.key, next.digest, true)?
-        .read(held.member, 192)?;
+        .read(held.member, wire::AUTHENTICATED_COMMIT_BYTES)?;
     let commit = wire::Commit::decode(bytes.as_slice()).map_err(|_| ordinary::dirty())?;
     if commit.generation != next.generation {
         return Err(ordinary::dirty());
@@ -151,16 +151,17 @@ fn publish_graph(
 #[inline(never)]
 fn verify_published(
     member: &Member,
-    base: &WriteBase,
+    base: &mut WriteBase,
     key: &[u8; 32],
     head: u64,
+    started: &mut bool,
     resident: Option<&namespace::Namespace>,
 ) -> Result<(namespace::Namespace, write::Writer)> {
     let next = base.reference;
     let objects = base.objects(member);
     let bytes = objects
         .locate(next.key, next.digest, true)?
-        .read(member, 192)?;
+        .read(member, wire::AUTHENTICATED_COMMIT_BYTES)?;
     let root = authenticated_commit(&bytes, next.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
     let namespace = envelope::verify(&objects, next.id, &root, auth, resident, false)?.namespace;
@@ -172,13 +173,19 @@ fn verify_published(
     if !ranges.is_empty() {
         return Err(ordinary::dirty());
     }
+    let cleanup = if next_head == 0 { write::raw_cleanup_count(&objects, next.id) } else { next_head };
+    if base.choice.intent.is_some_and(|held| held.dataset == next.id) {
+        ordinary::publish::clear_folded_intent(
+            member, base.id, &mut base.choice, next.id, auth.intent_coverage, started,
+        )?;
+    }
     let writer = write::Writer::new(
         RawAppend::from_publication(base),
         next.id,
         &root,
         namespace.max_data_version(),
-        next_head,
-        next_head,
+        0,
+        cleanup,
         ranges,
     )?;
     Ok((namespace, writer))
@@ -230,7 +237,7 @@ fn plan_mutation(
     let object = held
         .objects()
         .locate(reference.key, reference.digest, false)?;
-    let bytes = object.read(member, 192)?;
+    let bytes = object.read(member, wire::AUTHENTICATED_COMMIT_BYTES)?;
     let root = authenticated_commit(&bytes, reference.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
     let objects = held.objects();
@@ -299,7 +306,7 @@ fn mutate(
         started,
         (head == 0).then_some(key),
     )?;
-    let (namespace, writer) = verify_published(member, base, key, head, Some(resident))?;
+    let (namespace, writer) = verify_published(member, base, key, head, started, Some(resident))?;
     // Rebuild once after rotation; the inventory and append window have
     // changed. A subsequent confirmed non-rotating write can retain again.
     if base.span == previous_span {
@@ -309,13 +316,34 @@ fn mutate(
 }
 
 struct SelectedMount<'a> {
-    held: VerifiedPoolRoot<'a>,
+    held: KBox<VerifiedPoolRoot<'a>>,
     row: usize,
     reference: Dataset,
     root: wire::Commit,
     state: envelope::Verified,
     ranges: write::Ranges,
     head: u64,
+}
+
+#[inline(never)]
+fn check_mount_intent_repair(
+    repair: &ordinary::raw_receipt_wire::IntentRepair,
+    dataset: [u8; 16],
+    auth: &wire::Authentication,
+) -> Result<()> {
+    let bound = repair.next.intent.as_ref()
+        .or(repair.old.intent.as_ref())
+        .ok_or_else(ordinary::dirty)?;
+    if bound.dataset != dataset
+        || if repair.next.intent.is_none() {
+            auth.intent_coverage != bound.coverage_digest()
+        } else {
+            auth.code != bound.base_root
+        }
+    {
+        return Err(ordinary::dirty());
+    }
+    Ok(())
 }
 
 // Keep the verified inventory and namespace off the caller's stack while
@@ -327,7 +355,8 @@ fn select_mount<'a>(
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    started: Option<&mut bool>,
+    stream_clean_reads: bool,
+    mut started: Option<&mut bool>,
 ) -> Result<KBox<SelectedMount<'a>>> {
     let (pool, name) = split_target(target)?;
     let mut held = if writable {
@@ -343,10 +372,13 @@ fn select_mount<'a>(
         TargetKind::Filesystem,
         writable,
     )?;
+    if writable && held.intent.is_some_and(|intent| intent.dataset != reference.id) {
+        return Err(ordinary::unsupported());
+    }
     let object = held
         .objects()
         .locate(reference.key, reference.digest, false)?;
-    let bytes = object.read(member, 192)?;
+    let bytes = object.read(member, wire::AUTHENTICATED_COMMIT_BYTES)?;
     let root = authenticated_commit(&bytes, reference.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
     let objects = held.objects();
@@ -354,10 +386,22 @@ fn select_mount<'a>(
     if head != 0 && !owned {
         return Err(ordinary::unsupported());
     }
-    let state = envelope::verify(&objects, reference.id, &root, auth, None, !writable && head == 0)?;
+    let stream_chunks = stream_clean_reads && !writable && head == 0;
+    let state = envelope::verify(&objects, reference.id, &root, auth, None, stream_chunks)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let selected = KBox::new_uninit(GFP_KERNEL)?;
+    if let Some(repair) = held.intent_repair.as_ref() {
+        if !owned {
+            return Err(ordinary::dirty());
+        }
+        check_mount_intent_repair(repair, reference.id, auth)?;
+        held.repair_intent_choice(started.as_deref_mut().ok_or_else(ordinary::unsupported)?)?;
+    }
+    if writable && held.empty_window_header.is_some() {
+        if !owned { return Err(ordinary::unsupported()); }
+        held.initialize_empty_window(started.as_deref_mut().ok_or_else(ordinary::unsupported)?)?;
+    }
     // Authenticate the named view before switching either raw span selector.
     // Re-admission verifies the new inventory without changing the catalog,
     // range head, or selected dataset that produced `state` and `ranges`.
@@ -459,7 +503,11 @@ fn publish_selected(
 }
 
 #[inline(never)]
-fn finish_selected(selected: KBox<SelectedMount<'_>>, writable: bool) -> Result<VerifiedMount> {
+fn finish_selected(
+    selected: KBox<SelectedMount<'_>>,
+    writable: bool,
+    result: KBox<core::mem::MaybeUninit<VerifiedMount>>,
+) -> Result<KBox<VerifiedMount>> {
     let SelectedMount {
         held,
         reference,
@@ -471,6 +519,9 @@ fn finish_selected(selected: KBox<SelectedMount<'_>>, writable: bool) -> Result<
     } = KBox::into_inner(selected);
     let namespace = state.namespace;
     if writable {
+        let cleanup = if ranges.is_empty() {
+            if head != 0 { head } else { write::raw_cleanup_count(&held.objects(), reference.id) }
+        } else { 0 };
         // Only the checked head selects entries. A complete raw record
         // for its next slot can survive an interrupted append; the writer
         // replaces both raw keys at that slot before advancing the head.
@@ -479,39 +530,42 @@ fn finish_selected(selected: KBox<SelectedMount<'_>>, writable: bool) -> Result<
             reference.id,
             &root,
             namespace.max_data_version(),
-            head,
-            if ranges.is_empty() { head } else { 0 },
+            if ranges.is_empty() { 0 } else { head },
+            cleanup,
             ranges,
         )?;
-        Ok((namespace, write::Ranges::default(), Some(writer)))
+        Ok(result.write((namespace, write::Ranges::default(), Some(writer))))
     } else {
-        Ok((namespace, ranges, None))
+        Ok(result.write((namespace, ranges, None)))
     }
 }
 
 #[inline(never)]
-fn verify_root_once(
-    member: &Member,
+fn verify_root_once<'a>(
+    member: &'a Member,
     target: &str,
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    mut fold: Option<(write::Checkpoint, &mut bool)>,
-) -> Result<Option<VerifiedMount>> {
-    let selected = select_mount(
+    mode: Option<write::Checkpoint>,
+    mut started: Option<&mut bool>,
+) -> Result<Option<KBox<SelectedMount<'a>>>> {
+    let mut selected = select_mount(
         member,
         target,
         key,
         writable,
         owned,
-        fold.as_mut().map(|(_, started)| &mut **started),
+        !writable,
+        started.as_deref_mut(),
     )?;
     if selected.held.prepared.is_some() {
-        let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
+        let started = started.ok_or_else(ordinary::unsupported)?;
         recover_selected(&selected, key, started)?;
         return Ok(None);
     }
-    if let Some((mode, started)) = fold {
+    if let Some(mode) = mode {
+        let started = started.as_deref_mut().ok_or_else(ordinary::unsupported)?;
         if let Some(file) =
             selected
                 .ranges
@@ -530,11 +584,28 @@ fn verify_root_once(
             }
         }
     }
-    finish_selected(selected, writable).map(Some)
+    if writable && selected.ranges.is_empty() {
+        let id = selected.reference.id;
+        if selected.held.intent.is_some_and(|held| held.dataset == id) {
+            let coverage = selected.root.authentication.as_ref().ok_or_else(key_rejected)?.intent_coverage;
+            let member_id = selected.held.id;
+            let cursor = selected.held.write.as_mut().ok_or(code::EROFS)?;
+            ordinary::publish::clear_folded_intent(
+                member, member_id, &mut cursor.choice, id, coverage,
+                started.ok_or_else(ordinary::unsupported)?,
+            )?;
+            selected.held.intent = None;
+        }
+    }
+    Ok(Some(selected))
 }
 
 type VerifiedMount = (namespace::Namespace, write::Ranges, Option<write::Writer>);
 
+// Do not reserve a by-value Writer return slot while verifying the member.
+// Both attempts carry the selected authority by pointer, and the result
+// allocation must succeed before either attempt may repair or publish.
+#[inline(never)]
 fn verify_root(
     member: &Member,
     target: &str,
@@ -542,22 +613,25 @@ fn verify_root(
     writable: bool,
     owned: bool,
     fold: (write::Checkpoint, &mut bool),
-) -> Result<VerifiedMount> {
-    if let Some(mount) = verify_root_once(
+) -> Result<KBox<VerifiedMount>> {
+    let result = KBox::new_uninit(GFP_KERNEL)?;
+    let (mode, started) = fold;
+    let selected = match verify_root_once(
         member,
         target,
         key,
         writable,
         owned,
-        writable.then_some(fold),
+        writable.then_some(mode),
+        writable.then_some(&mut *started),
     )? {
-        return Ok(mount);
-    }
-    // Re-admit the selected image through the same receipt, object and
-    // authentication checks used by cold native reads. The old head stays
-    // in place until the first eligible overwrite reuses its slots.
-    verify_root_once(member, target, key, writable, owned, None)?
-        .ok_or_else(ordinary::dirty)
+        Some(selected) => selected,
+        // Re-admit the published image through the same receipt, object and
+        // authentication checks. The old head stays until eligible slot reuse.
+        None => verify_root_once(member, target, key, writable, owned, None, writable.then_some(started))?
+            .ok_or_else(ordinary::dirty)?,
+    };
+    finish_selected(selected, writable, result)
 }
 
 unsafe extern "C" {
@@ -658,6 +732,41 @@ impl Live {
         Ok((pin, total, attr))
     }
 
+    // Admit the actual native fold shape once per selected root and inode,
+    // before the first range can be acknowledged. Later bytes/timestamps
+    // change digests, not graph geometry or the generation-scoped names.
+    #[inline(never)]
+    fn quote_overwrite(&mut self, member: &Member, inode: u64) -> Result<()> {
+        if self.writer.quoted_fold(inode).is_some() { return Ok(()); }
+        let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
+        // This is a read-only admission of the root, not a read-only mount.
+        // The fold planner needs resident extents to quote the actual graph.
+        let selected = select_mount(member, target, &self.key, false, true, false, None)?;
+        if selected.head != 0 || selected.held.intent.is_some() {
+            return Err(ordinary::unsupported());
+        }
+        let (version, bytes) = selected.state.namespace.single_checkpoint_extent(inode, wire::ORDINARY_SYNC_RANGE_BYTES)?
+            .ok_or_else(ordinary::unsupported)?;
+        let file = write::CheckpointFile {
+            inode, version, timestamp: 0,
+            bytes: write::CheckpointBytes::Borrowed(bytes),
+            // Content-dependent root keys are rebuilt at publication; use a
+            // nonzero transcript of the same width for the admission probe.
+            intent_coverage: [1; 32],
+        };
+        let (graph, birth) = fold::plan(&selected.held, selected.reference, &selected.root,
+            &selected.state, &file, &self.key)?.ok_or_else(ordinary::unsupported)?;
+        birth.checked_add(graph.len() as u64).filter(|n| *n < u64::MAX).ok_or(code::EOVERFLOW)?;
+        ordinary::publish::verify_graph_vacancy(&selected.held.index, &graph)?;
+        let root = pool_root_wire::Root::decode(&selected.held.bytes).map_err(|_| ordinary::dirty())?;
+        let (row, frontier) = root.singleton_dataset_offsets(selected.row, selected.reference.kind)
+            .ok_or_else(ordinary::unsupported)?;
+        ordinary::publish::successor_root(&selected.held.bytes, row, frontier, selected.reference,
+            graph.last().ok_or_else(ordinary::dirty)?.reference, selected.held.next)?;
+        let quote = ordinary::publish::Credit::cold_fold(selected.held.bytes.len(), &graph)?;
+        self.writer.bind_fold_quote(&selected.root, selected.reference.id, inode, quote)
+    }
+
     #[inline(never)]
     fn checkpoint(&mut self, member: &Member, mode: write::Checkpoint) -> Result<()> {
         self.frontier = None;
@@ -670,7 +779,12 @@ impl Live {
                 _ => code::ENOSPC,
             }));
         }
-        match selected {
+        self.install_checkpoint(selected)
+    }
+
+    #[inline(never)]
+    fn install_checkpoint(&mut self, selected: Result<KBox<VerifiedMount>>) -> Result<()> {
+        match selected.map(KBox::into_inner) {
             Ok((ns, _, Some(writer))) => {
                 self.current = Some(ns);
                 self.writer = writer;
@@ -724,6 +838,8 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
                 admit_pool_root(&member, name, false)?
             };
             fold::check_custody(&held)?;
+            // Release the boxed admission's borrow before publishing ownership.
+            drop(held);
             *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
             Ok(())
         })()
@@ -756,7 +872,7 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let borrowed = member.cast::<Member>();
             let mut started = false;
-            let (namespace, ranges, writer) = verify_root(
+            let selected = verify_root(
                 &*borrowed,
                 name,
                 &*key,
@@ -769,28 +885,39 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
                     tidefs_ordinary_owner_require_recovery(owned.0);
                 }
             })?;
-            let live = writer
-                .map(|writer| Live::for_mount(writer, name))
-                .transpose()?;
-            let mut mount = KBox::new(
-                Mount {
-                    namespace,
-                    ranges,
-                    borrowed,
-                    live: UnsafeCell::new(live),
-                    _member: None,
-                    _owned: Some(owned),
-                },
-                GFP_KERNEL,
-            )?;
-            if let Some(live) = mount.live.get_mut() {
-                live.key.copy_from_slice(&*key);
-            }
+            let mount = finish_owned_mount(selected, borrowed, owned, name, &*key)?;
             *out = KBox::into_raw(mount).cast();
             Ok(())
         })()
     };
     rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[inline(never)]
+fn finish_owned_mount(
+    selected: KBox<VerifiedMount>,
+    borrowed: *const Member,
+    owned: OwnedMount,
+    name: &str,
+    key: &[u8; 32],
+) -> Result<KBox<Mount>> {
+    let (namespace, ranges, writer) = KBox::into_inner(selected);
+    let live = writer.map(|writer| Live::for_mount(writer, name)).transpose()?;
+    let mut mount = KBox::new(
+        Mount {
+            namespace,
+            ranges,
+            borrowed,
+            live: UnsafeCell::new(live),
+            _member: None,
+            _owned: Some(owned),
+        },
+        GFP_KERNEL,
+    )?;
+    if let Some(live) = mount.live.get_mut() {
+        live.key.copy_from_slice(key);
+    }
+    Ok(mount)
 }
 
 #[no_mangle]
@@ -807,7 +934,7 @@ unsafe extern "C" fn tidefs_ordinary_open(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, false)?;
-            let (namespace, ranges, _) = verify_root(
+            let selected = verify_root(
                 &member,
                 name,
                 &*key,
@@ -815,22 +942,27 @@ unsafe extern "C" fn tidefs_ordinary_open(
                 false,
                 (write::Checkpoint::Eligible, &mut false),
             )?;
-            *out = KBox::into_raw(KBox::new(
-                Mount {
-                    namespace,
-                    ranges,
-                    borrowed: core::ptr::null(),
-                    live: UnsafeCell::new(None),
-                    _member: Some(member),
-                    _owned: None,
-                },
-                GFP_KERNEL,
-            )?)
-            .cast();
+            *out = KBox::into_raw(finish_unowned_mount(selected, member)?).cast();
             Ok(())
         })()
     };
     rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[inline(never)]
+fn finish_unowned_mount(selected: KBox<VerifiedMount>, member: Member) -> Result<KBox<Mount>> {
+    let (namespace, ranges, _) = KBox::into_inner(selected);
+    Ok(KBox::new(
+        Mount {
+            namespace,
+            ranges,
+            borrowed: core::ptr::null(),
+            live: UnsafeCell::new(None),
+            _member: Some(member),
+            _owned: None,
+        },
+        GFP_KERNEL,
+    )?)
 }
 
 #[no_mangle]
@@ -1335,20 +1467,10 @@ unsafe extern "C" fn tidefs_ordinary_write(
             let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
             let member = &*state.borrowed;
             let before = live.current.as_ref().unwrap_or(&state.namespace);
-            if full_sync {
-                live.writer.check_full_sync_extent(before, inode)?;
+            if let Some(pending_inode) = live.writer.checkpoint_before_overwrite(member, before, inode, offset, len)? {
+                live.checkpoint(member, write::Checkpoint::Fsync(pending_inode))?;
             }
-            if live
-                .writer
-                .at_checkpoint_limit(before, inode, offset, len)?
-            {
-                let mode = if full_sync {
-                    write::Checkpoint::Fsync(inode)
-                } else {
-                    write::Checkpoint::Eligible
-                };
-                live.checkpoint(member, mode)?;
-            }
+            live.quote_overwrite(member, inode)?;
             // The range publisher does not supply an index delta here.
             live.frontier = None;
             live.writer.overwrite(

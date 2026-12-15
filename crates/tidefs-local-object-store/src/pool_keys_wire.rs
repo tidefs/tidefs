@@ -5,15 +5,55 @@ use super::{blake3, record_wire};
 pub(crate) const PLACEMENT_RECEIPT_CONTEXT: &str = "TideFS pool placement receipt object key v1";
 pub(crate) const POOL_PLACEMENT_RECEIPT_KEY_PREFIX: [u8; 8] = *b"TFSPRCPT";
 
+/// Physical key of a dataset's ordinary intent head, shared by both raw
+/// admission paths. The zero dataset uses the unscoped filesystem key.
+pub(crate) fn ordinary_intent_head_key(dataset: [u8; 16]) -> [u8; 32] {
+    scope_filesystem_key(dataset, record_wire::name_key(b"tidefs.local-filesystem.v1.intent-log/head"))
+}
+
+fn intent_key<const N: usize>(dataset: [u8; 16], prefix: &[u8], entry: u64) -> [u8; 32] {
+    let mut name = [0; N];
+    let (lane, digits) = name.split_at_mut(prefix.len());
+    lane.copy_from_slice(prefix);
+    debug_assert_eq!(digits.len(), 16);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, digit) in digits.iter_mut().rev().enumerate() {
+        *digit = HEX[((entry >> (i * 4)) & 15) as usize];
+    }
+    scope_filesystem_key(dataset, record_wire::name_key(&name))
+}
+
+pub(crate) fn ordinary_intent_entry_key(dataset: [u8; 16], entry: u64) -> [u8; 32] {
+    intent_key::<60>(dataset, b"tidefs.local-filesystem.v1.intent-log/entry/", entry)
+}
+
+pub(crate) fn ordinary_intent_data_key(dataset: [u8; 16], entry: u64) -> [u8; 32] {
+    intent_key::<59>(dataset, b"tidefs.local-filesystem.v1.intent-log/data/", entry)
+}
+
+pub(crate) fn scope_filesystem_key(dataset: [u8; 16], key: [u8; 32]) -> [u8; 32] {
+    if dataset == [0; 16] {
+        return key;
+    }
+    // Exactly one BLAKE3 chunk in both carriers. Do not retain a streaming
+    // tree frontier on the kernel stack just to concatenate these fields.
+    const DOMAIN: &[u8] = b"tidefs.local-filesystem.dataset-object-key.v1";
+    let mut transcript = [0; DOMAIN.len() + 16 + 32];
+    transcript[..DOMAIN.len()].copy_from_slice(DOMAIN);
+    transcript[DOMAIN.len()..DOMAIN.len() + 16].copy_from_slice(&dataset);
+    transcript[DOMAIN.len() + 16..].copy_from_slice(&key);
+    *blake3::hash(&transcript).as_bytes()
+}
+
 pub(crate) fn canonical_root_key() -> [u8; 32] {
     record_wire::name_key(b"tidefs:canonical-pool-root:v1")
 }
 
 pub(crate) fn placement_receipt_key(key: [u8; 32]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key(PLACEMENT_RECEIPT_CONTEXT);
-    hasher.update(b"receipt");
-    hasher.update(&key);
-    let mut bytes = *hasher.finalize().as_bytes();
+    let mut transcript = [0; 7 + 32];
+    transcript[..7].copy_from_slice(b"receipt");
+    transcript[7..].copy_from_slice(&key);
+    let mut bytes = blake3::derive_key(PLACEMENT_RECEIPT_CONTEXT, &transcript);
     bytes[..8].copy_from_slice(&POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
     bytes
 }

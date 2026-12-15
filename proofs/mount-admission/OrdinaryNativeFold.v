@@ -91,3 +91,49 @@ Qed.
 End WholeFile.
 Print Assumptions complete_replacements_fold_to_final_row.
 Print Assumptions cut_of_whole_file_fold_keeps_last_acknowledged_row.
+
+Section ExtentMapEdit.
+Import ListNotations.
+Context {Body : Type}.
+(* Each row represents a receipted, content-key-checked extent map. Only a
+   unique owner row may be replaced; all other rows retain their identity. *)
+Definition edit_map (owner : nat) (body : Body) (rows : list (nat * Body)) :=
+  match filter (fun r => fst r =? owner) rows with
+  | [_] => Some (map (fun r => if fst r =? owner then (owner, body) else r) rows)
+  | _ => None
+  end.
+
+Theorem no_map_or_duplicate_owner_refuses owner body rows :
+  length (filter (fun r : nat * Body => fst r =? owner) rows) <> 1 ->
+  edit_map owner body rows = None.
+Proof.
+  unfold edit_map. destruct (filter _ rows) as [|r [|s rest]]; cbn; congruence.
+Qed.
+
+Theorem unrelated_map_keeps_exact_row owner body rows after j id old :
+  id <> owner -> nth_error rows j = Some (id, old) ->
+  edit_map owner body rows = Some after ->
+  nth_error after j = Some (id, old).
+Proof.
+  unfold edit_map. intros Different Row Edit.
+  destruct (filter _ rows) as [|r [|s rest]]; try discriminate.
+  inversion Edit; subst after. rewrite nth_error_map, Row; simpl.
+  now rewrite (proj2 (Nat.eqb_neq id owner) Different).
+Qed.
+
+(* The new locator is assigned after the highest end of all admitted maps,
+   not just after the old target. This assumes that checked ends did not
+   overflow and the new range fits. It does not prove a global allocator. *)
+Theorem fresh_locator_not_inside_retained_extent (ends : list nat) e x :
+  In e ends -> fold_right Nat.max 1 ends <= x -> e <= x.
+Proof.
+  intros Member Above. eapply Nat.le_trans; [|exact Above].
+  clear Above x. induction ends as [|a rest IH]; simpl in *.
+  - contradiction.
+  - destruct Member as [<-|Member]. apply Nat.le_max_l.
+    eapply Nat.le_trans. now apply IH. apply Nat.le_max_r.
+Qed.
+End ExtentMapEdit.
+Print Assumptions no_map_or_duplicate_owner_refuses.
+Print Assumptions unrelated_map_keeps_exact_row.
+Print Assumptions fresh_locator_not_inside_retained_extent.

@@ -166,7 +166,7 @@ pub(crate) fn select(
 // Keep the full BLAKE3 frontier out of this deep admission stack. Allocation
 // failure cannot select the inventory, and scratch is private to this read.
 #[inline(never)]
-fn checkpoint_digest_matches(bytes: &[u8], expected: &[u8; 32]) -> Result<bool> {
+pub(super) fn checkpoint_digest_matches(bytes: &[u8], expected: &[u8; 32]) -> Result<bool> {
     let mut scratch = KVVec::from_elem([0u32; 8], 64, GFP_KERNEL)?;
     let frontier = scratch.as_mut_slice().try_into().map_err(|_| dirty())?;
     Ok(blake3::hash_with_scratch(bytes, frontier).as_bytes() == expected)

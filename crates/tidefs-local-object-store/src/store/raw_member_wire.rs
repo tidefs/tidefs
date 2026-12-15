@@ -22,7 +22,7 @@ pub(crate) const DESTROY_INTENT_OFFSET: u64 = raw_receipt_wire::SPAN_SELECTOR - 
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
     // Reject superseded development media before interpreting descriptors.
     let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:span-inventory-and-receipt-witness");
+    hash.update(b"tidefs:raw-member:span-inventory-and-intent-witness");
     hash.update(bytes);
     hash.finalize()
 }

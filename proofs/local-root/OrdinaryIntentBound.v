@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* The models identify exact authenticated objects by abstract names. A
    decoder's guarantee that unequal tuples cannot share a valid name, and
@@ -133,6 +133,106 @@ Theorem only_exact_coverage_clears_held_bound old b new_receipt :
   pending old = Some b -> pending (root_after old new_receipt (Some b)) = None.
 Proof. simpl. intros ->. destruct (bound_eq b b); congruence. Qed.
 
+(* The filesystem decodes and authenticates a covering root before it
+   supplies its exact bound. This models only the later selector step;
+   a normal root publication never consumes that obligation. *)
+Definition clear_after (old : Choice) (covered : Bound) : option Choice :=
+  match pending old with
+  | Some held => if bound_eq held covered then
+      Some {| serial := S (serial old); receipt := receipt old; pending := None |}
+      else None
+  | None => None
+  end.
+
+Theorem same_receipt_clear_needs_exact_coverage old b wrong :
+  pending old = Some b -> b <> wrong -> clear_after old wrong = None.
+Proof. unfold clear_after; intros -> H; destruct (bound_eq b wrong); congruence. Qed.
+
+Theorem prepared_clear_preserves_old_bound old covered cleared :
+  clear_after old covered = Some cleared ->
+  select (Some old) (Some old) (Some cleared) = Some old.
+Proof.
+  unfold clear_after. destruct (pending old) as [b|]; [|discriminate].
+  destruct (bound_eq b covered); [|discriminate].
+  intros H; inversion H; subst cleared; simpl.
+  destruct (choice_eq old old); [|contradiction].
+  simpl. rewrite (proj2 (Nat.eqb_neq _ _) (Nat.neq_succ_diag_r (serial old))).
+  now rewrite Nat.eqb_refl.
+Qed.
+
+Theorem acknowledged_clear_keeps_receipt_and_suppresses_raw_replay old covered cleared d r s seen h :
+  clear_after old covered = Some cleared ->
+  receipt cleared = receipt old /\
+  recover (Some cleared) d r s seen h = RootOnly.
+Proof.
+  unfold clear_after. destruct (pending old) as [b|]; [|discriminate].
+  destruct (bound_eq b covered); [|discriminate].
+  intros H; inversion H; subst cleared; simpl; auto.
+Qed.
+
+(* Bytes and record slots are separate resources. One selected successor
+   must leave enough in both for its fold and its cleanup; an append that
+   is not that fold may spend only surplus. No inventory rotation supplies
+   credit while a bound still names its predecessor span. *)
+Record Credit := { bytes : nat; records : nat }.
+Definition plus_credit (a b : Credit) :=
+  {| bytes := bytes a + bytes b; records := records a + records b |}.
+Definition spend (want free : Credit) : option Credit :=
+  if (bytes want <=? bytes free) && (records want <=? records free) then
+    Some {| bytes := bytes free - bytes want;
+            records := records free - records want |}
+  else None.
+Definition admit (append fold cleanup available : Credit) : option Credit :=
+  match spend (plus_credit fold cleanup) available with
+  | Some surplus => match spend append surplus with
+                    | Some _ => spend append available
+                    | None => None end
+  | None => None
+  end.
+
+Lemma spend_exact wanted free left :
+  spend wanted free = Some left -> plus_credit wanted left = free.
+Proof.
+  destruct wanted as [wb wr], free as [fb fr]; unfold spend, plus_credit; simpl.
+  destruct ((wb <=? fb) && (wr <=? fr)) eqn:H; [|discriminate].
+  intros E; inversion E; subst left; simpl.
+  apply andb_true_iff in H as [Hb Hr].
+  apply Nat.leb_le in Hb, Hr.
+  now rewrite (Nat.add_sub_assoc _ _ _ Hb), (Nat.add_sub_assoc _ _ _ Hr),
+              (Nat.add_comm wb fb), (Nat.add_comm wr fr), !Nat.add_sub.
+Qed.
+
+Theorem admitted_append_leaves_fold_and_cleanup append fold cleanup available left :
+  admit append fold cleanup available = Some left ->
+  exists after_fold end_credit,
+    spend fold left = Some after_fold /\ spend cleanup after_fold = Some end_credit.
+Proof.
+  unfold admit.
+  destruct (spend (plus_credit fold cleanup) available) as [surplus|] eqn:H; [|discriminate].
+  destruct (spend append surplus) as [excess|] eqn:Hsurplus; [|discriminate].
+  intros Hleft.
+  apply spend_exact in H, Hsurplus, Hleft.
+  subst surplus available.
+  destruct append as [ab ar], fold as [fb fr], cleanup as [cb cr],
+           excess as [eb er], left as [lb lr].
+  unfold plus_credit in *; simpl in *.
+  assert (Hb : lb = fb + cb + eb) by (inversion Hleft; lia).
+  assert (Hr : lr = fr + cr + er) by (inversion Hleft; lia).
+  subst lb lr.
+  exists {| bytes := cb + eb; records := cr + er |}, {| bytes := eb; records := er |}.
+  unfold spend; simpl.
+  assert (P : (fb <=? fb + cb + eb) = true) by (apply Nat.leb_le; lia).
+  assert (Q : (fr <=? fr + cr + er) = true) by (apply Nat.leb_le; lia).
+  assert (R : (cb <=? cb + eb) = true) by (apply Nat.leb_le; lia).
+  assert (S : (cr <=? cr + er) = true) by (apply Nat.leb_le; lia).
+  rewrite P, Q, R, S; simpl.
+  replace (fb+cb+eb-fb) with (cb+eb) by lia.
+  replace (fr+cr+er-fr) with (cr+er) by lia.
+  replace (cb+eb-cb) with eb by lia.
+  replace (cr+er-cr) with er by lia.
+  auto.
+Qed.
+
 Print Assumptions prepare_does_not_replace_agreeing_normals.
 Print Assumptions acknowledged_bound_survives_one_lost_copy.
 Print Assumptions agreeing_receipts_do_not_override_inconsistent_same_serial.
@@ -143,3 +243,75 @@ Print Assumptions absent_selector_is_not_an_empty_inventory.
 Print Assumptions unrelated_root_selection_preserves_pending.
 Print Assumptions coverage_must_match_exact_pending_head.
 Print Assumptions only_exact_coverage_clears_held_bound.
+Print Assumptions same_receipt_clear_needs_exact_coverage.
+Print Assumptions prepared_clear_preserves_old_bound.
+Print Assumptions acknowledged_clear_keeps_receipt_and_suppresses_raw_replay.
+Print Assumptions admitted_append_leaves_fold_and_cleanup.
+
+Section OrderedFrames.
+Context {Digest Frame : Type}.
+Variable advance : Digest -> Frame -> Digest.
+(* Collision resistance is a premise on the fixed-format hash step, not a
+   property proved here about BLAKE3 or the record decoder. *)
+Hypothesis step_unique : forall prior next left right,
+  advance prior left = advance next right -> prior = next /\ left = right.
+
+Theorem same_length_commitment_binds_ordered_frames : forall left right prior next,
+  length left = length right ->
+  List.fold_left advance left prior = List.fold_left advance right next ->
+  prior = next /\ left = right.
+Proof.
+  induction left using List.rev_ind; intros right prior next Size Equal.
+  - destruct right; [exact (conj Equal eq_refl)|discriminate].
+  - destruct right using List.rev_ind; [rewrite List.app_length in Size; simpl in Size; lia|].
+    repeat rewrite List.app_length in Size.
+    repeat rewrite List.fold_left_app in Equal; simpl in Equal.
+    apply step_unique in Equal as [Prefix Last].
+    destruct (IHleft right prior next ltac:(simpl in Size; lia) Prefix) as [Start Rows].
+    now subst.
+Qed.
+
+Theorem selected_prefix_ignores_only_unselected_suffix : forall (rows suffix : list Frame) start,
+  List.fold_left advance (List.firstn (length rows) (rows ++ suffix)) start =
+  List.fold_left advance rows start.
+Proof.
+  intros. rewrite List.firstn_app, List.firstn_all, Nat.sub_diag. simpl.
+  now rewrite List.app_nil_r.
+Qed.
+End OrderedFrames.
+
+Print Assumptions same_length_commitment_binds_ordered_frames.
+Print Assumptions selected_prefix_ignores_only_unselected_suffix.
+
+(* The caller selects the last head sequence h. A nonempty checked lane
+   numbers data, entry, and historical head from the uniquely determined
+   first record. These statements do not prove the byte framing. *)
+Lemma selected_triple_window_unique first second count h :
+  0 < count -> h = first + 3 * count - 1 -> h = second + 3 * count - 1 ->
+  first = second.
+Proof. lia. Qed.
+
+Lemma selected_triple_slot_stays_in_window first count slot role :
+  slot < count -> role < 3 ->
+  first <= first + 3 * slot + role <= first + 3 * count - 1.
+Proof. lia. Qed.
+
+(* Classification and replay publish no intermediate authority. Only the
+   exact result of all three checks can be returned. Resource availability
+   is modeled here, not the allocator or kernel call stack. *)
+Definition finish_admission {A : Type}
+    (classification replay root_scratch : bool) (verified : option A) : option A :=
+  if classification && replay && root_scratch then verified else None.
+
+Lemma failed_reservation_is_not_admission {A : Type} c r s (verified : option A) :
+  c = false \/ r = false \/ s = false -> finish_admission c r s verified = None.
+Proof. destruct c, r, s; simpl; intuition discriminate. Qed.
+
+Lemma separated_checks_do_not_change_admitted_authority {A : Type} (verified : option A) :
+  finish_admission true true true verified = verified.
+Proof. reflexivity. Qed.
+
+Print Assumptions selected_triple_window_unique.
+Print Assumptions selected_triple_slot_stays_in_window.
+Print Assumptions failed_reservation_is_not_admission.
+Print Assumptions separated_checks_do_not_change_admitted_authority.

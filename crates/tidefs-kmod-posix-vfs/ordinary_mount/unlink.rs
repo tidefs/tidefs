@@ -370,7 +370,7 @@ pub(super) fn plan(
     for (at, v) in [(12, tx), (20, generation), (28, count)] {
         set64(&mut manifest, at, v);
     }
-    let signed = successor(tx, generation, &sb, &manifest, secret)?;
+    let signed = successor(tx, generation, &sb, &manifest, [0; 32], secret)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let mut graph = dir.pages;
     for (bytes, key) in [

@@ -8,7 +8,7 @@ use super::{
     object::{Index, Objects, MAX_RECORDS},
     placement, pool_keys_wire,
     raw_inventory_wire::Row,
-    raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
+    raw_receipt_wire::{self, BlockStoreIdentity, Choice, IntentRepair, ReceiptBirth},
     raw_span_wire,
     record_wire::{
         self, CheckedRecordRange, Header, RecordKind, INTEGRITY_TRAILER_V2_LEN, RECORD_FOOTER_LEN,
@@ -16,13 +16,24 @@ use super::{
     },
     unsupported, Member,
 };
-use kernel::prelude::*;
+use kernel::{alloc::KBox, error::code, prelude::*};
 
 const MAX_RECEIPT_BYTES: usize = 64 * 1024;
 
 pub(crate) fn corrupt(at: u64, reason: &str) -> Error {
     pr_err!("ordinary member: {} at {}\n", reason, at);
     dirty()
+}
+
+/// Reserve private scratch before deriving the same birth used by Store.
+#[inline(never)]
+pub(crate) fn selected_receipt_birth(
+    sequence: u64, parent: u64, roster_prepared: bool, payload: &[u8],
+) -> Result<ReceiptBirth> {
+    let mut scratch = KBox::<[[u32; 8]; blake3::STREAM_FRONTIER_DEPTH]>::zeroed(GFP_KERNEL)?;
+    let mut hash = blake3::new_derive_key_with_scratch(raw_receipt_wire::RECEIPT_BIRTH_CONTEXT, &mut scratch);
+    raw_receipt_wire::receipt_birth_transcript(|bytes| { hash.update(bytes); }, sequence, parent, roster_prepared, payload);
+    Ok(ReceiptBirth { sequence, digest: *hash.finalize().as_bytes() })
 }
 
 // Two passes over the exact wire transcript share one heap frontier.
@@ -112,6 +123,7 @@ pub(crate) fn read_receipt_choice(
     Ok(receipt_choices(member, id, write)?.0)
 }
 
+#[inline(never)]
 fn selector_copies(member: &Member, id: BlockStoreIdentity) -> Result<[Option<Choice>; 3]> {
     let mut copies = [None; 3];
     let mut raw = [0; raw_receipt_wire::LEN];
@@ -138,7 +150,8 @@ fn selected_choices(copies: [Option<Choice>; 3], write: bool) -> Result<(Choice,
     }
     let prepared = copies[raw_receipt_wire::WITNESS].filter(|w| {
         copies[..2] == [Some(choice); 2]
-            && w.receipt.is_some()
+            && w.receipt.is_some() && w.receipt != choice.receipt
+            && w.intent == choice.intent
             && choice.generation.checked_add(1) == Some(w.generation)
     });
     Ok((choice, prepared))
@@ -158,6 +171,9 @@ impl PreparedCopies {
         let old = copies[next.first_normal() ^ 1]?;
         old.receipt?;
         next.receipt?;
+        if old.receipt == next.receipt {
+            return None;
+        }
         (old.successor(next.receipt) == Some(next) && (first == old || first == next)).then_some(
             Self {
                 old,
@@ -223,19 +239,70 @@ pub(crate) struct VerifiedPoolRoot<'a> {
     pub(crate) id: BlockStoreIdentity,
     pub(crate) epoch: u64,
     pub(crate) index: Index,
+    pub(crate) intent: Option<raw_receipt_wire::IntentBound>,
     pub(crate) end: u64,
     pub(crate) canonical_receipt_key: [u8; 32],
     pub(crate) reserved: u64,
     pub(crate) next: u64,
     pub(crate) bytes: KVVec<u8>,
     pub(crate) write: Option<WriteCursor>,
+    // Exact bytes at the first header of a selected empty inventory window.
+    // Used only to install a stop after authenticated filesystem admission.
+    pub(crate) empty_window_header: Option<[u8; RECORD_HEADER_LEN]>,
     pub(crate) prepared: Option<PreparedRoot>,
+    pub(crate) intent_repair: Option<IntentRepair>,
 }
 
 impl VerifiedPoolRoot<'_> {
+    /// Call after the filesystem has authenticated its entire selected view.
+    /// The one surviving selecting normal is never overwritten by repair.
+    #[inline(never)]
+    pub(crate) fn repair_intent_choice(&mut self, started: &mut bool) -> Result<()> {
+        let Some(repair) = self.intent_repair else { return Ok(()); };
+        if self.prepared.is_some() || selector_copies(self.member, self.id)? != repair.expected() {
+            return Err(dirty());
+        }
+        *started = true;
+        let bytes = repair.selected.encode(self.id);
+        self.member.write_exact(raw_receipt_wire::OFFSETS[repair.rewrite_slot], &bytes)?;
+        self.member.sync()?;
+        if selector_copies(self.member, self.id)? != [Some(repair.selected); 3] {
+            return Err(dirty());
+        }
+        self.intent_repair = None;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(crate) fn initialize_empty_window(&mut self, started: &mut bool) -> Result<()> {
+        let Some(expected) = self.empty_window_header else { return Ok(()); };
+        let cursor = self.write.as_ref().ok_or(code::EROFS)?;
+        if cursor.choice.intent.is_some() || self.prepared.is_some() || self.intent_repair.is_some()
+            || selector_copies(self.member, self.id)? != [Some(cursor.choice); 3]
+        {
+            return Err(dirty());
+        }
+        let span = cursor.span.encode(self.id);
+        let mut copy = [0; raw_span_wire::SELECTOR_LEN];
+        for at in [raw_receipt_wire::SPAN_SELECTOR, raw_receipt_wire::SPAN_SELECTOR + raw_receipt_wire::ALIGN] {
+            self.member.read_exact(at, &mut copy)?;
+            if copy != span { return Err(dirty()); }
+        }
+        let mut actual = [0; RECORD_HEADER_LEN];
+        self.member.read_exact(cursor.stop, &mut actual)?;
+        if actual != expected { return Err(dirty()); }
+        *started = true;
+        self.member.write_exact(cursor.stop, &[0; RECORD_HEADER_LEN])?;
+        self.member.sync()?;
+        super::publish::zero_tail(self.member, cursor.stop)?;
+        self.empty_window_header = None;
+        Ok(())
+    }
+
     pub(crate) fn objects(&self) -> Objects<'_> {
         Objects {
             index: &self.index,
+            intent: self.intent.as_ref(),
             member: self.member,
             end: self.end,
             canonical_receipt_key: self.canonical_receipt_key,
@@ -276,12 +343,9 @@ pub(crate) fn read_selected_receipt(
         .filter(|_| record.kind == RecordKind::Put && record.key == key)
         .ok_or_else(|| corrupt(at, "wrong record at selected receipt sequence"))?;
     let payload = read_plain(member, record, range, MAX_RECEIPT_BYTES)?;
-    if ReceiptBirth::from_record(
-        record.sequence,
-        parent,
-        record.raw_receipt_prepared,
-        payload.as_slice(),
-    ) != birth
+    if selected_receipt_birth(
+        record.sequence, parent, record.raw_receipt_prepared, payload.as_slice(),
+    )? != birth
     {
         return Err(corrupt(
             range.payload_offset,
@@ -323,7 +387,7 @@ pub(crate) fn admit_pool_root<'a>(
     member: &'a Member,
     pool: &str,
     write: bool,
-) -> Result<VerifiedPoolRoot<'a>> {
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     admit(member, pool, write, false)
 }
 
@@ -332,59 +396,78 @@ pub(crate) fn admit_pool_root<'a>(
 pub(crate) fn admit_filesystem_writer<'a>(
     member: &'a Member,
     pool: &str,
-) -> Result<VerifiedPoolRoot<'a>> {
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     admit(member, pool, true, true)
 }
 
+struct ReceiptSelection {
+    choice: Choice,
+    prepared: Option<Choice>,
+    repair: Option<PreparedCopies>,
+    intent_repair: Option<IntentRepair>,
+    settled: bool,
+}
+
+// Decode and reconcile the same three copies before the replay frame is live.
 #[inline(never)]
-fn admit<'a>(
-    member: &'a Member,
-    pool: &str,
-    write: bool,
-    allow_prepared: bool,
-) -> Result<VerifiedPoolRoot<'a>> {
-    let (id, epoch, limit) = member.clean_identity(pool)?;
+fn classify_receipt(
+    member: &Member, id: BlockStoreIdentity, write: bool, allow_prepared: bool,
+) -> Result<KBox<ReceiptSelection>> {
     let copies = selector_copies(member, id)?;
     let repair = if allow_prepared {
         PreparedCopies::decode(copies)
     } else {
         None
     };
-    let (choice, prepared) = match repair {
-        Some(exact) => (exact.old, Some(exact.next)),
-        None => selected_choices(copies, write)?,
+    let intent_repair = if allow_prepared && repair.is_none() {
+        IntentRepair::decode(copies)
+    } else {
+        None
     };
-    let prepared_birth = prepared.and_then(|candidate| candidate.receipt);
-    let birth = choice
-        .receipt
-        .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
-    let root_key = pool_keys_wire::canonical_root_key();
-    let key = pool_keys_wire::placement_receipt_key(root_key);
-    let reservation_key = pool_keys_wire::generation_high_water_key();
-    let mut index = Index::new();
-    let scan = checkpoint::select(
-        member,
-        limit,
-        id,
-        key,
-        birth.sequence,
-        !write || copies == [Some(choice); 3],
-        Some(&mut index),
-        None,
-    )?;
-    let serial = !scan.sealed.is_empty();
-    if write && !scan.settled {
-        return Err(unsupported());
-    }
+    let (choice, prepared) = match (repair, intent_repair) {
+        (Some(exact), _) => (exact.old, Some(exact.next)),
+        (_, Some(exact)) => (exact.selected, None),
+        _ => selected_choices(copies, write)?,
+    };
+    let settled = copies == [Some(choice); 3];
+    let result = KBox::new_uninit(GFP_KERNEL)?;
+    Ok(result.write(ReceiptSelection { choice, prepared, repair, intent_repair, settled }))
+}
+
+struct Replay {
+    records: usize,
+    stop: u64,
+    empty_window_header: Option<[u8; RECORD_HEADER_LEN]>,
+    next: u64,
+    found: Option<(KVVec<u8>, u64)>,
+    paired_append: Option<(Header, CheckedRecordRange)>,
+    prepared_append: Option<(Header, CheckedRecordRange)>,
+}
+
+#[inline(never)]
+fn scan_replay(
+    member: &Member, scan: &checkpoint::Scan, index: &mut Index,
+    birth: ReceiptBirth, prepared_birth: Option<ReceiptBirth>,
+    root_key: [u8; 32], key: [u8; 32], intent: Option<&raw_receipt_wire::IntentBound>,
+    scan_limit: u64,
+) -> Result<KBox<Replay>> {
+    let intent_key = if let Some(bound) = intent {
+        let span = scan.selection;
+        if !bound.fits_span(span.generation, &span.tip.digest, scan.start, scan.end, scan.next) {
+            return Err(corrupt(scan.start, "selected intent does not belong to the active raw span"));
+        }
+        Some(pool_keys_wire::ordinary_intent_head_key(bound.dataset))
+    } else {
+        None
+    };
+    let mut confirmed_head = None;
     let mut records = scan.rows;
     let mut active_stop = None;
+    let mut empty_window_header = None;
     let mut sequence = scan.next;
     let mut found = None;
     let mut header = [0; RECORD_HEADER_LEN];
     let mut footer = [0; RECORD_FOOTER_LEN];
-    let scan_limit = scan
-        .end
-        .min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
     if let Some(row) = scan.receipt {
         let (record, range) = read_inventory_put(member, key, row)?;
         found = Some(read_selected_receipt(member, birth, key, record, range)?);
@@ -418,12 +501,23 @@ fn admit<'a>(
                 }
                 break;
             }
+            let decoded = record_wire::decode_header(&header, || Some(key));
+            if !sealed && scan.epoch != 0 && scan.settled && at == scan.start
+                && scan.receipt.is_some() && intent.is_none() && prepared_birth.is_none()
+                && decoded.as_ref().map_or(true, |r| r.raw_window_epoch != scan.epoch)
+            {
+                // Userspace can select a reusable inventory without clearing
+                // all stale bytes. Its verified inventory supplies the receipt
+                // and exact next sequence. Never skip a current-epoch record,
+                // a record in a sealed run, or any byte required by an intent.
+                empty_window_header = Some(header);
+                break;
+            }
             if records == MAX_RECORDS {
                 return Err(unsupported());
             }
             records += 1;
-            let record = record_wire::decode_header(&header, || Some(key))
-                .map_err(|_| corrupt(at, "invalid header before raw terminator"))?;
+            let record = decoded.map_err(|_| corrupt(at, "invalid header before raw terminator"))?;
             if record.format_version != RECORD_FORMAT_VERSION
                 || record.raw_window_epoch != scan.epoch
                 || record.sequence != sequence
@@ -447,6 +541,19 @@ fn admit<'a>(
             member.read_exact(range.footer_offset, &mut footer)?;
             record_wire::decode_footer(&footer, record)
                 .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
+            if let Some(bound) = intent.filter(|bound| !sealed && at < bound.end) {
+                if range.end_offset > bound.end {
+                    return Err(corrupt(at, "raw record crosses selected intent end"));
+                }
+                if range.end_offset == bound.end {
+                    if record.kind != RecordKind::Put || Some(record.key) != intent_key
+                        || record.sequence != bound.head_sequence || record.payload_len != 8
+                    {
+                        return Err(corrupt(at, "wrong frame at selected intent end"));
+                    }
+                    confirmed_head = Some(checked_intent_count(member, record, range)?);
+                }
+            }
             if sequence.checked_add(1) == Some(birth.sequence) && record.key == root_key {
                 if record.kind == RecordKind::Put {
                     paired_append = Some((record, range));
@@ -477,6 +584,52 @@ fn admit<'a>(
     }
     let at = active_stop.ok_or_else(dirty)?;
     index.seal();
+    if let Some(bound) = intent {
+        let count = confirmed_head.ok_or_else(|| corrupt(at, "raw stream stopped before selected intent end"))?;
+        verify_intent_prefix(member, index, key, scan.start, bound, count)?;
+    }
+    let result = KBox::new_uninit(GFP_KERNEL)?;
+    Ok(result.write(Replay { records, stop: at, empty_window_header, next: sequence,
+        found, paired_append, prepared_append }))
+}
+
+#[inline(never)]
+fn admit<'a>(
+    member: &'a Member,
+    pool: &str,
+    write: bool,
+    allow_prepared: bool,
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
+    let (id, epoch, limit) = member.clean_identity(pool)?;
+    let selected = classify_receipt(member, id, write, allow_prepared)?;
+    let choice = &selected.choice;
+    let prepared_birth = selected.prepared.and_then(|candidate| candidate.receipt);
+    let birth = choice
+        .receipt
+        .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
+    let root_key = pool_keys_wire::canonical_root_key();
+    let key = pool_keys_wire::placement_receipt_key(root_key);
+    let reservation_key = pool_keys_wire::generation_high_water_key();
+    let mut index = Index::new();
+    let scan = checkpoint::select(
+        member,
+        limit,
+        id,
+        key,
+        birth.sequence,
+        !write || selected.settled || selected.intent_repair.is_some(),
+        Some(&mut index),
+        None,
+    )?;
+    let serial = !scan.sealed.is_empty();
+    if write && !scan.settled {
+        return Err(unsupported());
+    }
+    let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
+    let mut replay = scan_replay(member, &scan, &mut index, birth, prepared_birth,
+        root_key, key, choice.intent.as_ref(), scan_limit)?;
+    let at = replay.stop;
+    let sequence = replay.next;
     // Refuse a live deletion journal. A fully checked removal of the
     // handoff record clears it, as in the ordinary raw Store index.
     if index.has_pending_deletions() {
@@ -484,7 +637,7 @@ fn admit<'a>(
         return Err(unsupported());
     }
     let (receipt, receipt_at) =
-        found.ok_or_else(|| corrupt(at, "selected receipt birth absent from framed replay"))?;
+        replay.found.take().ok_or_else(|| corrupt(at, "selected receipt birth absent from framed replay"))?;
     let (record, range) = index
         .current(member, limit, key, reservation_key)?
         .ok_or_else(|| corrupt(at, "missing placement generation high-water record"))?;
@@ -515,7 +668,7 @@ fn admit<'a>(
         .ok_or_else(|| corrupt(at, "missing current Pool root record"))?;
     let mut pending = None;
     let (record, range) = if record.sequence < birth.sequence {
-        if write && prepared.is_some() {
+        if write && selected.prepared.is_some() {
             return Err(unsupported());
         }
         (record, range)
@@ -525,7 +678,7 @@ fn admit<'a>(
         }
         let witnessed =
             prepared_birth
-                .zip(prepared_append)
+                .zip(replay.prepared_append)
                 .filter(|(_, (header, prepared_range))| {
                     record.sequence.checked_add(1) == Some(header.sequence)
                         && range.end_offset == prepared_range.payload_offset - RECORD_HEADER_LEN_U64
@@ -551,7 +704,7 @@ fn admit<'a>(
                             corrupt(prepared_receipt_at, "invalid prepared Pool receipt")
                         })?;
                 let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
-                if *blake3::hash(&bytes).as_bytes() != proof.digest {
+                if !checkpoint::checkpoint_digest_matches(&bytes, &proof.digest)? {
                     return Err(corrupt(
                         range.payload_offset,
                         "prepared Pool root digest disagrees",
@@ -561,17 +714,17 @@ fn admit<'a>(
                     bytes,
                     sequence: record.sequence,
                     placement: proof.generation,
-                    copies: repair.ok_or_else(dirty)?,
+                    copies: selected.repair.ok_or_else(dirty)?,
                     stop: at,
                 });
             }
-        } else if write || !scan.settled || serial || copies != [Some(choice); 3] {
+        } else if write || !scan.settled || serial || !selected.settled {
             return Err(corrupt(range.payload_offset, "unwitnessed newer Pool root"));
         }
         // Both normal choices and the witness may still agree on the old
         // birth after an unsuccessful prepare. Only read its verified pair;
         // the newer append can neither replace it nor authorize a writer.
-        let paired = match (paired_append, scan.paired_root) {
+        let paired = match (replay.paired_append, scan.paired_root) {
             (Some(pair), None) => Some(pair),
             (None, Some(row)) => Some(read_inventory_put(member, key, row)?),
             _ => None,
@@ -591,7 +744,7 @@ fn admit<'a>(
         ));
     }
     let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
-    if *blake3::hash(bytes.as_slice()).as_bytes() != authority.digest {
+    if !checkpoint::checkpoint_digest_matches(&bytes, &authority.digest)? {
         return Err(corrupt(
             range.payload_offset,
             "Pool root digest disagrees with selected receipt",
@@ -608,30 +761,34 @@ fn admit<'a>(
             scan_limit
         };
         Some(WriteCursor {
-            choice,
+            choice: *choice,
             window_epoch: scan.epoch,
             span: scan.selection,
             stop: at,
             append_end,
             space_end: scan.end,
-            records,
+            records: replay.records,
         })
     } else {
         None
     };
-    Ok(VerifiedPoolRoot {
+    let verified = KBox::new_uninit(GFP_KERNEL)?;
+    Ok(verified.write(VerifiedPoolRoot {
         member,
         id,
         epoch,
         index,
+        intent: choice.intent,
         end: limit,
         canonical_receipt_key: key,
         reserved,
         next: sequence,
         bytes,
         write,
+        empty_window_header: replay.empty_window_header,
         prepared: pending,
-    })
+        intent_repair: selected.intent_repair,
+    }))
 }
 
 #[inline(never)]
@@ -711,6 +868,83 @@ pub(crate) fn read_checked_envelope(
         member, record, &envelope.header, range, &envelope.footer, &payload,
     )?;
     Ok((payload, envelope))
+}
+
+#[inline(never)]
+fn checked_intent_count(member: &Member, record: Header, range: CheckedRecordRange) -> Result<u64> {
+    let payload = read_plain(member, record, range, 8)?;
+    let count = u64::from_le_bytes(payload.as_slice().try_into().map_err(|_| dirty())?);
+    if !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&count) {
+        return Err(corrupt(range.payload_offset, "selected intent head count is out of bounds"));
+    }
+    Ok(count)
+}
+
+#[inline(never)]
+fn verify_intent_prefix(
+    member: &Member, index: &Index, receipt: [u8; 32], start: u64,
+    bound: &raw_receipt_wire::IntentBound, count: u64,
+) -> Result<()> {
+    let bad = || corrupt(bound.end, "selected intent prefix identity differs");
+    let first = raw_receipt_wire::intent_first_sequence(bound.head_sequence, count).ok_or_else(bad)?;
+    let digest = |header, range, max| -> Result<[u8; 32]> {
+        let (_, envelope) = read_checked_envelope(member, header, range, max)?;
+        Ok(record_wire::decode_trailer(&envelope.trailer).map_err(|_| dirty())?.record_digest)
+    };
+    let mut prefix = [0; 32];
+    let mut previous_end = None;
+    let head_key = pool_keys_wire::ordinary_intent_head_key(bound.dataset);
+    for slot in 0..count {
+        let (a, ar) = index.selected_intent(member, receipt, bound,
+            pool_keys_wire::ordinary_intent_data_key(bound.dataset, slot))?.ok_or_else(bad)?;
+        let (b, br) = index.selected_intent(member, receipt, bound,
+            pool_keys_wire::ordinary_intent_entry_key(bound.dataset, slot))?.ok_or_else(bad)?;
+        let sequence = first + 3 * slot;
+        let at = ar.payload_offset - RECORD_HEADER_LEN_U64;
+        if at < start || previous_end.is_some_and(|end| end != at)
+            || ar.end_offset.checked_add(RECORD_HEADER_LEN_U64) != Some(br.payload_offset)
+            || a.sequence != sequence || b.sequence != sequence + 1
+            || !(1..=4096).contains(&a.payload_len) || b.payload_len != 101
+        {
+            return Err(bad());
+        }
+        let (end, c) = checked_historical_intent_head(member, receipt, br.end_offset, bound.end,
+            head_key, b.raw_window_epoch, sequence + 2, slot + 1)?;
+        prefix = raw_receipt_wire::extend_intent_prefix(prefix, digest(a, ar, 4096)?, digest(b, br, 101)?, c);
+        previous_end = Some(end);
+    }
+    if previous_end != Some(bound.end) || prefix != bound.prefix_digest {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn checked_historical_intent_head(
+    member: &Member, receipt: [u8; 32], at: u64, end: u64, key: [u8; 32],
+    epoch: u64, sequence: u64, count: u64,
+) -> Result<(u64, [u8; 32])> {
+    let bad = || corrupt(at, "invalid historical selected intent head");
+    if at.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|offset| offset > end) {
+        return Err(bad());
+    }
+    let mut raw = [0; RECORD_HEADER_LEN];
+    member.read_exact(at, &mut raw)?;
+    let header = record_wire::decode_header(&raw, || Some(receipt)).map_err(|_| bad())?;
+    if header.format_version != RECORD_FORMAT_VERSION || header.kind != RecordKind::Put
+        || header.key != key || header.raw_window_epoch != epoch || header.sequence != sequence
+        || header.payload_len != 8
+    {
+        return Err(bad());
+    }
+    let range = record_wire::checked_record_range(header.format_version, 8, at)
+        .filter(|range| range.end_offset <= end).ok_or_else(bad)?;
+    let (body, envelope) = read_checked_envelope(member, header, range, 8)?;
+    if body.as_slice() != count.to_le_bytes() {
+        return Err(bad());
+    }
+    let trailer = record_wire::decode_trailer(&envelope.trailer).map_err(|_| bad())?;
+    Ok((range.end_offset, trailer.record_digest))
 }
 
 #[inline(never)]

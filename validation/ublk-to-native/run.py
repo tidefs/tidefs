@@ -17,6 +17,8 @@ import subprocess as sp
 import tempfile
 import time
 
+RAW_CHOICE_BYTES = 216
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -301,10 +303,10 @@ def ordinary_receipt_arms(opts, dst, disk):
     offsets = (282624, 286720, 290816)
     with disk.open('rb', buffering=0) as raw:
         raw.seek(offsets[0])
-        choice = raw.read(80)
+        choice = raw.read(RAW_CHOICE_BYTES)
         for offset in offsets[1:]:
             raw.seek(offset)
-            if raw.read(80) != choice:
+            if raw.read(RAW_CHOICE_BYTES) != choice:
                 raise SystemExit('ordinary exported media has no unanimous receipt selector')
         generation, birth = struct.unpack_from('<QQ', choice)
         if generation < 2 or not birth:
@@ -325,7 +327,7 @@ def ordinary_receipt_arms(opts, dst, disk):
     digest = 294912 + trailer + 48
     bad_byte = bytes([span[trailer + 48] ^ 0x80])
     console = (dst / 'ordinary-native-refusal.console').read_text(errors='replace')
-    previous = re.findall(r'^M3B:pre-seed-receipt=([0-9a-f]{160})$', console, re.M)
+    previous = re.findall(r'^M3B:pre-seed-receipt=([0-9a-f]{432})$', console, re.M)
     if len(previous) != 1:
         raise SystemExit('missing exact earlier selector from before ublk writes')
     older = bytes.fromhex(previous[0])
@@ -373,7 +375,7 @@ def ordinary_receipt_arms(opts, dst, disk):
     named_fault = 294912 + named
     root_fault, reservation_fault = 294912 + root, 294912 + reservation
     for suffix, changes, fault_offset in (
-        ('witness', [(offset, bytes(80)) for offset in offsets[:2]], None),
+        ('witness', [(offset, bytes(RAW_CHOICE_BYTES)) for offset in offsets[:2]], None),
         ('bad-digest', [(digest, bad_byte)], digest),
         ('bad-root', [(root_fault, bytes([span[root] ^ 0x80]))], root_fault),
         ('bad-volume', [(named_fault, bytes([span[named] ^ 0x80]))], named_fault),
@@ -381,7 +383,7 @@ def ordinary_receipt_arms(opts, dst, disk):
           for kind, at in (('map', map_root), ('leaf', leaf), ('data', data))),
         ('mismatched-root', [(offset, older) for offset in offsets], root_fault),
         ('bad-reservation', [(reservation_fault, bytes([span[reservation] ^ 0x80]))], reservation_fault),
-        ('no-choice', [(offset, bytes(80)) for offset in offsets], None),
+        ('no-choice', [(offset, bytes(RAW_CHOICE_BYTES)) for offset in offsets], None),
     ):
         originals = []
         try:
@@ -411,9 +413,9 @@ def ordinary_write_prefix_arms(opts, dst, committed):
     predecessor. The fresh guests exercise actual native admission and ublk.
     """
     offsets = (282624, 286720, 290816)
-    width = 80
+    width = RAW_CHOICE_BYTES
     console = (dst / 'ordinary-native-write-cut.console').read_text(errors='replace')
-    previous = re.findall(r'^M3B:ordinary-before-write-choice=([0-9a-f]{160})$', console, re.M)
+    previous = re.findall(r'^M3B:ordinary-before-write-choice=([0-9a-f]{432})$', console, re.M)
     if len(previous) != 1:
         raise SystemExit('missing exact predecessor selector before native write')
     old = bytes.fromhex(previous[0])
@@ -472,7 +474,7 @@ def ordinary_witness_error(opts, dst, disk):
                      f'sector = "{witness}"\n')
     boot(opts, dst, disk, 'ordinary-native-write-error-cut', blkdebug=rules)
     after = disk.read_bytes()
-    if before == after or any(before[at:at + 80] != after[at:at + 80] for at in offsets):
+    if before == after or any(before[at:at + RAW_CHOICE_BYTES] != after[at:at + RAW_CHOICE_BYTES] for at in offsets):
         raise SystemExit('expected a durable append without any new selector after the witness write error')
     boot(opts, dst, disk, 'ordinary-native-write-error-reopen')
 

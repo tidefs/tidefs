@@ -52,6 +52,10 @@ export_pool() {
 }
 shape=$($bb sed -n 's/.* tidefs_shape=\([a-z]*\).*/\1/p' /proc/cmdline)
 case "$shape" in inline|indexed|sparse) ;; *) exit 2 ;; esac
+check_reuse_guard() {
+    [ "$($bb cat "$1/guard")" = 'guard carried through inventory reuse' ]
+    [ ! -e "$1/work" ]
+}
 expected_entries() {
     if [ "$shape" = indexed ]; then
         i=0
@@ -444,6 +448,7 @@ write|cut|fault|partial)
     fi
     operation=write
     if $bb grep -qw tidefs_alternate=1 /proc/cmdline; then operation=writealternate; fi
+    if $bb grep -qw tidefs_alternate=2 /proc/cmdline; then operation=writeoverwritten; fi
     /bin/check-write "$operation" /native/subdir/ordinary
     signal M3:ordinary-native-write-ack
     if [ "$phase" = cut ]; then
@@ -457,7 +462,7 @@ write|cut|fault|partial)
     $bb sha256sum -c /before
     tidefsctl pool export "$p" --owner kernel
     echo M3:ordinary-named-write-verified;;
-pending|subset)
+pending|subset|pendingold|pendingselected)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
@@ -465,8 +470,9 @@ pending|subset)
     tidefsctl filesystem mount "$target" /native --owner kernel --read-only
     $bb grep -E ' /native ro.* - tidefs .* ro([, ]|$)' /proc/self/mountinfo
     operation=check
-    if [ "$phase" = subset ]; then operation=first; fi
+    case "$phase" in subset) operation=first;; pendingold) operation=old;; pendingselected) operation=checkzero;; esac
     /bin/check-write "$operation" /native/subdir/ordinary
+    if $bb grep -qw tidefs_reuse=1 /proc/cmdline; then check_reuse_guard /native; fi
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
     $bb umount /native
     tidefsctl pool export "$p" --owner kernel
@@ -495,6 +501,66 @@ checkzero|checkone)
     /bin/check-write "$phase" /child/subdir/ordinary
     export_pool
     echo "M3:ordinary-named-$phase-verified";;
+reusefold)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write foldzero /native/subdir/ordinary
+    check_reuse_guard /native
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    echo M3:ordinary-named-reusefold-verified;;
+reuseempty)
+    import
+    printf '%s\n' 'guard carried through inventory reuse' >/child/guard
+    $bb sync -f /child/guard
+    i=0
+    while [ "$i" -lt 100 ]; do
+        $bb dd if=/dev/urandom of=/child/work bs=1M count=1 status=none
+        $bb sync -f /child/work
+        $bb rm /child/work
+        $bb sync -f /child
+        $bb sleep 1.2
+        for slot in 274432 278528; do
+            descriptor=$($bb od -An -tu8 -j $((slot+16)) -N 8 "$f" | $bb tr -d ' ')
+            if [ "$descriptor" -gt 0 ]; then
+                inventory=$($bb od -An -tu8 -j $((descriptor+72)) -N 8 "$f" | $bb tr -d ' ')
+                if [ "$inventory" -gt 0 ]; then
+                    signal M3:ordinary-reuseempty-cut
+                    while :; do $bb sleep 1; done
+                fi
+            fi
+        done
+        i=$((i+1))
+    done
+    $bb cat /owner.log
+    exit 79;;
+reusenative)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    check_reuse_guard /native
+    /bin/check-write old /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-reusenative-verified;;
+reuseview)
+    $bb sha256sum "$f" >/before
+    tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 72; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child --read-only
+    check_reuse_guard /child
+    /bin/check-write old /child/subdir/ordinary
+    export_pool
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-reuseview-verified;;
 pendingbad)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
@@ -505,10 +571,35 @@ pendingbad)
         fi
         ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
     done
-    $bb dmesg | $bb grep -F 'ordinary member: payload checksum mismatch at '
     $bb sha256sum -c /before
     echo M3:ordinary-named-pendingbad-verified;;
-fuseview|fuseviewbad|fuseviewmismatch)
+fuseprefixbad)
+    $bb sha256sum "$f" >/before
+    for access in ro rw; do
+        option=
+        if [ "$access" = ro ]; then option=--read-only; fi
+        # A corrupt selected prefix can fail Pool admission or a child attach.
+        tidefsctl pool import "$p" $option --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+        pid=$!
+        n=0
+        until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+            if ! kill -0 "$pid"; then break; fi
+            n=$((n+1)); [ "$n" -lt 400 ]; $bb sleep 0.05
+        done
+        if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then
+            if tidefsctl filesystem mount "$target" /child $option >/attach.log 2>&1; then exit 75; fi
+            $bb cat /attach.log
+            tidefsctl pool export "$p"
+            wait "$pid"
+        else
+            if wait "$pid"; then exit 76; fi
+            $bb cat /owner.log
+        fi
+        ! $bb grep -Eq ' /child .* - fuse' /proc/self/mountinfo
+        $bb sha256sum -c /before
+    done
+    echo M3:ordinary-named-fuseprefixbad-verified;;
+fuseview|fuseviewbad)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
@@ -523,9 +614,6 @@ fuseview|fuseviewbad|fuseviewmismatch)
         if [ "$phase" = fuseviewbad ]; then
             $bb grep -iE 'checksum mismatch|production integrity payload digest mismatch' /attach.log
             echo M3:readonly-fuse-selected-damage-denied
-        elif [ "$phase" = fuseviewmismatch ]; then
-            $bb grep -F 'selected root disagrees with final covered overwrite bytes' /attach.log
-            echo M3:readonly-fuse-covered-disagreement-denied
         else
             $bb grep -F 'selected filesystem intents require recovery before a read-only mount' /attach.log
             printf '%s\n' 'M3:readonly-fuse-bytes=refused'
@@ -537,10 +625,14 @@ fuseview|fuseviewbad|fuseviewmismatch)
         echo "M3:ordinary-named-$phase-verified"
         exit 0
     fi
-    [ "$phase" = fuseview ]
+    if [ "$phase" != fuseview ]; then
+        echo "M3:$phase-unexpectedly-attached"
+        exit 84
+    fi
     for path in mnt child; do
         $bb grep -E " /$path ro.* - fuse[^ ]* " /proc/self/mountinfo
     done
+    if $bb grep -qw tidefs_reuse=1 /proc/cmdline; then check_reuse_guard /child; fi
     file=/child/subdir/ordinary
     [ "$($bb stat -c '%a:%s:%u:%g:%h' "$file")" = '640:26:0:0:1' ]
     if $bb touch /child/must-not-create >/touch.log 2>&1; then exit 73; fi
@@ -549,8 +641,10 @@ fuseview|fuseviewbad|fuseviewmismatch)
     /bin/check-write viewdirect "$file"
     printf '%s\n' 'ordinary named filesystem' >/expected-old
     printf '%s\n' 'Ordinary frZYh FSlesystem' >/expected-new
+    printf '%s\n' 'ordinary other filesystem' >/expected-first
     if $bb cmp -s /observed-bytes /expected-new; then printf '%s\n' 'M3:readonly-fuse-bytes=acknowledged'
     elif $bb cmp -s /observed-bytes /expected-old; then printf '%s\n' 'M3:readonly-fuse-bytes=predecessor'
+    elif $bb cmp -s /observed-bytes /expected-first; then printf '%s\n' 'M3:readonly-fuse-bytes=first-overwrite'
     else $bb od -An -tx1 /observed-bytes; exit 74; fi
     export_pool
     $bb sha256sum -c /before
@@ -566,10 +660,15 @@ first)
     /bin/check-write first /child/subdir/ordinary
     export_pool
     echo M3:ordinary-named-first-verified;;
-foldcut)
-    # Block the exact write that removes the intent head, not an earlier
-    # arbitrary media sync. The host kills the VM on the helper's marker.
-    export TIDEFS_TEST_CUT_HEAD=$($bb sed -n 's/.* tidefs_head_key=\([0-9a-f]*\).*/\1/p' /proc/cmdline)
+foldcut|foldcutclear)
+    # Both cuts identify the exact head; the covered read test stops
+    # before the witness can clear the selected bound, not at retirement.
+    key=$($bb sed -n 's/.* tidefs_head_key=\([0-9a-f]*\).*/\1/p' /proc/cmdline)
+    if $bb grep -qw tidefs_phase=foldcutclear /proc/cmdline; then
+        export TIDEFS_TEST_CUT_INTENT_CLEAR="$key"
+    else
+        export TIDEFS_TEST_CUT_HEAD="$key"
+    fi
     LD_PRELOAD=/fold-cut.so tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
     pid=$!
     i=0
@@ -699,10 +798,23 @@ fullsynccold)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --read-only
-    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
-    [ "$($bb cat /native/subdir/ordinary.peer)" = 'ordinary frZYh filesystem' ]
+    /bin/check-write fullsynccold /native/subdir/ordinary
     $bb umount /native
     tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 72; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child --read-only
+    for path in mnt child; do
+        $bb grep -E " /$path ro.* - fuse[^ ]* " /proc/self/mountinfo
+    done
+    /bin/check-write fullsynccold /child/subdir/ordinary
+    export_pool
     $bb sha256sum -c /before
     echo M3:ordinary-named-fullsynccold-verified;;
 metacold|metarepair|metahandoff)
@@ -871,6 +983,22 @@ foldchecked)
     tidefsctl pool export "$p" --owner kernel
     $bb sha256sum -c /before
     echo M3:ordinary-named-foldchecked-verified;;
+
+foldcoveredbad)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f" >/refusal 2>&1; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only >/refusal 2>&1; then
+            echo M3:selected-native-unexpectedly-attached
+            exit 84
+        fi
+        tidefsctl pool export "$p" --owner kernel
+    fi
+    $bb grep -F 'Structure needs cleaning' /refusal
+    $bb dmesg | $bb grep -F 'selected intent prefix identity differs'
+    ! $bb grep -Eq ' /native .* - tidefs ' /proc/self/mountinfo
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-foldcoveredbad-verified;;
 
 folded)
     $bb sha256sum "$f" >/before

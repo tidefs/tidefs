@@ -109,17 +109,17 @@ impl FilesystemObjectKeyspace {
 
     #[must_use]
     pub(crate) fn intent_log_entry(self, entry_id: u64) -> ObjectKey {
-        self.scope(intent_log_entry_object_key(entry_id))
+        ObjectKey::filesystem_intent_entry(*self.dataset_id().as_bytes(), entry_id)
     }
 
     #[must_use]
     pub(crate) fn intent_log_data(self, entry_id: u64) -> ObjectKey {
-        self.scope(intent_log_data_object_key(entry_id))
+        ObjectKey::filesystem_intent_data(*self.dataset_id().as_bytes(), entry_id)
     }
 
     #[must_use]
     pub(crate) fn intent_log_head(self) -> ObjectKey {
-        self.scope(intent_log_head_object_key())
+        ObjectKey::filesystem_intent_head(*self.dataset_id().as_bytes())
     }
 
     #[must_use]
@@ -211,16 +211,16 @@ pub fn transaction_directory_object_key(transaction_id: u64, inode_id: InodeId) 
 }
 
 pub fn intent_log_entry_object_key(entry_id: u64) -> ObjectKey {
-    ObjectKey::from_name(crate::root_authentication_wire::intent_entry_name(entry_id))
+    ObjectKey::filesystem_intent_entry([0; 16], entry_id)
 }
 
 /// Intent-log data payload for a given entry (stores write data for crash replay).
 pub fn intent_log_data_object_key(entry_id: u64) -> ObjectKey {
-    ObjectKey::from_name(crate::root_authentication_wire::intent_data_name(entry_id))
+    ObjectKey::filesystem_intent_data([0; 16], entry_id)
 }
 
 pub fn intent_log_head_object_key() -> ObjectKey {
-    ObjectKey::from_name(crate::root_authentication_wire::INTENT_HEAD_NAME)
+    ObjectKey::filesystem_intent_head(*tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes())
 }
 
 pub fn content_dedup_object_key(fingerprint: &crate::types::ContentFingerprint) -> ObjectKey {

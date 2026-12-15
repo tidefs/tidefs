@@ -12,6 +12,8 @@ import subprocess as sp
 import tempfile
 import time
 
+RAW_CHOICE_BYTES = 216
+
 parse = argparse.ArgumentParser(description=__doc__)
 parse.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
 parse.add_argument('mode', choices=('clean', 'cut-first', 'cut-second', 'lose-first', 'scoped-read-error'))
@@ -85,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
 
     def copies():
         with member.open('rb', buffering=0) as f:
-            return [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720)]
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, offset) for offset in (282624, 286720)]
 
     try:
         ctl('create', pool, '--no-mount', '--file-devices', '--devices', member)
@@ -126,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
         elif fenced:
             if args.mode == 'lose-first':
                 assert log.read_text().count('QA_LOST_FIRST_SELECTOR') == 1
-                assert current.count(bytes(80)) == 1
+                assert current.count(bytes(RAW_CHOICE_BYTES)) == 1
             else:
                 assert log.read_text().count('QA_SCOPED_SELECTOR_READ_ERROR') == 1
                 assert current[0] == current[1] and any(current[0])

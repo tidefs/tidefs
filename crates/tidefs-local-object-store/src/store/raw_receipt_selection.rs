@@ -12,6 +12,7 @@ pub(super) struct Selection {
     id: BlockStoreIdentity,
     choice: Choice,
     repair_mask: u8,
+    intent_repair: Option<super::raw_receipt_wire::IntentRepair>,
 }
 
 /// The witness write alone does not permit the bounded normal publication.
@@ -38,9 +39,27 @@ impl WrittenWitness {
         predecessor: Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>,
         write: RawPositionedIo,
     ) -> Result<Self> {
-        predecessor.verify_checkpoint_predecessor(file, path)?;
         let next = predecessor.choice.successor(receipt)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
+        Self::stage(predecessor, file, path, next, write)
+    }
+
+    /// The caller has staged a complete frame at the proposed end and
+    /// owns the same active span. The normal copies remain the predecessor
+    /// until the caller syncs and verifies this exact prepared prefix.
+    pub(super) fn write_intent_witness(
+        predecessor: Selection, file: &File, path: &Path,
+        intent: super::raw_receipt_wire::IntentBound,
+    ) -> Result<Self> {
+        let next = predecessor.choice.with_intent(intent)
+            .ok_or_else(|| invalid("raw intent witness does not extend selected authority"))?;
+        Self::stage(predecessor, file, path, next, RawPositionedIo::SingleAttempt)
+    }
+
+    fn stage(
+        predecessor: Selection, file: &File, path: &Path, next: Choice, write: RawPositionedIo,
+    ) -> Result<Self> {
+        predecessor.verify_checkpoint_predecessor(file, path)?;
         Selection::write_choice(file, path, WITNESS, &next.encode(predecessor.id), write)?;
         Ok(Self { predecessor, next })
     }
@@ -116,10 +135,16 @@ impl Selection {
                 invalid("raw receipt witness disagrees with the selected birth")
             }
         })?;
-        let repair_mask = copies.iter().enumerate().fold(0, |mask, (slot, copy)| {
-            if *copy == Some(choice) { mask } else { mask | (1 << slot) }
-        });
-        Ok(Self { id, choice, repair_mask })
+        let intent_repair = super::raw_receipt_wire::IntentRepair::decode(copies);
+        let repair_mask = match intent_repair {
+            Some(repair) if repair.selected == choice && repair.expected() == copies => {
+                1 << repair.rewrite_slot
+            }
+            _ => copies.iter().enumerate().fold(0, |mask, (slot, copy)| {
+                if *copy == Some(choice) { mask } else { mask | (1 << slot) }
+            }),
+        };
+        Ok(Self { id, choice, repair_mask, intent_repair })
     }
 
     /// An online checkpoint may not adopt or repair a choice it did not
@@ -181,11 +206,55 @@ impl Selection {
         self.choice.receipt
     }
 
+    pub(super) const fn intent(&self) -> Option<&super::raw_receipt_wire::IntentBound> {
+        self.choice.intent.as_ref()
+    }
+
     pub(super) const fn needs_repair(self) -> bool {
         self.repair_mask != 0
     }
 
+    pub(super) const fn intent_repair(self) -> Option<super::raw_receipt_wire::IntentRepair> {
+        self.intent_repair
+    }
+
+    pub(super) fn repair_authenticated_intent(
+        &mut self, file: &File, path: &Path,
+        dataset: [u8; 16], root_tag: [u8; 32], coverage: [u8; 32],
+    ) -> Result<()> {
+        let Some(repair) = self.intent_repair else { return Ok(()); };
+        let bound = repair.next.intent.or(repair.old.intent)
+            .ok_or_else(|| invalid("raw intent repair has no exact bound"))?;
+        if bound.dataset != dataset
+            || if repair.next.intent.is_none() {
+                coverage != bound.coverage_digest()
+            } else {
+                root_tag != bound.base_root
+            }
+        {
+            return Err(invalid("raw intent repair lacks the authenticated filesystem root"));
+        }
+        for (slot, expected) in repair.expected().into_iter().enumerate() {
+            let bytes = expected.ok_or_else(|| invalid("incomplete raw intent repair roster"))?
+                .encode(self.id);
+            Self::verify_written_copy(file, path, slot, &bytes)?;
+        }
+        let bytes = repair.selected.encode(self.id);
+        Self::write_choice(file, path, repair.rewrite_slot, &bytes, RawPositionedIo::SingleAttempt)?;
+        RawPositionedIo::SingleAttempt.sync_data(file)
+            .map_err(|source| io_error("sync raw intent selector repair", path, source))?;
+        for slot in 0..OFFSETS.len() {
+            Self::verify_written_copy(file, path, slot, &bytes)?;
+        }
+        self.repair_mask = 0;
+        self.intent_repair = None;
+        Ok(())
+    }
+
     pub fn repair(&mut self, file: &File, path: &Path) -> Result<()> {
+        if self.intent_repair.is_some() {
+            return Err(invalid("raw intent selector repair requires filesystem admission"));
+        }
         if !self.needs_repair() {
             return Ok(());
         }
@@ -210,6 +279,19 @@ impl Selection {
         self.repair(file, path)?;
         let activation = WrittenWitness::write_witness(*self, file, path, receipt, RawPositionedIo::Recovery)?;
         self.accept(activation.execute(file, path, false)?)
+    }
+
+    pub(super) fn clear_folded_intent(
+        &mut self, file: &File, path: &Path, dataset: [u8; 16], coverage: [u8; 32],
+    ) -> Result<()> {
+        let next = self.choice.after_intent_fold(dataset, coverage)
+            .ok_or_else(|| invalid("raw intent clear does not match the held prefix"))?;
+        self.repair(file, path)?;
+        let written = WrittenWitness::stage(*self, file, path, next, RawPositionedIo::SingleAttempt)?;
+        RawPositionedIo::SingleAttempt.sync_data(file)
+            .map_err(|source| io_error("sync raw intent clear witness", path, source))?;
+        let prepared = written.verify_prepared(file, path)?;
+        self.activate_prepared(file, path, next.receipt, prepared)
     }
 
     pub(super) fn activate_prepared(
@@ -273,6 +355,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn filesystem_intent_repairs_require_exact_authority_and_unchanged_copies() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let file = disk.as_file();
+        let path = disk.path();
+        let id = BlockStoreIdentity { pool_guid: [1; 16], device_guid: [2; 16] };
+        let old = Choice::EMPTY.successor(Some(ReceiptBirth { sequence: 24, digest: [3; 32] })).unwrap();
+        let bound = super::super::raw_receipt_wire::IntentBound {
+            dataset: [4; 16], base_root: [5; 32], span_generation: 1, span_digest: [0; 32],
+            end: super::super::raw_receipt_wire::DATA_START + 8192, head_sequence: 27, prefix_digest: [6; 32],
+        };
+        let held = old.with_intent(bound).unwrap();
+        let coverage = bound.coverage_digest();
+        let clear = held.after_intent_fold(bound.dataset, coverage).unwrap();
+        let copies = || [0, 1, WITNESS].map(|slot| Selection::read_slot(file, slot));
+        for (prior, next, root, cover) in [(old, held, bound.base_root, [0; 32]), (held, clear, [7; 32], coverage)] {
+            for selected in [false, true] {
+                for slot in 0..OFFSETS.len() {
+                    let write_next = slot == WITNESS || (selected && slot == next.first_normal());
+                    Selection::overwrite_slot(file, slot, &if write_next { next } else { prior }.encode(id));
+                }
+                let before = copies();
+                let mut recovered = Selection::recover(file, path, id).unwrap();
+                assert!(recovered.intent_repair().is_some());
+                assert!(recovered.repair(file, path).is_err());
+                assert!(recovered.repair_authenticated_intent(file, path, [8; 16], root, cover).is_err());
+                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, [8; 32], [8; 32]).is_err());
+                assert_eq!(copies(), before);
+                Selection::overwrite_slot(file, WITNESS, &[0; LEN]);
+                let changed = copies();
+                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover).is_err());
+                assert_eq!(copies(), changed);
+                Selection::overwrite_slot(file, WITNESS, &before[WITNESS]);
+                recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover).unwrap();
+                let choice = if selected { next } else { prior };
+                assert_eq!(copies(), [choice.encode(id); 3]);
+                assert_eq!(Selection::recover(file, path, id).unwrap(), recovered);
+                assert_eq!(recovered.receipt(), old.receipt);
+            }
+        }
+    }
+
+    #[test]
     fn verified_activation_cannot_change_a_different_live_choice() {
         let disk = tempfile::NamedTempFile::new().unwrap();
         let file = disk.as_file();
@@ -287,7 +411,7 @@ mod tests {
         assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), receipt);
 
         let mut different_member = Selection { id: BlockStoreIdentity { device_guid: [4; 16], ..id }, ..predecessor };
-        let mut different_choice = Selection { choice: Choice { generation: 1, receipt: None }, ..predecessor };
+        let mut different_choice = Selection { choice: Choice { generation: 1, receipt: None, intent: None }, ..predecessor };
         for other in [&mut different_member, &mut different_choice] {
             let original = *other;
             assert!(other.accept(VerifiedActivation { predecessor, next: verified.next }).is_err());
@@ -351,7 +475,7 @@ mod tests {
         let id = BlockStoreIdentity { pool_guid: [0x56; 16], device_guid: [0x78; 16] };
         let receipt = ReceiptBirth { sequence: 24, digest: [0x24; 32] };
         Selection::initialize(file, path, id).unwrap();
-        let next = Choice { generation: 1, receipt: Some(receipt) };
+        let next = Choice { generation: 1, receipt: Some(receipt), intent: None };
         let first = next.first_normal();
         Selection::write_copy(file, path, first, &next.encode(id)).unwrap();
         Selection::write_copy(file, path, first ^ 1, &next.encode(id)).unwrap();
@@ -382,7 +506,7 @@ mod tests {
         erase(0);
         assert_eq!(restore().receipt(), Some(old));
         restore().repair(file, path).unwrap();
-        Selection::write_copy(file, path, 0, &Choice { generation: 2, receipt: Some(new) }.encode(id)).unwrap();
+        Selection::write_copy(file, path, 0, &Choice { generation: 2, receipt: Some(new), intent: None }.encode(id)).unwrap();
         assert_eq!(restore().receipt(), Some(new));
         erase(1);
         assert_eq!(restore().receipt(), Some(new));

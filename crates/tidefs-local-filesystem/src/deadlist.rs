@@ -277,6 +277,7 @@ mod tests {
             root_authentication_algorithm_suite_id: None,
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         }
     }

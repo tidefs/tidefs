@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Strict projection of the existing placement receipt onto one held member.
-use super::{placement_receipt_wire::ReceiptCursor, pool_keys_wire, replay_seal_wire::Seal};
+use super::{placement_receipt_wire::ReceiptCursor, pool_keys_wire, replay_seal_wire};
 
 // Prefix, target, replay scalars, policy, replay target, seal.
 pub(crate) const SINGLETON_V3_BYTES: usize = 106 + 55 + 54 + 21 + 32 + 1;
@@ -66,22 +66,11 @@ pub(crate) fn decode(
     if !cursor.is_finished() {
         return None;
     }
-    let mut seal = Seal::new();
-    seal.prefix(
-        r.scalars,
-        r.policy,
-        r.domain,
-        r.separates,
-        u64::from(r.width),
+    let computed = replay_seal_wire::singleton(
+        r.scalars, [r.policy[0], r.policy[1]], r.domain, r.separates,
+        target.device, target.domain,
     );
-    seal.target(
-        target.slot,
-        target.shard,
-        target.role,
-        target.device,
-        target.domain,
-    );
-    (seal.finish() == persisted).then_some(RootAuthority {
+    (computed == persisted).then_some(RootAuthority {
         len: p.payload_len,
         generation: p.generation,
         digest: p.digest,

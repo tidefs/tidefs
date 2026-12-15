@@ -5,7 +5,9 @@
 // A native consumer must obtain the authorized key separately and verify the
 // exact selected dataset root before it uses either dependency digest.
 #[allow(dead_code)] // Userspace feeds its streaming hasher directly.
-pub(crate) const TRANSCRIPT_BYTES: usize = DOMAIN.len() + 142;
+pub(crate) const TRANSCRIPT_BYTES: usize = DOMAIN.len() + 174;
+#[allow(dead_code)] // Fixed authenticated-root read budget for native carriers.
+pub(crate) const AUTHENTICATED_COMMIT_BYTES: usize = 224;
 const DOMAIN: &[u8] = b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
 
 pub const FILESYSTEM_FORMAT_VERSION: u16 = 6;
@@ -20,30 +22,10 @@ pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
 pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.manifest.v1";
 pub const FILESYSTEM_INTENT_LOG_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.intent-log";
-pub(crate) const INTENT_HEAD_NAME: &[u8] = b"tidefs.local-filesystem.v1.intent-log/head";
 pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
 /// Version 3 binds a data intent to the committed root and inode predecessor.
 pub const INTENT_LOG_ENTRY_VERSION: u16 = 3;
 pub(crate) const KIND_SYNC_WRITE_RANGE: u8 = 1;
-
-pub(crate) fn intent_object_name<const N: usize>(lane: &[u8], entry: u64) -> [u8; N] {
-    let prefix = FILESYSTEM_INTENT_LOG_OBJECT_PREFIX.as_bytes();
-    let start = prefix.len() + lane.len();
-    assert!(start + 16 == N);
-    let mut name = [0; N];
-    name[..prefix.len()].copy_from_slice(prefix);
-    name[prefix.len()..start].copy_from_slice(lane);
-    write_content_hex(&mut name, start, entry);
-    name
-}
-
-pub(crate) fn intent_entry_name(entry: u64) -> [u8; 60] {
-    intent_object_name(b"/entry/", entry)
-}
-
-pub(crate) fn intent_data_name(entry: u64) -> [u8; 59] {
-    intent_object_name(b"/data/", entry)
-}
 
 pub(crate) const SYNC_RANGE_INTENT_BYTES: usize = 101;
 // Bounds of the ordinary native in-place overwrite lane, not the general
@@ -298,6 +280,7 @@ pub(crate) struct Authentication {
     pub policy_epoch: u64,
     pub superblock_digest: [u8; 32],
     pub manifest_digest: [u8; 32],
+    pub intent_coverage: [u8; 32],
     pub code: [u8; 32],
 }
 
@@ -347,6 +330,7 @@ impl Commit {
             write(&auth.policy_epoch.to_le_bytes());
             write(&auth.superblock_digest);
             write(&auth.manifest_digest);
+            write(&auth.intent_coverage);
             write(&auth.code);
         }
     }
@@ -398,6 +382,7 @@ impl Commit {
                 policy_epoch: u64::from_le_bytes(take(&mut bytes)?),
                 superblock_digest: take(&mut bytes)?,
                 manifest_digest: take(&mut bytes)?,
+                intent_coverage: take(&mut bytes)?,
                 code: take(&mut bytes)?,
             })
         };
@@ -436,6 +421,7 @@ impl Commit {
             manifest_entries: self.manifest_entries,
             superblock_digest: &auth.superblock_digest,
             manifest_digest: &auth.manifest_digest,
+            intent_coverage: &auth.intent_coverage,
         }
     }
 }
@@ -455,6 +441,7 @@ pub(crate) struct RootTranscript<'a> {
     pub manifest_entries: u64,
     pub superblock_digest: &'a [u8; 32],
     pub manifest_digest: &'a [u8; 32],
+    pub intent_coverage: &'a [u8; 32],
 }
 
 impl RootTranscript<'_> {
@@ -474,6 +461,7 @@ impl RootTranscript<'_> {
         update(&self.manifest_entries.to_le_bytes());
         update(self.superblock_digest);
         update(self.manifest_digest);
+        update(self.intent_coverage);
     }
 }
 
@@ -534,8 +522,9 @@ mod tests {
         frame.extend(b"VFSRATH1\x01\0\x01\0\x01\0\0\0\0\0\0\0");
         frame.extend([0x61; 32]);
         frame.extend([0x62; 32]);
+        frame.extend([0x64; 32]);
         frame.extend([0x63; 32]);
-        assert_eq!(frame.len(), 192);
+        assert_eq!(frame.len(), AUTHENTICATED_COMMIT_BYTES);
         for cut in 0..frame.len() {
             match cut {
                 60 => {
@@ -571,6 +560,7 @@ mod tests {
                     policy_epoch: 1,
                     superblock_digest: [0x61; 32],
                     manifest_digest: [0x62; 32],
+                    intent_coverage: [0x64; 32],
                     code: [0x63; 32]
                 }),
             }
@@ -604,6 +594,7 @@ mod tests {
     fn current_root_authentication_transcript() {
         let sb = [0x81; 32];
         let manifest = [0x42; 32];
+        let coverage = [0x37; 32];
         let t = RootTranscript {
             format_version: 0x0201,
             record_version: 0x0403,
@@ -619,6 +610,7 @@ mod tests {
             manifest_entries: 0x4e4d4c4b4a494847,
             superblock_digest: &sb,
             manifest_digest: &manifest,
+            intent_coverage: &coverage,
         };
         let mut actual = Vec::new();
         t.feed(|block| actual.extend_from_slice(block));
@@ -627,6 +619,7 @@ mod tests {
         expected.extend(1u8..=78);
         expected.extend_from_slice(&sb);
         expected.extend_from_slice(&manifest);
+        expected.extend_from_slice(&coverage);
         assert_eq!(actual, expected);
     }
 }

@@ -82,7 +82,7 @@ pub const ROOT_DATASET_ID: DatasetId = DatasetId::from_bytes([0_u8; 16]);
 
 /// Apply the durable per-filesystem key domain used by the Pool and the filesystem.
 pub fn filesystem_object_key(id: DatasetId, key: ObjectKey) -> ObjectKey {
-    ObjectKey::from_bytes32(pool_root_wire::scope_filesystem_key(*id.as_bytes(), *key.as_bytes()))
+    key.scoped_filesystem(*id.as_bytes())
 }
 
 /// Errors from the shared Pool runtime.

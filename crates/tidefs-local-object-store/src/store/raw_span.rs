@@ -225,6 +225,10 @@ impl Active {
         ))
     }
 
+    pub(super) fn selector(self) -> Selector {
+        self.selection
+    }
+
     pub(super) fn identity(self) -> BlockStoreIdentity {
         self.id
     }

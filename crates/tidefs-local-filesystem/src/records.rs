@@ -123,6 +123,7 @@ impl RootCommitRecord {
                 .root_authentication
                 .as_ref()
                 .map(|record| record.manifest_digest),
+            intent_coverage: self.root_authentication.as_ref().map(|record| record.intent_coverage),
             root_authentication_code: self
                 .root_authentication
                 .as_ref()

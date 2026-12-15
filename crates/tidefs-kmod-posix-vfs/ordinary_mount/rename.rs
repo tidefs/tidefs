@@ -305,7 +305,8 @@ pub(super) fn plan(
     let content = checkpoint.map(|(file, birth)| {
         super::fold::content_edit(&objects, selected, id, &sb, &mut manifest, file, tx, generation, birth)
     }).transpose()?;
-    let signed = successor(tx, generation, &sb, &manifest, key)?;
+    let coverage = checkpoint.map_or([0; 32], |(file, _)| file.intent_coverage);
+    let signed = successor(tx, generation, &sb, &manifest, coverage, key)?;
     let root_key = signed_root_key(id, generation, &signed);
     let mut graph = if let Some(content) = content {
         let mut graph = KVVec::new();

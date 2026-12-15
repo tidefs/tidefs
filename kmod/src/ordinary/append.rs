@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded append of raw caller authority; does not replace the Pool root.
-//! Selectors and inventories are never retargeted here.
+//! Select only the intent lane; the canonical Pool receipt and span do not move.
 use super::{
     dirty,
     frame::Frame,
     object::MAX_RECORDS,
-    publish::WriteBase,
-    raw_receipt_wire::{self, BlockStoreIdentity, Choice},
-    raw_span_wire,
+    publish::{self, Credit, WriteBase},
+    raw_receipt_wire::{self, BlockStoreIdentity, Choice, IntentBound, WITNESS},
+    pool_keys_wire, raw_span_wire,
     receipt::{read_receipt_choice, VerifiedPoolRoot},
     record_wire::{self as wire, RECORD_HEADER_LEN, RECORD_HEADER_LEN_U64},
     Member,
@@ -17,6 +17,7 @@ use kernel::{error::code, prelude::*};
 pub(crate) struct RawAppend {
     id: BlockStoreIdentity,
     choice: Choice,
+    span: raw_span_wire::Selector,
     receipt_key: [u8; 32],
     position: u64,
     sequence: u64,
@@ -29,12 +30,13 @@ pub(crate) struct RawAppend {
 impl RawAppend {
     pub(crate) fn from_held(held: &VerifiedPoolRoot<'_>) -> Result<Self> {
         let write = held.write.as_ref().ok_or(code::EROFS)?;
-        if write.requires_inventory() {
+        if held.intent_repair.is_some() || held.empty_window_header.is_some() || write.requires_inventory() {
             return Err(super::unsupported());
         }
         Ok(Self {
             id: held.id,
             choice: write.choice,
+            span: write.span,
             receipt_key: held.canonical_receipt_key,
             position: write.stop,
             sequence: held.next,
@@ -49,6 +51,7 @@ impl RawAppend {
         Self {
             id: base.id,
             choice: base.choice,
+            span: base.span,
             receipt_key: super::pool_keys_wire::placement_receipt_key(
                 super::pool_keys_wire::canonical_root_key(),
             ),
@@ -136,87 +139,82 @@ impl RawAppend {
         Ok(())
     }
 
-    /// Extend the published head by one entry. Stage both writes before
-    /// issuing I/O, then seal the payload and entry before writing the head.
-    /// A failed started operation fences the caller; only a fully successful
-    /// append advances the cursor.
+    pub(crate) fn fits_range(&self, member: &Member, payload: usize, entry: usize, fold: Credit) -> bool {
+        let bytes = payload as u64 + entry as u64 + 8 + 3 * wire::RECORD_OVERHEAD_BYTES;
+        let limit = raw_span_wire::data_append_credit(
+            member.byte_len().saturating_sub(raw_receipt_wire::DATA_START),
+            self.space_end.saturating_sub(self.position),
+        ).min(self.end.saturating_sub(self.position));
+        self.choice.generation.checked_add(3).is_some()
+            && self.records.checked_add(3).and_then(|n| n.checked_add(fold.records)).is_some_and(|n| n <= MAX_RECORDS)
+            && self.sequence.checked_add(3).and_then(|n| n.checked_add(fold.records as u64)).is_some_and(|n| n < u64::MAX)
+            && bytes.checked_add(fold.bytes).is_some_and(|n| n <= limit)
+            && self.choice.intent.is_none_or(|bound| {
+                bound.end == self.position && bound.head_sequence.checked_add(1) == Some(self.sequence)
+            })
+    }
+
+    /// Fund the append and the exact bounded fold before selecting anything.
+    /// A failed submission fences the caller; only a settled triple advances
+    /// the in-memory frontier. The same receipt birth survives publication.
     #[inline(never)]
     pub(crate) fn publish_range(
-        &mut self,
-        member: &Member,
-        objects: [([u8; 32], &[u8]); 3],
-        started: &mut bool,
-    ) -> Result<()> {
-        if self.records > MAX_RECORDS - objects.len() {
+        &mut self, member: &Member, dataset: [u8; 16], base_root: [u8; 32],
+        slot: u64, data: &[u8], entry: &[u8], fold: Credit, started: &mut bool,
+    ) -> Result<[u8; 32]> {
+        if !self.fits_range(member, data.len(), entry.len(), fold) {
             return Err(code::ENOSPC);
         }
-        let [data, entry, head] = objects;
-        if data.0 == entry.0
-            || data.0 == head.0
-            || entry.0 == head.0
-            || objects.iter().any(|(key, _)| *key == self.receipt_key)
-        {
+        if slot >= raw_receipt_wire::MAX_INTENT_ROWS {
             return Err(code::EINVAL);
         }
         let seq = self.sequence;
-        seq.checked_add(3).ok_or(code::EOVERFLOW)?;
-        let a = Frame::put(self.position, seq, self.epoch, data.0, None, data.1)?;
-        let b = Frame::put(
-            a.range.end_offset,
-            seq + 1,
-            self.epoch,
-            entry.0,
-            None,
-            entry.1,
-        )?;
-        let c = Frame::put(
-            b.range.end_offset,
-            seq + 2,
-            self.epoch,
-            head.0,
-            None,
-            head.1,
-        )?;
-        let end = c
-            .range
-            .end_offset
-            .checked_add(RECORD_HEADER_LEN_U64)
-            .ok_or(code::ENOSPC)?;
-        if end > self.end
-            || end - self.position
-                > raw_span_wire::data_append_credit(
-                    member
-                        .byte_len()
-                        .saturating_sub(raw_receipt_wire::DATA_START),
-                    self.space_end.saturating_sub(self.position),
-                )
-        {
-            return Err(code::ENOSPC);
+        let head = (slot + 1).to_le_bytes();
+        let a = Frame::put(self.position, seq, self.epoch,
+            pool_keys_wire::ordinary_intent_data_key(dataset, slot), None, data)?;
+        let b = Frame::put(a.range.end_offset, seq + 1, self.epoch,
+            pool_keys_wire::ordinary_intent_entry_key(dataset, slot), None, entry)?;
+        let c = Frame::put(b.range.end_offset, seq + 2, self.epoch,
+            pool_keys_wire::ordinary_intent_head_key(dataset), None, &head)?;
+        let end = c.range.end_offset;
+        let len = (end - self.position) as usize;
+        self.check_append(member, len as u64 + RECORD_HEADER_LEN_U64)?;
+        let mut bytes = KVVec::from_elem(0, len + RECORD_HEADER_LEN, GFP_KERNEL)?;
+        let mut readback = KVVec::from_elem(0, bytes.len(), GFP_KERNEL)?;
+        for frame in [&a, &b, &c] {
+            frame.copy(&mut bytes[(frame.at - self.position) as usize..(frame.range.end_offset - self.position) as usize])?;
         }
-        let left = (b.range.end_offset - self.position) as usize;
-        let right = (c.range.end_offset - c.at) as usize;
-        let split = (b.at - self.position) as usize;
-        let mut prefix = KVVec::from_elem(0, left + RECORD_HEADER_LEN, GFP_KERNEL)?;
-        let mut publication = KVVec::from_elem(0, right + RECORD_HEADER_LEN, GFP_KERNEL)?;
-        let mut readback = KVVec::from_elem(0, prefix.len().max(publication.len()), GFP_KERNEL)?;
-        a.copy(&mut prefix[..split])?;
-        b.copy(&mut prefix[split..left])?;
-        c.copy(&mut publication[..right])?;
-        if read_receipt_choice(member, self.id, true)? != self.choice {
-            return Err(dirty());
-        }
-        let mut stop = [0; wire::RECORD_HEADER_LEN];
-        member.read_exact(self.position, &mut stop)?;
-        if stop != [0; RECORD_HEADER_LEN] {
-            return Err(dirty());
+        let digest = |frame: &Frame<'_>| -> Result<[u8; 32]> {
+            let start = (frame.range.integrity_trailer_offset.ok_or_else(dirty)? - self.position) as usize;
+            let end = (frame.range.end_offset - self.position) as usize;
+            Ok(wire::decode_trailer(bytes[start..end].try_into().map_err(|_| dirty())?)
+                .map_err(|_| dirty())?.record_digest)
+        };
+        let prior = self.choice.intent.map_or([0; 32], |bound| bound.prefix_digest);
+        let prefix_digest = raw_receipt_wire::extend_intent_prefix(prior, digest(&a)?, digest(&b)?, digest(&c)?);
+        let bound = IntentBound {
+            dataset, base_root, span_generation: self.span.generation, span_digest: self.span.tip.digest,
+            end, head_sequence: seq + 2, prefix_digest,
+        };
+        let next = self.choice.with_intent(bound).ok_or_else(dirty)?;
+        let expected = self.span.encode(self.id);
+        let mut observed = [0; raw_span_wire::SELECTOR_LEN];
+        for at in [raw_receipt_wire::SPAN_SELECTOR, raw_receipt_wire::SPAN_SELECTOR + raw_receipt_wire::ALIGN] {
+            member.read_exact(at, &mut observed)?;
+            if observed != expected { return Err(dirty()); }
         }
         *started = true;
-        synchronize(member, self.position, &prefix, &mut readback)?;
-        synchronize(member, c.at, &publication, &mut readback)?;
-        self.position = c.range.end_offset;
+        member.write_exact(self.position, &bytes)?;
+        publish::write_copy(member, WITNESS, self.id, next)?;
+        member.sync()?;
+        member.read_exact(self.position, &mut readback)?;
+        if bytes.as_slice() != readback.as_slice() { return Err(dirty()); }
+        publish::settle_witness(member, self.id, self.choice, next)?;
+        self.choice = next;
+        self.position = end;
         self.sequence = seq + 3;
         self.records += 3;
-        Ok(())
+        Ok(bound.coverage_digest())
     }
 }
 

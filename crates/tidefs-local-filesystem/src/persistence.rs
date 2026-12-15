@@ -253,6 +253,7 @@ impl IndexedTransactionManifest {
 }
 
 struct AuthenticatedPredecessor {
+    root_code: RootAuthenticationCode,
     manifest: IndexedTransactionManifest,
     pages: VerifiedPages,
 }
@@ -311,6 +312,7 @@ fn load_authenticated_runtime_manifest(
     let pages = VerifiedPages::from_authenticated(manifest_bytes, pages);
     Ok((
         AuthenticatedPredecessor {
+            root_code: authentication.authentication_code,
             manifest: indexed,
             pages,
         },
@@ -635,6 +637,7 @@ pub(crate) enum TransactionIdentity {
     /// A snapshot or foreground commit may skip keys left by interrupted staging.
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
+    FoldedRingSuccessor(u64, crate::intent_log::FoldedRawIntentPrefix),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -724,6 +727,14 @@ fn stage_filesystem_checkpoint<'q>(
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
     let source_dataset_id = state.dataset_id();
+    if !matches!(identity, TransactionIdentity::FoldedRingSuccessor(..))
+        && runtime.pool().raw_primary_store()
+            .filesystem_intent_authority(*source_dataset_id.as_bytes()).is_some()
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "a generic filesystem checkpoint cannot move a held raw intent base",
+        });
+    }
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let (
@@ -1107,10 +1118,17 @@ fn stage_state_with_pool_at_transaction(
     retain_reclaim_evidence: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
-    let (mut transaction_id, stride) = match identity {
-        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1),
-        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT),
+    let (mut transaction_id, stride, fold) = match identity {
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT, None),
+        TransactionIdentity::FoldedRingSuccessor(id, fold) => (id, FILESYSTEM_ROOT_SLOT_COUNT, Some(fold)),
     };
+    let coverage = fold.map(|fold| {
+        let prior = prior.ok_or(FileSystemError::CorruptState {
+            reason: "raw intent fold requires an authenticated predecessor",
+        })?;
+        fold.authenticate_for_signing(pool.raw_primary_store(), state.dataset_id(), prior.root_code.as_bytes32())
+    }).transpose()?;
     if transaction_id < minimum {
         return Err(FileSystemError::CorruptState {
             reason: "mounted transaction id precedes filesystem state generation",
@@ -1125,7 +1143,7 @@ fn stage_state_with_pool_at_transaction(
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
         let prior_pages = prior.map(|prior| &prior.pages);
-        let draft = persist_transaction_objects_impl(
+        let mut draft = persist_transaction_objects_impl(
             &mut batch,
             state,
             transaction_id,
@@ -1149,6 +1167,12 @@ fn stage_state_with_pool_at_transaction(
                         reason: "vacant filesystem transaction id space is exhausted",
                     })?;
             continue;
+        }
+        if let Some(coverage) = coverage {
+            let authentication = draft.root.root_authentication.as_mut().ok_or(FileSystemError::CorruptState {
+                reason: "raw intent fold cannot publish an unsigned root",
+            })?;
+            authentication.intent_coverage = coverage;
         }
         let signed = sign_root_commit(&draft.root, root_authentication_key)?;
         let validated = prior
@@ -2492,6 +2516,7 @@ mod prior_manifest_tests {
             entries: Vec::new(),
         };
         let prior = AuthenticatedPredecessor {
+            root_code: RootAuthenticationCode::ZERO,
             manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior)).unwrap(),
             pages: VerifiedPages::default(),
         };
@@ -2531,6 +2556,7 @@ mod prior_manifest_tests {
                 entries: vec![manifest_entry(role, key, payload)],
             };
             let index = AuthenticatedPredecessor {
+                root_code: RootAuthenticationCode::ZERO,
                 manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior_with_different_entry)).unwrap(),
                 pages: VerifiedPages::default(),
             };
@@ -2620,6 +2646,7 @@ mod prior_manifest_tests {
         let draft = EncodedTransaction { root, manifest, rows: record };
         let signed = sign_root_commit(&draft.root, auth).unwrap();
         let prior = AuthenticatedPredecessor {
+            root_code: RootAuthenticationCode::ZERO,
             manifest: decode_indexed_transaction_manifest(&draft.manifest).unwrap(),
             pages: VerifiedPages::default(),
         };
@@ -2659,6 +2686,7 @@ mod prior_manifest_tests {
         }, |page, range| observed.push((page, range))).unwrap();
         let kept_start = manifest_pages::row_range(observed[1].1.clone()).start;
         let prior = AuthenticatedPredecessor {
+            root_code: RootAuthenticationCode::ZERO,
             manifest: decode_indexed_transaction_manifest(&selected).unwrap(),
             pages: VerifiedPages::from_authenticated(selected, observed),
         };
@@ -4879,6 +4907,7 @@ mod prior_manifest_tests {
             entries: Vec::new(),
         };
         let prior = AuthenticatedPredecessor {
+            root_code: RootAuthenticationCode::ZERO,
             manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&fake_prior)).unwrap(),
             pages: VerifiedPages::default(),
         };

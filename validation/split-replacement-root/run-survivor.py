@@ -10,6 +10,8 @@ import subprocess as sp
 import sys
 import tempfile
 
+RAW_CHOICE_BYTES = 216
+
 home = Path(__file__).absolute().parent
 source = home.parents[1]
 if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] not in ("controls", "sustained", "erasure")):
@@ -87,11 +89,11 @@ choice_offsets = (282624, 286720, 290816)
 
 def choices(path):
     with path.open('rb') as file:
-        return [os.pread(file.fileno(), 80, offset) for offset in choice_offsets]
+        return [os.pread(file.fileno(), RAW_CHOICE_BYTES, offset) for offset in choice_offsets]
 
 prior = {path: choices(path) for path in (left, right)}
 for normal_a, normal_b, witness in prior.values():
-    assert len(normal_a) == 80 and any(normal_a[8:16]) and normal_a == normal_b == witness
+    assert len(normal_a) == RAW_CHOICE_BYTES and any(normal_a[8:16]) and normal_a == normal_b == witness
 if erasure:
     ack = dest / 'acknowledged'
     ack.mkdir()
@@ -148,7 +150,7 @@ boot(dest, 'write', left, right, cut_when=('M2:prepare-sync-issued',
 for path, before in prior.items():
     after = choices(path)
     number = lambda prefix: int.from_bytes(prefix[:8], 'little')
-    assert len(after[2]) == 80 and after[:2] == before[:2]
+    assert len(after[2]) == RAW_CHOICE_BYTES and after[:2] == before[:2]
     assert number(after[2]) == number(before[2]) + 1 and number(after[2][8:]) > number(before[2][8:])
     print(path.name, 'prior gen/birth', number(before[2]), number(before[2][8:]),
           'prepared gen/birth', number(after[2]), number(after[2][8:]), flush=True)
@@ -157,7 +159,7 @@ for path, before in prior.items():
 if erasure:
     for original, committed in zip((left, right), backings, strict=True):
         prepared, selected = choices(original), choices(committed)
-        assert len(selected[0]) == 80 and selected == [selected[0]] * 3
+        assert len(selected[0]) == RAW_CHOICE_BYTES and selected == [selected[0]] * 3
         assert selected[0] == prepared[2] and selected[0] != prepared[0]
         for history, member in (('prepared', original), ('acknowledged', committed)):
             before = choices(member)
@@ -167,10 +169,10 @@ if erasure:
                 survivor, candidate = loc / 'survivor.raw', loc / 'replacement.raw'
                 sp.run(['cp', '--sparse=always', member, survivor], check=True, timeout=30)
                 with survivor.open('r+b') as image:
-                    assert os.pwrite(image.fileno(), bytes(80), choice_offsets[slot]) == 80
+                    assert os.pwrite(image.fileno(), bytes(RAW_CHOICE_BYTES), choice_offsets[slot]) == RAW_CHOICE_BYTES
                     os.fsync(image.fileno())
                 after = before.copy()
-                after[slot] = bytes(80)
+                after[slot] = bytes(RAW_CHOICE_BYTES)
                 assert choices(survivor) == after
                 survivor_hash = digest(survivor)
                 boot(loc, 'inspect', survivor, expect=('M2:survivor-inspect',))

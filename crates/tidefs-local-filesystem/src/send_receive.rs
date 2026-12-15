@@ -695,6 +695,7 @@ fn committed_root_stream_identity_matches(
             == expected.root_authentication_algorithm_suite_id
         && candidate.superblock_digest == expected.superblock_digest
         && candidate.manifest_digest == expected.manifest_digest
+        && candidate.intent_coverage == expected.intent_coverage
         && candidate.root_authentication_code == expected.root_authentication_code
 }
 
@@ -4126,6 +4127,7 @@ mod tests {
             root_authentication_algorithm_suite_id: Some(1),
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         };
         let root = ChangedRecordRoot {
@@ -4235,6 +4237,7 @@ mod tests {
             root_authentication_algorithm_suite_id: Some(1),
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         };
         let export = ChangedRecordExport {
@@ -4303,6 +4306,7 @@ mod tests {
             root_authentication_algorithm_suite_id: Some(1),
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         };
         let summary2 = CommittedRootSummary {
@@ -4320,6 +4324,7 @@ mod tests {
             root_authentication_algorithm_suite_id: Some(1),
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         };
         let root1 = ChangedRecordRoot {
@@ -4824,6 +4829,7 @@ mod tests {
                 root_authentication_algorithm_suite_id: Some(1),
                 superblock_digest: None,
                 manifest_digest: None,
+                intent_coverage: None,
                 root_authentication_code: None,
             }
         }
@@ -4877,6 +4883,7 @@ mod tests {
                 root_authentication_algorithm_suite_id: Some(1),
                 superblock_digest: None,
                 manifest_digest: None,
+                intent_coverage: None,
                 root_authentication_code: None,
             }
         }
@@ -4928,6 +4935,7 @@ mod tests {
                 root_authentication_algorithm_suite_id: Some(1),
                 superblock_digest: None,
                 manifest_digest: None,
+                intent_coverage: None,
                 root_authentication_code: None,
             }
         }
@@ -4982,6 +4990,7 @@ mod tests {
                 root_authentication_algorithm_suite_id: Some(1),
                 superblock_digest: None,
                 manifest_digest: None,
+                intent_coverage: None,
                 root_authentication_code: None,
             }
         }

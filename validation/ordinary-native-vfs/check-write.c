@@ -94,23 +94,42 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
-    if (!strcmp(argv[1], "fullsyncforeign")) {
+    if (!strcmp(argv[1], "fullsyncforeign") || !strcmp(argv[1], "fullsynccold")) {
         char peer[256];
         int n = snprintf(peer, sizeof(peer), "%s.peer", argv[2]);
+        const int cold = !strcmp(argv[1], "fullsynccold");
+        struct stat before, after;
         REQUIRE(n > 0 && (size_t)n < sizeof(peer));
-        int dsync = open(peer, O_RDWR | O_DSYNC | O_CLOEXEC);
+        int dsync = open(peer, cold ? O_RDONLY | O_CLOEXEC : O_RDWR | O_DSYNC | O_CLOEXEC);
         REQUIRE(dsync >= 0);
-        content(dsync, old);
-        REQUIRE(pwrite(dsync, "fresh", 5, 9) == 5);
-        fd = open(argv[2], O_RDWR | O_SYNC | O_CLOEXEC);
-        REQUIRE(fd >= 0);
-        REQUIRE(lseek(fd, 0, SEEK_CUR) == 0);
-        REQUIRE(write(fd, "X", 1) == -1 && errno == EOPNOTSUPP);
-        REQUIRE(lseek(fd, 0, SEEK_CUR) == 0);
-        content(buffered, old);
-        REQUIRE(pwrite(dsync, "ZY", 2, 11) == 2 && fdatasync(dsync) == 0);
-        content(dsync, "ordinary frZYh filesystem\n");
-        REQUIRE(close(fd) == 0 && close(dsync) == 0 && close(buffered) == 0);
+        if (cold) {
+            content(buffered, "Xrdinary named filesystem\n");
+            content(dsync, "ordinary frZYh filesystem\n");
+            REQUIRE(fstat(buffered, &after) == 0);
+            stamp("observed", &after);
+        } else {
+            content(dsync, old);
+            content(buffered, old);
+            REQUIRE(fstat(buffered, &before) == 0);
+            REQUIRE(pwrite(dsync, "fresh", 5, 9) == 5);
+            fd = open(argv[2], O_RDWR | O_SYNC | O_CLOEXEC);
+            REQUIRE(fd >= 0);
+            REQUIRE(lseek(fd, 0, SEEK_CUR) == 0);
+            REQUIRE(write(fd, "X", 1) == 1);
+            REQUIRE(lseek(fd, 0, SEEK_CUR) == 1);
+            content(buffered, "Xrdinary named filesystem\n");
+            content(dsync, first);
+            REQUIRE(fstat(buffered, &after) == 0);
+            REQUIRE(before.st_ino == after.st_ino && before.st_size == after.st_size);
+            REQUIRE(same_time(before.st_atim, after.st_atim));
+            REQUIRE(!same_time(before.st_mtim, after.st_mtim));
+            REQUIRE(same_time(after.st_mtim, after.st_ctim));
+            stamp("expected", &after);
+            REQUIRE(pwrite(dsync, "ZY", 2, 11) == 2 && fdatasync(dsync) == 0);
+            content(dsync, "ordinary frZYh filesystem\n");
+            REQUIRE(close(fd) == 0);
+        }
+        REQUIRE(close(dsync) == 0 && close(buffered) == 0);
         return 0;
     }
     if (!strcmp(argv[1], "fullsync") || !strcmp(argv[1], "fullsyncfault")) {
@@ -209,8 +228,8 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
-    if (!strcmp(argv[1], "first")) {
-        content(buffered, first);
+    if (!strcmp(argv[1], "first") || !strcmp(argv[1], "old")) {
+        content(buffered, !strcmp(argv[1], "first") ? first : old);
         REQUIRE(close(buffered) == 0);
         return 0;
     }
@@ -218,6 +237,15 @@ int main(int argc, char **argv)
         content(buffered, !strcmp(argv[1], "checkzero") ?
             "ordinary other filesystem\n" : "ordinary frUVh filesystem\n");
         REQUIRE(close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "foldzero")) {
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        content(buffered, "ordinary other filesystem\n");
+        REQUIRE(fsync(fd) == 0);
+        content(buffered, "ordinary other filesystem\n");
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
     if (!strcmp(argv[1], "resumezero") || !strcmp(argv[1], "resumeone")) {
@@ -283,8 +311,9 @@ int main(int argc, char **argv)
     const int live = !strcmp(argv[1], "live");
     const int livefault = !strcmp(argv[1], "livefault");
     const int alternate = !strcmp(argv[1], "writealternate");
+    const int overwritten = !strcmp(argv[1], "writeoverwritten");
     const char *final = alternate ? "Xrdinary frZYh FSlesystem\n" : new;
-    REQUIRE(!strcmp(argv[1], "write") || alternate || live || livefault);
+    REQUIRE(!strcmp(argv[1], "write") || alternate || overwritten || live || livefault);
     content(buffered, old);
     fd = open(argv[2], O_RDWR | O_CLOEXEC);
     REQUIRE(fd >= 0);
@@ -303,7 +332,8 @@ int main(int argc, char **argv)
     REQUIRE(pwrite(fd, "FS", 2, 15) == 2);
     content(buffered, "ordinary frZYh FSlesystem\n");
     for (unsigned i = 3; i < 32; ++i)
-        REQUIRE(pwrite(fd, i == 31 && alternate ? "X" : (i & 1 ? "O" : "o"), 1, 0) == 1);
+        REQUIRE(pwrite(fd, (i == 31 && alternate) || (i == 3 && overwritten) ? "X" :
+                       (i & 1 ? "O" : "o"), 1, 0) == 1);
     REQUIRE(fdatasync(fd) == 0);
     content(buffered, final);
     if (live) {

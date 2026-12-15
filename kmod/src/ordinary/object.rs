@@ -3,6 +3,7 @@
 use super::{
     blake3, dirty, placement, pool_keys_wire,
     raw_inventory_wire::Row,
+    raw_receipt_wire::IntentBound,
     receipt::{corrupt, read_checked_envelope, read_plain, RecordEnvelope},
     record_wire::{self, CheckedRecordRange, Header, RecordKind, RECORD_HEADER_LEN},
     unsupported, Member,
@@ -163,9 +164,37 @@ impl Index {
         receipt: [u8; 32],
         key: [u8; 32],
     ) -> Result<Option<(Header, CheckedRecordRange)>> {
-        let Some(entry) = self.last(key) else {
+        self.locate_entry(member, end, receipt, self.last(key))
+    }
+
+    pub(crate) fn selected_intent(
+        &self, member: &Member, receipt: [u8; 32], bound: &IntentBound, key: [u8; 32],
+    ) -> Result<Option<(Header, CheckedRecordRange)>> {
+        self.locate_entry(member, bound.end, receipt, self.at_or_before(key, bound.head_sequence))
+    }
+
+    fn at_or_before(&self, key: [u8; 32], sequence: u64) -> Option<&Entry> {
+        if let Some(entry) = self.1.get(&key) {
+            if entry.sequence <= sequence {
+                return entry.live.then_some(entry);
+            }
+        }
+        let n = self.0.partition_point(|entry| (entry.key, entry.sequence) <= (key, sequence));
+        let hit = self.0.get(n.checked_sub(1)?)?;
+        (hit.key == key && hit.live).then_some(hit)
+    }
+
+    fn locate_entry(
+        &self,
+        member: &Member,
+        end: u64,
+        receipt: [u8; 32],
+        entry: Option<&Entry>,
+    ) -> Result<Option<(Header, CheckedRecordRange)>> {
+        let Some(entry) = entry else {
             return Ok(None);
         };
+        let key = entry.key;
         let mut bytes = [0; RECORD_HEADER_LEN];
         member.read_exact(entry.at, &mut bytes)?;
         let record = record_wire::decode_header(&bytes, || Some(receipt))
@@ -189,6 +218,7 @@ impl Index {
 
 pub(crate) struct Objects<'a> {
     pub(crate) index: &'a Index,
+    pub(crate) intent: Option<&'a IntentBound>,
     pub(crate) member: &'a Member,
     pub(crate) end: u64,
     pub(crate) canonical_receipt_key: [u8; 32],
@@ -289,6 +319,29 @@ impl Objects<'_> {
         }
         self.index
             .current(self.member, self.end, self.canonical_receipt_key, key)?
+            .map(|(record, range)| read_plain(self.member, record, range, max))
+            .transpose()
+    }
+
+    /// Read a dependency as of the selected head birth, not the current
+    /// latest value for the same key. The semantic decoder still validates
+    /// payload, root and inode identities. The exact head is checked during
+    /// admission before the view is handed to the filesystem carrier.
+    pub(crate) fn read_raw_for_intent(
+        &self,
+        dataset: [u8; 16],
+        key: [u8; 32],
+        max: usize,
+    ) -> Result<Option<KVVec<u8>>> {
+        if key == self.canonical_receipt_key {
+            return Err(dirty());
+        }
+        let Some(bound) = self.intent.filter(|bound| bound.dataset == dataset) else {
+            return Ok(None);
+        };
+        let entry = self.index.at_or_before(key, bound.head_sequence);
+        self.index
+            .locate_entry(self.member, bound.end, self.canonical_receipt_key, entry)?
             .map(|(record, range)| read_plain(self.member, record, range, max))
             .transpose()
     }

@@ -19169,6 +19169,13 @@ impl Pool {
         unwritten.min(crate::store::RAW_RELOCATION_COPY_LIMIT)
     }
 
+    /// A native-compatible Pool selects filesystem intents on its exact raw
+    /// member. A temporary write fence does not change how it decodes them.
+    #[doc(hidden)]
+    pub fn has_single_raw_filesystem_intent_lane(&self) -> bool {
+        self.has_raw_grant_layout(&[0])
+    }
+
     /// Whether this Pool may combine exact object retirement with a raw checkpoint.
     pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
         self.has_raw_grant_layout(&[0])

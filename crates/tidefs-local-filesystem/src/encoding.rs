@@ -45,6 +45,7 @@ pub(crate) fn root_authentication_record_for_bytes(
         manifest_digest: manifest_bytes
             .map(|bytes| root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, bytes))
             .unwrap_or(RootAuthenticationDigest::ZERO),
+        intent_coverage: RootAuthenticationDigest::ZERO,
         authentication_code: RootAuthenticationCode::ZERO,
     }
 }
@@ -70,6 +71,7 @@ pub(crate) fn root_authentication_code(
         manifest_entries: root.manifest_entry_count,
         superblock_digest: &authentication.superblock_digest.as_bytes32(),
         manifest_digest: &authentication.manifest_digest.as_bytes32(),
+        intent_coverage: &authentication.intent_coverage.as_bytes32(),
     }
     .feed(|bytes| {
         hasher.update(bytes);
@@ -144,6 +146,7 @@ pub(crate) fn encode_root_commit(root: &RootCommitRecord) -> Vec<u8> {
             policy_epoch: auth.policy_epoch,
             superblock_digest: auth.superblock_digest.as_bytes32(),
             manifest_digest: auth.manifest_digest.as_bytes32(),
+            intent_coverage: auth.intent_coverage.as_bytes32(),
             code: auth.authentication_code.as_bytes32(),
         }),
     }.encode(|bytes| out.extend_from_slice(bytes));
@@ -180,6 +183,7 @@ pub(crate) fn decode_root_commit(bytes: &[u8]) -> Result<RootCommitRecord> {
             policy_epoch: auth.policy_epoch,
             superblock_digest: RootAuthenticationDigest::from_bytes32(auth.superblock_digest),
             manifest_digest: RootAuthenticationDigest::from_bytes32(auth.manifest_digest),
+            intent_coverage: RootAuthenticationDigest::from_bytes32(auth.intent_coverage),
             authentication_code: RootAuthenticationCode::from_bytes32(auth.code),
         }),
     })
@@ -552,6 +556,9 @@ pub(crate) fn encode_committed_root_summary(out: &mut Vec<u8>, summary: &Committ
             .as_bytes32(),
     );
     out.extend_from_slice(
+        &summary.intent_coverage.unwrap_or(RootAuthenticationDigest::ZERO).as_bytes32(),
+    );
+    out.extend_from_slice(
         &summary
             .root_authentication_code
             .unwrap_or(RootAuthenticationCode::ZERO)
@@ -600,6 +607,13 @@ pub(crate) fn decode_committed_root_summary(
     let policy_epoch = decoder.read_u64()?;
     let superblock_digest = digest_from_decoder(decoder)?;
     let manifest_digest = digest_from_decoder(decoder)?;
+    let intent_coverage = digest_from_decoder(decoder)?;
+    if !has_root_authentication && intent_coverage != RootAuthenticationDigest::ZERO {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem root summary",
+            reason: "intent coverage requires root authentication",
+        });
+    }
     let authentication_code = root_authentication_code_from_decoder(decoder)?;
     Ok(CommittedRootSummary {
         slot,
@@ -617,6 +631,7 @@ pub(crate) fn decode_committed_root_summary(
             .then_some(algorithm_suite_id),
         superblock_digest: has_root_authentication.then_some(superblock_digest),
         manifest_digest: has_root_authentication.then_some(manifest_digest),
+        intent_coverage: has_root_authentication.then_some(intent_coverage),
         root_authentication_code: has_root_authentication.then_some(authentication_code),
     })
 }
@@ -2400,6 +2415,7 @@ mod tests {
             root_authentication_algorithm_suite_id: None,
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         }
     }

@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define COPY_SIZE 80
+#define COPY_SIZE 216
 #define FIRST_SLOT 282624
 #define SECOND_SLOT 286720
 

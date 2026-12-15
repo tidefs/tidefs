@@ -261,6 +261,21 @@ owner fence before writable recovery. A separate two-inode arm checks
 that refusal adds no intent and that the other inode's acknowledged
 writes remain usable and recoverable.
 
+Run `--reuse-empty-only` to cut a FUSE owner after mounted write, unlink
+and sync pressure selects a reused empty raw window on a 64 MiB member.
+First require a read-only FUSE mount of the unmodified cut. For native
+admission restore only the original clean-export labels and verify the
+entire byte range between those labels is unchanged. Check the guard file,
+removed name and old file bytes through native VFS. On separate copies
+replace the first header with an older-epoch record or arbitrary stale
+bytes. Require unchanged read-only opens and an acknowledged native
+overwrite in the same inventory window and under the same Pool receipt.
+Check the selected head and trailer, then reopen the overwrite and guard
+through both read-only carriers. Require native full sync to select a new
+Pool receipt and clear the intent, and both carriers to reopen the same
+bytes again without changing the member. Label restoration is fixture setup, not an
+unclean native ownership transition or a physical power-loss result.
+
 Run `--sync-growth-only` to require `O_SYNC` at exact EOF to survive a VM
 cut without a separate file sync. It checks the first write to an empty
 file and an accepted 128 KiB prefix of a longer `writev` spanning two

@@ -3,7 +3,7 @@
 use crate::{
     blake3,
     ordinary::{
-        dirty, object::Objects, pool_root_wire::scope_filesystem_key, record_wire, unsupported,
+        dirty, object::Objects, pool_keys_wire::scope_filesystem_key, record_wire, unsupported,
     },
     root_authentication_wire as wire,
 };

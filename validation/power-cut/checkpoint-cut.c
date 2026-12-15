@@ -460,14 +460,17 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     }
 }
 
-// Raw receipt selector has two 80-byte copies at the next two sectors
+// Raw receipt selector has two 216-byte copies at the next two sectors
 // after the Store's raw span selectors. Verify actual authority bytes
 // before reporting the test cut, and never intercept unrelated writes.
+#define RAW_CHOICE_BYTES 216
+#define SPAN_CHOICE_BYTES 88
+
 static _Thread_local int selector_fd = -1;
 static _Thread_local off_t selector_offset;
 static _Thread_local uint64_t selector_generation;
-static _Thread_local unsigned char selector_bytes[80];
-static _Thread_local unsigned char selector_prior[80];
+static _Thread_local unsigned char selector_bytes[RAW_CHOICE_BYTES];
+static _Thread_local unsigned char selector_prior[RAW_CHOICE_BYTES];
 static _Thread_local int named_pack_selector;
 static _Thread_local int singleton_prefix_selector;
 
@@ -475,14 +478,14 @@ static _Thread_local int singleton_prefix_selector;
 // full sync that the verified raw singleton can omit.
 static _Thread_local int resize_fd = -1;
 static _Thread_local off64_t resize_first_offset;
-static _Thread_local unsigned char resize_choice[80];
+static _Thread_local unsigned char resize_choice[RAW_CHOICE_BYTES];
 static _Thread_local int resize_pair_written;
 
 // A real member I/O erases the first copy during the second selecting sync.
 // This is an injected media error, not a cut between the ordered writes.
 static _Thread_local int lose_first_fd = -1;
 static _Thread_local off64_t lose_first_offset;
-static _Thread_local unsigned char lose_first_expected[88];
+static _Thread_local unsigned char lose_first_expected[RAW_CHOICE_BYTES];
 static _Thread_local size_t lose_first_len;
 
 // Cold selector repair: after the missing mate is durable, erase and sync the
@@ -608,7 +611,7 @@ static int selected_metadata_fault(int fd, void *buf, size_t count, off64_t offs
         if (inventory_len) arm = descriptor;
     } else if (offset == (off64_t)(tip + 4096) && count == inventory_len) {
         if (!access(retry, F_OK)) {
-            unsigned char receipt[80], mate[80];
+            unsigned char receipt[RAW_CHOICE_BYTES], mate[RAW_CHOICE_BYTES];
             if (get(fd, receipt, sizeof receipt, 282624) != sizeof receipt ||
                 get(fd, mate, sizeof mate, 286720) != sizeof mate ||
                 memcmp(receipt, mate, sizeof receipt)) _exit(95);
@@ -622,8 +625,8 @@ static int selected_metadata_fault(int fd, void *buf, size_t count, off64_t offs
             return 1;
         }
         arm = inventory;
-    } else if (inventory_len && count == 80 && offset == 286720 && !access(receipt, F_OK)) {
-        unsigned char mate[80];
+    } else if (inventory_len && count == RAW_CHOICE_BYTES && offset == 286720 && !access(receipt, F_OK)) {
+        unsigned char mate[RAW_CHOICE_BYTES];
         if (get(fd, mate, sizeof mate, 282624) == sizeof mate && !memcmp(buf, mate, sizeof mate))
             selected_birth = le64_at((unsigned char *)buf + 8);
     } else if (selected_birth && count == 96 && !memcmp(buf, "VLOSREC1", 8) &&
@@ -657,7 +660,7 @@ static int fail_omission_read(int fd, size_t count, off64_t offset,
     struct stat target, opened;
     if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(97);
     if (!S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev) return 0;
-    unsigned char header[96], span[88], span_mate[88], receipt[80], receipt_mate[80];
+    unsigned char header[96], span[88], span_mate[88], receipt[RAW_CHOICE_BYTES], receipt_mate[RAW_CHOICE_BYTES];
     if (get(fd, header, sizeof header, offset - 96) != sizeof header ||
         memcmp(header, "VLOSREC1", 8) || le64_at(header + 24) != 4096 ||
         get(fd, span, sizeof span, 274432) != sizeof span ||
@@ -711,7 +714,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     if (fd == selector_fd && offset == selector_offset && n == sizeof(selector_bytes)) {
         if (memcmp(buf, selector_bytes, sizeof(selector_bytes))) _exit(36);
         if (singleton_prefix_selector) {
-            unsigned char peer[80], witness[80];
+            unsigned char peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
             off64_t peer_offset = 282624 + ((selector_offset - 282624) ^ 4096);
             if (real(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
                 real(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
@@ -721,7 +724,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
             for (;;) pause();
         }
         if (named_pack_selector) {
-            unsigned char peer[80], witness[80];
+            unsigned char peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
             off64_t peer_offset = 282624 + ((selector_offset - 282624) ^ 4096);
             if (real(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
                 real(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
@@ -751,7 +754,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
         !memcmp((const unsigned char *)buf + 56, "TFSPRCPT", 8) &&
         !access("/fail-idle-retirement-read-once", F_OK)) {
         struct stat target, opened;
-        unsigned char selected[80];
+        unsigned char selected[RAW_CHOICE_BYTES];
         if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(91);
         uint64_t birth = le64_at((const unsigned char *)buf + 16);
         if (S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
@@ -787,7 +790,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
                 unlink("/replace-inventory-receipt-selector") == 0) {
                 ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
                 int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
-                unsigned char prior[80], current[80], mate[80], observed[80];
+                unsigned char prior[RAW_CHOICE_BYTES], current[RAW_CHOICE_BYTES], mate[RAW_CHOICE_BYTES], observed[RAW_CHOICE_BYTES];
                 int saved = open("/inventory-prior-receipt-copy", O_RDONLY);
                 if (saved < 0 || read(saved, prior, sizeof prior) != sizeof prior || close(saved)) _exit(85);
                 if (!put || !sync || real(fd, current, sizeof current, 282624) != sizeof current ||
@@ -950,14 +953,14 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             }
         }
     }
-    int receipt = count == 80 && (offset == 282624 || offset == 286720);
+    int receipt = count == RAW_CHOICE_BYTES && (offset == 282624 || offset == 286720);
     off64_t base = span ? 274432 : 282624;
     const char *repair_fault = span ? "/lose-span-repair-survivor" : "/lose-receipt-repair-survivor";
     int repair = 0;
     if ((span || receipt) && !access(repair_fault, F_OK)) {
         ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
         struct stat target, opened;
-        unsigned char before[88], survivor[88], erased[88] = {0};
+        unsigned char before[RAW_CHOICE_BYTES], survivor[RAW_CHOICE_BYTES], erased[RAW_CHOICE_BYTES] = {0};
         off64_t other = base + ((offset - base) ^ 4096);
         if (!get || stat("/dev/vda", &target) || fstat(fd, &opened) ||
             !S_ISBLK(opened.st_mode)) _exit(91);
@@ -967,7 +970,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             !memcmp(before, erased, count) && !memcmp(survivor, buf, count))
             repair = 1;
     }
-    if (count == 80 && (offset == 282624 || offset == 286720) &&
+    if (count == RAW_CHOICE_BYTES && (offset == 282624 || offset == 286720) &&
         !access("/replace-inventory-receipt-selector", F_OK)) {
         struct stat target, opened;
         uint64_t generation = le64_at(buf);
@@ -976,7 +979,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         if (target.st_rdev == opened.st_rdev &&
             offset == 282624 + (off64_t)(generation & 1) * 4096) {
             ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
-            unsigned char prior[80];
+            unsigned char prior[RAW_CHOICE_BYTES];
             if (!get || get(fd, prior, sizeof prior, offset) != sizeof prior ||
                 le64_at(prior) + 1 != generation) _exit(84);
             int saved = open("/inventory-prior-receipt-copy", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1011,7 +1014,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(35);
         if (opened.st_rdev == target.st_rdev) {
-            unsigned char here[80], peer[80], witness[80];
+            unsigned char here[RAW_CHOICE_BYTES], peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
             off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
             uint64_t generation = le64_at(buf);
             if (!generation || !shared_prepare || fd != root_fd ||
@@ -1040,7 +1043,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(35);
         if (opened.st_rdev == target.st_rdev) {
-            unsigned char here[80], peer[80], witness[80];
+            unsigned char here[RAW_CHOICE_BYTES], peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
             off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
             uint64_t generation = le64_at(buf);
             const unsigned char *choice = buf;
@@ -1096,7 +1099,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                 return real(fd, buf, count, offset);
             if (!selector_generation || !le64toh(birth)) _exit(35);
             if (named_pack && selector_fd < 0) {
-                unsigned char peer[80], witness[80];
+                unsigned char peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
                 off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
                 if (pread(fd, selector_prior, sizeof(selector_prior), offset) != sizeof(selector_prior) ||
                     pread(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
@@ -1116,7 +1119,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                 return real(fd, buf, count, offset);
             }
             if (access("/ordinary-ublk-prefix", F_OK) == 0) {
-                unsigned char peer[80], witness[80];
+                unsigned char peer[RAW_CHOICE_BYTES], witness[RAW_CHOICE_BYTES];
                 off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
                 ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
                 if (!get || fd != root_readback.fd || le64toh(birth) != root_readback.receipt_birth ||
@@ -1125,7 +1128,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                     get(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
                     memcmp(witness, buf, sizeof(witness))) _exit(35);
                 if (selector_fd != -1) {
-                    unsigned char prior[80];
+                    unsigned char prior[RAW_CHOICE_BYTES];
                     if (fd != selector_fd || offset == selector_offset ||
                         memcmp(selector_bytes, buf, count) || memcmp(peer, buf, sizeof(peer)) ||
                         get(fd, prior, sizeof(prior), offset) != sizeof(prior) ||
@@ -1284,9 +1287,9 @@ int fdatasync(int fd)
     if (fd >= 0 && fd == lose_first_fd) {
         ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
         ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
-        unsigned char observed[88], erased[88] = {0};
+        unsigned char observed[RAW_CHOICE_BYTES], erased[RAW_CHOICE_BYTES] = {0};
         size_t len = lose_first_len;
-        int span = len == 88;
+        int span = len == SPAN_CHOICE_BYTES;
         off64_t base = span ? 274432 : 282624;
         off64_t second = base + ((lose_first_offset - base) ^ 4096);
         lose_first_fd = -1;

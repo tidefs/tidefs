@@ -2,6 +2,7 @@
 //! Select a native whole-file checkpoint in the existing singleton Pool.
 use super::{
     envelope::{self, metadata_key, u64_at},
+    growth_map::{self, Map},
     namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
     wire, write,
 };
@@ -20,6 +21,11 @@ use crate::{
     volume_keys_wire,
 };
 use kernel::{error::code, prelude::*};
+
+const FOLD_CHUNK_HEADER: usize = 44;
+const FOLD_INODE_BYTES: usize = 144;
+const FOLD_MAP_BYTES: usize = 172;
+const FOLD_LAYOUT_BYTES: usize = 92;
 
 pub(super) fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
     let mut out = KVVec::new();
@@ -63,25 +69,23 @@ pub(super) fn extent_key(dataset: [u8; 16], bytes: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(b"tidefs:filesystem:immutable-extent-map:v1");
     hash.update(bytes);
-    pool_root_wire::scope_filesystem_key(dataset, *hash.finalize().as_bytes())
+    pool_keys_wire::scope_filesystem_key(dataset, *hash.finalize().as_bytes())
 }
 
 /// One inline, singly owned extent. It covers the whole non-sparse file.
-/// Preserve its tracking row and assign a fresh locator beyond its old end.
+/// Preserve its tracking row and use the fresh locator selected by the caller.
 fn rewrite_extent(
-    dataset: [u8; 16],
-    row: &mut [u8],
-    objects: &Objects<'_>,
+    mut map: KVVec<u8>,
     inode: u64,
     root: &wire::Commit,
     tx: u64,
     generation: u64,
+    locator: u64,
     data: &[u8],
 ) -> Result<KVVec<u8>> {
     const ENTRY: usize = 91;
-    let mut map = read_edge(objects, row, 16 * 1024)?;
     let size = data.len() as u64;
-    if map.len() != ENTRY + 81
+    if map.len() != FOLD_MAP_BYTES
         || !map.starts_with(b"VFSEMAP1")
         || u64_at(&map, 8)? != inode
         || u64_at(&map, 16)? == 0
@@ -104,21 +108,12 @@ fn rewrite_extent(
     {
         return Err(unsupported());
     }
-    if row[4..36] != extent_key(dataset, &map) {
-        return Err(dirty());
-    }
-    let locator = u64_at(&map, ENTRY + 18)?;
-    let new = locator
-        .checked_add(size)
-        .filter(|_| locator != 0)
-        .ok_or_else(dirty)?;
-    new.checked_add(size).ok_or(code::EOVERFLOW)?;
+    locator.checked_add(size).ok_or(code::EOVERFLOW)?;
     set64(&mut map, 16, tx);
     map[ENTRY + 17] = 8; // finalized ingest extent, as in Pool replay
-    set64(&mut map, ENTRY + 18, new);
+    set64(&mut map, ENTRY + 18, locator);
     map[ENTRY + 26..ENTRY + 58].copy_from_slice(blake3::hash(data).as_bytes());
     set64(&mut map, ENTRY + 58, generation);
-    replace_edge(row, extent_key(dataset, &map), &map);
     Ok(map)
 }
 
@@ -135,6 +130,7 @@ pub(super) fn successor(
     generation: u64,
     sb: &[u8],
     manifest: &[u8],
+    intent_coverage: [u8; 32],
     key: &[u8; 32],
 ) -> Result<KVVec<u8>> {
     let mut next = wire::Commit {
@@ -154,6 +150,7 @@ pub(super) fn successor(
         policy_epoch: wire::ROOT_AUTHENTICATION_POLICY_EPOCH,
         superblock_digest: digest(wire::ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, sb),
         manifest_digest: digest(wire::ROOT_AUTHENTICATION_MANIFEST_DOMAIN, manifest),
+        intent_coverage,
         code: [0; 32],
     };
     let mut transcript = [0; wire::TRANSCRIPT_BYTES];
@@ -166,7 +163,7 @@ pub(super) fn successor(
         .ok_or(code::EIO)?
         .as_bytes();
     next.authentication = Some(auth);
-    let mut bytes = KVVec::from_elem(0, 192, GFP_KERNEL)?;
+    let mut bytes = KVVec::from_elem(0, wire::AUTHENTICATED_COMMIT_BYTES, GFP_KERNEL)?;
     let mut at = 0;
     next.encode(|part| {
         bytes[at..at + part.len()].copy_from_slice(part);
@@ -176,7 +173,7 @@ pub(super) fn successor(
 }
 
 pub(super) fn set_file_version(bytes: &mut [u8], file: &write::CheckpointFile<'_>, generation: u64) -> Result<()> {
-    if bytes.len() != 144 || u64_at(bytes, 12)? != file.inode || u64_at(bytes, 60)? != file.version {
+    if bytes.len() != FOLD_INODE_BYTES || u64_at(bytes, 12)? != file.inode || u64_at(bytes, 60)? != file.version {
         return Err(dirty());
     }
     let metadata = u64_at(bytes, 68)?.max(generation);
@@ -209,12 +206,12 @@ pub(super) fn content_edit(
     let mut layout = None;
     for row in manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES) {
         if row[0] == 4 && row[4..36] == old_layout {
-            layout = Some(read_edge(objects, row, 92)?);
+            layout = Some(read_edge(objects, row, FOLD_LAYOUT_BYTES)?);
         }
     }
     let mut layout = layout.ok_or_else(dirty)?;
     let size = data.len() as u64;
-    if layout.len() != 92
+    if layout.len() != FOLD_LAYOUT_BYTES
         || !(layout.starts_with(&wire::CONTENT_MANIFEST_SPARSE_MAGIC)
             || layout.starts_with(&wire::CONTENT_MANIFEST_MAGIC))
         || u64_at(&layout, 44)? != 1
@@ -225,7 +222,7 @@ pub(super) fn content_edit(
         return Err(unsupported());
     }
     let old_chunk = metadata_key(dataset, &wire::chunk_name(inode, u64_at(&layout, 60)?, 0));
-    let mut chunk = KVVec::from_elem(0, 44, GFP_KERNEL)?;
+    let mut chunk = KVVec::from_elem(0, FOLD_CHUNK_HEADER, GFP_KERNEL)?;
     chunk[..8].copy_from_slice(&wire::CONTENT_CHUNK_MAGIC);
     chunk[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
     set64(&mut chunk, 12, inode);
@@ -236,9 +233,11 @@ pub(super) fn content_edit(
     set64(&mut layout, 60, generation);
     set64(&mut layout, 76, checksum64(&chunk));
     set64(&mut layout, 84, birth);
-    let mut map = None;
+    let mut target_map = None;
+    let mut locator = 1;
     let mut found = [false; 2];
-    for row in manifest[wire::MANIFEST_HEADER..].chunks_exact_mut(wire::MANIFEST_ROW_BYTES) {
+    let rows = &mut manifest[wire::MANIFEST_HEADER..];
+    for (i, row) in rows.chunks_exact_mut(wire::MANIFEST_ROW_BYTES).enumerate() {
         match row[0] {
             4 if row[4..36] == old_layout => {
                 found[0] = true;
@@ -250,12 +249,18 @@ pub(super) fn content_edit(
             }
             6 => return Err(unsupported()),
             7 => {
-                if map.is_some() {
-                    return Err(unsupported());
+                let bytes = read_edge(objects, row, growth_map::MAX_BYTES)?;
+                if row[4..36] != extent_key(dataset, &bytes) {
+                    return Err(dirty());
                 }
-                let bytes = rewrite_extent(dataset, row, objects, inode, root, tx, generation, data)?;
-                let key = row[4..36].try_into().map_err(|_| dirty())?;
-                map = Some(new_object(bytes, key));
+                let map = Map::read(&bytes, root.transaction)?;
+                locator = locator.max(map.end);
+                if map.inode == inode {
+                    if target_map.is_some() {
+                        return Err(dirty());
+                    }
+                    target_map = Some((i, bytes));
+                }
             }
             _ => {}
         }
@@ -263,7 +268,14 @@ pub(super) fn content_edit(
     if found != [true; 2] {
         return Err(unsupported());
     }
-    Ok([new_object(chunk, chunk_key), map.ok_or_else(unsupported)?, new_object(layout, layout_key)])
+    // Keep every other row byte-for-byte, and allocate after all admitted
+    // extent locators. The exact same graph shape is used for quote and fold.
+    let (i, before) = target_map.ok_or_else(unsupported)?;
+    let bytes = rewrite_extent(before, inode, root, tx, generation, locator, data)?;
+    let key = extent_key(dataset, &bytes);
+    let at = i * wire::MANIFEST_ROW_BYTES;
+    replace_edge(&mut rows[at..at + wire::MANIFEST_ROW_BYTES], key, &bytes);
+    Ok([new_object(chunk, chunk_key), new_object(bytes, key), new_object(layout, layout_key)])
 }
 
 #[inline(never)]
@@ -288,7 +300,7 @@ fn prepare(
         match row[0] {
             1 => replace_edge(row, sb_key, &sb),
             2 if i == inode_row => {
-                let mut bytes = read_edge(&objects, row, 144)?;
+                let mut bytes = read_edge(&objects, row, FOLD_INODE_BYTES)?;
                 if !bytes.starts_with(&wire::INODE_MAGIC) {
                     return Err(dirty());
                 }
@@ -299,7 +311,7 @@ fn prepare(
             _ => {}
         }
     }
-    let signed = successor(tx, generation, &sb, &manifest, key)?;
+    let signed = successor(tx, generation, &sb, &manifest, file.intent_coverage, key)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let mut result = KVVec::new();
     // Preserve the established full-sync staging order for exact repair.

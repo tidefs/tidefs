@@ -14,6 +14,8 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#define RAW_CHOICE_BYTES 216
+
 static int exact_member(int fd, const char *member) {
     char link[64], actual[PATH_MAX];
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
@@ -113,7 +115,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     static atomic_flag peer_fault = ATOMIC_FLAG_INIT;
     const char *peer = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER");
     const char *peer_marker = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER");
-    int at_selector = arm && count == 80 &&
+    int at_selector = arm && count == RAW_CHOICE_BYTES &&
         (offset == 282624 || offset == 286720) && !access(arm, F_OK);
     const char *reclaim_ready = getenv("TIDEFS_TEST_IDLE_READY_WRITER");
     if (reclaim_ready && at_selector && gettid() != getpid() && !access(reclaim_ready, F_OK)
@@ -124,7 +126,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
         !atomic_flag_test_and_set(&peer_fault)) return selector_write_error(peer_marker);
     if (before && match && !atomic_flag_test_and_set(&selector_fault)) return selector_write_error(fault);
     ssize_t result = real(fd, buf, count, offset);
-    if (match && !before && result == 80 && !atomic_flag_test_and_set(&selector_fault))
+    if (match && !before && result == RAW_CHOICE_BYTES && !atomic_flag_test_and_set(&selector_fault))
         return selector_write_error(fault);
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
     return result;
@@ -172,7 +174,7 @@ static int fail_reserved_history(ssize_t (*read_at)(int, void *, size_t, off64_t
         arm = again;
         hit = getenv("TIDEFS_TEST_RESERVED_HISTORY_HIT_AGAIN");
     }
-    unsigned char selected[80];
+    unsigned char selected[RAW_CHOICE_BYTES];
     if (!arm || !hit || access(arm, F_OK) ||
         read_at(fd, selected, sizeof selected, 282624) != sizeof selected) return 0;
     uint64_t birth = 0, current = 0;

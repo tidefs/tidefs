@@ -273,7 +273,13 @@ type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
 // Exact encoded receipt digest, keyed by logical immutable object. A witness
 // owns no physical range and does not authorize ordinary reads or repair.
 pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
-type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions);
+/// Only keys that changed after the selected head need a prior location.
+/// `None` means no live record existed at the selected head, even when
+/// forward discovery now sees a complete PUT at that key.
+type RawIntentShadow = BTreeMap<ObjectKey, Option<ObjectLocation>>;
+type BlockIndexScan = (
+    StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions, RawIntentShadow,
+);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
 pub(crate) use raw_receipt_wire::BlockStoreIdentity;
@@ -1101,6 +1107,7 @@ pub struct LocalObjectStore {
     stats_live_objects: usize,
     stats_live_bytes: u64,
     history: BTreeMap<ObjectKey, Vec<ObjectLocation>>,
+    raw_intent_shadow: RawIntentShadow,
     // Exact PUT births authorized by committed raw Pool retirement, not by ordinary DELETE.
     retired_raw_births: BTreeSet<u64>,
     raw_mirror_omissions: RawMirrorOmissions,
@@ -1897,6 +1904,7 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
+        intent: Option<&raw_receipt_wire::IntentBound>,
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
@@ -1906,12 +1914,30 @@ impl LocalObjectStore {
         let canonical_receipt_key = crate::pool::canonical_root_receipt_key();
         let mut next_sequence = next_sequence.max(1);
         let sealed_count = sealed.len();
+        let span = active.selector();
+        let active_end = active.end.min(device_end);
+        let intent_key = if let Some(bound) = intent {
+            if !pool_bound || !bound.fits_span(
+                span.generation, &span.tip.digest, active.start, active_end, next_sequence,
+            ) {
+                return Err(StoreError::CorruptHeader {
+                    segment_id: 0,
+                    offset: active.start,
+                    reason: "selected intent does not belong to the active raw span",
+                });
+            }
+            Some(ObjectKey::from_bytes32(crate::pool_keys_wire::ordinary_intent_head_key(bound.dataset)))
+        } else {
+            None
+        };
+        let mut confirmed_head = None;
+        let mut intent_shadow = RawIntentShadow::new();
         let mut cursor = active.start;
         let mut window = (pool_bound && matches!(framing_read, RawPositionedIo::Recovery))
             .then(raw_framing_window::Window::new);
         for (i, range) in sealed
             .into_iter()
-            .chain([active.start..active.end.min(device_end)])
+            .chain([active.start..active_end])
             .enumerate()
         {
             cursor = range.start;
@@ -2004,6 +2030,45 @@ impl LocalObjectStore {
                     }
                     break;
                 }
+                if let Some(bound) = intent.filter(|bound| i == sealed_count && cursor < bound.end) {
+                    if record_range.end_offset > bound.end {
+                        return Err(StoreError::CorruptHeader {
+                            segment_id: 0,
+                            offset: cursor,
+                            reason: "raw record crosses selected intent end",
+                        });
+                    }
+                    if record_range.end_offset == bound.end {
+                        if record.kind != RecordKind::Put || Some(record.key) != intent_key
+                            || record.sequence != bound.head_sequence || record.compression_algorithm != 0
+                            || record.payload_len != 8
+                        {
+                            return Err(StoreError::CorruptHeader {
+                                segment_id: 0,
+                                offset: cursor,
+                                reason: "wrong frame at selected intent end",
+                            });
+                        }
+                        let tail = Self::read_raw_record_tail_with_read(
+                            file, path, bound.end, location, framing_read,
+                        )?;
+                        let (payload, _) = tail.verify(path, location)?;
+                        let count = u64::from_le_bytes(payload.try_into().expect("eight-byte head"));
+                        if !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&count) {
+                            return Err(StoreError::CorruptHeader {
+                                segment_id: 0,
+                                offset: cursor,
+                                reason: "selected intent head count is out of bounds",
+                            });
+                        }
+                        confirmed_head = Some(count);
+                    }
+                }
+                if intent.is_some_and(|bound| i == sealed_count && cursor >= bound.end)
+                    && record.key != canonical_receipt_key
+                {
+                    intent_shadow.entry(record.key).or_insert_with(|| index.get(&record.key).copied());
+                }
                 match record.kind {
                     RecordKind::Put => {
                         if record.key != canonical_receipt_key {
@@ -2031,7 +2096,82 @@ impl LocalObjectStore {
                 });
             }
         }
-        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions))
+        if let Some(bound) = intent {
+            let count = confirmed_head.ok_or(StoreError::CorruptHeader {
+                segment_id: 0,
+                offset: cursor,
+                reason: "raw stream stopped before selected intent end",
+            })?;
+            Self::verify_raw_intent_prefix(file, path, active.start, bound, count, framing_read, |key| {
+                intent_shadow.get(&key).copied().unwrap_or_else(|| index.get(&key).copied())
+            })?;
+        }
+        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, intent_shadow))
+    }
+
+    fn verify_raw_intent_prefix(
+        file: &File, path: &Path, start: u64, bound: &raw_receipt_wire::IntentBound,
+        count: u64, read: RawPositionedIo, location: impl Fn(ObjectKey) -> Option<ObjectLocation>,
+    ) -> Result<()> {
+        let bad = |offset| StoreError::CorruptHeader {
+            segment_id: 0, offset, reason: "selected intent prefix identity differs",
+        };
+        let first = raw_receipt_wire::intent_first_sequence(bound.head_sequence, count).ok_or_else(|| bad(start))?;
+        let mut prefix = [0; 32];
+        let mut previous_end = None;
+        let head_key = ObjectKey::filesystem_intent_head(bound.dataset);
+        for slot in 0..count {
+            let data = location(ObjectKey::filesystem_intent_data(bound.dataset, slot)).ok_or_else(|| bad(start))?;
+            let entry = location(ObjectKey::filesystem_intent_entry(bound.dataset, slot)).ok_or_else(|| bad(start))?;
+            let sequence = first + 3 * slot;
+            if data.record_offset < start || previous_end.is_some_and(|end| end != data.record_offset)
+                || entry.record_offset <= data.record_offset || data.sequence != sequence || entry.sequence != sequence + 1
+                || !(1..=4096).contains(&data.payload_len) || entry.payload_len != 101
+            {
+                return Err(bad(data.record_offset));
+            }
+            let read_put = |at: ObjectLocation, end| {
+                let tail = Self::read_raw_record_tail_with_read(file, path, end, at, read)?;
+                if tail.header.kind != RecordKind::Put || tail.header.compression_algorithm != 0 {
+                    return Err(bad(at.record_offset));
+                }
+                Ok(tail)
+            };
+            let data_tail = read_put(data, entry.record_offset)?;
+            if data_tail.range.end_offset != entry.record_offset {
+                return Err(bad(data.record_offset));
+            }
+            let a = data_tail.verify(path, data)?.1.ok_or_else(|| bad(data.record_offset))?;
+            let entry_tail = read_put(entry, bound.end)?;
+            let b = entry_tail.verify(path, entry)?.1.ok_or_else(|| bad(entry.record_offset))?;
+            let at = entry_tail.range.end_offset;
+            if at.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|end| end > bound.end) {
+                return Err(bad(at));
+            }
+            let mut raw = [0; RECORD_HEADER_LEN];
+            read.read_at(file, &mut raw, at).map_err(|source| io_error("read selected intent head", path, source))?;
+            let header = decode_header(&raw, 0, at)?;
+            if header.key != head_key || header.raw_window_epoch != entry_tail.header.raw_window_epoch
+                || header.sequence != sequence + 2 || header.payload_len != 8
+            {
+                return Err(bad(at));
+            }
+            let head = ObjectLocation { key: head_key, segment_id: 0, record_offset: at,
+                payload_offset: at + RECORD_HEADER_LEN_U64, payload_len: 8, sequence: sequence + 2,
+                payload_checksum: header.payload_checksum };
+            let head_tail = read_put(head, bound.end)?;
+            let (bytes, c) = head_tail.verify(path, head)?;
+            if bytes != (slot + 1).to_le_bytes() {
+                return Err(bad(at));
+            }
+            let c = c.ok_or_else(|| bad(at))?;
+            prefix = raw_receipt_wire::extend_intent_prefix(prefix, a.as_bytes32(), b.as_bytes32(), c.as_bytes32());
+            previous_end = Some(head_tail.range.end_offset);
+        }
+        if previous_end != Some(bound.end) || prefix != bound.prefix_digest {
+            return Err(bad(bound.end));
+        }
+        Ok(())
     }
 
     fn raw_receipt_birth(
@@ -3415,7 +3555,8 @@ impl LocalObjectStore {
         }
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
-        let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
+        let (mut index, history, retired_raw_births, next_sequence, current_offset,
+            raw_mirror_omissions, raw_intent_shadow) =
             Self::scan_block_device_for_index(
                 &file,
                 &device_path,
@@ -3424,6 +3565,7 @@ impl LocalObjectStore {
                 device_end,
                 checkpoint,
                 expected_identity.is_some(),
+                receipt_selection.intent(),
                 RawPositionedIo::Recovery,
             )?;
         if guarded_read {
@@ -3491,6 +3633,7 @@ impl LocalObjectStore {
             stats_live_objects,
             stats_live_bytes,
             history,
+            raw_intent_shadow,
             retired_raw_births,
             raw_mirror_omissions,
             receipt_bound_physical_lifetimes,
@@ -3859,6 +4002,7 @@ impl LocalObjectStore {
             stats_live_objects,
             stats_live_bytes,
             history,
+            raw_intent_shadow: RawIntentShadow::new(),
             retired_raw_births: BTreeSet::new(),
             raw_mirror_omissions: BTreeMap::new(),
             receipt_bound_physical_lifetimes,
@@ -4454,6 +4598,7 @@ impl LocalObjectStore {
         location: ObjectLocation,
     ) -> Option<ObjectLocation> {
         let previous = self.index.write().unwrap().insert(key, location);
+        self.preserve_held_intent_location(key, previous);
         if is_stats_internal_key(key) {
             return previous;
         }
@@ -4479,6 +4624,7 @@ impl LocalObjectStore {
 
     fn remove_index_location(&mut self, key: ObjectKey) -> Option<ObjectLocation> {
         let removed = self.index.write().unwrap().remove(&key);
+        self.preserve_held_intent_location(key, removed);
         if let Some(location) = removed {
             if !is_stats_internal_key(key) {
                 self.stats_live_objects = self
@@ -4492,6 +4638,16 @@ impl LocalObjectStore {
             }
         }
         removed
+    }
+
+    fn preserve_held_intent_location(&mut self, key: ObjectKey, previous: Option<ObjectLocation>) {
+        if self.raw_receipt_selection.as_ref().and_then(|s| s.intent()).is_some()
+            && key != crate::pool::canonical_root_receipt_key()
+        {
+            // Same first-suffix-change projection as cold Store scanning.
+            // This must happen for Deletes and Retires, not only new PUTs.
+            self.raw_intent_shadow.entry(key).or_insert(previous);
+        }
     }
 
     fn replace_index(&mut self, index: BTreeMap<ObjectKey, ObjectLocation>) {
@@ -8367,6 +8523,66 @@ impl LocalObjectStore {
         Ok(slots)
     }
 
+    /// Expected authenticated base and fold identities for the selected
+    /// intent strand. The filesystem verifies the actual authenticated
+    /// root and replay semantics; the Store does not sign filesystem roots.
+    #[doc(hidden)]
+    pub fn filesystem_intent_authority(&self, dataset: [u8; 16]) -> Option<([u8; 32], [u8; 32])> {
+        let bound = self.raw_receipt_selection.as_ref()?.intent()?;
+        (bound.dataset == dataset).then(|| (bound.base_root, bound.coverage_digest()))
+    }
+
+    /// Only the filesystem that authenticates the selected root may repair
+    /// a split same-receipt choice. A Pool open cannot import that authority.
+    #[doc(hidden)]
+    pub fn pending_filesystem_intent_repair_dataset(&self) -> Option<[u8; 16]> {
+        let repair = self.raw_receipt_selection?.intent_repair()?;
+        repair.next.intent.or(repair.old.intent).map(|bound| bound.dataset)
+    }
+
+    #[doc(hidden)]
+    pub fn repair_authenticated_filesystem_intent(
+        &mut self, dataset: [u8; 16], root_tag: [u8; 32], coverage: [u8; 32],
+    ) -> Result<()> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        if self.read_only || self.raw_span_transition_uncertain || !self.supports_raw_retirement() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires writable singleton custody",
+            });
+        }
+        let selection = self.raw_receipt_selection.as_mut().expect("raw member has receipt selection");
+        let result = selection.repair_authenticated_intent(&self.current_file, &self.root, dataset, root_tag, coverage);
+        if result.is_err() { self.fence_raw_checkpoint_predecessor(); }
+        result
+    }
+
+    /// Read a filesystem intent object as of the selected head for this
+    /// dataset. An unselected PUT or tombstone must not replace the exact
+    /// location the filesystem replays. The caller derives the intent key
+    /// and still verifies its semantic relation to the authenticated root.
+    #[doc(hidden)]
+    pub fn get_filesystem_intent_object(
+        &self, dataset: [u8; 16], key: ObjectKey,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(bound) = self.raw_receipt_selection.as_ref().and_then(|selection| selection.intent())
+            .filter(|bound| bound.dataset == dataset)
+        else {
+            // Until publication is switched this path also reads the
+            // ordinary unbound filesystem test fixtures.
+            return self.get(key);
+        };
+        let location = match self.raw_intent_shadow.get(&key) {
+            Some(location) => *location,
+            None => self.index_location(&key),
+        };
+        if location.is_some_and(|at| at.sequence > bound.head_sequence) {
+            return Err(StoreError::InvalidOptions {
+                reason: "filesystem intent key does not belong to selected prefix",
+            });
+        }
+        location.map(|at| self.get_at_location(at)).transpose()
+    }
+
     /// Retrieve blob bytes for `key`.
     ///
     /// If the key was derived via [`ObjectKey::from_content`], callers
@@ -9467,6 +9683,168 @@ impl LocalObjectStore {
         }
         self.finish_prepublication_append_batch()?;
         self.sync_all_replicated()
+    }
+
+    /// Stage and select one bounded overwrite on a singleton raw member.
+    /// `fold_and_cleanup_bytes` is contiguous credit withheld by the caller
+    /// for the entire successor prefix, not merely for this overwrite.
+    /// `Ok(false)` is a clean preflight refusal; no staged error can fall back.
+    #[doc(hidden)]
+    pub fn select_filesystem_overwrite(
+        &mut self, dataset: [u8; 16], base_root: [u8; 32],
+        data: &[u8], entry: &[u8], next_entry: u64, fold_and_cleanup_bytes: u64,
+    ) -> Result<bool> {
+        self.ensure_raw_append_allowed()?;
+        let invalid = |reason| StoreError::InvalidOptions { reason };
+        let Some(active) = self.raw_span.filter(|_| self.supports_raw_retirement()) else {
+            return Ok(false);
+        };
+        let Some(selection) = self.raw_receipt_selection.filter(|s| !s.needs_repair() && s.receipt().is_some()) else {
+            return Ok(false);
+        };
+        let head = ObjectKey::filesystem_intent_head(dataset);
+        if data.is_empty() || data.len() > 4096
+            || entry.len() != 101
+            || !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&next_entry) || fold_and_cleanup_bytes == 0
+        {
+            return Err(invalid("raw overwrite is outside its bounded append contract"));
+        }
+        if self.funded_prefix_end.is_some() || self.prepared_receipt_activation.is_some()
+            || self.raw_span_transition_uncertain
+        {
+            return Err(invalid("raw overwrite requires exclusive settled append authority"));
+        }
+        let span = active.selector();
+        if selection.intent().is_some_and(|held| {
+            held.dataset != dataset || held.base_root != base_root
+                || held.span_generation != span.generation || held.span_digest != span.tip.digest
+        }) {
+            return Ok(false);
+        }
+        let slot = next_entry - 1;
+        if selection.intent().is_some() {
+            let current = self.get_filesystem_intent_object(dataset, head)?;
+            if current.as_deref() != Some(slot.to_le_bytes().as_slice()) {
+                return Err(invalid("raw overwrite does not advance the exact selected head"));
+            }
+            let held = selection.intent().expect("selected intent");
+            // A complete unselected suffix cannot join an acknowledged
+            // prefix. The caller must checkpoint or reopen; never slide
+            // the start across an abandoned record to extend this bound.
+            if held.end != self.current_offset || held.head_sequence.checked_add(1) != Some(self.next_sequence) {
+                return Ok(false);
+            }
+        } else if slot != 0 {
+            return Err(invalid("first raw overwrite must select slot zero"));
+        }
+        let head_bytes = next_entry.to_le_bytes();
+        let objects = [
+            (ObjectKey::filesystem_intent_data(dataset, slot), data),
+            (ObjectKey::filesystem_intent_entry(dataset, slot), entry),
+            (head, head_bytes.as_slice()),
+        ];
+        let bytes = objects.iter().try_fold(0u64, |sum, (_, value)| {
+            sum.checked_add(Self::checked_record_total_len_u64(value.len() as u64))
+        }).ok_or(StoreError::NoSpace)?;
+        let start = self.current_offset;
+        let end = start.checked_add(bytes).ok_or(StoreError::NoSpace)?;
+        let Some((capacity, free)) = self.pool_member_append_capacity() else {
+            return Ok(false);
+        };
+        if bytes.checked_add(fold_and_cleanup_bytes).is_none_or(|reserve| {
+            reserve > data_append_credit(capacity, free)
+                || start.checked_add(reserve).is_none_or(|stop| {
+                    !active.stays_in_append_span(stop)
+                        || stop.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|end| {
+                            end > active.start.saturating_add(2 * raw_span_wire::TARGET)
+                        })
+                })
+        }) {
+            return Ok(false);
+        }
+        let head_sequence = self.next_sequence.checked_add(2)
+            .filter(|&n| n < u64::MAX - 1).ok_or(StoreError::NoSpace)?;
+        selection.verify_checkpoint_predecessor(&self.current_file, &self.root)?;
+        active.verify_settled_selectors(&self.current_file, &self.root)?;
+        let once = RawPositionedIo::SingleAttempt;
+        // A selected empty inventory does not interpret any previous bytes
+        // at its append start. Everywhere else require the checked stop.
+        if !active.has_empty_checkpoint(start) {
+            self.verify_block_device_tail_terminator_with_read(start, once)?;
+        }
+        self.begin_prepublication_append_batch();
+        self.funded_prefix_end = Some(end);
+        let first_digest = self.segment_record_digests.len();
+        let result = (|| {
+            for (key, value) in objects {
+                self.put_inner(key, value, 0, true, PutReplication::RawAuthority(value), None)?;
+            }
+            if self.current_offset != end || self.next_sequence != head_sequence + 1
+                || self.prepublication_append_start != Some(start)
+                || self.prepublication_tail_offset(start) != Some(end)
+            {
+                return Err(invalid("raw overwrite differs from its funded prefix"));
+            }
+            let Some([data_digest, entry_digest, head_digest]) = self.segment_record_digests.get(first_digest..) else {
+                return Err(invalid("staged raw overwrite lost its production digests"));
+            };
+            let prior = selection.intent().map_or([0; 32], |bound| bound.prefix_digest);
+            let prefix_digest = raw_receipt_wire::extend_intent_prefix(
+                prior, data_digest.as_bytes32(), entry_digest.as_bytes32(), head_digest.as_bytes32(),
+            );
+            let intent = raw_receipt_wire::IntentBound {
+                dataset, base_root, span_generation: span.generation, span_digest: span.tip.digest,
+                end, head_sequence, prefix_digest,
+            };
+            let expected = self.prepublication_append_bytes.clone();
+            self.flush_prepublication_append_bytes(once)?;
+            let witness = raw_receipt_selection::WrittenWitness::write_intent_witness(
+                selection, &self.current_file, &self.root, intent,
+            )?;
+            self.sync_replacement_stage_once()?;
+            let mut observed = vec![0; expected.len()];
+            once.read_at(&self.current_file, &mut observed, start)
+                .map_err(|source| io_error("read staged raw filesystem overwrite", &self.root, source))?;
+            if observed != expected {
+                return Err(invalid("raw overwrite changed during durable prepare"));
+            }
+            let prepared = witness.verify_prepared(&self.current_file, &self.root)?;
+            self.raw_receipt_selection.as_mut().expect("settled intent predecessor")
+                .activate_prepared(&self.current_file, &self.root, selection.receipt(), prepared)?;
+            self.raw_intent_shadow.clear();
+            self.prepublication_tail_verification_deferred = false;
+            Ok(true)
+        })();
+        self.funded_prefix_end = None;
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        result
+    }
+
+    /// Release a held filesystem intent only after the caller has verified
+    /// its coverage in the currently selected authenticated filesystem root
+    /// while holding exclusive Pool mutation authority. This never relocates
+    /// a raw record or changes the chosen canonical receipt birth.
+    #[doc(hidden)]
+    pub fn clear_folded_filesystem_intent(&mut self, dataset: [u8; 16], coverage: [u8; 32]) -> Result<()> {
+        self.ensure_raw_append_allowed()?;
+        if self.filesystem_intent_authority(dataset).is_none_or(|(_, exact)| exact != coverage)
+            || self.options.replica_count() != 0
+            || self.prepared_receipt_activation.is_some()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent clear requires the exact selected singleton prefix",
+            });
+        }
+        let selection = self.raw_receipt_selection.as_mut().expect("intent requires selector");
+        let result = selection.clear_folded_intent(&self.current_file, &self.root, dataset, coverage);
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        } else {
+            self.raw_intent_shadow.clear();
+        }
+        result
     }
 
     /// Durably retire caller-owned raw keys using sequenced tombstones only.
@@ -10628,7 +11006,7 @@ impl LocalObjectStore {
             // writer barrier must repair its mate before online planning.
             && self.raw_span.is_some_and(|span| !span.needs_repair())
             && self.raw_checkpoint_authority_settled()
-            && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair())
+            && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair() && s.intent().is_none())
             && self.supports_raw_retirement()
     }
 
@@ -11275,7 +11653,7 @@ impl LocalObjectStore {
         if online {
             self.verify_live_checkpoint_receipt_selector()?;
         }
-        let (mut index, history, retired, sequence, end, omissions) = Self::scan_block_device_for_index(
+        let (mut index, history, retired, sequence, end, omissions, intent_shadow) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
             sealed,
@@ -11283,6 +11661,7 @@ impl LocalObjectStore {
             replay_limit,
             previous,
             true,
+            receipt_selection.intent(),
             predecessor_read,
         ).inspect_err(|error| {
             // A sealed stream can report corruption instead of returning a
@@ -11296,6 +11675,7 @@ impl LocalObjectStore {
             || history != self.history
             || retired != self.retired_raw_births
             || omissions != self.raw_mirror_omissions
+            || intent_shadow != self.raw_intent_shadow
             || sequence != self.next_sequence
         {
             return Err(self.raw_checkpoint_prefix_changed(online));
@@ -11540,6 +11920,11 @@ impl LocalObjectStore {
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
+        if self.pending_filesystem_intent_repair_dataset().is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires filesystem admission",
+            });
+        }
         if let Some(active) = self.raw_span.as_mut() {
             // Repair only under a live writer, not during Pool preflight or
             // read-only inspection. The surviving current copy is untouched.
@@ -17889,6 +18274,173 @@ mod block_device_open_tests {
         let after_empty = recovered.index_location(&key).unwrap();
         drop(recovered);
         assert_eq!(reopen().receipt_evidence_locations(key).unwrap(), [after_empty]);
+    }
+
+    #[test]
+    fn raw_intent_bound_publisher_reserves_space_and_reopens_exact_head() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let open = || LocalObjectStore::open_block_device_writable_existing(
+            &image, StoreOptions::test_fast(), id,
+        ).unwrap();
+        let mut writer = open();
+        writer.put_pool_internal(crate::pool::canonical_root_receipt_key(), b"receipt fixture").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let selected = writer.raw_receipt_selection.unwrap();
+        let dataset = [7; 16];
+        let base = [9; 32];
+        let data = ObjectKey::filesystem_intent_data(dataset, 0);
+        let entry = ObjectKey::filesystem_intent_entry(dataset, 0);
+        let first_entry = [3u8; 101];
+        let second_entry = [4u8; 101];
+        let first = writer.current_offset;
+        let birth = writer.next_sequence;
+        assert!(!writer.select_filesystem_overwrite(dataset, base, b"data", &first_entry, 1, u64::MAX).unwrap());
+        assert_eq!(writer.current_offset, first);
+        assert_eq!(writer.next_sequence, birth);
+        assert_eq!(writer.raw_receipt_selection, Some(selected));
+        assert!(writer.select_filesystem_overwrite(dataset, base, b"data", &first_entry, 1, 8192).unwrap());
+        let chosen = writer.raw_receipt_selection.unwrap();
+        let bound = *chosen.intent().unwrap();
+        assert_eq!(bound.end, writer.current_offset);
+        assert_eq!(bound.head_sequence, birth + 2);
+        assert_eq!(chosen.receipt(), selected.receipt());
+        drop(writer);
+        let mut reopened = open();
+        let head = ObjectKey::filesystem_intent_head(dataset);
+        assert_eq!(reopened.raw_receipt_selection, Some(chosen));
+        assert_eq!(reopened.get_filesystem_intent_object(dataset, head).unwrap().as_deref(), Some(1u64.to_le_bytes().as_slice()));
+        assert_eq!(reopened.get_filesystem_intent_object(dataset, data).unwrap().as_deref(), Some(b"data".as_slice()));
+        assert_eq!(reopened.get_filesystem_intent_object(dataset, entry).unwrap().as_deref(), Some(first_entry.as_slice()));
+        assert!(reopened.select_filesystem_overwrite(dataset, base, b"new data", &second_entry, 3, 8192).is_err());
+        assert_eq!(reopened.raw_receipt_selection, Some(chosen));
+        assert!(reopened.select_filesystem_overwrite(dataset, base, b"new data", &second_entry, 2, 8192).unwrap());
+        assert_eq!(reopened.get_filesystem_intent_object(dataset, data).unwrap().as_deref(), Some(b"data".as_slice()));
+        assert_eq!(reopened.get_filesystem_intent_object(dataset, ObjectKey::filesystem_intent_data(dataset, 1)).unwrap().as_deref(), Some(b"new data".as_slice()));
+        assert_eq!(open().get_filesystem_intent_object(dataset, head).unwrap().as_deref(), Some(2u64.to_le_bytes().as_slice()));
+    }
+
+    #[test]
+    fn raw_intent_bound_refuses_to_mount_through_an_early_stop() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let inspect = || LocalObjectStore::open_block_device_read_only_existing(
+            &image, StoreOptions::test_fast(), id.pool_guid, id.device_guid,
+        );
+        let open = || LocalObjectStore::open_block_device_writable_existing(
+            &image, StoreOptions::test_fast(), id,
+        );
+        let mut writer = open().unwrap();
+        let receipt = crate::pool::canonical_root_receipt_key();
+        writer.put_pool_internal(receipt, b"receipt fixture").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let dataset = [7; 16];
+        let key = ObjectKey::from_bytes32(crate::pool_keys_wire::ordinary_intent_head_key(dataset));
+        let data_key = ObjectKey::filesystem_intent_data(dataset, 0);
+        let entry_key = ObjectKey::filesystem_intent_entry(dataset, 0);
+        let entry_bytes = [41u8; 101];
+        writer.append_raw_objects(&[(data_key, b"data".as_slice()), (entry_key, entry_bytes.as_slice()),
+            (key, 1u64.to_le_bytes().as_slice())]).unwrap();
+        let predecessor = writer.raw_receipt_selection.unwrap().receipt().unwrap();
+        let data = writer.index_location(&data_key).unwrap();
+        let entry = writer.index_location(&entry_key).unwrap();
+        let head = writer.index_location(&key).unwrap();
+        let end = writer.current_offset;
+        let digest = |at| LocalObjectStore::read_raw_record_tail_with_read(
+            &writer.current_file, &image, end, at, RawPositionedIo::Recovery,
+        ).unwrap().verify(&image, at).unwrap().1.unwrap().as_bytes32();
+        let span = writer.raw_span.unwrap().selector();
+        let bound = raw_receipt_wire::IntentBound {
+            dataset, base_root: [9; 32], span_generation: span.generation,
+            span_digest: span.tip.digest, end, head_sequence: head.sequence,
+            prefix_digest: raw_receipt_wire::extend_intent_prefix([0; 32], digest(data), digest(entry), digest(head)),
+        };
+        let normals = raw_receipt_selection::Selection::read_slot(&writer.current_file, 0);
+        let old = raw_receipt_wire::Choice::decode(normals, id).unwrap();
+        assert_eq!(old.receipt, Some(predecessor));
+        let choice = old.with_intent(bound).unwrap().encode(id);
+        let mut selection = writer.raw_receipt_selection.unwrap();
+        let written = raw_receipt_selection::WrittenWitness::write_intent_witness(
+            selection, &writer.current_file, &image, bound,
+        ).unwrap();
+        writer.current_file.sync_data().unwrap();
+        let prepared = written.verify_prepared(&writer.current_file, &image).unwrap();
+        let staged = raw_receipt_selection::Selection::recover(&writer.current_file, &image, id).unwrap();
+        assert!(staged.needs_repair());
+        assert_eq!(staged.intent(), None, "a witness alone cannot select a head");
+        selection.activate_prepared(&writer.current_file, &image, Some(predecessor), prepared).unwrap();
+        assert_eq!(selection.intent(), Some(&bound));
+        for slot in 0..raw_receipt_wire::OFFSETS.len() {
+            assert_eq!(raw_receipt_selection::Selection::read_slot(&writer.current_file, slot), choice);
+        }
+        drop(writer);
+        assert_eq!(inspect().unwrap().get(key).unwrap().as_deref(), Some(1u64.to_le_bytes().as_slice()));
+        let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let overwrite = |offset, bytes: &[u8]| {
+            disk.write_all_at(bytes, offset).unwrap();
+            disk.sync_all().unwrap();
+        };
+        for offset in [data.payload_offset, entry.record_offset, head.record_offset, head.payload_offset] {
+            let mut prefix = [0; 8];
+            disk.read_exact_at(&mut prefix, offset).unwrap();
+            overwrite(offset, &[0; 8]);
+            for result in [inspect(), open()] {
+                assert!(result.is_err(), "selected intent damage at {offset}");
+            }
+            for slot in 0..raw_receipt_wire::OFFSETS.len() {
+                assert_eq!(raw_receipt_selection::Selection::read_slot(&disk, slot), choice);
+            }
+            overwrite(offset, &prefix);
+        }
+        // A later generic append does not change the intent projection.
+        // Simulate a cut with dependencies deleted/replaced in the suffix
+        // before any new selector has been chosen.
+        let mut writer = open().unwrap();
+        writer.retire_raw_objects([entry_key]).unwrap();
+        let other = ObjectKey::from_name(b"unrelated generic append");
+        writer.append_raw_objects(&[(key, 2u64.to_le_bytes()), (other, 57u64.to_le_bytes())]).unwrap();
+        assert_eq!(writer.get_filesystem_intent_object(dataset, key).unwrap().as_deref(),
+            Some(1u64.to_le_bytes().as_slice()));
+        assert_eq!(writer.get_filesystem_intent_object(dataset, entry_key).unwrap().as_deref(),
+            Some(entry_bytes.as_slice()));
+        assert_eq!(writer.get_filesystem_intent_object(dataset, other).unwrap(), None);
+        let stop = writer.current_offset;
+        drop(writer);
+        overwrite(stop, b"arbitrary unselected bytes");
+        let reader = inspect().unwrap();
+        assert_eq!(reader.get(key).unwrap().as_deref(), Some(2u64.to_le_bytes().as_slice()));
+        assert_eq!(reader.get(other).unwrap().as_deref(), Some(57u64.to_le_bytes().as_slice()));
+        assert_eq!(reader.get(entry_key).unwrap(), None);
+        assert_eq!(reader.get_filesystem_intent_object(dataset, key).unwrap().as_deref(),
+            Some(1u64.to_le_bytes().as_slice()));
+        assert_eq!(reader.get_filesystem_intent_object(dataset, entry_key).unwrap().as_deref(),
+            Some(entry_bytes.as_slice()));
+        drop(reader);
+
+        let mut writer = open().unwrap();
+        let chosen = writer.raw_receipt_selection;
+        let stop = writer.current_offset;
+        assert!(!writer.select_filesystem_overwrite(dataset, bound.base_root, b"next", &[42; 101], 2, 8192).unwrap());
+        assert_eq!(writer.raw_receipt_selection, chosen);
+        assert_eq!(writer.current_offset, stop);
+        let coverage = bound.coverage_digest();
+        assert_eq!(writer.filesystem_intent_authority(dataset), Some((bound.base_root, coverage)));
+        assert_ne!(coverage, [1; 32]);
+        assert!(writer.clear_folded_filesystem_intent(dataset, [1; 32]).is_err());
+        for slot in 0..raw_receipt_wire::OFFSETS.len() {
+            assert_eq!(raw_receipt_selection::Selection::read_slot(&disk, slot), choice);
+        }
+        writer.clear_folded_filesystem_intent(dataset, coverage).unwrap();
+        drop(writer);
+        let reopened = inspect().unwrap();
+        assert_eq!(reopened.filesystem_intent_authority(dataset), None);
+        assert_eq!(reopened.raw_receipt_selection.unwrap().receipt(), Some(predecessor));
+        let cleared = old.with_intent(bound).unwrap().after_intent_fold(dataset, coverage).unwrap().encode(id);
+        for slot in 0..raw_receipt_wire::OFFSETS.len() {
+            assert_eq!(raw_receipt_selection::Selection::read_slot(&disk, slot), cleared);
+        }
     }
 
     #[test]

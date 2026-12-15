@@ -17,6 +17,8 @@ import tempfile
 import time
 import uuid
 
+RAW_CHOICE_BYTES = 216
+
 
 def elf_runtime_paths(cli):
     # The kernel uses the interpreter in PT_INTERP, not the default loader
@@ -399,7 +401,7 @@ def ordinary_ublk_receipt_witness(opts):
     # The canonical receipt selectors are separate from the span selectors.
     offsets = (282624, 286720)
     witness = 290816
-    length = 80
+    length = RAW_CHOICE_BYTES
     pristine, before, interrupted = (path.read_bytes() for path in (disk, seed, cut_image))
     first, second = [pristine[start:start + length] for start in offsets]
     generation, birth = struct.unpack_from('<QQ', first)
@@ -644,7 +646,7 @@ def ordinary_receipt_damage(opts):
             choices = []
             for position in (282624, 286720, 290816):
                 image.seek(position)
-                choices.append(image.read(80))
+                choices.append(image.read(RAW_CHOICE_BYTES))
             left, right, witness = choices
             if (left != right or struct.unpack_from('<QQ', witness) != (generation, birth) or
                     (phase == 'cut' and (struct.unpack_from('<Q', left)[0] + 1 != generation or
@@ -1104,8 +1106,8 @@ def ordinary_ublk_prefix(opts):
         line, = (line for line in seen if line.startswith(f'M2:{markers[arm]} '))
         generation = int(line.rsplit('generation=', 1)[1])
         with member.open('r+b') as raw:
-            a, b, w = [os.pread(raw.fileno(), 80, offset) for offset in (normal_a, normal_b, witness)]
-            if any(len(copy) != 80 or not any(copy[8:16]) for copy in (a, b, w)):
+            a, b, w = [os.pread(raw.fileno(), RAW_CHOICE_BYTES, offset) for offset in (normal_a, normal_b, witness)]
+            if any(len(copy) != RAW_CHOICE_BYTES or not any(copy[8:16]) for copy in (a, b, w)):
                 raise RuntimeError(f'{arm}: missing receipt selector')
             if int.from_bytes(w[:8], 'little') != generation:
                 raise RuntimeError(f'{arm}: witness generation differs from the intended cut')
@@ -1122,7 +1124,7 @@ def ordinary_ublk_prefix(opts):
             print(f'M2:ublk-shared-cut-normal-copies {arm} {new}', flush=True)
             if arm == 'readback':
                 for offset in (normal_a, normal_b):
-                    if os.pwrite(raw.fileno(), bytes(80), offset) != 80:
+                    if os.pwrite(raw.fileno(), bytes(RAW_CHOICE_BYTES), offset) != RAW_CHOICE_BYTES:
                         raise RuntimeError('short selector erasure')
                 os.fsync(raw.fileno())
                 print('M2:ublk-shared-witness-only-after-erasing-normal-pair', flush=True)
@@ -1196,7 +1198,7 @@ def raw_receipt_cold_repair(opts):
         image.truncate(128 << 20)
     boot(opts, 'volume-fence-span-seed', disk, expect=('M2:ublk-receipt-witness-seed',))
     boot(opts, 'volume-fence-witness-write', disk, cut_when=('M2:ublk-receipt-witness-acked',))
-    base, stride, size = 282624, 4096, 80
+    base, stride, size = 282624, 4096, RAW_CHOICE_BYTES
     with disk.open('r+b') as image:
         image.seek(base)
         before = image.read(size)
@@ -1279,7 +1281,7 @@ def ordinary_ublk_fence(opts):
             raise RuntimeError(f'unexpected receipt offset {first_offset}')
         with disk.open('rb') as image:
             image.seek(first_offset)
-            if image.read(80) != bytes(80):
+            if image.read(RAW_CHOICE_BYTES) != bytes(RAW_CHOICE_BYTES):
                 raise RuntimeError('the erased receipt copy was rewritten')
             image.seek(282624 if first_offset == 286720 else 286720)
             if int.from_bytes(image.read(8), 'little') != generation:
@@ -1353,11 +1355,11 @@ def ordinary_ublk_fence(opts):
                     header = image.read(96)
                     birth = struct.unpack_from('<Q', header, 16)[0]
                     image.seek(282624)
-                    choice = image.read(80)
+                    choice = image.read(RAW_CHOICE_BYTES)
                     image.seek(286720)
                     if (header[:8] != b'VLOSREC1' or header[56:64] != b'TFSPRCPT' or not birth
                             or struct.unpack_from('<Q', choice, 8)[0] != birth
-                            or image.read(80) != choice):
+                            or image.read(RAW_CHOICE_BYTES) != choice):
                         raise RuntimeError('receipt damage did not target the agreed selection')
             with disk.open('rb') as image:
                 before = hashlib.file_digest(image, 'sha256').digest()
@@ -1481,18 +1483,18 @@ def mixed_mirror(opts):
             # on A while preserving the separately durable exact witness.
             normal_a, normal_b, witness = 282624, 286720, 290816
             with a.open('r+b') as member:
-                observed = [os.pread(member.fileno(), 80, offset)
+                observed = [os.pread(member.fileno(), RAW_CHOICE_BYTES, offset)
                             for offset in (normal_a, normal_b, witness)]
-                if len(observed[0]) != 80 or not all(item == observed[0] for item in observed):
+                if len(observed[0]) != RAW_CHOICE_BYTES or not all(item == observed[0] for item in observed):
                     raise RuntimeError('the normal pair did not share its selecting barrier')
                 generation = int.from_bytes(observed[0][:8], 'little')
                 with b.open('rb') as peer:
                     for offset in (normal_a, normal_b):
-                        prior = os.pread(peer.fileno(), 80, offset)
+                        prior = os.pread(peer.fileno(), RAW_CHOICE_BYTES, offset)
                         if not any(prior[8:16]) or int.from_bytes(prior[:8], 'little') != generation - 1:
                             raise RuntimeError('peer did not retain the exact predecessor generation')
                 for offset in (normal_a, normal_b):
-                    if os.pwrite(member.fileno(), bytes(80), offset) != 80:
+                    if os.pwrite(member.fileno(), bytes(RAW_CHOICE_BYTES), offset) != RAW_CHOICE_BYTES:
                         raise RuntimeError('short selector erasure')
                 os.fsync(member.fileno())
             print('M2:mixed-receipt-witness-only-after-erasing-normal-pair', flush=True)
@@ -2616,10 +2618,10 @@ def main():
             for path, marker in zip(paths, markers):
                 (predecessor,) = (int(line[len(marker):]) for line in lines if line.startswith(marker))
                 with path.open('rb') as raw:
-                    choices = [os.pread(raw.fileno(), 80, offset)
+                    choices = [os.pread(raw.fileno(), RAW_CHOICE_BYTES, offset)
                                for offset in (282624, 286720, 290816)]
                 after = int.from_bytes(choices[0][:8], 'little')
-                if (not all(len(choice) == 80 and choice == choices[0] for choice in choices)
+                if (not all(len(choice) == RAW_CHOICE_BYTES and choice == choices[0] for choice in choices)
                         or not any(choices[0][8:16]) or after != predecessor + 1):
                     raise RuntimeError(f'{path.name}: grouped FLUSH must select exactly one successor: '
                                        f'{predecessor} -> {after}')

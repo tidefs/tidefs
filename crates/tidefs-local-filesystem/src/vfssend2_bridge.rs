@@ -412,6 +412,7 @@ mod tests {
             root_authentication_algorithm_suite_id: None,
             superblock_digest: None,
             manifest_digest: None,
+            intent_coverage: None,
             root_authentication_code: None,
         }
     }
@@ -426,6 +427,7 @@ mod tests {
             root_authentication_algorithm_suite_id: Some(1),
             superblock_digest: Some(RootAuthenticationDigest::from_bytes32([0x11; 32])),
             manifest_digest: Some(RootAuthenticationDigest::from_bytes32([0x22; 32])),
+            intent_coverage: Some(RootAuthenticationDigest::ZERO),
             root_authentication_code: Some(RootAuthenticationCode::from_bytes32([0x33; 32])),
             ..make_test_root_summary(tx, gen)
         }

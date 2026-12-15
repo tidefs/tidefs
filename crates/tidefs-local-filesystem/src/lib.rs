@@ -2344,6 +2344,7 @@ struct PreparedMountedCommit {
 
 struct PreparedMountedCheckpoint {
     transaction_id: u64,
+    intent_fold: Option<intent_log::FoldedRawIntentPrefix>,
     accounting: SpaceAccounting,
     queue_with_root: bool,
     checkpoint_retirement: bool,
@@ -5062,7 +5063,7 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
     }
 
     fn load_operational_intent_log(&self) -> Result<IntentLog> {
-        IntentLog::load_for_dataset(self.raw_recovery_store(), self.keyspace.dataset_id())
+        IntentLog::load_for_mounted_dataset(self.store, self.keyspace.dataset_id())
     }
 
     fn load_quota_table(&self) -> QuotaTable {
@@ -5553,7 +5554,10 @@ impl PoolDatasetOwner {
     pub fn observe_read_only_mounted_intents(&mut self) -> Result<()> {
         // Assembly decoded every entry selected by the raw head or failed
         // the open. Do not equate an unreadable prefix with an empty one.
-        if self.filesystem.intent_log.is_empty() {
+        if self.filesystem.intent_log.is_empty()
+            && self.store.pool().raw_primary_store()
+                .filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_none()
+        {
             return Ok(());
         }
         // Never install a projection over a live writer's speculative state.
@@ -5565,37 +5569,14 @@ impl PoolDatasetOwner {
             });
         }
         let root = self.selected_current_root_summary()?;
-        let anchor = IntentLogRootAnchor::from_committed_root_summary(&root);
         let projection = intent_log::read_only_overwrite_projection(
             &self.filesystem.intent_log,
             &self.filesystem.state,
             self.store.pool(),
-            &anchor,
-            |record, offset, length| self.range_in_materialized_content(record, offset, length),
-            |record, offset, expected| {
-                let selected = self.read_committed_content_range(record.inode_id, record, offset, expected.len())?;
-                Ok(selected == expected)
-            },
+            &root,
         )?;
         self.filesystem.read_only_overwrites = projection;
         Ok(())
-    }
-
-    fn range_in_materialized_content(&self, record: &InodeRecord, offset: u64, length: usize) -> Result<bool> {
-        let Some(end) = offset.checked_add(length as u64).filter(|end| *end <= record.size) else {
-            return Ok(false);
-        };
-        let layout = self.read_committed_content_layout(record.inode_id, record)?;
-        match layout {
-            ContentLayout::Inline(inline) => Ok(end <= inline.bytes.len() as u64),
-            ContentLayout::Chunked(manifest) => {
-                let size = u64::from(manifest.chunk_size); // validated by the content reader
-                let index = offset / size;
-                Ok(find_chunk_in_manifest(&manifest, index).is_some_and(|chunk| {
-                    !chunk.is_hole() && end - index * size <= u64::from(chunk.len)
-                }))
-            }
-        }
     }
 
     /// Resolve whether the selected dataset's canonical property ancestry
@@ -19027,6 +19008,12 @@ impl PoolDatasetOwner {
             }
             None => (current_data_version, candidate_target),
         };
+        // This method can only acknowledge a raw singleton overwrite through
+        // an exact funded selector. Until there is a quote from the mounted
+        // replay graph, require its existing full-root fallback instead.
+        if self.store.pool().has_single_raw_filesystem_intent_lane() {
+            return Ok(IntentLogReplyState::Refused);
+        }
         // Sync writes get high throughput allocation to avoid intent-log backpressure.
         self.store
             .pool_mut()
@@ -19136,6 +19123,10 @@ impl PoolDatasetOwner {
         parent_change_time: i64,
     ) -> Result<IntentLogReplyState> {
         self.ensure_mutation_allowed("record grouped namespace create intent")?;
+        if self.store.pool().has_single_raw_filesystem_intent_lane() {
+            // Namespace/metadata changes use the caller's full-root commit.
+            return Ok(IntentLogReplyState::Refused);
+        }
         let root_anchor = self.grouped_intent_anchor()?;
         // The create entry header carries the exact parent mtime and ctime.
         let timestamp_ns = parent_change_time as u64;
@@ -19184,6 +19175,10 @@ impl PoolDatasetOwner {
         updated_inode: &InodeRecord,
     ) -> Result<IntentLogReplyState> {
         self.ensure_mutation_allowed("record grouped metadata setattr intent")?;
+        if self.store.pool().has_single_raw_filesystem_intent_lane() {
+            // Namespace/metadata changes use the caller's full-root commit.
+            return Ok(IntentLogReplyState::Refused);
+        }
         let root_anchor = self.grouped_intent_anchor()?;
         let timestamp_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -20067,7 +20062,16 @@ impl PoolDatasetOwner {
         let had_intent_log_entries = !self.filesystem.intent_log.is_empty();
         let mut intent_log_requires_commit = false;
         let mut replayed_usage = SpaceDelta::ZERO;
-        if had_intent_log_entries {
+        let mut intent_fold = None;
+        let held = self.store.pool().raw_primary_store()
+            .filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some();
+        if held && protect_snapshot_append {
+            return Err(FileSystemError::Unsupported {
+                operation: "stage snapshot with a held raw intent prefix",
+                reason: "the mounted intent prefix must be committed before snapshot staging",
+            });
+        }
+        if had_intent_log_entries || held {
             // Namespace and metadata mutations are already reflected in the
             // live state. Fold only data payloads, and do so through the Pool
             // so the root below can never authorize generation-zero content.
@@ -20075,18 +20079,20 @@ impl PoolDatasetOwner {
             let committed_base = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
             intent_log_requires_commit =
                 intent_log_requires_commit_after(&self.filesystem.intent_log, &committed_base);
-            let replay = replay_live_data_with_pool(
+            let (replay, fold) = intent_log::fold_live_raw_intents(
                 &self.filesystem.intent_log,
                 &mut self.filesystem.state,
                 self.store.pool_mut(),
-                &committed_base,
+                &committed_root,
                 &mut self.filesystem.extent_allocator,
             )?;
+            intent_fold = fold;
             attempt.replay_undo = replay.undo;
             replayed_usage = replay.usage_delta;
             attempt.replayed_data_inodes = replay.data_inodes;
         }
         let must_persist = self.is_state_dirty()
+            || intent_fold.is_some()
             || intent_log_requires_commit
             || flushed_write_buffers
             || self.filesystem.state.space_accounting.has_pending_delta();
@@ -20157,6 +20163,7 @@ impl PoolDatasetOwner {
             }
             Some(PreparedMountedCheckpoint {
                 transaction_id,
+                intent_fold,
                 accounting: self.prepare_checkpoint_accounting(replayed_usage)?,
                 queue_with_root,
                 checkpoint_retirement,
@@ -20184,6 +20191,7 @@ impl PoolDatasetOwner {
         } = prepared;
         if let Some(PreparedMountedCheckpoint {
             transaction_id,
+            intent_fold,
             accounting,
             queue_with_root,
             checkpoint_retirement,
@@ -20200,10 +20208,14 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
+            let identity = intent_fold.map_or(
+                persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
+                |fold| persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
+            );
             let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
-                persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
+                identity,
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
                 (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
@@ -20249,6 +20261,14 @@ impl PoolDatasetOwner {
         // after that checkpoint or turn this result into a late space refusal.
         if protect_snapshot_append {
             return Ok(());
+        }
+        let held = self.store.pool().raw_primary_store()
+            .filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some();
+        if held {
+            let root = self.selected_committed_root_summary()?;
+            self.filesystem.intent_log.clear_folded_prefix(
+                self.store.pool_mut().raw_primary_store_mut(), &root,
+            )?;
         }
         // Persist quota table alongside committed state
         let keyspace = self.object_keyspace();
@@ -20325,7 +20345,7 @@ impl PoolDatasetOwner {
         // Only clear the intent log after a successful state persist.
         // Uncommitted entries survive until the next state commit or
         // replay on remount (#862).
-        if had_intent_log_entries {
+        if had_intent_log_entries && !held {
             let result = self
                 .filesystem
                 .intent_log

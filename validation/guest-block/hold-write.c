@@ -15,11 +15,13 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#define RAW_CHOICE_BYTES 216
+
 /* after-commit is used only for the append-only virtiofs member. */
 enum { INITIAL, TRACK_ROOT, PRIMARY_WRITTEN, DONE, TRACK_MEMBER_SYNC,
        TRACK_RECEIPT, FIRST_RECEIPT_WRITTEN };
 static _Thread_local int phase, member_fd;
-static _Thread_local unsigned char selected[80];
+static _Thread_local unsigned char selected[RAW_CHOICE_BYTES];
 static _Thread_local off64_t first_slot;
 /* The two fixed raw receipt slots, not the raw inventory/span selectors. */
 #define RECEIPT_SLOT0 282624

@@ -178,6 +178,30 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 pub struct ObjectKey([u8; 32]);
 
 impl ObjectKey {
+    /// Scope a logical filesystem key to its durable dataset namespace.
+    #[doc(hidden)]
+    pub fn scoped_filesystem(self, dataset: [u8; 16]) -> Self {
+        Self::from_bytes32(pool_keys_wire::scope_filesystem_key(dataset, *self.as_bytes()))
+    }
+
+    /// The physical intent head key used by both carriers and raw admission.
+    #[doc(hidden)]
+    pub fn filesystem_intent_head(dataset: [u8; 16]) -> Self {
+        Self::from_bytes32(pool_keys_wire::ordinary_intent_head_key(dataset))
+    }
+
+    /// Physical entry key for an ordinary filesystem intent slot.
+    #[doc(hidden)]
+    pub fn filesystem_intent_entry(dataset: [u8; 16], entry: u64) -> Self {
+        Self::from_bytes32(pool_keys_wire::ordinary_intent_entry_key(dataset, entry))
+    }
+
+    /// Physical data key for an ordinary filesystem intent slot.
+    #[doc(hidden)]
+    pub fn filesystem_intent_data(dataset: [u8; 16], entry: u64) -> Self {
+        Self::from_bytes32(pool_keys_wire::ordinary_intent_data_key(dataset, entry))
+    }
+
     /// Returns a reference to the raw bytes of this key.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {

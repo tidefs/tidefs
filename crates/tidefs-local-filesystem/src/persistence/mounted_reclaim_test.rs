@@ -211,7 +211,8 @@ fn capture(
     let result = stage_filesystem_checkpoint(
         &mut fs.store,
         &fs.filesystem.state,
-        TransactionIdentity::VacantRingSuccessor(checkpoint.transaction_id),
+        checkpoint.intent_fold.map_or(TransactionIdentity::VacantRingSuccessor(checkpoint.transaction_id),
+            |fold| TransactionIdentity::FoldedRingSuccessor(checkpoint.transaction_id, fold)),
         fs.filesystem.root_authentication_key,
         &fs.filesystem.pending_snapshot_root_rewrites,
         Some(&fs.filesystem.reclaim_queue),

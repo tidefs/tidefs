@@ -464,6 +464,16 @@ pub(crate) fn load_canonical_committed_state_for_dataset(
         root_authentication_key,
     )?;
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
+    if let Some((base, coverage)) = runtime.pool().raw_primary_store()
+        .filesystem_intent_authority(*dataset_id.as_bytes())
+    {
+        let auth = validate_root_authentication_record(&root, root_authentication_key)?;
+        if auth.authentication_code.as_bytes32() != base && auth.intent_coverage.as_bytes32() != coverage {
+            return Err(FileSystemError::CorruptState {
+                reason: "selected filesystem root neither anchors nor covers the held intent prefix",
+            });
+        }
+    }
     validate_selected_reservation(runtime, dataset_id, &state)?;
     Ok((state, root))
 }
@@ -494,22 +504,47 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
     if !policy.allows_replay() {
         return Ok((state, root));
     }
-    let committed_base = IntentLogRootAnchor::from_committed_root_summary(&root.summary());
-    let mut log = IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), dataset_id)?;
-    if intent_log_requires_commit_after(&log, &committed_base) {
+    let summary = root.summary();
+    let committed_base = IntentLogRootAnchor::from_committed_root_summary(&summary);
+    let raw = runtime.pool().raw_primary_store();
+    let held = raw.filesystem_intent_authority(*dataset_id.as_bytes());
+    let mut log = IntentLog::load_for_mounted_dataset(runtime.pool(), dataset_id)?;
+    // A named filesystem's cut can be discovered while loading the Pool's
+    // root dataset. Only admission of the named filesystem may finish it.
+    if raw.pending_filesystem_intent_repair_dataset() == Some(*dataset_id.as_bytes()) {
+        let auth = validate_root_authentication_record(&root, root_authentication_key)?;
+        log.check_selected_raw_fold_before_repair(&state, runtime.pool(), &summary)?;
+        runtime.pool_mut().raw_primary_store_mut().repair_authenticated_filesystem_intent(
+            *dataset_id.as_bytes(), auth.authentication_code.as_bytes32(), auth.intent_coverage.as_bytes32(),
+        )?;
+    }
+    if held.is_some() || intent_log_requires_commit_after(&log, &committed_base) {
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeReplay);
-        let count =
-            replay_uncommitted_with_pool(&log, &mut state, runtime.pool_mut(), &committed_base)?;
+        let (count, folded) = if held.is_some() {
+            let folded = crate::intent_log::fold_selected_raw_intents(&log, &mut state, runtime.pool_mut(), &summary)?;
+            (if folded.is_some() { log.len() as u64 } else { 0 }, folded)
+        } else {
+            (replay_uncommitted_with_pool(&log, &mut state, runtime.pool_mut(), &committed_base)?, None)
+        };
         check_crash_hook(CrashInjectionPoint::RecoveryAfterReplay);
         if count > 0 {
             let transaction_id =
-                next_mounted_commit_transaction_id(state.generation, &root.summary())?;
-            let publication = persist_state_with_runtime_at_vacant_successor(
-                runtime,
-                &state,
-                transaction_id,
-                root_authentication_key,
-            )?;
+                next_mounted_commit_transaction_id(state.generation, &summary)?;
+            let publication = if let Some(folded) = folded {
+                crate::persistence::persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+                    runtime,
+                    &state,
+                    crate::persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, folded),
+                    root_authentication_key,
+                    &BTreeMap::new(),
+                    None,
+                    None,
+                    false,
+                    crate::persistence::CheckpointPurpose::Ordinary,
+                )?
+            } else {
+                persist_state_with_runtime_at_vacant_successor(runtime, &state, transaction_id, root_authentication_key)?
+            };
             root = publication.root;
             state.record_sealed_metadata_writes(
                 FilesystemObjectKeyspace::new(dataset_id),
@@ -527,7 +562,15 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
             );
         }
     }
-    if !log.is_empty() {
+    if held.is_some() {
+        let (_, selected) = load_canonical_committed_state_for_dataset(runtime, dataset_id, root_authentication_key)?;
+        if selected != root {
+            return Err(FileSystemError::CorruptState {
+                reason: "mounted recovery cannot retire intents for a different root",
+            });
+        }
+        log.clear_folded_prefix(runtime.pool_mut().raw_primary_store_mut(), &selected.summary())?;
+    } else if !log.is_empty() {
         log.clear(runtime.pool_mut().raw_primary_store_mut())?;
     }
     Ok((state, root))
@@ -604,7 +647,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset_admitting_pending_re
             });
         }
         let intent_log =
-            IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), dataset_id)?;
+            IntentLog::load_for_mounted_dataset(runtime.pool(), dataset_id)?;
         if !intent_log.is_empty() {
             return Err(FileSystemError::CorruptState {
                 reason: "replicated repair recovery requires an empty dataset intent log before writeback",
@@ -1630,7 +1673,7 @@ pub(crate) fn canonical_filesystem_dataset_object_keys(
         }
 
         let intent_log =
-            IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), dataset_id)?;
+            IntentLog::load_for_mounted_dataset(runtime.pool(), dataset_id)?;
         keys.extend(intent_log.durable_object_keys());
     }
 
@@ -2511,6 +2554,7 @@ pub(crate) fn root_commit_from_summary(summary: &CommittedRootSummary) -> RootCo
             summary.root_authentication_algorithm_suite_id,
             summary.superblock_digest,
             summary.manifest_digest,
+            summary.intent_coverage,
             summary.root_authentication_code,
         ) {
             (
@@ -2518,6 +2562,7 @@ pub(crate) fn root_commit_from_summary(summary: &CommittedRootSummary) -> RootCo
                 Some(algorithm_suite_id),
                 Some(superblock_digest),
                 Some(manifest_digest),
+                Some(intent_coverage),
                 Some(authentication_code),
             ) => Some(RootAuthenticationRecord {
                 record_version: ROOT_AUTHENTICATION_RECORD_VERSION,
@@ -2525,6 +2570,7 @@ pub(crate) fn root_commit_from_summary(summary: &CommittedRootSummary) -> RootCo
                 policy_epoch,
                 superblock_digest,
                 manifest_digest,
+                intent_coverage,
                 authentication_code,
             }),
             _ => None,
@@ -6302,6 +6348,8 @@ mod selection_authority_tests {
             b"superblock",
             Some(b"manifest"),
         ));
+        let coverage = RootAuthenticationDigest::from_bytes32([0x53; 32]);
+        root.root_authentication.as_mut().unwrap().intent_coverage = coverage;
         let root = sign_root_commit(&root, key).unwrap();
         let bytes = encode_root_commit(&root);
         let version_range = ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2;
@@ -6315,7 +6363,12 @@ mod selection_authority_tests {
         );
         let summary_roundtrip = root_commit_from_summary(&root.summary());
         assert_eq!(encode_root_commit(&summary_roundtrip), bytes);
+        assert_eq!(root.summary().intent_coverage, Some(coverage));
         validate_root_authentication_record(&summary_roundtrip, key).unwrap();
+        let mut wrong_coverage = summary_roundtrip;
+        wrong_coverage.root_authentication.as_mut().unwrap().intent_coverage =
+            RootAuthenticationDigest::from_bytes32([0x54; 32]);
+        assert!(validate_root_authentication_record(&wrong_coverage, key).is_err());
         for obsolete in [FILESYSTEM_FORMAT_VERSION + 1, FILESYSTEM_FORMAT_VERSION + 2] {
             let mut obsolete_bytes = bytes.clone();
             obsolete_bytes[version_range.clone()].copy_from_slice(&obsolete.to_le_bytes());

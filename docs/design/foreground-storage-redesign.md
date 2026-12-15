@@ -4183,6 +4183,20 @@ unselected space only after fencing the prior owner and verifying the
 complete Pool recovery boundary, including every other selected raw
 obligation; an intent-only bound does not authorize resetting a Pool tail.
 
+Keep the bound during the covering Pool-root selection. The new
+filesystem root records a digest of the complete bound in its keyed
+root authentication transcript, not in a raw tombstone. Before signing
+that digest the fold must validate and consume every selected entry and
+payload against the exact authenticated base. Both root choices remain
+safe at a cut: the predecessor requires replay, while the verified
+successor has already applied it. Then publish a separate selector change
+that keeps the canonical receipt and clears only this bound. A cut before
+that change permits an exact retry; a cut after it permits retirement or
+span reuse, but does not permit replay of any head discovered by scanning.
+Retain the digest in root summaries so that recovery can reconstruct the
+same authentication transcript. No general root publisher, root
+generation comparison, or generic head deletion may authorize clearing.
+
 This targets one pending dataset strand, not one local singleton for
 all time. A different dataset may proceed without using this optimization;
 it must not consume or displace the held strand. Before a raw inventory
