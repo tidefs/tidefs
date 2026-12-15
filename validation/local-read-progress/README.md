@@ -436,7 +436,7 @@ batch elapsed time on Linux 7.0.0-44, including warm-reader coordination.
 
 The forced short-transfer fallback returned exact bytes. One 128 KiB
 batch on the original reader handled one request inline. The timing
-ranges overlapped, and the 32 KiB median moved in opposite directions
+ranges overlapped, and the 128 KiB median moved in opposite directions
 when the other build wrote the media. The trial did not establish a
 repeatable mixed-read gain. No runtime change landed.
 
