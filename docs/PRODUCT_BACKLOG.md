@@ -43605,6 +43605,40 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Measured — packing detached dependencies does not preserve the default refill.**
+On VM 104, the current private mapped singleton with a separate control
+lane and a contiguous dependency cohort kept all 61 complete files in
+four of five Strict refills and three of five Writeback refills at a
+512 KiB chunk size. The final 128 KiB write on each short refill refused
+before placement: its 4,202,722-byte claim exceeded free capacity by
+3,298–8,392 bytes. One Strict refusal still protected the named writer's
+9,190-byte claim. Both profiles had named flushes in every interval and
+exact cold recovery. The same binary at the default 128 KiB chunk size
+missed the first-fill target by 512 KiB and refused the first named write
+in both profiles. Do not change the default chunk size or deduct an
+estimated receipt saving from approved claims.
+
+A separate trial eliminated zero cells from small detached Store bodies
+without changing the original bytes, keys, or receipts seen by the Pool.
+At default chunk size, both profiles accepted 257,294,336 bytes at first
+fill (384 KiB below the target) and 256,770,048 on each refill, with only
+56–57 of the initial 61 complete files. Both completed at least 245 named
+writes with successful flushes in each refill, and recovered accepted
+file data, metadata and the whole named volume after owner loss. In a
+Writeback example, the last write needed a 4,221,946-byte full-file claim
+with 4,215,808 bytes available and no peer claim. The trial fixes named
+progress on this private layout but does not restore file turnover. The
+new spelling stays private; native reader behavior and matched OpenZFS
+performance have not been qualified. Session five retains mounted claim
+ownership; Store work must preserve prior claims and the recovery floor.
+
+VM archives (SHA-256): 512 KiB cohort
+`47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
+default cohort
+`4bcd2d40ec1d9ad81c8ebcf1002c0c970274c309006c6dafc2ed34e7e69f5dfe`,
+and default zero-cell trial
+`dd8bc03db2fa8f4ac69246c2d8778297fef2496a04377b6a15f00191f4aa66ba`.
+
 **Measured — selecting the zero truncate is necessary but not sufficient.**
 On a private port of the mapped singleton, a full 256 MiB Strict loop
 mount refused `ftruncate(0)` before reaching the file retirement path.
