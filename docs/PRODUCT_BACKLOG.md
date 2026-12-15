@@ -32829,6 +32829,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, directory page inode projection.**
+Check the directory bit without copying inode xattrs on a mounted page
+read. Compare strict Linux listings with plain and xattr-heavy directories.
+Keep handle validation, page cookies, and reimport behavior unchanged.
+
 **Measured — warm xattr hits spend little time in the owner.**
 The [mounted trace](../validation/local-read-progress/README.md#split-warm-xattr-latency-at-the-daemon-boundary)
 measured 4.0–4.5 µs from daemon receive to reply submission. Removing
