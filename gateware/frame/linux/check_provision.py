@@ -22,6 +22,7 @@ from manager import REPORT, ROOT, binding, enroll, load_history, receive, resume
 from tap import open_tap
 from recovery import approve, launch_config, run_guest
 from storage import command, manager, member_state, provision, refused, require
+from sume_control import BOOT, GRANT, MAGIC, checksum
 
 
 def mapping(attachments):
@@ -779,6 +780,93 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
         check_return(reports, 1)
 
 
+def quorum_block_selection(selected):
+    return dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
+                minimum_generation=1, card=[2, 0, 0, 0, 0, 1], owner=[2, 0, 0, 0, 0, 2], attachment=0x42,
+                export={'QuorumVolume': dict(authority=list(bytes.fromhex(selected['roster_seal'])))})
+
+
+def quorum_preboot(spec, profile):
+    selected = json.loads(Path(spec).read_bytes())
+    cli = str(Path(profile) / 'bin/tidefsctl')
+    os.environ['TIDEFS_TEST_SUME_LAUNCHER'] = str(Path(profile) / 'bin/tidefs-sume-launch')
+    block, file = quorum_block_selection(selected), quorum_selection(selected['filesystem'])
+    with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+        live = [(s, b'', Path(work) / name, None) for s, name in ((block, 'block'), (file, 'file'))]
+        for selection, _, history, _ in live:
+            enroll(history, selection, 0)
+        raw = json.dumps(mapping(live)).encode()
+        file_before = live[1][2].read_bytes()
+
+        def launch_inputs(n, floor):
+            serial, slave = pty.openpty()
+            stack.callback(os.close, serial)
+            stack.callback(os.close, slave)
+            links = [stack.enter_context(sock) for _ in live
+                     for sock in socket.socketpair(type=socket.SOCK_SEQPACKET)]
+            quorum = {'block': (cli, selected['holder_args'][n]),
+                      'file': (cli, selected['filesystem']['holder_args'][n])}
+            args, fds = launch_config(stack, str(Path(profile) / 'bin/tidefs-card-owner'),
+                                      os.ttyname(slave), raw, live, links[1::2], quorum=quorum)
+            config = json.loads(args[-1].read_bytes())
+            config['file']['selection']['minimum_generation'] = floor
+            args[-1].write_text(json.dumps(config))
+            return serial, args, fds
+
+        def history(n):
+            selection, _, path, _ = live[n]
+            with path.open('rb') as state:
+                return load_history(state.fileno(), binding(selection))
+
+        def receive_serial_boot(fd):
+            frame = bytearray()
+            size = 13 + 128 + 2 * GRANT + 4
+            until = time.monotonic() + 30
+            while len(frame) < size:
+                require(select.select([fd], [], [], max(0, until - time.monotonic()))[0],
+                        'fresh holders did not send a complete BOOT')
+                part = os.read(fd, size - len(frame))
+                require(part, 'short serial BOOT')
+                frame.extend(part)
+            return frame[:4] == MAGIC and frame[12] == BOOT and frame[-4:] == checksum(frame[:-4])
+
+        serial, args, fds = launch_inputs(0, (1 << 64) - 1)
+        result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
+        require(result.returncode == 1 and b'regressed quorum grant' in result.stderr and
+                b'unconfirmed' not in result.stderr, f'unexpected file refusal: {result.stderr!r}')
+        require(not select.select([serial], [], [], 0)[0], 'refused file startup attempted BOOT')
+        receipts = [json.loads(line) for line in result.stdout.splitlines()]
+        require(len(receipts) == 1, 'expected exactly one unused block return')
+        receipt, = receipts
+        closed = receipt['closed']
+        require(receipt == dict(event='unused-return', device='block', session=1,
+                                opened=receipt['opened'], closed=closed) and closed > receipt['opened'],
+                'wrong unused block return')
+        require(history(0) == (1, closed, False) and live[1][2].read_bytes() == file_before,
+                'unused return did not clear the exact block history, or changed the file history')
+        print(f'PASSED refused file startup returned the prepared block grant at index {closed} without BOOT',
+              flush=True)
+
+        # A fresh pair reaches serial BOOT, but gets no acknowledgement.
+        serial, args, fds = launch_inputs(1, 1)
+        with sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, pass_fds=fds) as child:
+            try:
+                require(receive_serial_boot(serial), 'fresh holders did not send a valid BOOT')
+                out, err = child.communicate(timeout=18)
+                require(child.returncode == 1 and not out and b'TimeoutError' in err,
+                        'uncertain BOOT produced a positive receipt')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        session, opened, busy = history(0)
+        require(session == 2 and opened >= closed and busy,
+                'uncertain BOOT cleared or changed the block attachment history')
+        file_session, _, file_busy = history(1)
+        require(file_session == 1 and file_busy,
+                'uncertain BOOT cleared or changed the file attachment history')
+        print('PASSED uncertain BOOT retained both grants without unused-return', flush=True)
+
+
 def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
     files = selected.get('filesystem')
@@ -791,9 +879,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         require(len(files['holder_args']) == 2, 'expected two quorum filesystem holders')
         file, root = quorum_selection(files), b''
     require(len(selected['holder_args']) == 2, 'expected two quorum block holders')
-    block = dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
-                 minimum_generation=1, card=[2, 0, 0, 0, 0, 1], owner=[2, 0, 0, 0, 0, 2], attachment=0x42,
-                 export={'QuorumVolume': dict(authority=list(bytes.fromhex(selected['roster_seal'])))})
+    block = quorum_block_selection(selected)
     live = [(block, b'', work / 'block.history', None), (file, root, work / 'file.history', None)]
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
@@ -1033,5 +1119,7 @@ def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--quorum-unused']:
         quorum_unused(*sys.argv[2:])
+    elif sys.argv[1:2] == ['--quorum-preboot']:
+        quorum_preboot(*sys.argv[2:])
     else:
         run(*sys.argv[1:])

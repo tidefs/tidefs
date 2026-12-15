@@ -154,10 +154,14 @@ def run(opts, base):
             os.chown(path, uid, gid)
             caps = (['--bounding-set=-all,+net_raw', '--inh-caps=-all,+net_raw', '--ambient-caps=-all,+net_raw']
                     if opts.litex_card_packet else [])
+            check = HERE.parents[1] / 'gateware/frame/linux/check.sh'
+            workload = (['python3', '-EsB', check.with_name('check_provision.py'), '--quorum-preboot',
+                         spec, opts.litex_card] if opts.litex_card_preboot else
+                        [check, '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card,
+                         opts.kernel, 'builtin'])
             guest = start('litex-card', ['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
                 '--kill-child', '--mount-proc', '--', 'setpriv', f'--reuid={uid}', f'--regid={gid}',
-                '--init-groups', '--no-new-privs', *caps, HERE.parents[1] / 'gateware/frame/linux/check.sh',
-                '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card, opts.kernel, 'builtin'])
+                '--init-groups', '--no-new-privs', *caps, *workload])
             if opts.litex_card_failover:
                 wait(guest, 'QUORUM: block synced before cut', seconds=330)
                 live = grant_status(1)
@@ -243,6 +247,11 @@ def run(opts, base):
             print('cluster LiteX block: the cold quorum refused a second writer after the committed reply was lost', flush=True)
             return
         after = grant_status(2)
+        if opts.litex_card_preboot:
+            require(len(after['grants']) == 1 and after['grants'][0]['holder'] == WRITERS[1] and
+                    after['grants'][0]['mode'] == 'write', 'uncertain BOOT did not retain only the fresh writer')
+            print('cluster LiteX block: only the second writer remained after the unacknowledged BOOT', flush=True)
+            return
         require(not after['grants'] and after['applied_index'] > before['applied_index'],
                 f'card did not return the quorum writer: {after}')
         print('cluster LiteX block: a second holder read the exact synced block after cold boot', flush=True)
@@ -336,6 +345,8 @@ def main():
                    help='sync the file during block majority loss, then restore a block majority')
     p.add_argument('--litex-card-cut-write', action='store_true',
                    help='stop the block leader without delivering its second write reply')
+    p.add_argument('--litex-card-preboot', action='store_true',
+                   help='verify unused block return on file refusal, then withhold the next BOOT acknowledgement')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
@@ -345,10 +356,12 @@ def main():
         p.error('card faults require --litex-card')
     if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
-    if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write) and not opts.litex_card_file:
-        p.error('raw ports and live failover scenarios require --litex-card-file')
-    if opts.litex_card_cut_write and opts.litex_card_failover:
-        p.error('select one live failover scenario')
+    if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write or
+            opts.litex_card_preboot) and not opts.litex_card_file:
+        p.error('dual card variants require --litex-card-file')
+    if (sum((opts.litex_card_cut_write, opts.litex_card_failover, opts.litex_card_preboot)) > 1 or
+            (opts.litex_card_preboot and opts.litex_card_packet)):
+        p.error('select one fault; --litex-card-preboot uses a private fixture socket')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:
