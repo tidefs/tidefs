@@ -7201,10 +7201,12 @@ status, without claiming secure erasure. With either receipt format, the Pool
 reopened exported with the sibling volume intact and no retained claim. Live
 destroy and filesystem destroy are unchanged.
 
-**Taken — snajpagent a013, preserve the volume destroy result on export or claim-release failure.**
-The ordinary offline CLI must name the removed volume and its reclaim
-status after verified deletion, even when subsequent cleanup fails. Keep
-the shared import protocol, volume retirement, and live routing unchanged.
+**Offline volume destroy reports confirmed deletion when later cleanup fails.**
+On Linux, an export-label failure and an import-claim release failure both
+exited 1 and named the deleted volume and its reclaim status, without claiming
+secure erasure. Cold reopen found the victim gone and the sibling unchanged.
+An unconfirmed filesystem deletion still did not claim success. This changes
+reporting only; live routing and retirement are unchanged.
 
 **Offline dataset destroy reports metadata setup failures in the requested format.**
 When `filesystem destroy` or `volume destroy` cannot prepare its offline

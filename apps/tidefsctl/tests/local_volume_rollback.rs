@@ -1761,6 +1761,54 @@ fn check_faulted_filesystem_destroy(fail_export: bool) {
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_destroy_confirms_identity_and_reclaim_when_export_fails() {
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let name = format!("cli-{}-vol-destroy", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(ctl()
+        .args(["pool", "create", &name, "--file-devices", "--no-mount"])
+        .args(["--redundancy", "replicated=2", "--devices"]).args(&members));
+    let target = format!("{name}/victim");
+    for path in [&target, &format!("{name}/sibling")] {
+        json(ctl().args(["volume", "create", path, "--size", "1MiB", "--devices"]).args(&members));
+    }
+    let open = || PoolRuntime::open_block_devices_read_only(
+        work.path(), &members, &name, PoolRedundancyPolicy::replicated(2), &StoreOptions::default(),
+    ).unwrap();
+    let (victim, sibling, sibling_root) = {
+        let opened = open();
+        let victim = opened.dataset_catalog().lookup("victim").unwrap();
+        let sibling = opened.dataset_catalog().lookup("sibling").unwrap();
+        (victim, sibling, *opened.dataset_root(sibling).unwrap())
+    };
+
+    let failure = ctl().args(["volume", "destroy", &target, "--devices"]).args(&members)
+        .env("LD_PRELOAD", compile_selector_fault(work.path()))
+        .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1]).output().unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(error.contains("injected mirrored export label EIO"), "{error}");
+    assert!(error.contains(&format!("volume '{target}' ({victim}) logically destroyed")), "{error}");
+    assert!(error.contains("reclaim authority=pool-delete") && error.contains("secure_erasure=false"), "{error}");
+    assert!(error.contains("but Pool export failed"), "{error}");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
+    let reopened = open();
+    assert!(!reopened.dataset_catalog().contains("victim"));
+    assert!(reopened.dataset_root(victim).is_none());
+    assert_eq!(reopened.dataset_catalog().lookup("sibling").unwrap(), sibling);
+    assert_eq!(reopened.dataset_root(sibling), Some(&sibling_root));
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit() {
     use tidefs_dataset_properties::{PropertyKey, PropertyValue};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};

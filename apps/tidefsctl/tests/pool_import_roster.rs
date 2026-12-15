@@ -3053,7 +3053,10 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(refusal["ok"], false, "{refusal}");
     let error = refusal["error"].as_str().unwrap();
-    assert!(error.contains("destroy committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    let id = volume["value"].as_str().unwrap();
+    assert!(error.contains(&format!("volume '{renamed}' ({id}) logically destroyed")), "{error}");
+    assert!(error.contains("reclaim authority=pool-delete") && error.contains("secure_erasure=false"), "{error}");
+    assert!(error.contains("Pool labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
     let catalog = json(&mut command(&["dataset", "list", "--pool", pool]));
     assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == renamed), "{catalog}");
