@@ -45030,6 +45030,23 @@ first copy. It reported no write `EIO` in either profile but refused
 teardown with `ENOSPC` and never reached the owner-loss check. Do not
 substitute the earlier concurrent named-volume fixture for this test.
 
+**Not shipped — repeat the first-write reclaim turn after exhaustion.**
+On VM 104, the `309f41c6d` control and the private candidate both
+preserved every pinned mixed first-copy length (257,357,566 bytes,
+194 complete files). Letting the existing foreground reclaim worker run
+at zero Data credit after a selected checkpoint reduced the second-copy
+shortfalls from 55 to 27 files in Strict and from 49 to 31 in Writeback.
+All four runs recovered the exact 231 paths after `fsync`, owner
+`SIGKILL`, and fresh read-only import. The reserve, read-pin checks and
+write admission were unchanged.
+
+In the separate uniform gate, both candidate runs increased copy-two
+bytes to 240,254,976 but took the short count from 25 to 38, and none of
+the four runs reached copy three. Keep the patch off `master`. Repeating
+the existing retirement turn does not prove that the window it selects
+can complete the next file. Do not rank candidates by aggregate bytes
+alone.
+
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
 although their child directories required counts of 3 and 14. `mkdir` and
