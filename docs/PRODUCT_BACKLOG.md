@@ -6812,8 +6812,12 @@ signed directory pages and extent maps when the receipted bytes derive
 the old identity's key. After reopen, the Linux fixture retained an old
 inode outside the batch and read the recreated filesystem's exact payload.
 The 30-second mounted owner-loss comparison remained 98 and 109 MiB.
-Contention during deletion, remaining object types, and native admission
-are still open. No production reclaim behavior has changed.
+The worker now also uses the selected reclaim index to nominate direct
+chunks from earlier unlinks. The Linux fixture reclaimed a queued chunk
+absent from the final manifest, retained the index, and verified the
+replacement's payload across reopen. The mounted comparison still gave
+98 and 109 MiB. Other queue entries, contention during deletion, and
+native admission remain open. No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
