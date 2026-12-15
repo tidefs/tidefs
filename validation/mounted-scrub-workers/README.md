@@ -75,6 +75,54 @@ and the probe does not show isolation on a stalled or busy device.
 Candidate release build: `tidefs/tidefs@6900448a4`. Trial log SHA-256:
 `d9c3f042fcebe8438cf6f204a682da25a52a7c40bf10b8dd4c9076bab4b636d1`.
 
+
+## Share a pin on a quiet writable singleton
+
+On the experimental branch, a writable raw singleton can use one shared
+member pin for its mounted scrub wave instead of taking both slots. It
+must pass the existing singleton inventory and online roster checks. If
+the existing checkpoint probe reports that work is due, scrub still uses
+an exclusive pin. Either pin excludes member address reuse. The owner
+still holds its guard until the verification workers join and still
+records findings in file order. No worker, slot, or mutation authority
+was added.
+
+The fixture seeded a 2 MiB scan file and a 1 MiB guard on a fresh 256 MiB
+file-backed member. It opened the guard with `O_DIRECT` before running
+`pool scrub --json`. A preloaded hook held an actual scrub worker before a
+member payload read. A 256 KiB read on the preopened handle finished with
+exact bytes before the hold was released in all three candidate runs.
+All three exclusive-pin controls waited through the 500 ms observation
+window and returned exact bytes after release. Each scrub reported 26
+clean blocks without repair. The fixture killed each owner without export
+and reopened read-only to compare both files byte-for-byte.
+
+Two focused Store tests checked the two-slot bound and the exclusive pin
+under real checkpoint pressure on disposable raw media. The existing
+mounted read-only damage test reported both damaged chunks in order and
+left the member unchanged. Rocq checked the slot and order model in
+[ScrubWave.v](../../proofs/local-root/ScrubWave.v) and the existing lease
+model. The held test isolates software admission, not physical storage
+service. Fresh open, writable FUSE under checkpoint pressure, mixed-load
+latency and OpenZFS parity were not measured in this slice. Leave the
+writable change off `master` pending mixed-load qualification.
+
+Run `validation/local-read-progress/scrub-pin.py CLI SCRATCH shared`
+for the candidate and the same script with `exclusive` for the control.
+Both need a disposable Linux guest with a fresh private tmpfs at `/run`.
+The script compiles the member hold hook from the same directory.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Tested control source | `c977545a72fa7ef456908b5002c3e499a9c4a8f5` |
+| Candidate runtime and fixture | `31374bbb20458cc610a0b0c28d8c153a06905fe5` |
+| First mounted pair | `5643ce23b5ee4a8ca3c226e96551a8f34a713b075589212bfea6b49b21c9b2fd` |
+| Two additional mounted pairs and damage run | `01000527f9bea58ba2d6c784ddc2074deb0cc0de8714e3c853653d387a97c84d` |
+| Store tests | `0f1accf02746b02d0009d180058a7d6da6def5018be1333af45a610bf9eea6a3` |
+| Rocq compile and kernel check | `5b1570a987d643d85a6fd96fcabb0f6477e6d572f02d89664901edda6523a3e2` |
+| Binary and fixture manifest | `12e3c22d64eb8f915200b17effb71aeaf720e680c1bd6de1e4e0f65feaf25f78` |
+| Linux | `7.0.0-44-generic` |
+
 ## Measure read deadlines while scrub runs
 
 On the shared-pin build, one client repeatedly read exact 256 KiB ranges

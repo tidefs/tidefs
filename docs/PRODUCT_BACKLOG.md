@@ -29597,12 +29597,12 @@ when a scrub worker held the exclusive pin. Fresh admission waited in both
 arms. All six scrubs passed and both files reopened exactly. This isolates
 a software wait, not storage-queue interference. No runtime change.
 
-**Taken — Pavel Snajdr, writable singleton scrub pin isolation.** Test
-one shared scrub pin on a qualified writable raw singleton only when its
-existing checkpoint-pressure probe is clear. Keep the owner lock and
-verify an already-open cold READ, held-wave exactness, pressure refusal,
-and corruption reporting on the mounted CLI carrier. No worker-pool,
-repair, allocation, or publication redesign in this slice.
+**Verified on an experimental branch — writable singleton scrub pin.**
+In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-a-pin-on-a-quiet-writable-singleton),
+a preopened direct READ finished during a held scrub wave with a shared
+pin and waited with the control's exclusive pin. A Store test with real
+checkpoint pressure kept the exclusive pin. Leave the writable change
+off `master` until mixed foreground and scrub service is measured.
 
 **Read-only singleton scrub shares its member pin.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
