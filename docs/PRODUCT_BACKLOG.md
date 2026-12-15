@@ -6821,9 +6821,13 @@ to 32,768 rows outside the Pool owner. A Linux fixture with 6,100
 directories rejected a changed final page with a valid Store receipt and
 did not advance the append cursor. After restoring the page it retired a
 directory page and preserved the surviving filesystem. The fixture stages
-custody before growing the tree, not during a large checkpoint. Larger
-manifests, other queue entries, deletion contention, and native admission
-remain open. No production reclaim behavior has changed.
+custody before growing the tree, not during a large checkpoint. The trial
+also reclaims abandoned directory pages absent from the complete selected
+manifest. After reopen it retired the exact page and receipt in the old
+identity, but preserved a second page whose receipt named the old identity
+and whose key belonged to another. Other abandoned objects, larger
+manifests, deletion contention, and native admission remain open. No
+production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
