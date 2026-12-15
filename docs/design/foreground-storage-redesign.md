@@ -7243,18 +7243,50 @@ state before this representation can replace the existing one. Keep
 rotation, discard and reuse disabled for this candidate until old selected
 choices and detached views cannot name any page to be reused.
 
-The current mounted check detects some off-path media damage even on a
-namespace mutation. An authenticated path does not prove that unchanged
-physical bytes are still readable. Decide the observation boundary before
-implementing the fast acknowledgment: if the contract requires fresh
-verification of the entire selected closure before every rename, bounded
-unrelated work is impossible without a lower storage mechanism that
-actually supplies that verification. The live lock, a root digest, a
-scrub result or unchanged bytes in page cache is not that mechanism. Keep
-the current refusal until the exact equivalent observation is justified.
-Other operations must check any body before exposing it, and cold reopen
-must reject a damaged winning closure rather than prefer an older root.
-Never reinterpret a successful scrub as proof about a later read.
+The live [damage result](../PRODUCT_BACKLOG.md) distinguishes two
+observations. The old selected directory frame in `/other` made a rename
+in `/` refuse without publication even after opening and warming both
+files. The loaded exact file body did not: cold mount failed on that body
+until it was restored. The live content path still resolves and checks
+placement and the signed layout before reusing resident bytes. Cold
+admission checks the selected body, not an earlier warm result. Do not
+extend that reuse rule to cached inode or directory verdicts.
+
+[ColdReceiptCoverage.v](../../proofs/local-root/ColdReceiptCoverage.v)
+proves the relevant lower bound: an adaptive reader cannot exclude an
+independently failing required slot it did not observe. The model assumes
+independent failures and says nothing about which slots a Linux operation
+must observe. The mounted refusal identifies one real required outcome for
+an equal-behavior comparison. A live lock, its authenticated path, or a
+prior scrub does not distinguish the two directory media states. Reject
+path-only validation as an equivalent implementation of this route.
+Cold reopen must still verify the selected whole graph without falling back.
+
+A smaller alternative is to **replace**, not shadow, the scattered selected
+metadata records with bounded, canonical packed records. Keep ordinary
+publication, receipt selection and data frames. The first experiment can
+keep a full metadata read and a full decode. It should reduce separately
+looked-up and hashed records, not skip logical entries. An independently
+checked packed row includes its role, exact typed key, birth and checked
+extent. It is not authoritative twice: neither the reader nor recovery may
+fall back to an old separate record when the selected pack fails. Native
+and FUSE must use the same encoder, decoder and authenticated selection.
+Preserve layout and receipt checks for file bodies; warm body reuse remains
+subject to the existing exact-object predicate. Keep the two barriers and
+no writable fallback after ambiguous publication.
+
+Price the experiment first from existing selected graphs. Report metadata
+bytes and distinct record/placement reads at 1, 32 and 128 files, including
+an off-path directory and a file with a sparse mapping. A bounded packed
+read is still linear in packed bytes; it changes physical frame count and
+redundant checked envelopes, not the proof lower bound. On a small host
+limit live buffers at admission. Under sustained edits count whole-pack
+rewrites and total retired bytes, then compare with packed pages that
+retain unchanged siblings but reread every required page. If the bytes
+or readback cost exceed the two-barrier latency budget on the one-file
+row, neither packing nor path-only updates address parity alone. Do not
+extend this experiment into a new allocator or a second filesystem format
+fork. Record the missing lower-device durability capability separately.
 
 Before accepting a candidate, bracket verification and both barriers at
 1, 32 and 128 live names, including nonempty untouched files. Repeat with

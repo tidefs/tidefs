@@ -16618,6 +16618,26 @@ This supports bounding work in untouched files, not a proof of which CPU
 stage accounts for all extra work. It also shows that removing breadth
 alone is not sufficient for the measured parity target.
 
+**Live rename distinguishes selected metadata from warm file bodies.**
+With the same native module and kernel as the breadth run, warm the source
+and `/other/guard`, then change one verified target byte in a disposable
+raw member and clear the guest block cache. One arm changed the selected
+`/other` directory frame (sequence 66). Renaming `/source` to `/dest`
+returned `EUCLEAN`, left the old name usable and did not change any byte
+of the damaged member. After restoring that byte, a second arm changed
+the unrelated file's selected body (sequence 76). The warm mount could
+still rename `/source` and read the earlier checked body. The namespace
+publication advanced; fresh read-only mount refused the damaged winning
+closure without writing. Restoring the exact byte allowed a cold mount to
+verify the new name, source vacancy and both payloads without writing.
+The selected receipt before each change was 91. This is post-admission
+media damage in a VM, not evidence about physical sector loss or a
+promise that a cached byte detects later media damage.
+Manifest: `0f29a6d07bb5e7406a9a670aaf789acab67447947d5b169ac185e02a76ac60a1`.
+A path-only metadata fast path would drop an observed refusal. Do not
+change that boundary silently. A compact complete metadata representation
+can still reduce frame count without treating an unobserved row as sound.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
