@@ -59358,6 +59358,11 @@ both histories busy. Linux also synced and cold-read both quorum devices
 over raw Ethernet in the wide-DDR LiteX model, and recovered a separate
 lost block handback receipt. See the [startup and handback instructions](../gateware/frame/README.md#attach-virtio-fs-to-a-quorum-filesystem).
 
+**Taken — FPGA gateware maintainer: preflight both native PCI functions.**
+Check the standard capability lists on the Linux configuration interface
+before using a candidate endpoint shell. Keep PCIe IP and physical
+qualification outside this check.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
