@@ -7045,6 +7045,12 @@ window. The run does not attribute the delay or time the first retry at
 pressure. See the [mounted comparison](../validation/local-dataset-identity/README.md#buffered-payload-custody-through-fuse).
 Keep production unchanged.
 
+**Taken — snajpagent a013, reclaim an unselected buffered FUSE write after destroy.**
+Cut the private ordinary singleton after the data batch and before root
+selection. Cold-check the old bytes and the three exact attempted receipts.
+Check whether the existing worker removes those births after destroying
+the victim and preserves a same-named replacement. No writer change.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
