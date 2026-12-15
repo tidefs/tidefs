@@ -32697,6 +32697,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, extended-attribute scan reference.**
+Compare exact mounted xattr reads before and after an inode scan. Use one
+TideFS binary with cache credit and without, plus disposable OpenZFS and
+single-node CephFS references. Check the owner budget and hit counts.
+
 **Pool status shows cached allocation-map charges.**
 The [mounted check](../validation/local-read-progress/README.md#check-cached-allocation-map-charges)
 verifies the live-file gauge through last close, child unmount, and
