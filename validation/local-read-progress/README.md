@@ -643,6 +643,34 @@ overlapped. The sample is small and the trace measures calls and bytes
 returned from the file-backed member, not physical I/O. The larger
 slot limit does not raise the Pool or dataset memory budget.
 
+### Check vectored pinned reads with 32 KiB chunks
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH --short-frame --chunk-32k` in a
+private mount namespace. The interposer shortens one payload transfer.
+The worker must retry through the split reader and return exact bytes.
+The focused object-store test covers both sides of the size bound,
+truncated frames, and changes to the header, payload, and footer.
+
+For the mounted comparison, run `fixed-read-chunk-width.py TIDEFSCTL
+SCRATCH --mode mixed --rounds 1` twelve times per build. Use the local read
+path from `tidefs/tidefs@4037915941` as the baseline. Alternate build
+order and use a separate `--mode mixed --trace` run for each build.
+On Linux 7.0.0-44, both builds deferred all 128 reads in each timed batch.
+For 32 KiB chunks, the trace counted 515 member calls before and 387
+after, with the same 4,376,105 bytes returned when all reads used the
+worker. The first candidate trace had one inline read and 392 calls.
+The 64 and 128 KiB counts matched before and after when all reads used
+the worker. These counts do not measure physical device I/O.
+
+| Chunk width | Vectored minimum 64 KiB, batch time median (range), ms | Vectored minimum 32 KiB, batch time median (range), ms |
+| --- | ---: | ---: |
+| 32 KiB | 56.2 (45.9–65.5) | 55.4 (46.9–75.0) |
+| 64 KiB | 72.1 (58.4–83.7) | 67.8 (59.9–85.5) |
+| 128 KiB | 108.8 (91.3–151.0) | 106.8 (93.0–132.6) |
+
+The call count isolates the transport change. The timing sample is small
+and does not establish a general latency or throughput gain.
+
 ### Check plain member reply assembly
 
 `member_chunk_checks_manifest_against_verified_frame_checksum` checks
