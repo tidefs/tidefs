@@ -32543,6 +32543,11 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
+**Taken — Pavel Snajdr, writable direct READ gate attribution.**
+Identify the live raw gate bit at each held sync and measure the same
+late-read candidate with disjoint foreground read and sync demand,
+without holds or any change to authority rules.
+
 **Measured — writable direct READ can skip the owner at a later sync.**
 The [experimental completion gate](../validation/local-read-progress/README.md#check-the-live-writable-read-completion-gate)
 returned exact bytes before the third member sync was released in all
