@@ -20078,6 +20078,14 @@ fn mounted_closed_unlink_and_last_close_have_distinct_orphan_lifetimes() {
         !raw.contains_key(key),
         "last close must remove the derivative marker"
     );
+    assert!(
+        runtime
+            .pool()
+            .placement_receipt_for_key(tidefs_local_object_store::DeviceIoClass::Data, key)
+            .unwrap()
+            .is_none(),
+        "last close must remove the derivative marker's receipt too"
+    );
     drop(runtime);
     // Do not allow mount-time orphan cleanup to conceal a failed last close.
     let cold = LocalFileSystem::open_with_block_devices_and_recovery_policy(

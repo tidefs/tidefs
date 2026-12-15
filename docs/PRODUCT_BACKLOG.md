@@ -43127,10 +43127,12 @@ After last close and export, the mirror no longer advertised the marker and
 the unrelated file was unchanged. The singleton control passed unchanged.
 This does not clean up markers stranded by older builds or measure space reuse.
 
-**Taken — snajpagent a013, check the singleton orphan receipt at last close.**
-Use the ordinary Linux FUSE singleton to check whether the Pool still
-advertises an orphan receipt after last close and export. If it does,
-retire it after root selection without changing allocator or intent policy.
+**Last close clears the singleton orphan marker and its Pool receipt.**
+On Linux FUSE, the old singleton path removed the marker payload but left
+its receipt selected after export. Last close now uses Pool deletion after
+the new root is selected. Cold inspection verified both were gone and only
+the root inode remained. The mirror regression still passes. This does not
+clear previously stranded singleton receipts or measure space reuse.
 
 **Writable mirror import cleans up a committed orphan after owner loss.**
 After Linux FUSE synced an unlink, the test killed the owner while the file
