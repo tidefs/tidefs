@@ -31919,6 +31919,10 @@ median warm p95 was 181 µs on TideFS, 41 µs on OpenZFS, and
 median mixed scan rate. The reference uses loopback and one storage
 replica. No runtime change landed.
 
+**Taken — session 1550, forward fills fit spare credit.**
+Retain the largest whole-page prefix that fits the existing spare budget.
+Use one admission turn and leave victims, other datasets, and the reply alone.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
