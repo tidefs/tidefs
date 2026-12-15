@@ -6832,8 +6832,15 @@ from the complete signed manifest; the worker does not follow descriptor
 fields or retire any mapped data on their authority. After cold reopen,
 the fixture retired the abandoned records and preserved the exact bytes
 and receipt of a malformed descriptor and a foreign-scope leaf. The
-replacement filesystem still read its payload. This measures exact
-retirement, not earlier reusable capacity. A file-backed Pool test
+replacement filesystem still read its payload. The opt-in worker also
+accepts decrement rows for superseded directory pages and extent-map
+records from the selected reclaim queue. It checks the current receipt
+and derives the old dataset's key from the record; a key still listed in
+the complete signed manifest cannot retire through the queue. The Linux
+cold-reopen fixture retired a superseded directory page, an extent-map
+record and the queued chunk. It kept the selected queue index and the
+replacement's data intact. These tests measure exact retirement, not
+earlier reusable capacity. A file-backed Pool test
 stopped owned-metadata retirement after each verified handoff phase.
 Read-only reopen kept the exact object visible after Prepared and hid it
 after Committed, retaining the nomination at both cuts. Writable reopen
