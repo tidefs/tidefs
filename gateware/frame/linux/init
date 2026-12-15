@@ -17,6 +17,9 @@ tag=cardfs-parent-home-01-lab-0123456789
 # other workload Linux repeatedly rebinds the drivers and storage owners.
 finish_pair() {
     $bb umount /mnt
+    unbind_pair
+}
+unbind_pair() {
     for bdf in 0000:00:04.0 0000:00:04.1; do
         set -- /sys/bus/pci/devices/"$bdf"/virtio[0-9]*
         [ "$#" = 1 ] && [ -L "$1/driver" ]
@@ -324,9 +327,19 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux checked both devices after Pool space refusal'
     exit 0 ;;
+*\ tidefs-block-only\ *)
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    $bb dd if=/prefix of=/dev/vda bs=4096 seek=2 count=1 conv=fsync
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=2 count=1 iflag=direct
+    $bb cmp /prefix /observed
+    unbind_pair
+    echo 'PASSED Linux synced virtio-blk without mounting virtio-fs'
+    exit 0 ;;
 *\ tidefs-tmpfile-seed\ *|*\ tidefs-tmpfile-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=2 count=1 iflag=direct
+    $bb cmp /prefix /observed
     if $bb grep -qw tidefs-tmpfile-seed /proc/cmdline; then
         $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync &
         writing=$!

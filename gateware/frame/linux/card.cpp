@@ -359,6 +359,7 @@ struct Board {
     bool cut_block_return = false;
     bool cut_pair_reply = false, cut_pair_install = false, expect_sparse_copy = false;
     bool expect_block_refusal = false;
+    bool expect_unused_file = false;
     unsigned serial_offset = 0;
     bool refused_ambiguous_return = false;
     tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
@@ -672,7 +673,13 @@ struct Board {
             for (int j = 0; j < 32; ++j) tick();
         }
         if (net.single_session) {
-            require(block.interrupts && fs.interrupts, "missing single-session guest I/O");
+            require(block.interrupts && net.packets, "missing single-session block I/O");
+            if (expect_unused_file) {
+                require(!file.packets && hip.drained() && ordinary.drained(),
+                        "unexpected file I/O in block-only boot");
+            } else {
+                require(fs.interrupts, "missing single-session file I/O");
+            }
             if (expect_sparse_copy)
                 require(file.saw_sparse_copy, "no 384 KiB FUSE_COPY_FILE_RANGE crossed the file link");
             if (expect_block_refusal)
@@ -782,17 +789,19 @@ int main(int argc, char **argv) try {
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
     bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
     bool block_refusal = argc == 8 && string(argv[7]) == "--block-space-refusal";
+    bool unused_file = argc == 8 && string(argv[7]) == "--block-only";
     bool file_sync_loss = argc == 8 && string(argv[7]) == "--file-sync-loss";
     bool block_commit_loss = argc == 8 && string(argv[7]) == "--quorum-block-loss";
     bool cut_block_return = argc == 8 && string(argv[7]) == "--quorum-block-lost-return";
     bool provision = file_sync_loss || block_commit_loss || cut_block_return || live_provision ||
-                     cut_retirement_reply || bridge_loss || sparse_copy || block_refusal ||
+                     cut_retirement_reply || bridge_loss || sparse_copy || block_refusal || unused_file ||
                      (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
     board.expect_sparse_copy = sparse_copy;
     board.expect_block_refusal = block_refusal;
+    board.expect_unused_file = unused_file;
     board.file.lose_file_sync = file_sync_loss;
     board.net.lose_block_commit = block_commit_loss;
     board.net.single_session = board.file.single_session = single_session;

@@ -168,3 +168,37 @@ impl Lane {
         Ok(destroyed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_first_fragment_is_not_unused() {
+        let grant = Grant::new([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2], 1, 1, 1, [7; 32])
+            .unwrap();
+        let mut frame = [0; HEADER + SECTOR + TAG];
+        frame[..6].copy_from_slice(&grant.owner);
+        frame[6..12].copy_from_slice(&grant.card);
+        frame[12..16].copy_from_slice(&[0x88, 0xb5, 1, 1]);
+        frame[16..24].copy_from_slice(b"TIDEFUS1");
+        for offset in [24, 32, 40, 96] {
+            frame[offset] = 1;
+        }
+        frame[48..52].copy_from_slice(&513u32.to_le_bytes());
+        frame[52..56].copy_from_slice(&16u32.to_le_bytes());
+        frame[56..60].copy_from_slice(&1024u32.to_le_bytes());
+        frame[62] = 1;
+        frame[104..110].copy_from_slice(b"tidefs");
+        let tag = blake3::keyed_hash(&grant.key, &frame[..HEADER + SECTOR]);
+        let mut file = Filesystem::remountable(grant);
+        assert!(file.ready_for_handback());
+        assert!(file.exchange(&frame, |_, _, _| unreachable!()).unwrap().is_none());
+        assert!(file.ready_for_handback());
+
+        frame[HEADER + SECTOR..].copy_from_slice(tag.as_bytes());
+        let reply = file.exchange(&frame, |_, _, _| unreachable!()).unwrap().unwrap();
+        assert!(!reply.repeated);
+        assert!(!file.ready_for_handback());
+    }
+}
