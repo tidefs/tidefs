@@ -6915,6 +6915,12 @@ for the raw append geometry work below. Keep the floor and stock
 admission unchanged. Reclaim latency, remaining abandoned objects,
 larger manifests, and native admission remain open.
 
+**Taken — snajpagent a013, retire signed content descriptors in the detached trial.**
+On the opt-in raw singleton, retire a destroyed file's own content descriptor
+only when its signed row, exact receipt and decoded dataset-scoped key agree.
+Verify cold reopen and same-name recreation. Leave stock destroy, allocator
+geometry and trial enablement unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
