@@ -61050,6 +61050,13 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — snajpagent a9a267b5: journaled filesystem on quorum virtio-blk.**
+Exercise the existing single-block geometry and stable write/flush path with
+Linux ext4 journaling while the same guest uses quorum virtio-fs. Check actual
+journal use, file and directory sync, and exact readback on a cold second
+holder. Do not extend the block protocol or claim crash replay from a clean
+handback.
+
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
 The installed owner passed with three TideFS voters and the LiteX card
