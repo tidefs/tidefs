@@ -469,6 +469,20 @@ the ranges overlap in every comparison. The mixed comparison has no
 metadata stream. It checks the existing warm-hit path, not throughput
 under repeated attribute reads.
 
+### Check which fixed reads needed the metadata hint
+
+Run `fixed-buffered-page.py TIDEFSCTL SCRATCH page --metadata foreign
+--check-metadata-stats` in the same private mount runtime. While the
+worker is held, check that `fixed_reads_deferred_metadata` is one in
+the Pool and its active dataset row in text and JSON. The activity
+remains one after the read returns, when the pending gauge returns to
+zero. Reimport to check that the counter resets.
+
+Repeat with `--metadata both`. This primes both signals, so the read
+still defers, but the metadata subset stays zero. `primed` also leaves
+it zero. The `resident`, `same`, `aged`, `failed`, and `no-credit`
+controls stay inline and do not increment the subset.
+
 ### Measure a metadata stream beside a fixed scan
 
 Run `fixed-metadata-stream.py ORIGINAL CANDIDATE SCRATCH --rounds 12`

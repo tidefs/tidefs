@@ -36,7 +36,7 @@ use crate::materialized_cache::MaterializedSignatureCache;
 use crate::mmap_coherency::MmapCoherency;
 use crate::{
     getattr_cache::GetattrCache,
-    read_cache::{FillTicket, PendingFixedRead, ReadCache, ReadProbe},
+    read_cache::{FillTicket, FixedPageDemand, PendingFixedRead, ReadCache, ReadProbe},
 };
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
@@ -3227,6 +3227,13 @@ impl FixedReadCompletion {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixedReadRoute {
+    Direct,
+    Buffered,
+    MetadataBuffered,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3931,7 +3938,7 @@ impl FuseVfsAdapter {
         &self,
         (slot, start): (usize, tidefs_vfs_engine::FixedRead),
         fh: u64,
-        buffered: bool,
+        route: FixedReadRoute,
         reply: ReplyData,
         fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>)>,
         timer: crate::observability::LatencyTimer<'static>,
@@ -3940,9 +3947,9 @@ impl FuseVfsAdapter {
         // Only the FUSE dispatcher prepares and hands off a job.
         let mut jobs = self.fixed_read_completion.lock().unwrap();
         assert!(jobs[slot].is_none());
-        jobs[slot] = Some(FixedReadCompletion { fh, buffered, done: completion });
+        jobs[slot] = Some(FixedReadCompletion { fh, buffered: route != FixedReadRoute::Direct, done: completion });
         drop(jobs);
-        let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
+        let pending = PendingFixedRead::start(Arc::clone(&self.page_cache), route == FixedReadRoute::MetadataBuffered);
         start(Box::new(move |result| {
             drop(pending);
             match result {
@@ -6168,13 +6175,13 @@ impl FuseVfsAdapter {
                 return Ok(Some(data));
             }
             Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
-            None => (None, None, false),
+            None => (None, None, None),
         };
+        let eligible_size = plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size);
 
         if let Some(reply) = reply.filter(|_| {
             !fuse_direct_io && !posix_direct_io && resolved_allows_read && !resolved_allows_write
-                && (recent_fixed_demand
-                    || plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size))
+                && (eligible_size || recent_fixed_demand.is_some())
                 && self.fixed_host_reader()
                 && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
         }) {
@@ -6183,7 +6190,12 @@ impl FuseVfsAdapter {
                 &resolved_engine_fh, plan.offset, plan.size, true, repeated_page_fill,
             ) {
                 let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
-                self.start_host_pinned_read(start, fh, true, reply.take().expect("FUSE read reply"), fill, timer);
+                let route = if !eligible_size && recent_fixed_demand == Some(FixedPageDemand::Metadata) {
+                    FixedReadRoute::MetadataBuffered
+                } else {
+                    FixedReadRoute::Buffered
+                };
+                self.start_host_pinned_read(start, fh, route, reply.take().expect("FUSE read reply"), fill, timer);
                 return Ok(None);
             }
         }
@@ -10515,7 +10527,7 @@ impl Filesystem for FuseVfsAdapter {
         if flags & libc::O_DIRECT != 0 {
             if let Some(start) = self.prepare_host_pinned_direct_read(ino, fh, offset, size, lock_owner) {
                 let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
-                self.start_host_pinned_read(start, fh, false, reply, None, timer);
+                self.start_host_pinned_read(start, fh, FixedReadRoute::Direct, reply, None, timer);
                 return;
             }
         }

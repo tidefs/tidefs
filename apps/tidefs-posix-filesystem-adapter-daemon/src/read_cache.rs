@@ -396,12 +396,18 @@ struct PendingFill {
     revoked: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FixedPageDemand {
+    Payload,
+    Metadata,
+}
+
 pub(super) enum ReadProbe<'a, T> {
     Hit(T, std::time::Duration),
     Miss {
         ticket: Option<FillTicket<&'a Mutex<ReadCache>>>,
         window: Option<u32>,
-        recent_fixed_demand: bool,
+        recent_fixed_demand: Option<FixedPageDemand>,
     },
 }
 
@@ -512,10 +518,13 @@ impl<C: Borrow<Mutex<ReadCache>>> Drop for FillTicket<C> {
 pub(super) struct PendingFixedRead(Arc<Mutex<ReadCache>>);
 
 impl PendingFixedRead {
-    pub(super) fn start(cache: Arc<Mutex<ReadCache>>) -> Self {
+    pub(super) fn start(cache: Arc<Mutex<ReadCache>>, metadata_dependent: bool) -> Self {
         if let Ok(mut state) = cache.lock() {
             state.fixed_reads_pending += 1;
             state.stats.fixed_reads_deferred = state.stats.fixed_reads_deferred.saturating_add(1);
+            if metadata_dependent {
+                state.stats.fixed_reads_deferred_metadata = state.stats.fixed_reads_deferred_metadata.saturating_add(1);
+            }
         }
         Self(cache)
     }
@@ -574,6 +583,7 @@ pub(crate) struct ReadCacheStats {
     fill_tickets_full: u64,
     fill_tickets_revoked: u64,
     fixed_reads_deferred: u64,
+    fixed_reads_deferred_metadata: u64,
     fixed_reads_inline_busy: u64,
     fixed_reads_inline_unavailable: u64,
     fixed_reads_inline_pool_credit: u64,
@@ -633,6 +643,7 @@ impl ReadCacheStats {
             fill_tickets_full: self.fill_tickets_full.saturating_add(other.fill_tickets_full),
             fill_tickets_revoked: self.fill_tickets_revoked.saturating_add(other.fill_tickets_revoked),
             fixed_reads_deferred: self.fixed_reads_deferred.saturating_add(other.fixed_reads_deferred),
+            fixed_reads_deferred_metadata: self.fixed_reads_deferred_metadata.saturating_add(other.fixed_reads_deferred_metadata),
             fixed_reads_inline_busy: self.fixed_reads_inline_busy.saturating_add(other.fixed_reads_inline_busy),
             fixed_reads_inline_unavailable: self.fixed_reads_inline_unavailable.saturating_add(other.fixed_reads_inline_unavailable),
             fixed_reads_inline_pool_credit: self.fixed_reads_inline_pool_credit.saturating_add(other.fixed_reads_inline_pool_credit),
@@ -692,8 +703,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
         write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
-        write!(f, " fixed_reads_deferred={} fixed_reads_inline_busy={} fixed_reads_inline_unavailable={}",
-            self.fixed_reads_deferred, self.fixed_reads_inline_busy, self.fixed_reads_inline_unavailable)?;
+        write!(f, " fixed_reads_deferred={} fixed_reads_deferred_metadata={} fixed_reads_inline_busy={} fixed_reads_inline_unavailable={}",
+            self.fixed_reads_deferred, self.fixed_reads_deferred_metadata, self.fixed_reads_inline_busy, self.fixed_reads_inline_unavailable)?;
         write!(f, " fixed_reads_inline_pool_credit={} fixed_reads_inline_host_credit={} fixed_reads_inline_unconfigured={}",
             self.fixed_reads_inline_pool_credit, self.fixed_reads_inline_host_credit, self.fixed_reads_inline_unconfigured)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
@@ -2768,11 +2779,15 @@ impl ReadCache {
         self.fixed_metadata_reply = Some((ino, now));
     }
 
-    fn recent_fixed_demand(&self, ino: u64, start: std::time::Instant) -> bool {
+    fn recent_fixed_demand(&self, ino: u64, start: std::time::Instant) -> Option<FixedPageDemand> {
         let recent = |seen| start.checked_duration_since(seen)
             .is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL);
-        self.fixed_page_hit.is_some_and(recent)
-            || self.fixed_metadata_reply.is_some_and(|(other, seen)| other != ino && recent(seen))
+        if self.fixed_page_hit.is_some_and(recent) {
+            Some(FixedPageDemand::Payload)
+        } else {
+            self.fixed_metadata_reply.is_some_and(|(other, seen)| other != ino && recent(seen))
+                .then_some(FixedPageDemand::Metadata)
+        }
     }
 
     pub(super) fn probe<T: AsRef<[u8]>>(
@@ -2807,7 +2822,7 @@ impl ReadCache {
             };
             let (spent, page_start) = sample();
             state.record_probe_time(false, spent);
-            let recent_fixed_demand = page_start.is_some_and(|start| state.recent_fixed_demand(ino, start));
+            let recent_fixed_demand = page_start.and_then(|start| state.recent_fixed_demand(ino, start));
             (slot, window, recent_fixed_demand)
         };
         Some(ReadProbe::Miss {
@@ -2933,8 +2948,8 @@ mod tests {
     #[test]
     fn fixed_pending_gauge_counts_independent_worker_lifetimes() {
         let cache = Arc::new(Mutex::new(ReadCache::new(4)));
-        let first = PendingFixedRead::start(Arc::clone(&cache));
-        let second = PendingFixedRead::start(Arc::clone(&cache));
+        let first = PendingFixedRead::start(Arc::clone(&cache), false);
+        let second = PendingFixedRead::start(Arc::clone(&cache), true);
         assert_eq!(cache.lock().unwrap().sample().history.fixed_reads_pending, 2);
         drop(second);
         assert_eq!(cache.lock().unwrap().sample().history.fixed_reads_pending, 1);
@@ -2942,12 +2957,13 @@ mod tests {
         let sample = cache.lock().unwrap().sample();
         assert_eq!(sample.history.fixed_reads_pending, 0);
         assert_eq!(sample.activity.fixed_reads_deferred, 2);
+        assert_eq!(sample.activity.fixed_reads_deferred_metadata, 1);
     }
 
     #[test]
     fn fixed_read_activity_survives_without_retaining_a_pending_gauge() {
         let cache = Arc::new(Mutex::new(ReadCache::new(4)));
-        let pending = PendingFixedRead::start(Arc::clone(&cache));
+        let pending = PendingFixedRead::start(Arc::clone(&cache), true);
         let mut state = cache.lock().unwrap();
         use tidefs_vfs_engine::FixedReadRefusal;
         state.record_fixed_read_busy();
@@ -2974,9 +2990,12 @@ mod tests {
         let (key, row) = report.uncharged_history(&[]).next().unwrap();
         assert_eq!(key, [7; 16].into());
         assert_eq!(row.activity.fixed_reads_deferred, 1);
+        assert_eq!(row.activity.fixed_reads_deferred_metadata, 1);
+        assert_eq!(report.pool.activity.fixed_reads_deferred_metadata, 1);
         assert_eq!(row.history.fixed_reads_pending, 0);
         let retired = sample.activity.plus(sample.activity);
         assert_eq!(retired.fixed_reads_deferred, 2);
+        assert_eq!(retired.fixed_reads_deferred_metadata, 2);
         assert_eq!(retired.fixed_reads_inline_busy, 2);
         assert_eq!(retired.fixed_reads_inline_unavailable, 8);
         assert_eq!(retired.fixed_reads_inline_pool_credit, 2);
@@ -3043,12 +3062,14 @@ mod tests {
         let mut cache = ReadCache::new(4);
         let now = std::time::Instant::now();
         cache.note_fixed_metadata_reply(8, now);
-        assert!(cache.recent_fixed_demand(7, now));
-        assert!(!cache.recent_fixed_demand(8, now));
-        assert!(!cache.recent_fixed_demand(7, now - std::time::Duration::from_millis(1)));
-        assert!(!cache.recent_fixed_demand(7, now + FIXED_PAGE_HOT_INTERVAL));
+        assert_eq!(cache.recent_fixed_demand(7, now), Some(FixedPageDemand::Metadata));
+        assert_eq!(cache.recent_fixed_demand(8, now), None);
+        assert_eq!(cache.recent_fixed_demand(7, now - std::time::Duration::from_millis(1)), None);
+        assert_eq!(cache.recent_fixed_demand(7, now + FIXED_PAGE_HOT_INTERVAL), None);
+        cache.fixed_page_hit = Some(now);
+        assert_eq!(cache.recent_fixed_demand(7, now), Some(FixedPageDemand::Payload));
         cache.clear();
-        assert!(!cache.recent_fixed_demand(7, now));
+        assert_eq!(cache.recent_fixed_demand(7, now), None);
     }
 
     #[test]

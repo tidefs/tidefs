@@ -1341,6 +1341,20 @@ or `uncharged_history` does not appear there. Use the same governor rows
 for all three sections. Show no retained bytes or payload gauges in the
 new list. The text view labels these rows `uncharged activity`.
 
+### Show metadata-dependent worker dispatch
+
+`fixed_reads_deferred_metadata` counts fixed buffered reads that the
+owner dispatches to a worker because of the recent metadata hint.
+It is a subset of `fixed_reads_deferred`. Reads that qualify by size
+or a recent payload hit do not count, even when the metadata hint is
+also present. A denied handoff does not count. The counter records
+dispatch, not a successful reply or I/O completion.
+
+Read this counter in the Pool activity and active dataset activity
+rows of `pool status`. It follows the existing mounted read-cache
+sample and lifetime rules: the Pool keeps retired mounts' activity
+until export, and a fresh import starts at zero.
+
 ### Show forward-fill activity
 
 The Pool's mounted read-cache activity and each active dataset's activity

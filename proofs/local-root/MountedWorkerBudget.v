@@ -297,3 +297,17 @@ Proof.
 Qed.
 
 Print Assumptions foreign_xattr_can_only_request_existing_credit.
+
+Definition metadata_dispatch_count admitted size_eligible page_hot metadata_hot :=
+  admitted && negb size_eligible && negb page_hot && metadata_hot.
+
+Theorem counted_dispatch_requires_the_metadata_hint admitted size_eligible page_hot metadata_hot :
+  metadata_dispatch_count admitted size_eligible page_hot metadata_hot = true ->
+  admitted = true /\ size_eligible = false /\ page_hot = false /\ metadata_hot = true.
+Proof.
+  unfold metadata_dispatch_count. rewrite !Bool.andb_true_iff.
+  intros [[[Admitted Size] Page] Metadata].
+  apply Bool.negb_true_iff in Size, Page. tauto.
+Qed.
+
+Print Assumptions counted_dispatch_requires_the_metadata_hint.

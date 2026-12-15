@@ -23,9 +23,26 @@ CHUNK = 128 << 10
 OFFSET = 43 * PAGE
 ATTR_NAME = 'user.tidefs-test'
 ATTR_VALUE = b'resident-page metadata control'
+DEFERRED_METADATA = 'fixed_reads_deferred_metadata'
 
 
-def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metadata, arm, ready, gate):
+def check_metadata_stats(pool, report, expected):
+    assert report['activity'][DEFERRED_METADATA] == expected, report
+    rows = report['datasets'] + report['uncharged_history'] + report['uncharged_activity']
+    activities = [row['mount_activity'] for row in rows if row['mount_activity'] is not None]
+    assert sum(row[DEFERRED_METADATA] for row in activities) == expected, activities
+    assert sum(row[DEFERRED_METADATA] != 0 for row in activities) == int(expected > 0), activities
+    text = pool.status(text=True)
+    token = f'{DEFERRED_METADATA}={expected}'
+    [activity] = [line for line in text.splitlines() if 'activity since import:' in line]
+    assert token in activity.split(), activity
+    if expected:
+        assert any(token in line.split() for line in text.splitlines()
+                   if 'active mounts:' in line or 'uncharged activity ' in line), text
+
+
+def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metadata, arm, ready, gate,
+                         check_stats):
     def warm():
         start = time.monotonic_ns()
         assert os.pread(hot, PAGE, 0) == pool.payload
@@ -36,12 +53,12 @@ def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metad
         assert os.getxattr(hot, ATTR_NAME) == ATTR_VALUE
         return time.monotonic_ns() - start
 
-    primed = metadata == 'primed'
+    primed = metadata in ('primed', 'both')
     deferred = primed or metadata == 'foreign'
     if primed:
         os.posix_fadvise(hot, 0, PAGE, os.POSIX_FADV_DONTNEED)
         warm()
-    elif metadata in ('foreign', 'same', 'aged', 'no-credit'):
+    if metadata in ('foreign', 'same', 'aged', 'no-credit', 'both'):
         assert os.getxattr(fd if metadata == 'same' else hot, ATTR_NAME) == ATTR_VALUE
         if metadata == 'aged':
             time.sleep(.05)
@@ -68,7 +85,10 @@ def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metad
         assert not cold.done()
         if deferred:
             status = pool.status()
-            assert status['mounted_read_cache']['history']['fixed_reads_pending'] == 1, status
+            pending = status['mounted_read_cache']
+            assert pending['history']['fixed_reads_pending'] == 1, status
+            if check_stats:
+                check_metadata_stats(pool, pending, int(metadata == 'foreign'))
     finally:
         assert os.write(gate, b'g') == 1
     assert cold.result(timeout=10) == expected
@@ -83,6 +103,9 @@ def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metad
                       'fixed_reads_inline_unavailable': int(metadata == 'no-credit')}
     assert all(activity[k] - before[k] == v for k, v in expected_delta.items()), (before, activity, expected_delta)
     assert report['history']['fixed_reads_pending'] == report['history']['pending_fills'] == 0, report
+    if check_stats:
+        check_metadata_stats(pool, report, int(metadata == 'foreign'))
+        expected_delta[DEFERRED_METADATA] = int(metadata == 'foreign')
     return dict(signal=metadata, resident_read_ns=warm_ns, metadata_ns=metadata_ns,
                 metadata_before_release=completed, activity=expected_delta)
 
@@ -95,7 +118,7 @@ def wait_for_member(pool, read, ready):
         time.sleep(.005)
 
 
-def main(cli, scratch, mode, tail, overflow, metadata):
+def main(cli, scratch, mode, tail, overflow, metadata, check_stats):
     require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
     configure('one')
@@ -166,8 +189,10 @@ def main(cli, scratch, mode, tail, overflow, metadata):
             gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
             readers.callback(os.close, gate)
             if metadata:
+                if check_stats:
+                    check_metadata_stats(pool, pre['mounted_read_cache'], 0)
                 result = metadata_during_hold(pool, clients, hot, fd, offset, expected_bytes,
-                                              before, metadata, arm, ready, gate)
+                                              before, metadata, arm, ready, gate, check_stats)
                 assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
                 assert os.pread(fd, PAGE, len(data)) == b''
             else:
@@ -187,6 +212,8 @@ def main(cli, scratch, mode, tail, overflow, metadata):
         pool.export()
         pool.env.pop('LD_PRELOAD')
         pool.mount('fresh', '--read-only')
+        if check_stats:
+            pool.activity(**{DEFERRED_METADATA: 0})
         assert cold.read_bytes() == data
         if metadata:
             assert os.getxattr(pool.file, ATTR_NAME) == ATTR_VALUE
@@ -262,11 +289,15 @@ if __name__ == '__main__':
     p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
     p.add_argument('--tail', action='store_true', help='read exactly 2 KiB at EOF from a 4 KiB request')
     p.add_argument('--overflow', action='store_true', help='occupy both retained views before the held read')
-    p.add_argument('--metadata', choices=('resident', 'primed', 'foreign', 'same', 'aged', 'failed', 'no-credit'),
+    p.add_argument('--metadata', choices=('resident', 'primed', 'foreign', 'both', 'same', 'aged', 'failed', 'no-credit'),
                    help='test owner metadata while the warm page stays resident')
+    p.add_argument('--check-metadata-stats', action='store_true', help='check live handoff attribution in status')
     a = p.parse_args()
     if a.overflow and a.mode == 'no-credit':
         p.error('overflow needs worker credits to prepare the retained views')
     if a.metadata and (a.mode != 'page' or a.tail or a.overflow):
         p.error('--metadata needs page mode without --tail or --overflow')
-    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail, a.overflow, a.metadata)
+    if a.check_metadata_stats and not a.metadata:
+        p.error('--check-metadata-stats requires --metadata')
+    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail, a.overflow,
+         a.metadata, a.check_metadata_stats)

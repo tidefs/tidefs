@@ -32284,10 +32284,10 @@ at 4,000 slots/s the hint raised the median on-time reply share from
 lost throughput at every tested rate. Keep the existing policy; the
 workload does not establish a default request-rate target.
 
-**Taken — session 1550, metadata-dependent dispatch counter.**
-Count fixed worker handoffs that required a recent metadata reply.
-Use the existing per-Pool and dataset activity rows. Keep policy,
-refusals, and lifetime accounting unchanged.
+**Pool status shows fixed worker handoffs that required a metadata reply.**
+The [mounted check](../validation/local-read-progress/README.md#check-which-fixed-reads-needed-the-metadata-hint)
+verifies the live Pool and dataset rows in text and JSON. The counter
+excludes reads that already qualified and denied handoffs.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
