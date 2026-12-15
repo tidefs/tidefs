@@ -16393,6 +16393,37 @@ cuts, not physical power-cut acceptance.
 | Growth, full sync and unlink | `61aac38387f0b36abbc468fc4c3d6c96be7d8efe69caaeb04b26aded143ec029` |
 | Rocq compile and check | `b3fb7f735607ab3d95b08d4294b78df5fb5320019a4e9dc5ce36bc701ee01f22` |
 
+**One bounded read per small raw record.** For payloads of at most
+1,024 bytes, the native ordinary reader slices the exact checked frame
+and verifies the same footer, payload checksum and both production
+digests. Allocation or transfer failure can fall back to split reads;
+a completed but invalid frame cannot. Streaming and larger records
+keep the split path. `ColdRawFramingWindow.v` models the equality of
+observations on the same media; it does not assert that a single read
+is atomic or authenticate the bytes by itself.
+
+Seven alternating native/native pairs isolated just this change. All
+14 cuts reopened with the exact expected state, and each pair favored
+the bounded read. Median pair ratios: 1.022 throughput and 0.973 p95.
+Across runs, medians moved from 249.943 to 255.557 ops/s and from
+4.111 to 4.004 ms p95. Lower writes and flushes did not change. The
+separate OpenZFS comparison still failed the performance gate: native
+was 0.189 times its throughput and 5.055 times its p95 latency.
+
+On an independent selected 66-byte directory record, damage to each of
+header, payload, footer and trailer separately refused native mounting
+without changing the member. Restoring the original bytes reopened with
+exact names and contents. Live content and sparse-read damage tests also
+passed. No new on-disk framing or authenticity claim.
+
+| Evidence for tested candidate `f2d74e90ca9ebe779ae0c7baa46bbb48f51c9cbe` | Manifest SHA-256 |
+| --- | --- |
+| Pinned native build and matched kernel | `ff70df1b9047d446c3bf72c3b93ec8248621db0a3d45dce6a601bd10ea85ff7e` |
+| Seven native/native pairs | `6cec7db23243009bbfb9c7de20d10f3273b1c8de043dec480b0bd7709860fd07` |
+| Three native/OpenZFS pairs | `68851c4b1cf81fe60a616a6984da015825c3c2d4e789860d44d7c6ab99eec9d7` |
+| Small frame and live-read damage checks | `aa85f6b971f6bdb75d1b4146b48b6411df2d4d2b57cc1cdbe0f6b6dbd9577883` |
+| Closed theorem checked with Rocq 9.1.1 and Stdlib 9.0.0 | `100e4d203c45052ac36438c40fe28009135c6486e7b738b546a94f65507f7e05` |
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
