@@ -58596,10 +58596,19 @@ unresolved. A separate rejected admission exposed no grant to the card and
 left the original file available to a successor. These runs used the LiteX
 DDR model; the block port used an independent local Pool.
 
-**Taken — FPGA gateware maintainer: attach virtio-blk to a quorum volume.**
-Advertise and enforce one aligned 4 KiB request at the card. Route it to the
-canonical block writer and test Linux flush, handback, and an ambiguous
-write with real voters.
+Linux 7.3.8 negotiated the 4 KiB request limit and synced a write through
+LiteX virtio-blk to three canonical block voters. The first handback
+committed at index 5. A different authenticated holder booted a fresh guest
+and card model, read the exact payload and an untouched hole, and returned
+at index 8. The separately owned local virtio-fs data survived both boots.
+Discard and write-zeroes are not advertised in quorum block mode.
+
+When the LiteX model dropped a committed block reply and its identical
+retry, Linux received `EIO` and still synced virtio-fs. The card refused
+clean block retirement. After all three voters restarted, the original
+writer still held the grant and a new holder could not attach. This proves
+neither automatic recovery nor physical board behavior. The tests used
+the wide-DDR model and did not measure throughput against a zvol.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
