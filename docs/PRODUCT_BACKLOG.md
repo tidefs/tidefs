@@ -7035,6 +7035,12 @@ receipts were no longer pending. Private commits `c536955306` and
 `7a24613977` leave the stock path unchanged. This test does not measure
 mounted latency or available space after destroy.
 
+**Taken — snajpagent a013, exercise bounded buffered custody through FUSE.**
+On the private ordinary singleton, show that a synced buffered overwrite
+actually enters the custody seal through a named mount. Compare the same
+carrier with custody enabled and disabled, then measure paced root syncs
+and real refill after owner loss and destroy. Leave admission unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
