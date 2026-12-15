@@ -35,6 +35,7 @@ pub(crate) const GROUP_BYTES: usize = 1 << 20;
 const UNIT_HEAD: usize = crate::RECORD_HEADER_LEN + UNIT_PREFIX + UNIT_BYTES;
 const UNIT_TAIL: usize = crate::record_wire::RECORD_FOOTER_LEN + crate::record_wire::INTEGRITY_TRAILER_V2_LEN;
 const READ_LANE: &str = "manifest-read";
+const CUSTODY_LANE: &str = "manifest-read-custody";
 const MAX_SMALL_FRAME: usize = 9 * 1024;
 const MAX_FILE_FRAME: usize = 132 * 1024;
 const REQUEST_BYTES: usize = 4 + 2 * 12;
@@ -187,11 +188,35 @@ pub struct PendingReadFrames {
     output: File,
     len: usize,
     verification: Option<verifier::PendingHash>,
+    custody: Option<ReadCustody>,
+}
+
+struct ReadCustody {
+    reader: File,
+    status_lost: bool,
+    released: bool,
+}
+
+impl ReadCustody {
+    fn poll(&mut self) -> io::Result<Option<()>> {
+        loop {
+            match self.reader.read(&mut [0]) {
+                Ok(0) => { self.released = true; return Ok(Some(())); }
+                Ok(_) => return Err(invalid("bytes on hosted read custody pipe")),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    }
 }
 
 impl PendingReadFrames {
     /// Register this descriptor until the reply or EOF has been consumed.
     pub fn readiness(&self) -> BorrowedFd<'_> {
+        if let Some(custody) = self.custody.as_ref().filter(|custody| custody.status_lost) {
+            return custody.reader.as_fd();
+        }
         self.verification.as_ref().map_or_else(|| self.status.stream.as_fd(), verifier::PendingHash::readiness)
     }
 
@@ -201,14 +226,43 @@ impl PendingReadFrames {
     }
 
     pub(crate) fn has_terminal_status(&self) -> bool {
-        self.status.received == self.status.bytes.len()
+        self.custody.as_ref().map_or_else(
+            || self.status.received == self.status.bytes.len(),
+            |custody| custody.released,
+        )
+    }
+
+    fn poll_status(&mut self) -> io::Result<Option<()>> {
+        let result = self.status.poll();
+        let Some(custody) = &mut self.custody else { return result; };
+        if self.status.received == self.status.bytes.len() {
+            match custody.poll() {
+                Ok(Some(())) => (),
+                Ok(None) => {
+                    custody.status_lost = true;
+                    return Err(invalid("host status preceded custody release"));
+                }
+                Err(error) => return Err(error),
+            }
+        } else if result.is_err() {
+            custody.status_lost = true;
+        }
+        result
     }
 
     pub(crate) fn poll_retired(&mut self) -> io::Result<Option<()>> {
         if let Some(hash) = &mut self.verification {
             return hash.poll().map(|status| status.map(|_| ()));
         }
-        self.status.poll()
+        let status_lost = self.custody.as_ref().is_some_and(|custody| custody.status_lost);
+        if !status_lost {
+            let result = self.poll_status();
+            if !self.custody.as_ref().is_some_and(|custody| custody.status_lost) {
+                return result;
+            }
+        }
+        let custody = self.custody.as_mut().expect("lost status has an independent custody pipe");
+        custody.poll()
     }
 
     pub(crate) fn poll_unit_verification(&mut self, receipt: usize) -> io::Result<UnitVerification> {
@@ -216,7 +270,7 @@ impl PendingReadFrames {
             return Ok(hash.poll()?.map_or(UnitVerification::Pending, UnitVerification::Hash));
         }
         let Some(service) = verifier::Verifier::selected()? else { return Ok(UnitVerification::Inline); };
-        if self.status.poll()?.is_none() {
+        if self.poll_status()?.is_none() {
             return Ok(UnitVerification::Pending);
         }
         // The helper may not see unsealed data. The owner checks again when
@@ -229,7 +283,7 @@ impl PendingReadFrames {
     }
 
     pub(crate) fn poll_mapped(&mut self) -> io::Result<Option<tidefs_linux_fsverity::SealedReadMap>> {
-        if self.status.poll()?.is_none() {
+        if self.poll_status()?.is_none() {
             return Ok(None);
         }
         tidefs_linux_fsverity::SealedReadMap::new(&self.output, self.len).map(Some)
@@ -237,7 +291,7 @@ impl PendingReadFrames {
 
     /// Receive both exact frames, with no retry on media when custody was lent.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
-        if self.status.poll()?.is_none() {
+        if self.poll_status()?.is_none() {
             return Ok(None);
         }
         if !fcntl_get_seals(&self.output)?.contains(immutable_seals()) || self.output.metadata()?.len() != self.len as u64 {
@@ -256,7 +310,9 @@ pub(crate) fn post(
     ranges: [(u64, usize); 2],
 ) -> io::Result<PendingReadFrames> {
     let len = kind.checked_len(ranges)?;
-    let stream = connect_lane(directory, READ_LANE)?;
+    let track_custody = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY").is_some_and(|value| value == "1");
+    let lane = if track_custody { CUSTODY_LANE } else { READ_LANE };
+    let stream = connect_lane(directory, lane)?;
     let output: File = memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
     let mut request = [0; REQUEST_BYTES];
     request[..4].copy_from_slice(&kind.magic());
@@ -266,10 +322,21 @@ pub(crate) fn post(
     }
     // A positive short send may already have handed off the descriptors.
     // Let the server observe the incomplete request and retire its custody.
-    if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
+    let rights = [member.as_fd(), import_fence.as_fd(), output.as_fd()];
+    let (sent, custody) = if track_custody {
+        let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
+        // Linux installs an in-order prefix on truncation. No worker can
+        // receive a member through this transfer without the writer first.
+        let sent = send_request(&stream, &request, [writer.as_fd(), rights[0], rights[1], rights[2]])?;
+        drop(writer);
+        (sent, Some(ReadCustody { reader: reader.into(), status_lost: false, released: false }))
+    } else {
+        (send_request(&stream, &request, rights)?, None)
+    };
+    if sent != request.len() {
         let _ = stream.shutdown(std::net::Shutdown::Write);
     }
-    Ok(PendingReadFrames { status: HostStatus::new(stream), output, len, verification: None })
+    Ok(PendingReadFrames { status: HostStatus::new(stream), output, len, verification: None, custody })
 }
 
 fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>) -> io::Result<()> {
@@ -296,26 +363,52 @@ fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u
     Ok(())
 }
 
-fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u8; SIZE], [File; 3])> {
+struct ReadOffer<const SIZE: usize> {
+    request: [u8; SIZE],
+    files: [File; 3],
+    custody: Option<File>,
+}
+
+fn receive_request<const SIZE: usize>(stream: &mut UnixStream, tracked: bool) -> io::Result<ReadOffer<SIZE>> {
     let mut request = [0; SIZE];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
     let rx = recvmsg(&*stream, &mut [IoSliceMut::new(&mut request)], &mut ancillary, RecvFlags::CMSG_CLOEXEC)?;
     let mut files = ancillary.drain().flat_map(|message| match message {
         RecvAncillaryMessage::ScmRights(files) => Some(files),
         _ => None,
     }).flatten().map(File::from);
-    let mut next = || files.next().ok_or_else(|| invalid("missing host I/O descriptor"));
-    let rights = [next()?, next()?, next()?];
-    if files.next().is_some() || rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
+    // Declare the writer before the supplied files so error unwinding drops
+    // it last, including after a truncated receive or a short request body.
+    let custody = if tracked { files.next() } else { None };
+    let rights = [files.next(), files.next(), files.next()];
+    if (tracked && custody.is_none()) || files.next().is_some()
+        || rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC)
+    {
         return Err(invalid("truncated host I/O request"));
     }
+    let [Some(member), Some(fence), Some(output)] = rights else {
+        return Err(invalid("missing host I/O descriptor"));
+    };
     stream.read_exact(&mut request[rx.bytes..])?;
-    Ok((request, rights))
+    Ok(ReadOffer { request, files: [member, fence, output], custody })
 }
 
 fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
-    let (request, [member, _fence, output]) = receive_request::<REQUEST_BYTES>(stream)?;
+    let ReadOffer { request, files, .. } = receive_request::<REQUEST_BYTES>(stream, false)?;
+    copy_request(request, files)
+}
+
+fn serve_with_custody(stream: &mut UnixStream) -> io::Result<()> {
+    let ReadOffer { request, files, custody } = receive_request::<REQUEST_BYTES>(stream, true)?;
+    // The per-request writer is never copied or written to. The synchronous
+    // copy and its member, fence and output descriptors must end first.
+    let result = copy_request(request, files);
+    drop(custody);
+    result
+}
+
+fn copy_request(request: [u8; REQUEST_BYTES], [member, _fence, output]: [File; 3]) -> io::Result<()> {
     let kind = match request[..4].try_into().unwrap() {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
@@ -344,7 +437,11 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, READ_LANE, workers, serve_request)
+    if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY").is_some_and(|value| value == "1") {
+        run_lane(directory, CUSTODY_LANE, workers, serve_with_custody)
+    } else {
+        run_lane(directory, READ_LANE, workers, serve_request)
+    }
 }
 
 /// The append transfer has its own listener and workers, never the host read queue.
@@ -400,8 +497,8 @@ fn connect_lane(directory: &Path, lane: &str) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-fn send_request(stream: &UnixStream, request: &[u8], files: [BorrowedFd<'_>; 3]) -> io::Result<usize> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+fn send_request<const RIGHTS: usize>(stream: &UnixStream, request: &[u8], files: [BorrowedFd<'_>; RIGHTS]) -> io::Result<usize> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
     let mut ancillary = SendAncillaryBuffer::new(&mut space);
     if !ancillary.push(SendAncillaryMessage::ScmRights(&files)) {
         return Err(invalid("host I/O descriptors do not fit"));
@@ -479,7 +576,7 @@ impl PendingAppend {
 }
 
 fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
-    let (request, [member, _fence, input]) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
+    let ReadOffer { request, files: [member, _fence, input], .. } = receive_request::<APPEND_REQUEST_BYTES>(stream, false)?;
     let mut offset = u64::from_le_bytes(request[4..12].try_into().unwrap());
     let mut remaining = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
     let meta = member.metadata()?;

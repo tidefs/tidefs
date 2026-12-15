@@ -4044,6 +4044,7 @@ impl FuseVfsAdapter {
     fn complete_hosted_read(&mut self, slot: usize) {
         let Some(lane) = &mut self.hosted_read else { return; };
         let Some(mut pending) = lane.pending[slot].take() else { return; };
+        let checked_handle = (pending.ino, pending.fh, pending.handle);
         if pending.reply.is_some() && std::time::Instant::now() >= pending.deadline {
             let error = if pending.abort.is_aborted() { Errno::EINTR } else { Errno::EIO };
             pending.reply.take().unwrap().reply_errno(error);
@@ -4064,28 +4065,40 @@ impl FuseVfsAdapter {
                 Err(error) => Err(error),
             },
         };
-        let (current, result) = match result {
-            Ok(bytes) => {
-                let Some(current) = lane.owner.open_file_read_reply_ready(&mut pending.read) else {
-                    pending.verified = Some(bytes);
-                    lane.pending[slot] = Some(pending);
-                    return;
-                };
-                (current, Ok(bytes))
+        // A transport error settles the FUSE reply, not the physical read.
+        // The retiring slot remains armed on the independently held pipe.
+        if let Err(error) = result {
+            let reply = pending.reply.take().expect("live reply");
+            let interrupted = pending.abort.is_aborted();
+            if matches!(pending.read.poll_retired(), Ok(false)) {
+                lane.pending[slot] = Some(pending);
             }
-            Err(error) => (false, Err(error)),
+            let (ino, fh, handle) = checked_handle;
+            let error = if interrupted {
+                Errno::EINTR
+            } else if self.resolve_file_handle(ino, fh, handle.lock_owner) != Ok(handle) {
+                Errno::EBADF
+            } else {
+                error
+            };
+            reply.reply_errno(error);
+            return;
+        }
+        let bytes = result.expect("failed reply has already been retired");
+        let Some(current) = lane.owner.open_file_read_reply_ready(&mut pending.read) else {
+            pending.verified = Some(bytes);
+            lane.pending[slot] = Some(pending);
+            return;
         };
-        let reply = pending.reply.take().unwrap();
+        let reply = pending.reply.take().expect("live reply");
         if pending.abort.is_aborted() {
             reply.reply_errno(Errno::EINTR);
         } else if self.resolve_file_handle(pending.ino, pending.fh, pending.handle.lock_owner) != Ok(pending.handle) {
             reply.reply_errno(Errno::EBADF);
+        } else if current {
+            reply.data(bytes.as_slice());
         } else {
-            match result {
-                Ok(bytes) if current => reply.data(bytes.as_slice()),
-                Ok(_) => reply.reply_errno(Errno::EAGAIN),
-                Err(error) => reply.reply_errno(error),
-            }
+            reply.reply_errno(Errno::EAGAIN);
         }
     }
 
