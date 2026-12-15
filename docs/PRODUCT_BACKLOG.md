@@ -54922,6 +54922,10 @@ stop the request loop before handback. In the [Linux SIGTERM test](../validation
 an idle mount returned its grant and a successor read the unchanged
 file. An unresolved overwrite still blocked grant return after stop.
 
+**Taken — session 6952, verify a dispatched FUSE write finishes during stop.**
+Hold the committed write reply until `SIGTERM` is pending, then deliver
+it and verify that the same write completes before grant return.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
