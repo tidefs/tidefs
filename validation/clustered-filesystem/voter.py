@@ -27,7 +27,7 @@ from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
 from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, DirectGrantReply, EditConnectCut, EditGate,
-                       HeldReply, ObservationStreams, QueueReply, relays)
+                       HeldReply, ObservationStreams, PausedEditReply, QueueReply, relays)
 from mixed_cell import MixedCell, require_errno
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -270,6 +270,8 @@ def main():
                    help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--signal-stop', action='store_true',
                    help='send SIGTERM to an attached holder instead of unmounting it')
+    p.add_argument('--stop-during-edit', action='store_true',
+                   help='send SIGTERM while a committed overwrite reply is held')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -453,6 +455,12 @@ def main():
                              or args.reply_cut not in (None, 'abandon')
                              or (args.reply_cut is None and (args.overwrite or args.resize or args.rename_preflight))):
         p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut abandon')
+    if args.stop_during_edit and (not args.mounted or args.signal_stop or waiter or cut_leader
+                                 or args.abort_full_stderr or args.fuse_device_preflight or args.mount_refused
+                                 or args.overwrite or args.resize or args.rename_preflight or args.reply_cut
+                                 or args.observe_stream or args.delay_read_reply or args.delay_edit_reply
+                                 or args.cut_edit_connect or args.stall_edit_followers or args.return_cut):
+        p.error('--stop-during-edit requires its own --mounted run')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1073,6 +1081,8 @@ def main():
         hold.resume.set()  # Drop every reply, but let the client retry immediately.
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
+    if args.stop_during_edit:
+        hold = PausedEditReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -1358,7 +1368,7 @@ def main():
             mixed.seed()
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
-            if isinstance(hold, (HeldReply, QueueReply)):
+            if isinstance(hold, (HeldReply, PausedEditReply, QueueReply)):
                 stack.callback(hold.resume.set)
             if args.issue_cut:
                 stack.callback(hold.allow_poll.set)
@@ -1372,30 +1382,68 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
-        if args.signal_stop and not args.reply_cut:
+        if (args.signal_stop and not args.reply_cut) or args.stop_during_edit:
             target, proc, log = first = start_mount(1)
             mounted.append(first)
             require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
+            expected = DATA
+            edit = ()
+            if args.stop_during_edit:
+                patch = b'QUORUM'
+                expected = DATA[:7] + patch + DATA[7 + len(patch):]
+                fd = os.open(target / 'source', os.O_RDWR)
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        writing = pool.submit(os.pwrite, fd, patch, 7)
+                        try:
+                            slot, size = dropped.get(timeout=2)
+                            require(size > 68 and not writing.done(), 'no protected reply held for the dispatched write')
+                            edit = committed_edits(journal(slot), 1)
+                            require(edit[0][1].startswith(b'TFSWRIT1'), 'held reply did not follow an overwrite')
+                            proc.terminate()
+                            pending = next(line for line in Path(f'/proc/{proc.pid}/status').read_text().splitlines()
+                                           if line.startswith('ShdPnd:'))
+                            require(int(pending.split()[1], 16) & (1 << (signal.SIGTERM - 1))
+                                    and proc.poll() is None and not writing.done(),
+                                    'holder did not keep SIGTERM pending while the reply was held')
+                        finally:
+                            hold.resume.set()
+                        require(writing.result(timeout=5) == len(patch), 'dispatched write did not finish during stop')
+                    require(proc.wait(timeout=30) == 0, f'holder did not return after the write: {log.read_text()}')
+                finally:
+                    # The stop retires the attachment while this fd is open.
+                    try:
+                        os.close(fd)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOTCONN:
+                            raise
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
-            proc.terminate()
+            if not args.stop_during_edit:
+                proc.terminate()
             require(proc.wait(timeout=30) == 0 and not target.is_mount(),
                     f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
             wait_for(lambda: all(any(cmd.startswith(b'TDLG\x01\x06') for _, _, cmd in
                                      journal_commands(journal(i), committed_only=True)) for i in SLOTS),
                      'missing grant return after SIGTERM')
             rows = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
-            require([cmd[:6] for _, _, cmd in rows] == [b'TDLG\x01' + bytes([kind]) for kind in (8, 5, 6)]
-                    and rows[-1][2][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
+            grants = [(index, cmd) for _, index, cmd in rows if cmd.startswith(b'TDLG\x01')]
+            require(len(rows) == 3 + len(edit) and [cmd[5] for _, cmd in grants] == [8, 5, 6]
+                    and grants[-1][1][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
+                    and (not edit or grants[0][0] < edit[0][0] < grants[1][0]),
                     'SIGTERM did not release the original grant')
             for i in SLOTS:
                 check_retry_commands(journal(i), rows)
+                require(filesystem_decisions(journal(i), committed_only=True) == edit,
+                        'SIGTERM changed the committed edit history')
             successor = start_mount(2)
             mounted.append(successor)
-            require((successor[0] / 'source').read_bytes() == DATA, 'successor read different bytes')
+            require((successor[0] / 'source').read_bytes() == expected, 'successor read different bytes')
             sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
             require(successor[1].wait(timeout=15) == 0, 'successor did not return')
             require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
                     'SIGTERM or successor changed a member')
+            if edit:
+                print(f'SIGTERM finished the dispatched write at index {edit[0][0]} before teardown', flush=True)
             print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
             return
         if args.fuse_device_preflight:

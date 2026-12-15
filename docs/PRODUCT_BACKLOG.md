@@ -54938,9 +54938,9 @@ stop the request loop before handback. In the [Linux SIGTERM test](../validation
 an idle mount returned its grant and a successor read the unchanged
 file. An unresolved overwrite still blocked grant return after stop.
 
-**Taken — session 6952, verify a dispatched FUSE write finishes during stop.**
-Hold the committed write reply until `SIGTERM` is pending, then deliver
-it and verify that the same write completes before grant return.
+The same Linux test held a committed overwrite reply across `SIGTERM`.
+Once the reply reached the holder, the original write succeeded before
+the grant returned. The successor read the exact updated file.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or

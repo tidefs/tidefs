@@ -2209,6 +2209,13 @@ the successor on the outstanding grant. The signal does not resolve a
 pending edit or replace the quorum check. A stop also waits for any
 request already dispatched; it is not an immediate abort.
 
+Run `--mounted --stop-during-edit` to pause a committed overwrite reply
+and send `SIGTERM` before delivering it. The signal stays pending while
+the reply is held. After delivery, the original `pwrite` succeeds and
+the holder returns its grant, even with the file descriptor still open.
+All three journals contain exactly one overwrite before the release.
+A successor reads the updated file and returns its own grant.
+
 ### Unmount during a leader election
 
 ```sh
