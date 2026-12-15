@@ -56707,6 +56707,10 @@ reproduced inheritance by an unrelated child. TideFS now clears close-on-exec
 only in the mount helper's child process. Unprivileged clustered attachment
 and exact grant return still pass.
 
+**Taken — session 6952, preserve the pure FUSE mount path on helper teardown.**
+Verify unprivileged SIGTERM cleanup of a mountpoint with non-UTF-8 pathname
+bytes, exact grant return, and successor readback.
+
 The [pure Linux helper refusal test](../validation/clustered-filesystem/README.md#check-a-mount-helper-that-sends-no-descriptor)
 verified that a silent helper exit now reports the missing descriptor and
 the helper's exit status. The unused grant still returns, and a successor
