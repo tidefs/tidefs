@@ -11,21 +11,20 @@ use super::mount_options::{
     atime_remount_flags, is_fusermount_mount_option, option_group, option_to_flag,
     option_to_string, MountOption, MountOptionGroup,
 };
-use libc::c_int;
 use log::{debug, error};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, ErrorKind, IoSliceMut, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::{mem, ptr};
+use std::{mem, mem::MaybeUninit, ptr};
 
 const FUSERMOUNT_BIN: &str = "fusermount";
 const FUSERMOUNT3_BIN: &str = "fusermount3";
@@ -153,119 +152,55 @@ fn detect_fusermount_bin() -> String {
 }
 
 fn receive_fusermount_message(socket: &UnixStream) -> Result<File, Error> {
-    let mut io_vec_buf = [0u8];
-    let mut io_vec = libc::iovec {
-        iov_base: io_vec_buf.as_mut_ptr() as *mut libc::c_void,
-        iov_len: io_vec_buf.len(),
-    };
-    // SAFETY: CMSG_SPACE is a pure C macro that computes buffer size from
-    // a known type (c_int); it has no side effects or pointer dependencies.
-    // SAFETY: CMSG_SPACE is a pure C macro computing buffer size from a
-    // known type (c_int); has no side effects or pointer dependencies.
-    let cmsg_buffer_len = unsafe { libc::CMSG_SPACE(mem::size_of::<c_int>() as libc::c_uint) };
-    let mut cmsg_buffer = vec![0u8; cmsg_buffer_len as usize];
-    let mut message: libc::msghdr;
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    {
-        message = libc::msghdr {
-            msg_name: ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: &mut io_vec,
-            msg_iovlen: 1,
-            msg_control: cmsg_buffer.as_mut_ptr() as *mut libc::c_void,
-            msg_controllen: cmsg_buffer.len(),
-            msg_flags: 0,
-        };
-    }
-    #[cfg(all(target_os = "linux", target_env = "musl"))]
-    {
-        // SAFETY: libc::msghdr is a C struct of integer/pointer fields;
-        // zero-initialization via MaybeUninit::zeroed() is valid because
-        // every bit pattern is valid for integers and pointers (null is
-        // valid). All fields are overwritten immediately below.
-        // SAFETY: libc::msghdr is a C struct of integer/pointer fields;
-        // zero-initialization via MaybeUninit::zeroed() is valid because every
-        // bit pattern is valid for integers and pointers. All fields are
-        // overwritten immediately below, so no UB from uninitialized reads.
-        message = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-        message.msg_name = ptr::null_mut();
-        message.msg_namelen = 0;
-        message.msg_iov = &mut io_vec;
-        message.msg_iovlen = 1;
-        message.msg_control = (&mut cmsg_buffer).as_mut_ptr() as *mut libc::c_void;
-        message.msg_controllen = cmsg_buffer.len() as u32;
-        message.msg_flags = 0;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        message = libc::msghdr {
-            msg_name: ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: &mut io_vec,
-            msg_iovlen: 1,
-            msg_control: (&mut cmsg_buffer).as_mut_ptr() as *mut libc::c_void,
-            msg_controllen: cmsg_buffer.len() as u32,
-            msg_flags: 0,
-        };
-    }
+    use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
 
-    #[cfg(target_os = "linux")]
-    let flags = libc::MSG_CMSG_CLOEXEC;
-    #[cfg(not(target_os = "linux"))]
-    let flags = 0;
-    let mut result;
-    loop {
-        // SAFETY: recvmsg is a C FFI call; socket is a valid open fd,
-        // message is a properly initialized msghdr on the stack with
-        // iovec and control buffer correctly set up. On Linux the kernel
-        // installs the received descriptor with close-on-exec already set.
-        unsafe {
-            result = libc::recvmsg(socket.as_raw_fd(), &mut message, flags);
+    let mut byte = [0];
+    let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut control);
+    let reply = loop {
+        match recvmsg(
+            socket,
+            &mut [IoSliceMut::new(&mut byte)],
+            &mut ancillary,
+            RecvFlags::CMSG_CLOEXEC,
+        ) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => break result?,
         }
-        if result != -1 {
-            break;
-        }
-        let err = Error::last_os_error();
-        if err.kind() != ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
-    if result == 0 {
+    };
+    if reply.bytes == 0 {
         return Err(Error::new(
             ErrorKind::UnexpectedEof,
-            "Unexpected EOF reading from fusermount",
+            "fusermount closed its socket without sending a device descriptor",
         ));
     }
-
-    // SAFETY: CMSG_FIRSTHDR and CMSG_DATA are macros operating on the
-    // message returned by a successful recvmsg call. The message contains
-    // a valid control-message buffer with a file descriptor passed via
-    // SCM_RIGHTS. Dereferencing the fd pointer is safe because CMSG_DATA
-    // returns a pointer into the validated control buffer.
-    // SAFETY: CMSG_FIRSTHDR and CMSG_DATA are macros operating on a message
-    // returned by a successful recvmsg call. The message contains a valid
-    // control-message buffer. CMSG_DATA returns a pointer into the validated
-    // buffer, so dereferencing the fd is safe.
-    unsafe {
-        let control_msg = libc::CMSG_FIRSTHDR(&message);
-        if (*control_msg).cmsg_type != libc::SCM_RIGHTS {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!(
-                    "Unknown control message from fusermount: {}",
-                    (*control_msg).cmsg_type
-                ),
-            ));
-        }
-        let fd_data = libc::CMSG_DATA(control_msg);
-
-        let fd = *(fd_data as *const c_int);
-        if fd < 0 {
-            Err(ErrorKind::InvalidData.into())
-        } else {
-            Ok(File::from_raw_fd(fd))
-        }
+    if reply
+        .flags
+        .intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC)
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "truncated fusermount reply",
+        ));
     }
+    // Received descriptors are owned, including the unread ones on error.
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            "expected one device descriptor from fusermount",
+        )
+    };
+    let mut messages = ancillary.drain();
+    let fd = match messages.next() {
+        Some(RecvAncillaryMessage::ScmRights(mut fds)) if fds.len() == 1 => {
+            fds.next().ok_or_else(invalid)?
+        }
+        _ => return Err(invalid()),
+    };
+    if messages.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(File::from(fd))
 }
 
 fn with_fusermount_socket(mut command: Command, socket: UnixStream) -> Command {
@@ -306,24 +241,34 @@ fn fuse_mount_fusermount(
 
     let file = match receive_fusermount_message(&receive_socket) {
         Ok(f) => f,
-        Err(_) => {
-            // Drop receive socket, since fusermount has exited with an error
+        Err(receive_error) => {
+            // Close our socket before collecting the helper's error output.
             drop(receive_socket);
             let output = match fusermount_child.wait_with_output() {
                 Ok(output) => output,
                 Err(e) => {
                     return Err(Error::new(
                         ErrorKind::Other,
-                        format!("fusermount failed and could not get error output: {e}"),
+                        format!("{receive_error}; could not collect fusermount result: {e}"),
                     ))
                 }
             };
-            let stderr_string = String::from_utf8_lossy(&output.stderr).to_string();
-            return if stderr_string.contains("only allowed if 'user_allow_other' is set") {
-                Err(io::Error::new(ErrorKind::PermissionDenied, stderr_string))
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim_end();
+            let kind = if stderr.contains("only allowed if 'user_allow_other' is set") {
+                ErrorKind::PermissionDenied
             } else {
-                Err(io::Error::new(ErrorKind::Other, stderr_string))
+                receive_error.kind()
             };
+            let detail = format!("{receive_error}; fusermount {}", output.status);
+            return Err(Error::new(
+                kind,
+                if stderr.is_empty() {
+                    detail
+                } else {
+                    format!("{detail}: {stderr}")
+                },
+            ));
         }
     };
     let mut receive_socket = Some(receive_socket);
@@ -634,38 +579,71 @@ mod tests {
         );
     }
 
+    fn send_fusermount_reply(socket: &UnixStream, fds: &[std::os::fd::BorrowedFd<'_>]) {
+        use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+        use std::io::IoSlice;
+
+        let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut control);
+        if !fds.is_empty() {
+            assert!(ancillary.push(SendAncillaryMessage::ScmRights(fds)));
+        }
+        assert_eq!(
+            sendmsg(
+                socket,
+                &[IoSlice::new(b"x")],
+                &mut ancillary,
+                SendFlags::empty()
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn fusermount_refuses_an_incomplete_reply() {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        drop(sender);
+        assert_eq!(
+            receive_fusermount_message(&receiver).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        send_fusermount_reply(&sender, &[]);
+        assert_eq!(
+            receive_fusermount_message(&receiver).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn fusermount_closes_excess_descriptors_on_refusal() {
+        use std::os::fd::AsFd;
+
+        for count in [2, 8] {
+            let (sender, receiver) = UnixStream::pair().unwrap();
+            let (sent, peer) = UnixStream::pair().unwrap();
+            send_fusermount_reply(&sender, &vec![sent.as_fd(); count]);
+            drop(sent);
+            assert_eq!(
+                receive_fusermount_message(&receiver).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            // Every received copy must be closed, including on control truncation.
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            assert_eq!((&peer).read(&mut [0]).unwrap(), 0);
+        }
+    }
+
     #[test]
     fn fusermount_channel_has_close_on_exec_at_receipt() {
+        use std::os::fd::AsFd;
         use std::os::unix::fs::MetadataExt;
 
         let (sender, receiver) = UnixStream::pair().unwrap();
         let sent = tempfile::tempfile().unwrap();
-        let mut byte = 0u8;
-        let mut iov = libc::iovec {
-            iov_base: (&mut byte as *mut u8).cast(),
-            iov_len: 1,
-        };
-        let mut control = [0usize; 8];
-        let fd_size = mem::size_of::<c_int>() as libc::c_uint;
-        // SAFETY: the aligned control buffer is large enough for one SCM_RIGHTS
-        // descriptor; both buffers and the socket stay live for the send.
-        let n = unsafe {
-            let mut msg: libc::msghdr = mem::zeroed();
-            msg.msg_iov = &mut iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = control.as_mut_ptr().cast();
-            msg.msg_controllen = libc::CMSG_SPACE(fd_size) as _;
-            assert!(msg.msg_controllen as usize <= mem::size_of_val(&control));
-            let header = libc::CMSG_FIRSTHDR(&msg);
-            (*header).cmsg_len = libc::CMSG_LEN(fd_size) as _;
-            (*header).cmsg_level = libc::SOL_SOCKET;
-            (*header).cmsg_type = libc::SCM_RIGHTS;
-            libc::CMSG_DATA(header)
-                .cast::<c_int>()
-                .write(sent.as_raw_fd());
-            libc::sendmsg(sender.as_raw_fd(), &msg, 0)
-        };
-        assert_eq!(n, 1, "sendmsg: {}", Error::last_os_error());
+        send_fusermount_reply(&sender, &[sent.as_fd()]);
 
         // Inspect at the receive boundary, before any mount setup can set the flag.
         let received = receive_fusermount_message(&receiver).unwrap();

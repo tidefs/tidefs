@@ -226,6 +226,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--unprivileged-holder', type=int, metavar='UID',
                    help='test native mount and handback as an existing non-root Linux user')
+    p.add_argument('--silent-mount-helper', action='store_true',
+                   help='fail the first unprivileged mount with a silent helper (pure FUSE CLI only)')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
@@ -360,9 +362,12 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.silent_mount_helper and args.unprivileged_holder is None:
+        p.error('--silent-mount-helper requires --unprivileged-holder')
     if args.unprivileged_holder is not None:
+        flags = ['--silent-mount-helper'] if args.silent_mount_helper else []
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted',
-                                   '--unprivileged-holder', str(args.unprivileged_holder)])
+                                   '--unprivileged-holder', str(args.unprivileged_holder), *flags])
         if args.unprivileged_holder <= 0 or args != standalone:
             p.error('--unprivileged-holder UID requires its own --mounted run and a non-root UID')
     if args.voter_stderr and not (args.mounted and args.overwrite):
@@ -1562,7 +1567,8 @@ def main():
             fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             leader, _ = current_leader()
             baseline = tuple(journal_commands(journal(leader), committed_only=True))
-            for number, action in enumerate(('ordinary', 'signal', 'successor'), 1):
+            first = 'helper refusal' if args.silent_mount_helper else 'ordinary'
+            for number, action in enumerate((first, 'signal', 'successor'), 1):
                 target, argv = mount_cmd(number)
                 target = target.resolve(strict=True)
                 mount_log = args.work / f'holder-{number}.log'
@@ -1576,23 +1582,43 @@ def main():
                     shutil.copyfile(value, copy)
                     os.chown(copy, uid, gid)
                     argv[index] = copy
+                env = None
+                if action == 'helper refusal':
+                    bin_dir = args.work / 'refusing-helper'
+                    bin_dir.mkdir(mode=0o755)
+                    bin_dir.chmod(0o755)
+                    shim = bin_dir / 'fusermount3'
+                    shim.write_text('''#!/usr/bin/python3
+import os, socket, sys
+if sys.argv[1:] == ['-h']:
+    sys.exit(0)
+with socket.socket(fileno=int(os.environ['_FUSE_COMMFD'])) as stream:
+    stream.getpeername()
+sys.exit(42)
+''')
+                    shim.chmod(0o755)
+                    env = dict(os.environ, PATH=f'{bin_dir.resolve()}:{os.environ["PATH"]}')
                 with mount_log.open('wb') as out:
-                    holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, **persona)
+                    holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env, **persona)
                 mounted.append((target, holder, mount_log))
 
                 def mount_ready():
                     require(holder.poll() is None, f'unprivileged mount exited: {mount_log.read_text()}')
                     return mount_identity(target) is not None
 
-                wait_for(mount_ready, 'unprivileged mount did not attach', seconds=8)
-                status = dict(line.split(':', 1) for line in Path(f'/proc/{holder.pid}/status').read_text().splitlines())
-                require(all(int(value) == uid for value in status['Uid'].split())
-                        and all(int(status[name], 16) == 0 for name in ('CapPrm', 'CapEff', 'CapAmb')),
-                        'holder did not drop its identity and capabilities')
-                options = sp.check_output(['findmnt', '-rnf', '-M', target, '-o', 'OPTIONS'], text=True)
-                require({'rw', 'noatime', 'nodev', 'nosuid', 'noexec'} <= set(options.strip().split(',')),
-                        f'unprivileged mount lost required options: {options}')
-                read_sync = '''
+                if action == 'helper refusal':
+                    require(holder.wait(timeout=15) == 1 and mount_identity(target) is None,
+                            f'silent helper did not refuse attachment: {mount_log.read_text()}')
+                else:
+                    wait_for(mount_ready, 'unprivileged mount did not attach', seconds=8)
+                    status = dict(line.split(':', 1) for line in Path(f'/proc/{holder.pid}/status').read_text().splitlines())
+                    require(all(int(value) == uid for value in status['Uid'].split())
+                            and all(int(status[name], 16) == 0 for name in ('CapPrm', 'CapEff', 'CapAmb')),
+                            'holder did not drop its identity and capabilities')
+                    options = sp.check_output(['findmnt', '-rnf', '-M', target, '-o', 'OPTIONS'], text=True)
+                    require({'rw', 'noatime', 'nodev', 'nosuid', 'noexec'} <= set(options.strip().split(',')),
+                            f'unprivileged mount lost required options: {options}')
+                    read_sync = '''
 import os, sys
 with open(sys.argv[1] + '/source', 'rb') as file:
     assert file.read() == bytes.fromhex(sys.argv[2])
@@ -1603,14 +1629,14 @@ try:
 finally:
     os.close(fd)
 '''
-                sp.run([sys.executable, '-B', '-c', read_sync, target, DATA.hex()],
-                       check=True, timeout=10, **persona)
-                if action == 'signal':
-                    holder.terminate()
-                else:
-                    sp.run([helper, '-u', '--', target], check=True, timeout=5, **persona)
-                require(holder.wait(timeout=15) == 0 and mount_identity(target) is None,
-                        f'unprivileged mount did not detach and return: {mount_log.read_text()}')
+                    sp.run([sys.executable, '-B', '-c', read_sync, target, DATA.hex()],
+                           check=True, timeout=10, **persona)
+                    if action == 'signal':
+                        holder.terminate()
+                    else:
+                        sp.run([helper, '-u', '--', target], check=True, timeout=5, **persona)
+                    require(holder.wait(timeout=15) == 0 and mount_identity(target) is None,
+                            f'unprivileged mount did not detach and return: {mount_log.read_text()}')
                 leader, _ = current_leader()
                 rows = tuple(journal_commands(journal(leader), committed_only=True))
                 require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
@@ -1624,8 +1650,16 @@ finally:
                     check_retry_commands(journal(i), rows)
                     require(fingerprint(seeded[i][1][0]) == fingerprints[i], 'unprivileged mount changed a member')
                 baseline = rows
-                print(f'unprivileged {action}: exact bytes, file and directory fsync, '
-                      f'grant {number} returned at {rows[-1][1]}', flush=True)
+                if action == 'helper refusal':
+                    require(mount_log.read_text().strip() == 'cluster filesystem mount: '
+                            'fusermount closed its socket without sending a device descriptor; '
+                            'fusermount exit status: 42; '
+                            f'writer grant {number} returned at committed index {rows[-1][1]}',
+                            f'wrong silent helper diagnostic: {mount_log.read_text()}')
+                    print(f'silent helper exit 42: no attachment, grant {number} returned at {rows[-1][1]}', flush=True)
+                else:
+                    print(f'unprivileged {action}: exact bytes, file and directory fsync, '
+                          f'grant {number} returned at {rows[-1][1]}', flush=True)
             return
         if args.observation_phase:
             target, holder, log = first = start_mount(1)

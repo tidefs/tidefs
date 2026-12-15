@@ -811,6 +811,7 @@ dependencies = [
  "nix",
  "page_size",
  "pkg-config",
+ "rustix",
  "serde",
  "smallvec",
  "tempfile",

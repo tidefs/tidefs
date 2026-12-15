@@ -56561,8 +56561,11 @@ reproduced inheritance by an unrelated child. TideFS now clears close-on-exec
 only in the mount helper's child process. Unprivileged clustered attachment
 and exact grant return still pass.
 
-**Taken — session 6952, refuse incomplete pure Linux fusermount replies.**
-Validate descriptor receipt and preserve helper failure diagnostics and clustered handback.
+The [pure Linux helper refusal test](../validation/clustered-filesystem/README.md#check-a-mount-helper-that-sends-no-descriptor)
+verified that a silent helper exit now reports the missing descriptor and
+the helper's exit status. The unused grant still returns, and a successor
+reads the unchanged bytes. Incomplete replies are refused and any excess
+descriptors are closed.
 
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before

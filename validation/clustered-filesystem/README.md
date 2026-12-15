@@ -2452,6 +2452,23 @@ socket and the unrelated child did not. The pure FUSE unit suite and the
 no-libfuse CLI tests for unprivileged handback and kernel mount refusal
 passed. This test does not change or qualify mountpoint selection on teardown.
 
+### Check a mount helper that sends no descriptor
+
+With a pure Linux CLI built without libfuse, add `--silent-mount-helper`
+to `--mounted --unprivileged-holder UID`. The first holder invokes a test
+helper that exits 42 without sending a descriptor or writing stderr.
+On Linux `6.8.0-147-generic`, the old CLI returned the unused grant at
+index 6 but printed no cause. The fixed CLI reported the missing device
+descriptor and helper exit status, refused attachment, and returned the
+same grant at index 6. The next holders used real `fusermount3`, read the
+exact bytes, and returned their grants. Voter journals agreed and member
+bytes stayed unchanged.
+
+Socket tests also covered a payload without a descriptor, two descriptors,
+and truncated ancillary data. Refusal closed all received copies; the
+normal unprivileged mount and kernel-refusal controls still passed.
+These tests do not qualify teardown after mountpoint replacement.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.

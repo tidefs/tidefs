@@ -189,6 +189,30 @@ Theorem fusermount_socket_exec_is_scoped socket prepared :
   fusermount_socket_for_child socket true false = None.
 Proof. repeat split. Qed.
 
+(* An untruncated reply containing exactly one descriptor can supply the
+   channel. Here the descriptors are already classified as SCM_RIGHTS.
+   A refusal before attachment leaves an idle grant eligible for return. *)
+Definition fusermount_reply_channel (has_payload truncated : bool) (rights : list nat) :=
+  if has_payload && negb truncated then
+    match rights with device :: nil => Some device | _ => None end
+  else None.
+
+Theorem fusermount_reply_requires_one_complete_descriptor payload truncated rights device :
+  fusermount_reply_channel payload truncated rights = Some device <->
+  payload = true /\ truncated = false /\ rights = device :: nil.
+Proof.
+  split.
+  - unfold fusermount_reply_channel.
+    destruct payload, truncated; simpl; try discriminate.
+    destruct rights as [|fd [|next rest]]; try discriminate.
+    intros H. inversion H. auto.
+  - intros (-> & -> & ->). reflexivity.
+Qed.
+
+Theorem refused_unattached_fusermount_preserves_idle_return rights :
+  fusermount_reply_channel false false rights = None /\ may_return Idle true = true.
+Proof. split; reflexivity. Qed.
+
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 
