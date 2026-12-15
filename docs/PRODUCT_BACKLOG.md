@@ -38084,13 +38084,44 @@ symlinks plus the availability probe (52 total).
 Guest b851 `m3-b851-native-symlink-005-counters.SocCBC`, checkset
 `25106b5036edf5515047f221c950907c51a12ffe03dd9b1bc6f3f3dec4e9105c`.
 
-**Taken — session b851, `generic/005` publication-stage attribution.**
-Use a private timing-only module on the same VM kernel to measure the
-unchanged row at the admission, graph preparation, publication and
-installed-graph verification boundaries. Keep the uninstrumented
-module as the control; reject results if probe overhead changes the
-conclusion. This does not claim another publication protocol or broaden
-namespace support.
+A separate timing-only module attributed the unchanged row. Three
+control/probe pairs all passed; median elapsed was 0.984 s without the
+probe and 0.996 s with it (1.25% higher). The first diagnostic harness
+failed after the upstream test passed because it tried to unmount a
+directory that xfstests had already unmounted. The corrected harness
+checked that mount state before reading the completed trace. No result
+from the first harness is used below.
+
+The 149 calls reaching the mutation planner were 2 regular creates, 52
+symlink creates, 54 unlinks and 41 explicit time updates. These are sums
+of median aggregate wall times for each operation kind, not exclusive
+CPU time or percentiles:
+
+| Stage | Time across the row (ms) |
+| --- | ---: |
+| Writer admission | 4.7 |
+| Plan, including predecessor graph checks | 223.9 |
+| Publish and settle the raw graph | 169.6 |
+| Verify the installed filesystem | 208.6 |
+
+Inside publication, framing took 23.0 ms, writing append and prepare
+plus its barrier took 88.2 ms, and activation took 55.4 ms. This already
+includes the underlying device wait; do not add the independent flush
+counter time to it. About 383 ms of the instrumented run was outside
+these mutation calls, including the test harness and lookup. Against
+the unchanged ext4 result, eliminating the entire measured publisher
+alone would still leave the row over budget. At unchanged nonmutation
+cost and publication time, eliminating both graph stages alone would
+also be insufficient. Those are diagnostic subtractions, not predicted
+speedups. Keep the two selector barriers and fail-closed checks until
+an equivalent mechanism passes the full path. The probe is not part of
+TideFS or a release package.
+
+Private module source `fe9b26386ae649851e9833ae4ff8d833a6b3f50e`;
+guest b851 `m3-b851-native-symlink-005-stage-build.HJSZfY` manifest
+`ddce73e1302ca1ab9106c4f245cad8b0a9d3ae0a1f1b7b0c7ba93c46b7296e0a`;
+`m3-b851-native-symlink-005-stage-run.wJwRJK` checkset
+`9d893990f75fd5735c48afb4e8327f5c94add8396b6d12cd15b3692da7f4bb00`.
 
 **Native ordinary VFS removes the last name of an existing symlink.**
 The shared signed unlink publishes the new directory, inode membership and
