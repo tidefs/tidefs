@@ -284,6 +284,8 @@ def main():
                    help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--signal-stop', action='store_true',
                    help='send SIGTERM to an attached holder instead of unmounting it')
+    p.add_argument('--stop-after-canceled-receive', action='store_true',
+                   help='cancel a queued FUSE attribute query before the holder can receive it')
     p.add_argument('--stop-during-edit', action='store_true',
                    help='send SIGTERM while a committed overwrite reply is held')
     p.add_argument('--stop-during-setup', action='store_true',
@@ -528,6 +530,10 @@ def main():
                          metadata is not None, args.stop_before_write, preflight is not None,
                          sync_stop is not None, confirm_stop)
     stop_observation = any(observation_stops)
+    canceled_receive = args.stop_after_canceled_receive
+    if canceled_receive and (not args.signal_stop or stop_observation or args.reply_cut
+                             or args.stop_during_edit or args.stop_during_setup):
+        p.error('--stop-after-canceled-receive requires a separate --mounted --signal-stop run')
     if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
     if stop_observation and (not args.mounted or args.signal_stop or args.stop_during_edit
@@ -1479,10 +1485,12 @@ def main():
                 mounted.append((target, proc, log))
             else:
                 env = None
-                if gate_opcode:
+                if gate_opcode or canceled_receive:
                     arm, held, resume = (args.work / f'observation-{name}' for name in ('arm', 'held', 'resume'))
                     env = gate_environment(arm, held, resume)
-                    if gate_opcode != 'OPEN':  # The shim defaults to OPEN.
+                    if canceled_receive:
+                        env['TIDEFS_TEST_FUSE_EMPTY_RECEIVE'] = '1'
+                    elif gate_opcode != 'OPEN':  # The shim defaults to OPEN.
                         env[f'TIDEFS_TEST_FUSE_{gate_opcode}'] = '1'
                 target, proc, log = first = start_mount(1, env=env)
                 mounted.append(first)
@@ -1674,6 +1682,48 @@ def main():
                     print('SIGTERM waited for the pending rename confirmation, then interrupted the sync barrier', flush=True)
                 else:
                     print(f'SIGTERM interrupted the mounted {operation} before the reply was delivered', flush=True)
+            elif canceled_receive:
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                # Exiting with an ordinary file fd can enqueue a forced
+                # FUSE_FLUSH. An O_PATH fd has no FUSE file handle to flush.
+                fd = os.open(target / 'source', os.O_PATH)
+                statx = '''
+import ctypes, sys
+libc = ctypes.CDLL(None)
+buf = (ctypes.c_uint64 * 32)()
+sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
+'''
+                try:
+                    # Check the calling path once and drain earlier requests.
+                    call = [sys.executable, '-B', '-c', statx, str(fd)]
+                    sp.run(call, pass_fds=(fd,), check=True, timeout=5)
+                    arm.touch()
+                    caller = sp.Popen(call, pass_fds=(fd,))
+                    try:
+                        wait_for(lambda: held.exists() and held.stat().st_size != 0,
+                                 'holder did not see pending FUSE input', seconds=5)
+                        require(caller.poll() is None, 'attribute caller did not wait for FUSE')
+                        caller.kill()
+                        require(caller.wait(timeout=2) == -signal.SIGKILL, 'attribute caller was not canceled')
+                        resume.touch()
+                        wait_for(lambda: 'FUSE device no longer readable' in log.read_text()
+                                 or proc.poll() is not None, 'holder did not confirm an empty queue', seconds=2)
+                        require(proc.poll() is None, f'FUSE queue did not become empty: {log.read_text()}')
+                        proc.terminate()
+                        try:
+                            result = proc.wait(timeout=2)
+                        except sp.TimeoutExpired:
+                            raise RuntimeError('holder stayed in an empty FUSE receive after SIGTERM') from None
+                        require(result == 0 and not target.is_mount(),
+                                f'holder did not detach and return its grant: {log.read_text()}')
+                    finally:
+                        if caller.poll() is None:
+                            resume.touch(exist_ok=True)
+                            caller.kill()
+                            caller.wait(timeout=10)
+                finally:
+                    os.close(fd)
+                print('SIGTERM stopped the holder after the kernel canceled the queued request', flush=True)
             elif args.stop_during_setup:
                 try:
                     _, size = dropped.get(timeout=5)

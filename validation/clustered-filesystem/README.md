@@ -2332,6 +2332,15 @@ returns the grant. The test verifies the exact return in all three
 journals and reads the unchanged file through a successor mount. The
 old CLI exited on the signal and left the grant outstanding.
 
+Add `--stop-after-canceled-receive` to pause the holder after the kernel
+reports a queued attribute request but before the holder reads it. Kill
+the caller and verify that the kernel queue is empty before letting the
+holder continue. On Linux 6.8, the baseline stayed blocked in the empty
+device read after `SIGTERM`. The fix returned to polling, stopped, and
+returned grant 1 at index 6 without recording an edit. A successor read
+the unchanged bytes. Ordinary unmount and a held reply to a dispatched
+write passed in separate runs.
+
 In a separate work directory, add `--overwrite --reply-cut abandon`.
 The fixture withholds the reply to a committed edit. After `SIGTERM`,
 the mount stops but returns an error, and the cold voters still refuse

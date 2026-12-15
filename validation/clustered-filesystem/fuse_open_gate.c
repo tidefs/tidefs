@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <linux/fuse.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,29 @@ static void hold_request(unsigned long long node)
     _exit(83);
 }
 
+int poll(struct pollfd *fds, nfds_t n, int timeout)
+{
+    int (*real_poll)(struct pollfd *, nfds_t, int) = dlsym(RTLD_NEXT, "poll");
+    const char *arm = getenv("TIDEFS_TEST_FUSE_OPEN_ARM");
+    struct stat stream, device;
+    if (!real_poll)
+        _exit(80);
+    int result = real_poll(fds, n, timeout);
+    if (result != 1 || n != 2 || timeout != -1 || fds[0].revents ||
+        fds[1].revents != POLLIN || !getenv("TIDEFS_TEST_FUSE_EMPTY_RECEIVE") ||
+        !arm || access(arm, F_OK) || fstat(fds[1].fd, &stream) || stat("/dev/fuse", &device) ||
+        !S_ISCHR(stream.st_mode) || stream.st_rdev != device.st_rdev || unlink(arm))
+        return result;
+    hold_request(0);
+    /* Confirm cancellation emptied the kernel queue. Return the original
+       readiness result without consuming any request in the shim. */
+    struct pollfd fuse = { .fd = fds[1].fd, .events = POLLIN };
+    if (real_poll(&fuse, 1, 0) != 0)
+        _exit(84);
+    fputs("FUSE device no longer readable after caller cancellation\n", stderr);
+    return result;
+}
+
 ssize_t read(int fd, void *buf, size_t count)
 {
     ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
@@ -37,7 +61,8 @@ ssize_t read(int fd, void *buf, size_t count)
     if (!real_read)
         _exit(80);
     ssize_t n = real_read(fd, buf, count);
-    if (n < (ssize_t)sizeof(header) || !arm || access(arm, F_OK) != 0)
+    if (n < (ssize_t)sizeof(header) || !arm || access(arm, F_OK) != 0 ||
+        getenv("TIDEFS_TEST_FUSE_EMPTY_RECEIVE"))
         return n;
     memcpy(&header, buf, sizeof(header));
     int rename = getenv("TIDEFS_TEST_FUSE_RENAME") != NULL;

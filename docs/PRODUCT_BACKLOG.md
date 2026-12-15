@@ -56037,9 +56037,11 @@ budget. A [Linux 7.4-rc6 repeat](../validation/clustered-filesystem/README.md#st
 also traced the mount-wide `SYNCFS` request and its `EINTR` reply before
 grant return. A successor read the unchanged file.
 
-**Taken — session 6952, stop native clustered FUSE after canceled receive readiness.**
-Check shutdown if Linux removes a request between readiness and device
-read. Keep dispatched edits on their existing confirmation path.
+**Stop native clustered FUSE after a queued request is canceled.** The
+[Linux receive test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm)
+emptied the queue between poll and device read. The holder now stops
+and returns its grant instead of blocking in the device read. Ordinary
+unmount and confirmation of dispatched writes still work.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
