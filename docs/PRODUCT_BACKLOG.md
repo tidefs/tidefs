@@ -32163,10 +32163,12 @@ The [same-media trial](../validation/local-read-progress/README.md#test-seeking-
 kept the cache charge and verification checks. Mixed-read timing ranges
 overlapped at both widths. Keep the existing manifest lookup.
 
-**Taken — session 1550, warm page residency comparison.**
-Compare a resident warm page with per-read discard advice on the same
-mounted carriers. Check owner activity and sparse-worker dispatch.
-Change no runtime policy.
+**Measured — a resident warm page can bypass the TideFS owner.**
+In the [six-round comparison](../validation/local-read-progress/README.md#compare-warm-reads-with-and-without-page-discard),
+32 KiB TideFS warm p95 fell from 103 to 10 µs without warm-page discard
+advice. The sparse reader then ran inline because no recent warm owner
+hit triggered worker dispatch. Test any dispatch change against both
+cache conditions. No runtime policy changed.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

@@ -74,7 +74,8 @@ def p95(spans):
     return sorted(end - begin for begin, end in spans)[(95 * len(spans) - 1) // 100]
 
 
-def measure(root, pool, body, offsets, mixed, *, reference_counters=arc, parked_files=PARKED):
+def measure(root, pool, body, offsets, mixed, *, reference_counters=arc, parked_files=PARKED,
+            discard_warm=True):
     assert os.statvfs(root).f_flag & os.ST_RDONLY
     pairs = threading.Barrier(2, timeout=15) if mixed else None
     scan, warm = [], []
@@ -111,7 +112,8 @@ def measure(root, pool, body, offsets, mixed, *, reference_counters=arc, parked_
         def read_warm():
             try:
                 for _ in offsets:
-                    os.posix_fadvise(hot, 0, PAGE, os.POSIX_FADV_DONTNEED)
+                    if discard_warm:
+                        os.posix_fadvise(hot, 0, PAGE, os.POSIX_FADV_DONTNEED)
                     pairs.wait()
                     start = time.monotonic_ns()
                     data = os.pread(hot, PAGE, 0)
@@ -141,7 +143,7 @@ def measure(root, pool, body, offsets, mixed, *, reference_counters=arc, parked_
         assert os.pread(cold, PAGE, len(body)) == b''
     delta = {key: after[key] - value for key, value in before.items() if after[key] != value}
     if pool:
-        assert delta.get('hits', 0) == (len(offsets) if mixed else 0), delta
+        assert delta.get('hits', 0) == (len(offsets) if mixed and discard_warm else 0), delta
         assert delta.get('misses', 0) == len(offsets) and not delta.get('fills', 0), delta
     overlap = sum(max(c0, h0) < min(c1, h1) for (c0, c1), (h0, h1) in zip(scan, warm))
     return dict(elapsed_ns=elapsed, cold_mib_s=round(len(offsets) * PAGE * 1e9 / (elapsed * (1 << 20)), 3),

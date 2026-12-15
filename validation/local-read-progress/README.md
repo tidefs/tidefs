@@ -322,6 +322,45 @@ The default TideFS configuration trailed the kernel CephFS client on
 that measure. Keep the 128 KiB default; the earlier full-file scan showed
 that narrower chunks can increase member traffic.
 
+### Compare warm reads with and without page discard
+
+Run `fixed-ceph-reference.sh TIDEFSCTL SCRATCH 6 --warm-residency` in the
+same private mount and network runtime. This mode keeps the exact mixed
+workload above in both arms. One arm asks to discard the warm page
+before each pair. The other primes that page once and requests no discard.
+Both arms check the scan and warm bytes, the final 97 bytes, and EOF.
+
+The guest used Linux 7.0.0-44, the TideFS read path from
+`tidefs/tidefs@cc42e2c686`, OpenZFS 2.2.2 tools with a 2.4.1 kernel
+module, and CephFS 19.2.3. CephFS used one replica on loopback with a
+4 MiB stripe unit, stripe count of one, and 4 MiB objects. The comparison
+does not establish equivalent physical I/O or distributed performance.
+The table reports the median (range) across six batches per arm.
+
+| Carrier | Warm p95 with discard, µs | Warm p95 without discard, µs | Scan with discard, MiB/s | Scan without discard, MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS, 128 KiB | 105 (98–115) | 12 (10–16) | 5.03 (4.66–5.40) | 4.52 (3.67–5.49) |
+| OpenZFS, 128 KiB | 31 (25–70) | 30 (25–55) | 6.44 (6.04–6.64) | 6.12 (4.79–6.68) |
+| TideFS, 32 KiB | 103 (74–141) | 10 (7–17) | 9.73 (8.24–10.48) | 12.63 (9.06–13.80) |
+| OpenZFS, 32 KiB | 24 (17–29) | 28 (24–32) | 13.03 (12.06–16.12) | 13.09 (12.54–14.82) |
+| CephFS kernel client | 569 (551–624) | 15 (9–18) | 6.56 (5.24–6.95) | 8.16 (7.10–8.56) |
+| CephFS FUSE client | 532 (523–570) | 345 (272–355) | 4.02 (3.69–4.17) | 4.17 (3.93–4.48) |
+
+With discard advice, TideFS recorded 128 warm owner hits and dispatched
+128 scan requests to workers per batch. Without advice, it recorded no
+warm owner payload reads and dispatched no scan reads to workers. The
+128 scan misses took the inline path. These counters distinguish the
+observed TideFS paths: the faster warm reads did not exercise the owner
+cache. The OpenZFS ARC counters did not distinguish the two conditions,
+and the fixture does not collect comparable CephFS residency counters.
+The advice is not a flush of every cache level.
+
+Without discard advice, 32 KiB mixed scan ranges overlapped for TideFS
+and OpenZFS. TideFS at 128 KiB still trailed the kernel CephFS client on
+scan rate. These results do not isolate the cost of inline dispatch:
+not asking for discard also changes warm-reader coordination. Use both
+arms as controls for any future change to worker admission.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run

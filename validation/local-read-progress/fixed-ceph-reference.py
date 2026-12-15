@@ -66,6 +66,7 @@ def main(args):
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == workload.PAGE and 1 <= args.rounds <= 8
     assert not workload.command('zpool', 'list', '-H', '-o', 'name'), 'expected no unrelated ZFS pools'
+    compare_widths = args.chunk_widths or args.warm_residency
     workload.configure('one')
     workers = Path('/run/tidefs/worker-slots')
     workers.mkdir(mode=0o755)
@@ -75,10 +76,10 @@ def main(args):
     count = 128
     chunk = workload.CHUNK
     body = random.Random(421).randbytes(count * chunk)
-    parked = () if args.chunk_widths else workload.PARKED
+    parked = () if compare_widths else workload.PARKED
     files = [*parked, ('cold', body)]
     order = list(range(count))
-    widths = (128 << 10, 32 << 10) if args.chunk_widths else (chunk,)
+    widths = (128 << 10, 32 << 10) if compare_widths else (chunk,)
     with tempfile.TemporaryDirectory(prefix='fixed-ceph-reference-', dir=args.runtime) as scratch, ExitStack() as stack:
         work = Path(scratch)
         carriers = {}
@@ -92,7 +93,7 @@ def main(args):
                 pool.export()
 
         for width in widths:
-            suffix = f'-{width // 1024}k' if args.chunk_widths else ''
+            suffix = f'-{width // 1024}k' if compare_widths else ''
             tide = workload.Pool(args.tidefs, work / f'tidefs{suffix}', b's')
             stack.callback(tide.close)
             tide.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(width)
@@ -110,7 +111,7 @@ def main(args):
         ceph.mkdir()
         with ceph_mount(args.runtime, ceph, kernel=False, writable=True) as root:
             workload.seed(root, [('payload', workload.HOT), *files])
-            layout = os.getxattr(root / 'cold', 'ceph.file.layout').decode() if args.chunk_widths else None
+            layout = os.getxattr(root / 'cold', 'ceph.file.layout').decode() if compare_widths else None
         if layout:
             print(json.dumps(dict(ceph_file_layout=layout)), flush=True)
 
@@ -123,34 +124,41 @@ def main(args):
 
         labels = list(carriers)
         for seq in range(args.rounds):
-            if args.chunk_widths:
+            if compare_widths:
                 random.Random(422 + seq).shuffle(order)
             elif seq == 0:
                 random.Random(422).shuffle(order)
             offsets = [(part * chunk) + workload.PAGE for part in order]
-            for mixed in ((False, True) if seq % 2 == 0 else (True, False)):
-                start = (seq + int(mixed)) % len(labels)
+            conditions = ((True, True), (True, False)) if args.warm_residency else ((False, True), (True, True))
+            for mixed, discard in (conditions if seq % 2 == 0 else reversed(conditions)):
+                start = (seq + int(discard if args.warm_residency else mixed)) % len(labels)
                 for label in labels[start:] + labels[:start]:
-                    phase = f'{seq}-{mixed}-{label}'
+                    phase = f'{seq}-{mixed}-{discard}-{label}'
                     mount, pool, width, counters = carriers[label]
                     with mount(phase) as root:
                         if layout is not None and label.startswith('ceph-'):
                             assert os.getxattr(root / 'cold', 'ceph.file.layout').decode() == layout
                         result = workload.measure(root, pool, body, offsets, mixed,
-                                                  parked_files=parked, reference_counters=counters)
-                        if pool and args.chunk_widths:
+                                                  parked_files=parked, reference_counters=counters,
+                                                  discard_warm=discard)
+                        if pool and compare_widths:
                             status = pool.status()
                             result['pinned_manifest'] = status['mounted_direct_manifest_cache']['pool']
                     if pool:
                         deferred = result['activity'].get('fixed_reads_deferred', 0)
-                        assert (0 < deferred <= count) if mixed else deferred == 0, result
-                        if args.chunk_widths:
+                        if mixed and discard:
+                            assert 0 < deferred <= count, result
+                        else:
+                            assert deferred == 0, result
+                        if compare_widths:
                             manifest = result['pinned_manifest']
                             # The cold reader closed in measure; counters remain, the charge does not.
                             assert manifest['retained_bytes'] == manifest['retained_entries'] == 0, manifest
-                            assert (manifest['hits'] > 0) == mixed, manifest
-                            assert manifest['fills'] == int(mixed), manifest
-                    extra = dict(width_kib=width // 1024 if width else None) if args.chunk_widths else {}
+                            assert manifest['fills'] == int(deferred > 0), manifest
+                            assert manifest['hits'] == max(0, deferred - 1), manifest
+                    extra = dict(width_kib=width // 1024 if width else None) if compare_widths else {}
+                    if args.warm_residency:
+                        extra['warm_discard_advice'] = discard
                     print(json.dumps(dict(build=label, mixed=mixed, count=count, round=seq,
                                           **extra, **result)), flush=True)
         assert not workload.command('zpool', 'list', '-H', '-o', 'name'), 'reference remains imported'
@@ -161,7 +169,9 @@ if __name__ == '__main__':
     p.add_argument('tidefs', type=Path)
     p.add_argument('runtime', type=Path)
     p.add_argument('--rounds', type=int, default=4)
-    p.add_argument('--chunk-widths', action='store_true', help='compare 128 and 32 KiB TideFS and OpenZFS settings')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--chunk-widths', action='store_true', help='compare 128 and 32 KiB TideFS and OpenZFS settings')
+    mode.add_argument('--warm-residency', action='store_true', help='compare mixed reads with and without warm-page discard advice')
     args = p.parse_args()
     for name in ('tidefs', 'runtime'):
         setattr(args, name, getattr(args, name).resolve(strict=True))
