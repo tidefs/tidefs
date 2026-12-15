@@ -12,8 +12,10 @@ import struct
 
 EVENT = struct.Struct('<6Qq2I')
 DATA_PHASES = ('prepare', 'commit', 'selector', 'tail', 'final')
+COMMIT_PHASES = ('body', 'allocator', 'stage', 'metadata', 'root_inputs', 'checkpoint')
+DETAIL = rb'(?: ' + rb' '.join(f'{name}_ns=(\\d+)'.encode() for name in COMMIT_PHASES) + rb')?'
 DATA_TRACE = re.compile(rb'tidefs-data-phase: ino=(\d+) outcome=(inline|continued|clean) '
-                        + rb' '.join(f'{name}_ns=(\\d+)'.encode() for name in DATA_PHASES))
+                        + rb' '.join(f'{name}_ns=(\\d+)'.encode() for name in DATA_PHASES) + DETAIL + rb'\n')
 
 
 def bounds(spans, start, end):
@@ -67,9 +69,13 @@ def read_row(path):
             inode, outcome, *values = match.groups()
             inode = int(inode)
             assert inode not in data_sync, inode
-            data_sync[inode] = (outcome.decode(), dict(zip(DATA_PHASES, map(int, values))))
+            for_calc = dict(zip(DATA_PHASES + COMMIT_PHASES, (int(x) if x else 0 for x in values)))
+            subtotal = sum(for_calc[k] for k in COMMIT_PHASES)
+            assert subtotal <= for_calc['commit'], (inode, for_calc)
+            data_sync[inode] = (outcome.decode(), for_calc, values[len(DATA_PHASES)] is not None)
         assert data_sync.keys() == {file['inode'] for file in app['files']}, data_sync.keys()
     by_outcome = defaultdict(list)
+    commit_by_outcome = defaultdict(list)
     start, end = app['window']
     counts = {}
     for role, stream in [('owner', owner), ('provider', provider)]:
@@ -89,9 +95,11 @@ def read_row(path):
                 'member_overlap': occupied(bounds(media['owner'] + media['provider'], rx, tx)),
             })
             if phase == 'fdatasync':
-                outcome, durations = data_sync[file['inode']]
-                assert sum(durations.values()) <= tx - rx, (file['name'], outcome, durations)
+                outcome, durations, detailed = data_sync[file['inode']]
+                assert sum(durations[k] for k in DATA_PHASES) <= tx - rx, (file['name'], outcome, durations)
                 by_outcome[outcome].append({**groups[phase][-1], **durations})
+                if detailed:
+                    commit_by_outcome[outcome].append(durations)
         # RELEASE can arrive after close returns. Retain the timing relation,
         # but do not assume completion must follow RELEASE acknowledgement.
         close_end = file['stages'][-1][-1]
@@ -129,6 +137,13 @@ def read_row(path):
                                   for key in ('app', 'pre_ingress', 'dispatch_to_reply', *DATA_PHASES)},
                       'operation_ms': {key: summary([s[key] for s in samples]) for key in DATA_PHASES}}
             for outcome, samples in sorted(by_outcome.items())
+        }
+    if commit_by_outcome:
+        out['commit_detail'] = {
+            outcome: {'count': len(samples),
+                      'wall_ms': {key: round(sum(s[key] for s in samples) / 1e6, 3)
+                                  for key in ('commit', *COMMIT_PHASES)}}
+            for outcome, samples in sorted(commit_by_outcome.items())
         }
     return out
 
