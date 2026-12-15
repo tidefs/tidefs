@@ -15959,6 +15959,42 @@ same 81-byte singleton transcript without a tree frontier and reserves
 private fallible scratch for the variable selected-receipt transcript. The
 QA results above cannot qualify the rejected revisions.
 
+The ordered overwrite change landed on `master` with the native stack
+fix and serial fixture in `69bc0885f`, `a153eb1a5` and `4dda25e34`.
+The installed package from `627f184f3` passed the workspace and native
+builds, signed disconnected install and cold-prefix test on both native
+VFS and FUSE. The landing preserved independently tested upstream changes
+to the clustered-FUSE setup diagnostic and documentation. The transfer
+below is for `627f184f3`, not for the landed Git revision.
+
+| Exact QA evidence for `627f184f3` | SHA-256 |
+| --- | --- |
+| Signed transfer | `98633d6456728d25269c10f348b1bd8611144521130b65773e837641f0cca951` |
+| Disconnected installation | `5f7c9e98a5f0ad22ab582595283bfdfe443a9775bfea36975905ef0c474dd4e5` |
+| Installed runtime checksums | `bf72946307ceee868b5a591a16f7926d1735e338bbb7cb5a8ede185d546df534` |
+| Cold prefix and refusal | `6329381c0e234e044574c3a477744332fd34b10f015a3371ef543d78c433042c` |
+
+The earlier integration `318bf69a5` also passed seven installed native/FUSE
+scenarios, all 128 fresh-boot pending-prefix checks, five guest-carrier
+checks, frame/receipt/publication correspondence and six clustered
+FUSE/ublk/guest scenarios. Its signed transfer SHA-256 was
+`40438cf03a3d7fe75292473e4a1670b6fa597bb29bc09eaaff3ca91ea9bf505c`.
+The stress console index was
+`d64da03bf46a27cdf39bd44fb74db0134072132ab0133e04bf6f8d8d0200c4d3`;
+the cluster checkset was
+`f074a2eedfd2b0ec0ba0cbcb4ab09d36ae76674d2c73407a2134fc9ecead07c5`.
+With Coq 8.20.1, the focused `4367fd314` check used a scratch-only
+`Stdlib` to `Coq` import adjustment for `OrdinaryIntentBound.v`; both
+models checked with 24 closed obligations. Its checkset was
+`5e90d238f2bee444f1a679654f21ef543abc82f7b78765c4ae49b8fce5dcfe3a`.
+
+The earlier narrow pending-prefix run hit page-table corruption after six
+passes; it did not establish the first corrupt write or blame unlink.
+The native fix separates cold admission from cached-base recycling. The
+observed cold-path frame reservations fell by 2,664 bytes, without
+skipping damage checks. That measurement is not a bound on total stack
+use. The repeated installed runs did not reproduce the fault.
+
 These local virtual cuts do not qualify physical power loss, clustered
 native ownership, sustained performance, or physical FPGA operation.
 
