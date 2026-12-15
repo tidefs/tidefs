@@ -15,7 +15,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from manager import REPORT, ROOT, check_idle_history, receive, recover_return, start_manager
+from manager import REPORT, ROOT, check_idle_history, inspect_history, receive, recover_return, start_manager
 from packet import bound_packet
 from sume_control import open_serial, plan, serve
 from tap import bound_tap
@@ -280,6 +280,8 @@ def main():
     parser.add_argument('--replace-pair', action='store_true',
                         help='keep the serial line and histories for pair-wide replacement')
     recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--inspect-history', choices=PORTS, metavar='PORT',
+                          help='report the enrolled block or file session without opening the card')
     for device in PORTS:
         recovery.add_argument(f'--recover-{device}-return', type=int, metavar='SESSION',
                               help=f'confirm the old {device} grant after clean drain, without opening the card')
@@ -292,6 +294,8 @@ def main():
             not 0 < session < 1 << 64
             or args.open_ports or args.probe_paired_root or args.replace_pair):
         parser.error('return recovery requires a standalone nonzero card session')
+    if args.inspect_history and (args.open_ports or args.probe_paired_root or args.replace_pair):
+        parser.error('history inspection is a standalone command')
 
     def stopped(signum, frame):
         raise InterruptedError('launcher stopped')
@@ -299,6 +303,12 @@ def main():
     signal.signal(signal.SIGTERM, stopped)
     try:
         config = json.loads(args.config.read_bytes())
+        if args.inspect_history:
+            port = config[args.inspect_history]
+            recorded, generation, unresolved = inspect_history(Path(port['history']), port['selection'])
+            emit('attachment-history', device=args.inspect_history, session=recorded,
+                 generation=generation, unresolved=unresolved)
+            return
         if session is not None:
             reconcile(config, device, session)
             return

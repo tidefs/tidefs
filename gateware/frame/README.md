@@ -746,6 +746,22 @@ replacement, not power loss.
 
 ### Recover a busy attachment
 
+After stopping the old launcher, inspect each affected port with the original
+deployment and service account:
+
+```sh
+tidefs-sume-launch --inspect-history block /etc/tidefs/sume.json
+tidefs-sume-launch --inspect-history file /etc/tidefs/sume.json
+```
+
+Each `attachment-history` event reports the recorded `session`, `generation`,
+and `unresolved` flag. For quorum ports, `generation` is the recorded applied
+index. If the launcher lost its admission reply, use the unresolved session
+from the history rather than the last `admitted` event. Inspection opens no
+card or storage devices, changes no history, and refuses a locked or invalid
+record. It does not confirm a platform fence, validate a Pool root, or grant
+permission to recover.
+
 Do not remove or edit the history file. An owner that dies before
 positive drain leaves the record busy. Ordinary restart must refuse it.
 The trusted supervisor can ask for explicit recovery only after it has
@@ -1140,8 +1156,9 @@ For the file port, run:
 tidefs-sume-launch --recover-file-return "$SESSION" /etc/tidefs/sume.json
 ```
 
-`SESSION` is the session for that port from the launcher's `admitted`
-event. Recover each port separately. Neither command opens the card,
+Use the port's recorded `SESSION` from [history inspection](#recover-a-busy-attachment)
+if the `admitted` event is missing or stale. Recover each port separately.
+Neither command opens the card,
 serves storage requests, or acquires a grant. The launcher uses the
 original holder's authenticated drain checkpoint to confirm the exact
 recorded return with quorum. A `recovered-handback` event reports the

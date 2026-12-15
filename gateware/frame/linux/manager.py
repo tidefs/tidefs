@@ -152,13 +152,24 @@ def resume(fd, identity, retired):
     return last + 1, floor
 
 
-def check_idle_history(path, selection):
+@contextmanager
+def locked_history_reader(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as state:
         fd = state.fileno()
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError('expected a private enrolled history')
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield fd
+
+
+def inspect_history(path, selection):
+    with locked_history_reader(path) as fd:
+        return load_history(fd, binding(selection))
+
+
+def check_idle_history(path, selection):
+    with locked_history_reader(path) as fd:
         resume(fd, binding(selection), None)
 
 
