@@ -235,5 +235,40 @@ progress, not a claim about arbitrary same-inode requests.
 | Queued provider-loss arm | `adf9924df33a56308f0eff842665e358024f1032cf91f736889d51f7204faedc` |
 
 The runtime is still an opt-in cumulative prototype; no matched OpenZFS
-rerun or release integration is asserted here. `fdatasync`, kernel
-writeback, and general mutation scheduling are outside this result.
+rerun or release integration is asserted here. This full `fsync` test did
+not cover kernel writeback or general mutation scheduling.
+
+
+## Queued data-only sync
+
+The opt-in prototype now resumes a queued `fdatasync` through the same
+selector continuation as a full `fsync`. It keeps the original data-only
+validation, final Store sync, and reply credit. The Pool still publishes
+one root at a time. Kernel writeback and block-volume projections use
+their existing paths.
+
+Two paired Linux runs compared the continuation with synchronous resume
+in the same binary. A buffered file queued its `fdatasync` behind a
+held detached WRITE on another inode. After that dependency drained,
+the worker held the first selector write for the data sync. A third
+request reached FUSE userspace and was interrupted with the continuation
+enabled. With synchronous resume it stayed in the kernel until release.
+The dirty data sync advanced both selectors by one generation, and a
+subsequent clean `fdatasync` did not advance either selector. The runner
+killed the owner without export. Read-only reopen recovered both exact
+bodies and the guard.
+
+A separate run killed the worker before the first selector write. The
+original `fdatasync` and its same-handle retry returned `EIO` even after
+provider replacement. The selectors stayed unchanged. Read-only reopen
+recovered both empty predecessors and the exact guard. The original full
+`fsync` continuation also passed. Rocq checked the existing queue and
+final-sync models again. These runs test dispatch and process-loss
+recovery. They do not measure throughput or remove a durability barrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and fixture | `30f89380db6705f6dc02870446863f27bb89978d` |
+| Six mounted arms | `ae9d0407fa76368b27319ed22975fd6f700807179b993cc4292aff91296d5db6` |
+| Binary and fixture manifest | `a1cb598c198d73a001f59ae398aaa73fb322354dd160b984d2d586f0fad95254` |
+| Rocq compile and kernel check | `fccc406eb5e364dd2546ffcdd0da6db598c589c106ac2feeff3e0e8e52299a89` |
