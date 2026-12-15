@@ -462,6 +462,39 @@ files matched after refill.
 The stock path still misses the 8 MiB gate. The large timing variation
 does not establish a latency baseline for the opt-in worker below.
 
+### Buffered payload custody through FUSE
+
+The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
+ordinary 128 MiB member, `--owner-loss`, and 120 root file syncs paced over
+30 seconds. Both arms seeded the same 16 MiB victim with metadata custody
+on. In a separate import, a 4 KiB `pwrite` straddled the first two 128 KiB
+chunks and `fsync` selected the new bytes. The paired control used the same
+binary and worker but left payload tagging off. That switch was used only
+in the import that performed the overwrite, not during destroy or refill.
+
+A read-only reopen before destroy checked the selected descriptor and both
+changed chunk receipts against the exact dataset, inode, and data version.
+All three carried the same write-attempt owner when enabled and none was
+owned in the control. Neither arm had pending custody or a selected raw
+intent. The keep arm, replacement, root control, and all 120 foreground
+files matched after refill in every pair.
+
+| Payload custody | First arm | Keep / destroy refill (MiB) | Keep / destroy foreground p95 (ms) |
+| --- | --- | ---: | ---: |
+| Off | Keep | 87 / 103 | 176.680 / 151.919 |
+| On | Keep | 87 / 103 | 139.882 / 290.304 |
+| On | Destroy | 87 / 102 | 280.446 / 340.471 |
+| Off | Destroy | 87 / 103 | 284.055 / 284.197 |
+
+Both configurations cleared the 8 MiB refill gate in both orders. Payload
+tagging did not increase refill capacity in this workload, which left no
+unselected payload at destroy. The higher destroy-arm p95 in both tagged
+pairs leaves the latency gate open: the samples measure the later root
+workload, not the cost of tagging in the named write. The run did not time
+the first retry at pressure. This does not qualify production reclaim.
+
+### Earlier reclaim worker trials
+
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
 `6.8.0-147-generic`, with `--owner-loss`. Each arm completed the paced writes
 in 30.02–30.05 seconds. All three loaded pairs synced 87 MiB in the keep arm
