@@ -25732,6 +25732,15 @@ for other reads and writes. The policy must remain fixed while clients
 or providers are live; configuration replacement and fairness are not
 qualified. The runtime remains private.
 
+**Not landed — reuse the shared WRITE worker's empty pipe.**
+The [short-transfer test](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#reuse-the-shared-write-workers-empty-pipe)
+verified that the worker discarded its partially drained pipe and wrote
+only the next request's bytes to a different member. All 24 matched runs
+reopened byte-exact. At 64 KiB with two clients the trial's median fell
+from 1.325 to 0.842 MiB/s; OpenZFS reached 3.743 MiB/s. Guest contention
+was high. Leave the provider unchanged and prioritize placement and
+publication work over another transfer setup optimization.
+
 **Bounded host media-worker scratch, private candidate:** `21ecd7644`
 limits the provider's read/write scratch to 512 KiB per worker, plus
 16 KiB for stable write readback. A 16 MiB request runs in pieces. The

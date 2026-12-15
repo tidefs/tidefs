@@ -562,3 +562,54 @@ is established but a paired speedup is not. Keep the candidate off `master`.
 | Mounted barrier faults | `bf11a4c45495ba14fa5030a2001cd5c38c70d2e40828d09b464e4f6611952c56` |
 | 18 diagnostic rows | `d0b65b389a395763bb84810edb988874955b201c0bcd6212d2079c056470f31e` |
 | 32 untraced rows | `34644cf5088e8c6356081e5f069e749b910ffa23a325197226290f98a1a5c7ed` |
+
+## Reuse the shared WRITE worker's empty pipe
+
+The detached WRITE worker transfers the sealed body to the member. This
+trial keeps one empty pipe per worker after each complete transfer. A
+short or failed transfer drops both ends before the worker replies. The
+worker still closes the request's member and import descriptors before
+replying. The Pool keeps the barrier, stable readback, and root decision.
+
+A one-worker Linux fault test used a file-size limit to let only the
+first byte of the second transfer reach its member. Both providers
+returned `EIO`; neither kept the partially drained pipe. The next two
+requests to another member wrote their exact bytes. The parent retained
+no idle pipe. The trial retained one after success and reused that same
+pipe for the next successful request. Rocq checked the abstract rule
+that a short transfer cannot return a pipe to the idle state. This is a
+worker isolation test, not a mounted fault or an owner-loss test.
+
+The mounted comparison used the same owner executable across the two
+provider roles and the ordinary TideFS control. Each run wrote 16 files,
+synced and closed each file, then synced the directory. All 24 timed runs
+reopened read-only and checked exact bytes. Each cell below is the median
+of three interleaved runs on the same disposable ext4 backing. Each cell
+reports throughput in MiB/s and application file p95 in milliseconds.
+
+| Workload | Fresh pipe | Reused pipe | Ordinary TideFS | OpenZFS |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB, 1 client | 0.068 / 198.54 | 0.085 / 110.04 | 0.071 / 172.28 | 0.131 / 177.21 |
+| 64 KiB, 2 clients | 1.325 / 177.86 | 0.842 / 374.18 | 1.335 / 238.70 | 3.743 / 14.87 |
+
+Guest CPU steal ranged from 21.1% to 37.8%. Keep the trial off `master`:
+the one-client change was inconsistent and the two-client median was
+worse. The pipe identity test establishes reuse, but the timing rows do
+not count mounted transfers or syscalls. This change saves no publication
+barrier and does not qualify the detached allocator for general writes.
+
+Run `validation/host-write-pipe/pipe-fault.py PROVIDER SCRATCH fresh|reuse`
+in a private mount namespace on disposable Linux. For the timing, use the
+existing `detached_compare.py` with `--write-only --preallocate --files 16`,
+changing only the provider executable between hosted roles.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged provider and owner source baseline | `aa516e9027b61f2cbb53f135822970787dd11c8c` |
+| Trial and model | `9b21c63fab359144917048a8e60948aa4eb30097` |
+| Worker failure fixture | `b06d987a9503952051b6ad4e3e8751da1591b937` |
+| Mounted timing | `038456b137396e7306c6d26c914a7fa592d3925816e04c32647c3f27ccf88894` |
+| Worker failure and pipe identity | `1f8b81682cf713e22d9c20100a97bf8ec5389a4f52fdbbac8b9b445f27455b4c` |
+| Binary and timing fixture manifest | `34e3e4b55b245d3e57039d003bf24b17dc18403e143c0da0e33b96d5c1f12ba9` |
+| Rocq compile and kernel check | `ad225ffc8dacec4017548954b22a909971eb2eb5d61e6e2ecd597a9c0adb1011` |
+| Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
