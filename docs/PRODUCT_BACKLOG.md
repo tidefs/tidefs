@@ -43663,6 +43663,17 @@ new spelling stays private; native reader behavior and matched OpenZFS
 performance have not been qualified. Session five retains mounted claim
 ownership; Store work must preserve prior claims and the recovery floor.
 
+The same private spelling passed a focused native read-only handoff on
+pinned Linux 7.3.8 inside VM 104. FUSE wrote and exported three 4 MiB
+files. Native VFS read all three exactly. The selected tree contained
+three compact bodies; the damaged body occupied 2,991 bytes and decoded
+to the original 5,055 bytes. Flipping one stored byte made the native
+mount refuse with `EUCLEAN`; restoring the byte made all three file
+hashes match again. All three native boots left their member bytes
+unchanged. This does not cover the ACL/xattr workload or a native block
+attachment, and it does not change the default refill result. Capture:
+`c46a3ae4328a310263684251f4cefbe176c41bf0d1b09d94b34a8beb7ce16909`.
+
 VM archives (SHA-256): 512 KiB cohort
 `47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
 default cohort
