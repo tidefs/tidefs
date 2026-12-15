@@ -61364,11 +61364,15 @@ owner. The same check verified that a later file refusal returned the exact
 unused block grant, and that an unacknowledged `BOOT` left both reservations
 intact. This checks launcher and voter behavior, not physical card startup.
 
-**Taken — snajpagent a9a267b5: install the read-only SUME PCI preflight.**
-Ship the existing two-function PCI check in the default Linux package so an
-offline receiver can run it without a compiler or source checkout. Boot the
-card model with that installed executable and the stock Linux drivers. Do not
-change the PCI profile or qualify an external endpoint.
+**The offline Linux profile includes the read-only SUME PCI preflight.**
+On `tidefs/tidefs@c999016cb5`, a signed QA bundle installed into a
+disconnected empty store, and the installed preflight matched the tested
+binary and ran without a compiler or source checkout. The Linux 7.3.8
+card-model test used the packaged binary to check both PCI functions before
+the stock drivers ran journaled ext4 over quorum virtio-blk and read the
+source through quorum virtio-fs. A cold boot under new holders verified both
+copies after clean handback. No PCI profile changed; this does not qualify
+an external endpoint or a physical board.
 
 **Journaled ext4 on quorum virtio-blk.** With the existing 4 KiB geometry,
 Linux 7.3.8 copied a file from quorum virtio-fs and synced it through ext4
