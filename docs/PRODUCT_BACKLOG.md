@@ -37287,6 +37287,35 @@ run log `4e938c3d86caaace230da905672077f8bfa89b83be462abfc1fa1e8a5e7c1c6f`.
 
 ### M3/M7: native block versus OpenZFS on the same Linux kernel
 
+**Packaged-source Linux 7.3.8, 2026-12-15:** Signed candidate
+`627f184f34133858b3a2e98dd3df2aca2a562325` supplied the CLI and recovery
+runtime. Both arms booted the same Linux 7.3.8 build from its pinned source
+and configuration, with the extra crypto options for OpenZFS 2.4.5. The
+native block module was built from the candidate source against that kernel,
+not taken from its different stock kernel build. Three alternating pairs
+each ran 12,288 synchronized 4 KiB overwrites at queue depth one on an
+8 MiB volume backed by a fresh 128 MiB disposable virtual member.
+
+| Arm | MiB/s by trial | p95 ms by trial | Median MiB/s | Median p95 ms | Spread (throughput / p95) |
+| --- | --- | --- | ---: | ---: | ---: |
+| Native block | 3.054 / 3.058 / 3.098 | 1.321 / 1.225 / 1.290 | 3.058 | 1.290 | 1.46% / 7.48% |
+| OpenZFS zvol | 5.291 / 5.419 / 5.186 | 0.969 / 0.937 / 0.976 | 5.291 | 0.969 | 4.39% / 4.04% |
+
+Every run verified all 2,048 blocks before and after the QEMU cut. The
+TideFS members were each reopened through both native block and ublk;
+the OpenZFS pools were each cold-imported. This is VM-cut evidence, not
+physical power-loss evidence. Native block reached 57.8% of reference
+throughput and 133.1% of reference p95; native p95 also exceeded the 5%
+spread cap. The performance gate remains unmet. Comparison manifest
+SHA-256: `1f41e9f75accfd824d8380496f0ac29348a112b7fa383bc9b6c52e83f1d6464c`.
+
+**Taken — session b851, ordinary native block durability cost.** Attribute
+the gap on the packaged-source 4 KiB overwrite carrier. Keep both durable
+publication boundaries and exact recovery unless a replacement proves the
+same guarantees end to end. This covers the ordinary raw-member block
+writer and its matched zvol gate, not the separate indexed-volume path,
+cluster election, or the hosted overwrite arena.
+
 Native block missed the OpenZFS target on a same-kernel QD1 direct,
 flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
 Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
