@@ -32279,6 +32279,11 @@ at 4,000 slots/s the hint raised the median on-time reply share from
 lost throughput at every tested rate. Keep the existing policy; the
 workload does not establish a default request-rate target.
 
+**Taken — session 1550, metadata-dependent dispatch counter.**
+Count fixed worker handoffs that required a recent metadata reply.
+Use the existing per-Pool and dataset activity rows. Keep policy,
+refusals, and lifetime accounting unchanged.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
