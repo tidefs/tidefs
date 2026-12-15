@@ -438,13 +438,22 @@ static void count_cold_member_sync(int fd) {
     errno = saved;
 }
 
+static int fixed_reply_sync_gate(int fd) {
+    static atomic_uint count;
+    const char *nth = getenv("TIDEFS_TEST_FIXED_REPLY_NTH_SYNC");
+    const char *arm = getenv("TIDEFS_TEST_SYNC_ARM");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    return !nth || (arm && member && !access(arm, F_OK) && exact_member(fd, member)
+        && atomic_fetch_add(&count, 1) + 1 == strtoul(nth, NULL, 10));
+}
+
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
     count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
         && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
-        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && fixed_reply_sync_gate(fd) && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
@@ -463,7 +472,7 @@ int fdatasync(int fd) {
     count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
         && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
-        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && fixed_reply_sync_gate(fd) && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;

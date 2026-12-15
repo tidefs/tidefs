@@ -5,6 +5,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack
+import errno
 import hashlib
 import json
 import mmap
@@ -37,7 +38,9 @@ def read_exact(fd):
         assert buf[:] == SLICE
 
 
-def trial(cli, scratch, hold_sync):
+def trial(cli, scratch, mode):
+    hold_sync = mode != 'free'
+    fail_sync = mode == 'failed'
     require_private_runtime()
     configure('one')
     workers = Path('/run/tidefs/worker-slots')
@@ -83,10 +86,20 @@ def trial(cli, scratch, hold_sync):
                         TIDEFS_TEST_STALL_FIRST_WORKER='tidefs-read-',
                         TIDEFS_TEST_STALL_MEMBER=str(pool.member),
                         TIDEFS_TEST_FIXED_REPLY_TRANSFERS=str(transfers))
+        if fail_sync:
+            pool.env.update(TIDEFS_TEST_STALL_FAIL_SYNC='1')
         pool.mount('writable', '--options', 'noatime', '--active-worker-limit', '3')
-        with sibling.open('r+b', buffering=0) as writer, ExitStack() as readers:
+        def close_checked(handle):
+            try:
+                os.close(handle)
+            except OSError as error:
+                assert fail_sync and error.errno == errno.EIO, error
+
+        with ExitStack() as readers:
+            writer = os.open(sibling, os.O_RDWR)
+            readers.callback(close_checked, writer)
             fd = os.open(cold, os.O_RDONLY | os.O_DIRECT)
-            readers.callback(os.close, fd)
+            readers.callback(close_checked, fd)
             pool.env.pop('LD_PRELOAD')  # CLI helpers do not participate in the mount gates.
             read_arm, read_ready, read_gate = gates['read']
             sync_arm, sync_ready, sync_gate = gates['sync']
@@ -94,8 +107,14 @@ def trial(cli, scratch, hold_sync):
                 sync_arm.touch(exist_ok=False)
 
             def sync_sibling():
-                assert os.pwrite(writer.fileno(), b'sync', 0) == 4
-                os.fsync(writer.fileno())
+                assert os.pwrite(writer, b'sync', 0) == 4
+                try:
+                    os.fsync(writer)
+                except OSError as error:
+                    assert fail_sync and error.errno == errno.EIO, error
+                    return error.errno
+                assert not fail_sync
+                return 0
 
             def payload_reads():
                 if not transfers.exists():
@@ -108,6 +127,7 @@ def trial(cli, scratch, hold_sync):
                 read = clients.submit(read_exact, fd)
                 sync = None
                 read_released = False
+                sync_released = False
                 try:
                     wait_for(read_ready.exists, pool.owner, 'no deferred payload worker reached the read gate')
                     assert not read.done()
@@ -115,12 +135,16 @@ def trial(cli, scratch, hold_sync):
                         sync = clients.submit(sync_sibling)
                         wait_for(sync_ready.exists, pool.owner, 'sibling did not reach member sync while the read was held')
                         assert not sync.done()
+                    if fail_sync:
+                        assert os.write(sync_gate, b'e') == 1
+                        sync_released = True
+                        assert sync.result(timeout=8) == errno.EIO
                     assert os.write(read_gate, b'g') == 1
                     read_released = True
                     completed = wait_for(payload_reads, pool.owner, 'both payload transfers did not finish')
                     assert len(completed) == 2 and all(count >= CHUNK for _, count in completed), completed
                     wait_channel = None
-                    if hold_sync:
+                    if mode == 'held':
                         task, = {tid for tid, _ in completed}
                         wchan = Path(f'/proc/{pool.owner.pid}/task/{task}/wchan')
                         def blocked_worker():
@@ -137,10 +161,12 @@ def trial(cli, scratch, hold_sync):
                         assert not sync.done()
                     else:
                         read.result(timeout=3)
+                        if mode == 'independent':
+                            assert not sync.done()
                 finally:
                     if not read_released:
                         os.write(read_gate, b'g')
-                    if hold_sync:
+                    if hold_sync and not sync_released:
                         os.write(sync_gate, b'g')
                 read.result(timeout=10)
                 if sync is not None:
@@ -150,16 +176,17 @@ def trial(cli, scratch, hold_sync):
         assert cache['history']['fixed_reads_pending'] == 0, cache
         pool.kill()
         pool.mount('reopen', '--read-only')
-        assert cold.read_bytes() == DATA and sibling.read_bytes() == (b'sync' if hold_sync else b'seed')
+        assert cold.read_bytes() == DATA
+        assert sibling.read_bytes() == (b'sync' if hold_sync and not fail_sync else b'seed')
         pool.export()
-        print(json.dumps({'sync_held': hold_sync, 'payload_reads': completed, 'post_read_wait': wait_channel,
-                          'read_before_sync_release': not hold_sync, 'exact_reopen': True}), flush=True)
+        print(json.dumps({'mode': mode, 'payload_reads': completed, 'post_read_wait': wait_channel,
+                          'read_before_sync_release': mode in ('free', 'independent'), 'exact_reopen': True}), flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('sync', choices=['free', 'held'])
+    parser.add_argument('sync', choices=['free', 'held', 'independent', 'failed'])
     options = parser.parse_args()
-    trial(options.cli.resolve(strict=True), options.scratch.resolve(strict=True), options.sync == 'held')
+    trial(options.cli.resolve(strict=True), options.scratch.resolve(strict=True), options.sync)
