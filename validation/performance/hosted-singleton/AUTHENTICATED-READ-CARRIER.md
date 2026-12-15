@@ -1377,6 +1377,50 @@ The next trial covered protected reclaim; matched performance remains open.
 | Diagnostic worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
 | Six failure trials | `07db8d3ebdeeedda6495f9c095858b4b3ae5919b2cc1311075950e6b93c474c0` |
 
+## Retire a hosted read after losing its status connection
+
+The optional Linux read endpoint sends a separate pipe writer with each
+read offer. The worker holds that writer through the synchronous copy
+and releases it after dropping the read member, import fence, and result
+file. If the status connection fails first, the owner fails the FUSE
+reply and keeps the slot charged. The owner then watches the pipe without
+reading or authenticating discarded data. A successful status cannot
+release the pin or deliver data before pipe release. This contract assumes
+a trusted worker that keeps the writer for the full lifetime of the lent
+references. It does not apply to a worker that delegates a reference or
+uses asynchronous member I/O without retaining the writer through drain.
+
+Six disposable Linux runs exercised two native Pool owners and four
+shared READ workers. In two early-status-loss runs, the first caller
+received `EIO` and an additional same-mount read received `EAGAIN` while
+all workers were still held. When the held worker dropped custody, that
+thread served a different Pool, then an exact retry on the first Pool.
+The other three reads on the first Pool stayed held during both replies.
+In two worker-kill runs, all four held callers received `EIO`. The new
+worker served a fresh exact read without reopening the owner. The
+switch-off deadline and worker-kill controls retained the previous
+behavior. Both Pools exported and reopened byte-exact in all six runs.
+
+The [Rocq model](../../../proofs/local-root/HostedReadCustodyPipe.v) checks
+that early status loss cannot free credit and later collection cannot
+send a second reply. It assumes correct release evidence from the
+carrier. The mounted fixture gated idle maintenance to isolate the
+read lifetime from published view withdrawal. Two focused Linux tests
+also exercised early socket close and premature success status.
+
+Keep this opt-in experiment off `master`. It adds a pipe and a descriptor
+transfer per posted read. Measure those costs before considering it for
+default use. This trial does not qualify broader foreground routing,
+restart during an active reclaim, or a write-side use of pipe custody.
+
+| Custody evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment and fixtures | `7be71bf69cc6628ae01eec7477e7f6ac2e6ef32e` |
+| Six mounted runs | `5d151e4d2ed1d9efacd4e4f0e61843454bf68fc7bb7fbb3740c1df4d5c561f13` |
+| Two Linux transport tests | `a5c07453af4be74d87b593f8e146aaadaaff85580079f60bc7646581b9fc561c` |
+| Rocq compile and kernel check | `d7e8966dee3e783b9f7af07b8d45afc614b38ea32059cf1accf4698df0d62035` |
+
+
 ## Protected reclaim at depth four
 
 In six disposable Linux trials, the Pool owner joined four hosted reads
