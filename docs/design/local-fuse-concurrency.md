@@ -622,6 +622,12 @@ threads out of service. Keep the existing reply and its charged storage
 until the completion is delivered or discarded. This is a proposed seam,
 not a claim that the current per-Pool worker is host-wide.
 
+The [live-gate experiment](../../validation/local-read-progress/README.md#check-the-live-writable-read-completion-gate)
+passed a later sync hold. It refused earlier holds with the raw gate closed.
+The next redesign should preserve those refusals or change the earlier
+publication protocol with its own proof. A successful later completion
+alone does not qualify the unchanged-read path through a whole sync.
+
 The first mounted gate must return the exact 256 KiB reply before releasing
 the sibling sync in all held pairs. Repeat the overwrite, truncate, rollback,
 and exact reopen controls. Add a publication-fence cut, a stale handle

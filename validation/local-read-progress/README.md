@@ -1749,6 +1749,63 @@ held-reader cycle median, while the reopen medians were closer. These
 results do not separate the cost of FUSE requests from other parts of
 the read phase, or show crash recovery or distributed parity.
 
+
+### Check the live writable read completion gate
+
+The candidate can return an unchanged writable direct read during a later
+member sync. It still waits if the member's authority gate is closed.
+Keep the runtime experimental. The forced holds measure which phases
+allow progress, not the share of production reads that use this path.
+
+The candidate samples the existing raw gate and a monotone runtime fence
+while holding the retained-view registry mutex. It uses the same dataset,
+view, and handle generation as the guarded path. An unchanged, verified
+result can pass without borrowing the Pool owner. A withdrawn binding,
+closed gate, absent result, or error keeps the existing guarded path.
+This adds no worker slots and no new publication authority.
+
+Use the experiment branch's `writable-read-reply.py` in the same private
+Linux runtime as the stock fixture above. Set `TIDEFS_TEST_FIXED_REPLY_NTH_SYNC=3`
+and run `held` with the stock binary and `independent` with the candidate.
+With the same candidate, set the value to `2` and run `held` to check the
+earlier refusal. Set no sync ordinal for `failed`; the hook returns `EIO`
+at the first gated sync, before releasing the read. The ordinals describe
+this fixture's observed member calls, not a stable interface.
+
+| Arm | Exact 256 KiB reply before releasing sync | Exact reopen after owner kill |
+| --- | ---: | ---: |
+| Stock, third sync | 0/3 | 3/3 |
+| Candidate, third sync | 3/3 | 3/3 |
+| Candidate, second sync | 0/3 | 3/3 |
+| Candidate, first sync returns `EIO` | Read issued before the error; reply checked after it | 1/1 |
+
+A trace at the first and second sync holds found a successful detached
+result with the original binding still current. The raw sample was closed
+and the runtime fence was clear. At the third hold, both gates allowed
+completion. In the injected failure case, the sync returned `EIO`, the
+unrelated read returned exact bytes, and cold reopen preserved the sibling's
+predecessor. Mounted overwrite, truncate, and rollback controls returned
+current bytes or EOF. A focused filesystem test reused a released handle
+ID with a new generation and verified that the old result took the guarded
+reread. The Rocq model checks that an accepted result has authority at the
+raw gate sample if withdrawal holds the registry mutex and the runtime
+fence cannot reopen. It does not prove that every mutation path withdraws
+its views.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime, model, and fixture | `28dad84e880ec8a5ce29d57da3860870d5c5689d` |
+| Stock control source | `7c76820f131041892922912a70cfe2580b0aa134` |
+| Three paired runs, failure, and mutation controls | `4f10565c77cb512f0e99d1417c815a2da8918dbbac79461607d6d596b0233290` |
+| Three earlier-sync refusals | `a5a8f6c14062f3e0abe8e96da7b84baa83c149ec3e7d93a5fcf5e6dbd8d3bdd0` |
+| Focused filesystem tests | `ed635062b3d61c05cdc9adfdee6c4d5f41bef51cb44561efdd50c396ee60334a` |
+| Rocq compile and kernel check | `9b06daec9b2ba60703f3b7b8deeda474d9114e7c3fcc345a758476f569dc9f9f` |
+| Binary and fixture manifest | `f7762f9926073c465e0c9c1db75b4d4918a13a6f841d45818940e70c13107d9d` |
+
+The experiment leaves the read pool per Pool process. It does not qualify
+host-wide capacity, unchanged reads during earlier publication phases,
+OpenZFS timing, or physical power-loss behavior.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`
