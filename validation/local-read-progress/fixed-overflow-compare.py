@@ -73,7 +73,7 @@ def p95(spans):
     return sorted(end - begin for begin, end in spans)[(95 * len(spans) - 1) // 100]
 
 
-def measure(root, pool, body, offsets, mixed):
+def measure(root, pool, body, offsets, mixed, *, reference_counters=arc):
     assert os.statvfs(root).f_flag & os.ST_RDONLY
     pairs = threading.Barrier(2, timeout=15) if mixed else None
     scan, warm = [], []
@@ -90,7 +90,7 @@ def measure(root, pool, body, offsets, mixed):
         if pool:
             status = pool.status()
             assert status['mounted_direct_manifest_cache']['pool']['retained_entries'] == 2, status
-        counters = pool.activity if pool else arc
+        counters = pool.activity if pool else reference_counters
         before = counters()
 
         def scan_cold():

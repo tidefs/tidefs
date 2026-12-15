@@ -198,6 +198,61 @@ represent identical raw I/O. Advice did not purge the host's caches.
 This comparison covers local reads only. It does not measure Ceph,
 failover, memory pressure, or matched cache sizes.
 
+### Compare fixed mixed reads with CephFS and OpenZFS
+
+Use a disposable Linux QA guest with Ceph monitor, manager, metadata
+server (MDS), storage daemon (OSD), CephFS kernel and FUSE clients, and
+OpenZFS installed. Leave host service units and `/etc/ceph` alone. Run
+from the repository root as root, with an absolute TideFS binary path
+and an existing, absolute scratch directory:
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+    mkdir /run/tidefs
+    exec bash "$@"
+' sh validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 4
+```
+
+The fixture checks that only loopback is present and no unrelated ZFS
+pool is imported. It starts one monitor, one manager, one active MDS,
+and one BlueStore OSD with a 2 GiB file-backed member. Both CephFS pools
+have one replica. The fixture checks that all placement groups are
+active and clean before and after the benchmark. The timed client uses
+read-only mounts and a CephX identity with read-only permissions. The
+fixture stops its daemons and leaves the disposable scratch files for
+inspection. Do not reuse the generated keys.
+
+Each carrier reads the same files at the same offsets as the unstalled
+scan above. Four rounds rotate both mode and carrier order. Each batch
+starts with a fresh read-only mount, not a cold server or disk. The 128
+scan reads sample one 4 KiB page per 128 KiB region. In mixed rounds a
+second reader also samples a warm file, with Linux page-cache advice
+before each read. Every reply and the scan's EOF must match. Scan rates
+include the two readers' synchronization in mixed rounds.
+
+The guest used Linux 7.0.0-44, TideFS from the verified-frame change
+(`tidefs/tidefs@93d6b968ee`), the OpenZFS 2.4.1 kernel module, and Ceph
+19.2.3 services and FUSE client. The kernel CephFS client ran on the
+same Linux kernel as the other carriers.
+
+| Carrier | Warm p95 in mixed rounds, median (range), µs | Mixed scan, median (range), MiB/s | Scan alone, median (range), MiB/s |
+| --- | ---: | ---: | ---: |
+| TideFS | 181 (149–215) | 3.72 (2.93–3.94) | 4.13 (2.33–4.84) |
+| OpenZFS | 41 (30–43) | 3.67 (3.46–3.90) | 3.83 (3.63–4.24) |
+| CephFS kernel | 784 (711–1898) | 5.34 (3.78–5.53) | 5.34 (4.39–6.85) |
+| CephFS FUSE | 700 (678–783) | 3.07 (2.75–3.46) | 3.65 (3.29–3.81) |
+
+The TideFS owner-cache hit stayed below both CephFS clients' warm-read
+p95 ranges, while OpenZFS stayed below TideFS. Kernel CephFS had the
+highest median scan rate in both modes. Its mixed scan range overlapped
+TideFS and OpenZFS. TideFS logged one owner-cache hit per warm read and
+127–128 worker handoffs per mixed scan. No CephFS counter was matched to
+these owner counters. Page advice may act differently on each carrier;
+these are client-observed times, not equivalent physical I/O. The run
+leaves Ceph services up between batches and does not measure network
+hardware, replica overhead, failover, or matched cache sizes.
+
 ### Check reuse within a verified fixed frame
 
 Run `fixed-verified-window.py BEFORE AFTER SCRATCH` in a private runtime.
