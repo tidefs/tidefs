@@ -1002,11 +1002,11 @@ tidefs-sume-launch --recover-file-return "$SESSION" /etc/tidefs/sume.json
 
 `SESSION` is the session for that port from the launcher's `admitted`
 event. Recover each port separately. Neither command opens the card,
-starts a storage owner, or acquires a grant.
-It uses the original holder's authenticated drain checkpoint to confirm
-the exact recorded return with quorum. A `recovered-handback` event reports
-the closing index after the card history is synced. You can then configure
-the next holder and boot the card normally.
+serves storage requests, or acquires a grant. The launcher uses the
+original holder's authenticated drain checkpoint to confirm the exact
+recorded return with quorum. A `recovered-handback` event reports the
+closing index after the card history is synced. You can then configure the
+next holder and boot the card normally.
 
 If the command refuses, keep the history intact. It cannot resolve an
 uncertain write or edit, a missing drain checkpoint, or a busy history
