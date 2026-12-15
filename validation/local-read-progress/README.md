@@ -789,6 +789,22 @@ reproduce in that control; the earlier tail difference remains part
 of the result. These are TideFS comparisons, not a rerun of the
 OpenZFS or CephFS references.
 
+### Check live directory cache policy
+
+Run `directory-cache-status.py TIDEFSCTL SCRATCH` in the private Linux
+mount namespace with tracefs available. The fixture checks
+`kernel_directory_cache` in JSON and the corresponding text line.
+It mounts a fixed buffered Pool alongside a strict Pool. Only the
+buffered Pool counts toward both retention policies. After a warm
+listing, the trace verifies that the buffered Pool received only the
+open and release requests for the directory.
+
+The fixture then starts a live Pool without a mount, mounts its root,
+and attaches a read-only child. The host mount count goes from zero
+to one to two, with neither retention policy enabled. Detaching the
+child returns the count to one. Status from the exported device omits
+the live policy section.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

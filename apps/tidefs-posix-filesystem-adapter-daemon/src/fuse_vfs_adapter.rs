@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -774,6 +776,8 @@ impl DentryInvalidationState {
 /// cannot invalidate after snapshot rollback.
 #[derive(Clone)]
 pub struct DatasetReplacementHandle {
+    #[cfg(target_os = "linux")]
+    directory_cache_policy: Arc<AtomicU8>,
     engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     kernel_writeback_cache_enabled: bool,
     page_cache: Arc<Mutex<ReadCache>>,
@@ -815,7 +819,30 @@ impl KernelCacheInvalidator for fuser::Notifier {
     }
 }
 
+// Zero means the host carrier has not initialized or has started closing.
+#[cfg(target_os = "linux")]
+const HOST_DIR_CACHE_LIVE: u8 = 1;
+#[cfg(target_os = "linux")]
+const HOST_DIR_CACHE_LISTING: u8 = 2;
+#[cfg(target_os = "linux")]
+const HOST_DIR_CACHE_PLUS_CHILD: u8 = 4;
+
+#[cfg(target_os = "linux")]
+pub(crate) struct KernelDirectoryCachePolicy {
+    pub listing_retention: bool,
+    pub plus_child_retention: bool,
+}
+
 impl DatasetReplacementHandle {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn kernel_directory_cache_policy(&self) -> Option<KernelDirectoryCachePolicy> {
+        let flags = self.directory_cache_policy.load(Ordering::Acquire);
+        (flags & HOST_DIR_CACHE_LIVE != 0).then_some(KernelDirectoryCachePolicy {
+            listing_retention: flags & HOST_DIR_CACHE_LISTING != 0,
+            plus_child_retention: flags & HOST_DIR_CACHE_PLUS_CHILD != 0,
+        })
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn set_pressure(
         &self,
@@ -3318,6 +3345,8 @@ pub struct FuseVfsAdapter {
     kernel_reader_locks: bool,
     #[cfg(target_os = "linux")]
     cache_dir_supported: bool,
+    #[cfg(target_os = "linux")]
+    directory_cache_policy: Arc<AtomicU8>,
     /// Atime update policy: StrictAtime, RelativeAtime (default), or NoAtime.
     timestamp_policy: TimestampPolicy,
     /// Suppress automatic atime updates for directory lookup/read access.
@@ -3430,6 +3459,8 @@ impl FuseVfsAdapter {
             kernel_reader_locks: false,
             #[cfg(target_os = "linux")]
             cache_dir_supported: false,
+            #[cfg(target_os = "linux")]
+            directory_cache_policy: Arc::new(AtomicU8::new(0)),
             timestamp_policy,
             suppress_dir_atime: false,
             notifier: notifier.clone(),
@@ -3459,6 +3490,8 @@ impl FuseVfsAdapter {
     /// mounted live-owner rollback path.
     pub fn dataset_replacement_handle(&self) -> DatasetReplacementHandle {
         DatasetReplacementHandle {
+            #[cfg(target_os = "linux")]
+            directory_cache_policy: Arc::clone(&self.directory_cache_policy),
             engine: Arc::clone(&self.engine),
             kernel_writeback_cache_enabled: self.writeback_cache_enabled,
             page_cache: Arc::clone(&self.page_cache),
@@ -9611,6 +9644,13 @@ impl FuseVfsAdapter {
         self.finish_readdirplus_reply(ctx, ino, &entries, suppress_atime, reply);
     }
 
+    fn fixed_plus_child_lifetimes(&self) -> Option<(Duration, Duration)> {
+        self.fixed_host_reader().then(|| (
+            self.lookup_reply_policy().positive_entry_ttl,
+            self.getattr_reply_ttl(),
+        ))
+    }
+
     fn pack_readdirplus(
         &self,
         requested_offset: u64,
@@ -9623,11 +9663,8 @@ impl FuseVfsAdapter {
             self.dentry_policy.positive_entry_ttl,
             self.dentry_policy.positive_attr_ttl,
         );
-        let fixed_child_ttls = self.fixed_host_reader().then(|| {
-            fuser::DirectoryEntryTtls::new(
-                self.lookup_reply_policy().positive_entry_ttl,
-                self.getattr_reply_ttl(),
-            )
+        let fixed_child_ttls = self.fixed_plus_child_lifetimes().map(|(entry, attr)| {
+            fuser::DirectoryEntryTtls::new(entry, attr)
         });
         for (i, entry) in entries.iter().enumerate() {
             let name = OsStr::from_bytes(&entry.name);
@@ -10123,11 +10160,23 @@ impl Filesystem for FuseVfsAdapter {
             if config.request_syncfs() {
                 eprintln!("tidefs-vfs: requested mount-wide FUSE sync");
             }
+            let mut policy = HOST_DIR_CACHE_LIVE;
+            if self.fuse_opendir_reply_flags() & fuser::consts::FOPEN_CACHE_DIR != 0 {
+                policy |= HOST_DIR_CACHE_LISTING;
+            }
+            if self.fixed_plus_child_lifetimes().is_some_and(|(entry, attr)| {
+                !entry.is_zero() && !attr.is_zero()
+            }) {
+                policy |= HOST_DIR_CACHE_PLUS_CHILD;
+            }
+            self.directory_cache_policy.store(policy, Ordering::Release);
         }
         Ok(())
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        #[cfg(target_os = "linux")]
+        self.directory_cache_policy.store(0, Ordering::Release);
         // The FUSE loop will admit no more jobs. Let the captured member
         // view and reply finish before dropping the mounted engine.
         for done in self.fixed_read_completion.get_mut().unwrap().iter_mut().filter_map(Option::take) {

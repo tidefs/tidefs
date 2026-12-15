@@ -1408,6 +1408,29 @@ Check that reading 32 files once shows 28 summarized files and four
 detailed files with no payload, that a write drops only the matching
 file, and that reimport starts empty. Status must not change demand.
 
+### Show the live Linux FUSE directory cache policy
+
+Use `tidefsctl pool status POOL --json` to read
+`kernel_directory_cache`. The live filesystem owner counts initialized
+Linux host FUSE mounts in `host_fuse_mounts`. Within that count,
+`listing_retention_mounts` counts mounts that offer the fixed directory
+open flags, and `plus_child_retention_mounts` counts mounts that offer
+positive name and attribute lifetimes for real fixed plus children.
+The two policies can differ if Linux does not support listing retention.
+The text view reports the same counts.
+
+Sample the policy from the adapter that negotiated it. Publish it on
+successful host initialization and withdraw it as the carrier closes.
+The Pool sums its own live primary and attached carriers, without
+reusing their retired statistics. A Pool without an initialized host
+FUSE carrier reports three zeros when it has a live filesystem owner.
+Offline and non-FUSE status don't report this section.
+
+The counts describe the policy. They do not measure kernel hits,
+resident pages, or Pool memory charges. A strict Pool and a read-only
+child attached to a writable Pool do not inherit another import's
+fixed reader policy.
+
 ### Show the coverage of the Pool read-cache sample
 
 `pool status` shows how many read-cache tables responded and how many it

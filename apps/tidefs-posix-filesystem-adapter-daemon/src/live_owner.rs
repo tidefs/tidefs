@@ -961,10 +961,20 @@ struct ReadCacheSampling {
     retired_activity_complete: bool,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Default, Serialize)]
+struct KernelDirectoryCacheReport {
+    host_fuse_mounts: usize,
+    listing_retention_mounts: usize,
+    plus_child_retention_mounts: usize,
+}
+
 // A busy cache must not turn its Pool total into a partial sum.
 struct MountedCacheReport {
     reads: Option<ReadCacheReport>,
     read_sampling: ReadCacheSampling,
+    #[cfg(target_os = "linux")]
+    kernel_directory_cache: KernelDirectoryCacheReport,
     attrs: Option<GetattrSample>,
 }
 
@@ -977,6 +987,8 @@ impl MountedCacheReport {
                 unavailable_mounts: 0,
                 retired_activity_complete: true,
             },
+            #[cfg(target_os = "linux")]
+            kernel_directory_cache: KernelDirectoryCacheReport::default(),
             attrs: Some(GetattrSample::default()),
         }
     }
@@ -1003,6 +1015,12 @@ impl MountedCacheReport {
     }
 
     fn include(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
+        #[cfg(target_os = "linux")]
+        if let Some(policy) = mount.kernel_directory_cache_policy() {
+            self.kernel_directory_cache.host_fuse_mounts += 1;
+            self.kernel_directory_cache.listing_retention_mounts += usize::from(policy.listing_retention);
+            self.kernel_directory_cache.plus_child_retention_mounts += usize::from(policy.plus_child_retention);
+        }
         // Sample remaining caches even after a refusal to report coverage.
         self.include_read(mount.read_cache_stats());
         self.attrs = self.attrs.and_then(|total| Some(total.plus(mount.getattr_cache_stats()?)));
@@ -4207,6 +4225,8 @@ fn pool_status(
 
     let read_stats = cache_report.as_ref().and_then(|report| report.reads.as_ref());
     let read_sampling = cache_report.as_ref().map(|report| report.read_sampling);
+    #[cfg(target_os = "linux")]
+    let kernel_directory_cache = cache_report.as_ref().map(|report| &report.kernel_directory_cache);
     let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
@@ -4313,6 +4333,10 @@ fn pool_status(
                 "volume": name, "device": device,
             })).collect::<Vec<_>>());
         }
+        #[cfg(target_os = "linux")]
+        if let Some(directory) = kernel_directory_cache {
+            status["kernel_directory_cache"] = json!(directory);
+        }
         if let Some(budget) = &read_cache_budget {
             status["mounted_cache_host_admission"] = json!(budget.mounted_read_cache_host_status());
         }
@@ -4398,6 +4422,12 @@ fn pool_status(
             use std::fmt::Write;
             let device = device.as_deref().unwrap_or("starting");
             let _ = write!(text, "\n  block attachment: {name} {device}");
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(directory) = kernel_directory_cache {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  kernel directory cache policy: host_fuse_mounts={} listing_retention_mounts={} plus_child_retention_mounts={}",
+                directory.host_fuse_mounts, directory.listing_retention_mounts, directory.plus_child_retention_mounts);
         }
         if let Some(budget) = &read_cache_budget {
             use std::fmt::Write;

@@ -90,3 +90,37 @@ Proof. reflexivity. Qed.
 
 Print Assumptions other_plus_rows_keep_lifetime.
 Print Assumptions fixed_plus_child_uses_lookup_and_stat_lifetimes.
+
+(* The adapter reports a host policy only between initialization and close.
+   The Pool collects these observations from its own carriers. *)
+Inductive host_policy := HostPolicy (listing plus : bool).
+Definition initialize (host listing plus : bool) :=
+  if host then Some (HostPolicy listing plus) else None.
+Definition close_host (_ : option host_policy) : option host_policy := None.
+Definition listing_enabled policy :=
+  match policy with Some (HostPolicy l _) => l | None => false end.
+Definition plus_enabled policy :=
+  match policy with Some (HostPolicy _ p) => p | None => false end.
+Fixpoint enabled_mounts (enabled : option host_policy -> bool) mounts :=
+  match mounts with
+  | [] => 0
+  | hd :: tail => (if enabled hd then 1 else 0) + enabled_mounts enabled tail
+  end.
+
+Theorem other_transports_publish_no_host_policy l p : initialize false l p = None.
+Proof. reflexivity. Qed.
+
+Theorem close_removes_only_that_policy listing plus siblings :
+  let closed := close_host (initialize true listing plus) in
+  enabled_mounts listing_enabled (closed :: siblings) = enabled_mounts listing_enabled siblings /\
+  enabled_mounts plus_enabled (closed :: siblings) = enabled_mounts plus_enabled siblings.
+Proof. split; reflexivity. Qed.
+
+Theorem host_policy_keeps_distinct_flags listing plus :
+  listing_enabled (initialize true listing plus) = listing /\
+  plus_enabled (initialize true listing plus) = plus.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions other_transports_publish_no_host_policy.
+Print Assumptions close_removes_only_that_policy.
+Print Assumptions host_policy_keeps_distinct_flags.
