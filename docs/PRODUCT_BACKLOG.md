@@ -23867,13 +23867,21 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+**Measured — a positioned FUSE WRITE waits on a shared worker.**
+The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
+held `pwrite()` before dirty admission. A second Pool synced with two
+workers but waited with one. Worker and owner loss preserved the old
+bytes in the held Pool. All 24 reopens matched. The route only returns
+an exact packet to the receiver; dirty work still runs there. Keep the
+prototype off `master` and qualify useful shared work, cancellation, and
+matched performance before expanding it.
+
 **Measured — experimental READ and close WRITE services run independently.**
 Across [six mounted trials](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#hold-one-service-while-the-other-completes-across-pools),
 one Pool's direct read or dirty close held one service while the other
 Pool finished on the opposite service. Both Pools reopened byte-exact.
-The ordinary `pwrite()` did not enter the WRITE service. Move the next
-qualification boundary to actual foreground ingress. Leave the runtime
-experimental.
+In those trials `pwrite()` did not enter the WRITE service. Leave that
+runtime experimental.
 
 **Measured — hosted READ retirement after status loss.** The
 [disposable Linux trials](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#retire-a-hosted-read-after-losing-its-status-connection)

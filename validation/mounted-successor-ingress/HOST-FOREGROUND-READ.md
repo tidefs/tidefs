@@ -114,6 +114,64 @@ experimental branch in a disposable Linux guest with a fresh private
 | Binary and fixture manifest | `20b805c2783a27de858b0f799be90f0a5803e0eccbac0f3a3d86eb88783967ef` |
 | Linux | `7.0.0-44-generic` |
 
+## Route a positioned FUSE WRITE before dirty admission
+
+An opt-in Linux root mount sent the actual FUSE WRITE request to a shared
+service before entering the ordinary dirty-write path. The receiver kept
+the original reply and a copy of the exact request bytes. The worker
+returned those bytes and the request tag after dropping its copy of the
+slot descriptor. The receiver checked the result and the handle before
+calling ordinary write dispatch. The service had no member descriptor
+and performed no storage write. Close, sync, and publication stayed with
+the Pool owner.
+
+Two writable Pool processes shared one endpoint. Each mount locked one of
+two fixed slots before accepting a body. The configured route refused
+request shapes outside the test contract instead of falling back to an
+inline write. It covered a buffered 4 KiB positioned write on a regular
+file. It did not cover append, synchronous or direct writes, mmap
+writeback, more than one outstanding write per mount, or shared READ on
+this build.
+
+| Arm | Observed while Pool A's worker held its request |
+| --- | --- |
+| One worker | Pool B did not finish its write until A was released. |
+| Two workers | Pool B completed its write and file `fsync()` while A stayed held. |
+| Worker loss | A's pending write and its retry returned `EIO`. The mount kept the slot locked and the file unchanged. B had already synced. |
+| Owner loss | A's pending write failed. The worker kept A's slot locked after owner death and released it after retiring the held request. B had already synced. |
+
+Each arm passed three times. In all 12 trials, a read on A returned the
+previous bytes while the write was held, and a write on a different file
+on A received `EAGAIN` instead of taking another slot. After the process
+cuts, all 24 Pool reopens verified the expected file contents. A first
+fixture tried to probe overflow on the same inode and did not reach the
+adapter before the held write finished; that attempt is not evidence of
+an ingress refusal.
+
+The fixture checks the request route and selected lifetime boundaries.
+It does not establish a performance gain. The worker currently validates
+the packet and returns the bytes for exact owner comparison. The dirty
+write and storage waits still execute on the receiver once the result
+comes back. These fixed root-only fixture slots do not qualify production
+identity or admission, same-mount write concurrency, cancellation races,
+recovery after power loss, or a matched OpenZFS result.
+
+Run `write-ingress.py BIN_DIR SCRATCH one|two|worker-loss|owner-loss`
+from the experimental branch in a disposable Linux guest with a fresh
+private `/run`. The directory must contain the pinned CLI and WRITE
+service binaries. The Rocq model checks single-slot custody, exact live
+completion, and refusal to reuse a slot after an unverified result. It
+assumes the carrier establishes when the provider is done.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and model | `5bb104b468f8f92363baa22eed27c051d639d6c2` |
+| Mounted fixture | `526cbce2d847bc31c368e9b11af10cdc20c0beeb` |
+| Final 12 mounted runs | `8c8d9205d981b7588180aaa391734896722849d8717e592bc6fea92e8f2a764a` |
+| Binary and fixture manifest | `027002d53f587300da2e77cb2323fc30b330eb7d15246f1a105d9b85bab09149` |
+| Rocq compile and kernel check | `ae0379f8bce0afc33ed6e08a0da8156cffdb082a72f0a790efb2b455e4811026` |
+| Linux | `7.0.0-44-generic` |
+
 ## Follow-up gate
 
 Make admission reliable for qualified reads, and test busy-owner and

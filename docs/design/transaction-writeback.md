@@ -300,19 +300,22 @@ owners. Releasing one lane completed its operation while the other stayed
 held, in both directions. The normal `pwrite()` still entered native
 admission. Do not treat the witness as a route for ordinary writes.
 
-Use the incoming FUSE WRITE as the next qualification boundary. Require
-bounded owner-issued byte and work credit before copying a payload. Once
-charged, move the exact request and its original reply into the host
-WRITE lane without waiting on the FUSE dispatcher. The Pool still owns
-dirty admission, the exact predecessor, selector updates, and failure
-recovery. A worker result cannot turn into a durable receipt or serve as
-an unchecked extent digest. Passing the test requires independent
-same-mount progress and service of a second Pool while the first has
-consumed its reservation. Prove that a stopped worker neither triggers
-an inline substitute nor releases charged custody before terminal
-retirement. Preserve write flags and close and sync error boundaries.
-Measure the end-to-end costs against current FUSE and matched OpenZFS
-before widening the route.
+The [positioned WRITE ingress trial](../../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
+put the kernel write itself behind one bounded slot per mount. Two Pool
+processes used the same WRITE service. With the first request held, the
+second Pool synced with two workers but could not with one. Worker loss
+refused the pending write and retry. Owner loss did not free the slot
+while the worker still held a descriptor.
+
+Keep this route experimental. It returns an exact packet before native
+dirty admission, so it proves routing and custody but removes no storage
+work from the receiver. The next cut must carry useful, bounded write
+work without giving the worker authority over the predecessor, extent
+checksum, or selector. Keep native close and sync error boundaries.
+Test same-mount write progress and cancellation before widening the
+route, then price the complete persistence boundary against current FUSE
+and matched OpenZFS. Do not retain an extra copy or round trip solely to
+show that a host worker saw the request.
 
 The [on-demand read trial](../../validation/mounted-successor-ingress/README.md#measure-on-demand-read-handoff)
 removed the pre-reservation for repeated reads. It measured higher
