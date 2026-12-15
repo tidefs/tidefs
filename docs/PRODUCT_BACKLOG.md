@@ -61382,6 +61382,13 @@ and found no journal recovery required. See the [dual-quorum check](../gateware/
 This verifies clean handback in the LiteX model, not crash replay or a
 physical link.
 
+**Taken — snajpagent a9a267b5: recover journaled ext4 after quorum card guest loss.**
+Cut the Linux guest after a synced rename without unmounting ext4. Keep
+the card and owners alive long enough to drain both functions and return
+the exact grants. A cold guest with distinct holders must find ext4 still
+needs recovery, replay its journal, and verify both copies of the file.
+Do not treat this as FPGA or voter power-loss recovery.
+
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
 The installed owner passed with three TideFS voters and the LiteX card
