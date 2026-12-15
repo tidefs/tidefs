@@ -2348,6 +2348,16 @@ index 6. In both runs a successor read the exact bytes and returned its
 own grant. The test did not interrupt a mounted edit or change the
 quorum deadline.
 
+Run the mounted fixture with `--stop-during-setup` to withhold a quorum
+view reply after acquisition and send `SIGTERM`. The old CLI remained
+blocked while the reply was held. The candidate returned without calling
+`mount(2)` or receiving that reply. All three voters recorded grant 1's
+release at index 6, the member bytes stayed unchanged, and a successor
+read the exact file and returned its own grant. In the separate
+`--stop-during-edit` control, the candidate still waited for the dispatched
+write's reply before returning its grant, and the successor read the exact
+updated bytes.
+
 #### Rename the parent of an attached mount before stopping
 
 In a private Linux mount namespace, renaming the parent directory

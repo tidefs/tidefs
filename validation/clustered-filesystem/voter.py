@@ -27,7 +27,7 @@ from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
 from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, DirectGrantReply, EditConnectCut, EditGate,
-                       HeldReply, ObservationStreams, PausedEditReply, QueueReply, relays)
+                       HeldReply, ObservationStreams, PausedReply, QueueReply, relays)
 from mixed_cell import MixedCell, require_errno
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -284,6 +284,8 @@ def main():
                    help='send SIGTERM to an attached holder instead of unmounting it')
     p.add_argument('--stop-during-edit', action='store_true',
                    help='send SIGTERM while a committed overwrite reply is held')
+    p.add_argument('--stop-during-setup', action='store_true',
+                   help='send SIGTERM while the pre-mount quorum view reply is held')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -481,6 +483,12 @@ def main():
                                  or args.observe_stream or args.delay_read_reply or args.delay_edit_reply
                                  or args.cut_edit_connect or args.stall_edit_followers or args.return_cut):
         p.error('--stop-during-edit requires its own --mounted run')
+    if args.stop_during_setup and (not args.mounted or args.signal_stop or args.stop_during_edit
+                                  or waiter or cut_leader or args.mount_election or args.mount_refused
+                                  or args.reply_cut or args.observe_stream or args.delay_read_reply
+                                  or args.delay_edit_reply or args.cut_edit_connect
+                                  or args.stall_edit_followers or args.fuse_device_preflight):
+        p.error('--stop-during-setup requires its own --mounted run')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1102,7 +1110,9 @@ def main():
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     if args.stop_during_edit:
-        hold = PausedEditReply()
+        hold = PausedReply(EDIT, 2)
+    if args.stop_during_setup:
+        hold = PausedReply(OBSERVE, 5)
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -1388,7 +1398,7 @@ def main():
             mixed.seed()
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
-            if isinstance(hold, (HeldReply, PausedEditReply, QueueReply)):
+            if isinstance(hold, (HeldReply, PausedReply, QueueReply)):
                 stack.callback(hold.resume.set)
             if args.issue_cut:
                 stack.callback(hold.allow_poll.set)
@@ -1402,10 +1412,21 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
-        if (args.signal_stop and not args.reply_cut) or args.stop_during_edit:
-            target, proc, log = first = start_mount(1)
-            mounted.append(first)
-            require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
+        if (args.signal_stop and not args.reply_cut) or args.stop_during_edit or args.stop_during_setup:
+            if args.stop_during_setup:
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                target, argv = mount_cmd(1)
+                log = args.work / 'holder-1.log'
+                marker = args.work / 'mount-syscall-result'
+                env = gate_environment(args.work / 'unused-arm', marker, args.work / 'unused-resume')
+                env['TIDEFS_TEST_FUSE_REFUSE_TARGET'] = str(target.resolve(strict=True))
+                with log.open('wb') as out:
+                    proc = sp.Popen([args.cli, *argv], env=env, stdout=out, stderr=out)
+                mounted.append((target, proc, log))
+            else:
+                target, proc, log = first = start_mount(1)
+                mounted.append(first)
+                require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
             expected = DATA
             edit = ()
             if args.stop_during_edit:
@@ -1437,11 +1458,25 @@ def main():
                     except OSError as exc:
                         if exc.errno != errno.ENOTCONN:
                             raise
-            before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
-            if not args.stop_during_edit:
-                proc.terminate()
-            require(proc.wait(timeout=30) == 0 and not target.is_mount(),
-                    f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
+            if args.stop_during_setup:
+                try:
+                    _, size = dropped.get(timeout=5)
+                    require(size > 0 and proc.poll() is None, 'no pre-mount observation reply held')
+                    proc.terminate()
+                    try:
+                        result = proc.wait(timeout=1.5)
+                    except sp.TimeoutExpired:
+                        raise RuntimeError('holder did not return while the setup reply was held') from None
+                finally:
+                    hold.resume.set()
+                require(result == 1 and not marker.exists() and target.is_dir() and not target.is_mount(),
+                        f'SIGTERM did not refuse setup before attempting attachment: {log.read_text()}')
+            else:
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                if not args.stop_during_edit:
+                    proc.terminate()
+                require(proc.wait(timeout=30) == 0 and not target.is_mount(),
+                        f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
             wait_for(lambda: all(any(cmd.startswith(b'TDLG\x01\x06') for _, _, cmd in
                                      journal_commands(journal(i), committed_only=True)) for i in SLOTS),
                      'missing grant return after SIGTERM')
@@ -1451,6 +1486,11 @@ def main():
                     and grants[-1][1][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
                     and (not edit or grants[0][0] < edit[0][0] < grants[1][0]),
                     'SIGTERM did not release the original grant')
+            if args.stop_during_setup:
+                require(log.read_text().strip() == 'cluster filesystem mount: mount interrupted before attachment; '
+                        f'writer grant 1 returned at committed index {grants[-1][0]}',
+                        f'wrong canceled setup result: {log.read_text()}')
+                print('SIGTERM returned before the setup reply was delivered, without attempting attachment', flush=True)
             for i in SLOTS:
                 check_retry_commands(journal(i), rows)
                 require(filesystem_decisions(journal(i), committed_only=True) == edit,

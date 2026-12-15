@@ -55719,9 +55719,10 @@ sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
 to attach. The successor read the exact bytes.
 
-**Taken — session 6952, cancel a clustered FUSE setup view on stop.**
-Interrupt an in-flight read-only quorum check before attachment. Verify
-that the holder returns the unused grant while the view reply is held.
+The [held-setup-reply test](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
+now checks cancellation during the quorum view itself. `SIGTERM` stopped
+the read-only check and returned the unused grant before the reply was
+delivered. A dispatched edit still completed before grant return.
 
 The [SIGTERM release-reply cut](../validation/clustered-filesystem/README.md#lose-the-release-reply-after-sigterm)
 confirmed the original release after leader loss, both with the holder

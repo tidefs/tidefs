@@ -19,10 +19,10 @@ class HeldReply:
         self.edit_streams = {}
 
 
-class PausedEditReply:
-    protocol = EDIT
-
-    def __init__(self):
+class PausedReply:
+    def __init__(self, protocol, seconds):
+        self.protocol = protocol
+        self.seconds = seconds
         self.resume = Event()
 
 
@@ -204,7 +204,7 @@ class Exchange(BaseRequestHandler):
                     return
             protocol = relay.hold.protocol if relay.hold else EDIT
             selected = relay.offers_alpn(hello, protocol)
-            pause_edit = selected and isinstance(relay.hold, PausedEditReply)
+            pause_reply = selected and isinstance(relay.hold, PausedReply)
             if selected and isinstance(relay.hold, EditConnectCut) and relay.hold.blocked.is_set():
                 # Drop the ClientHello before opening the voter connection.
                 relay.result.put(relay.slot)
@@ -256,9 +256,9 @@ class Exchange(BaseRequestHandler):
                     buffered = bytearray() if delay else None
                     direct = bytearray() if selected and isinstance(relay.hold, DirectGrantReply) else None
                     while data := server.recv(16384):
-                        if pause_edit and protected.is_set() and not relay.hold.resume.is_set():
+                        if pause_reply and protected.is_set() and not relay.hold.resume.is_set():
                             relay.result.put((relay.slot, len(data)))
-                            if not relay.hold.resume.wait(timeout=2):
+                            if not relay.hold.resume.wait(timeout=relay.hold.seconds):
                                 client.shutdown(SHUT_RDWR)
                                 return 0
                         if stream is not None:
