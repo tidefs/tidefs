@@ -56464,6 +56464,9 @@ reproduced an inherited `/dev/fuse` descriptor. TideFS now sets close-on-exec
 when it duplicates the channel. The child no longer inherits it, and
 clustered handback still passes.
 
+**Taken — session 6952, close the pure Linux fusermount channel on exec.**
+Set close-on-exec at receipt and verify the real unprivileged carrier.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
