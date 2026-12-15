@@ -1645,6 +1645,22 @@ or election settings changed.
 The early-console timeout log has SHA-256
 `7b4d0499d7395e47877470b4eec6fabe8f23ac4a75ac44b4ba12399f21e84fc9`.
 
+#### Trace startup forwarding and reopen the stalled voters
+
+Five startup-only runs began with enrolled disks and empty journals.
+All three voters committed index 1 in every run. The switch reported
+no send errors for the traced ARP and voter TCP traffic. One successful
+run forwarded 106 TCP resets, so resets alone do not identify a stall.
+A successful switch send does not prove delivery inside the guest.
+
+Copies of the voter disks from the all-listeners, no-commit run reopened
+without bootstrapping. Voters 2 and 3 committed term 12 at index 3, and
+voter 2 reported a fresh majority before any holder started. Voter 1
+still had no commit at cleanup. The member copies matched the originals,
+and the original disks were unchanged. This shows the saved state could
+recover, not why the first run stalled. The reopen trace has SHA-256
+`834ff62949839e2a077db47f3af019c7eeef9687dfdfbefc40802b9fb7a214c1`.
+
 #### Warm-stream send age
 
 In a diagnostic repeat without the `fsync` between writes, the switch

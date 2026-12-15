@@ -55691,9 +55691,10 @@ captured a holder still in kernel boot when the mount deadline expired,
 after voters reported a fresh majority. Repeats with and without the
 diagnostics passed. The pre-init stall remains unexplained.
 
-**Taken — session 6952, trace switch forwarding during clustered FUSE startup.**
-Correlate voter-port forwarding with the saved journals when all guests
-listen but the initial term does not commit. Leave timeouts unchanged.
+Five [traced starts](../validation/clustered-filesystem/README.md#trace-startup-forwarding-and-reopen-the-stalled-voters)
+committed without a switch send error on the traced traffic. Copies of
+the stalled disks also formed a majority without bootstrapping or
+changing member bytes. The original stall did not recur under trace.
 
 **Clustered FUSE recovery after a split vote.** Four of six writes in the
 [leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
