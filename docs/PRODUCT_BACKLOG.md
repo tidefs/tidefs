@@ -56290,9 +56290,10 @@ mount by descriptor moved its cover too. A pinned working directory
 still detached the cover. One-way mount propagation removed an unrelated
 replacement after ordinary public unmount. No product change landed.
 
-**Taken — session 6952, test layered one-way propagation for exact teardown.**
-Keep a propagated placeholder below the public mount and test ordinary
-unmount, late replacement, moved parent, and hidden-peer retirement.
+A propagated placeholder did not fix the one-way propagation case. After
+ordinary public unmount, retiring the hidden original still detached a
+replacement on the placeholder. A private guard hid the propagated
+original at setup. Exact teardown remains open.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or

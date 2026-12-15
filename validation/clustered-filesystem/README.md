@@ -2566,6 +2566,20 @@ could reuse. Neither approach is safe for exact retirement. These probes
 used tmpfs in a private namespace; they did not exercise grant return.
 Log SHA-256: `ecd29ec3808491ccdd7955b63ba207dc88d932e210ee7ade51bf311c88eb20b7`.
 
+A second tmpfs probe placed a propagated placeholder below the original.
+On Linux `6.8.0-147-generic`, unmounting the hidden original removed its
+public copy after the parent moved and preserved a replacement outside
+the propagation tree. But if ordinary public unmount removed the copy
+first, unmounting the hidden original detached a later mount placed on
+the public placeholder. Both ordinary and lazy hidden unmount had this
+result. Adding a private guard over the public placeholder before setup
+hid the propagated original behind the guard, so it could not serve the
+public pathname. The probe checked the mount reached by an open directory
+descriptor, not just the entries listed at the pathname. No FUSE session
+or grant ran in this probe.
+
+Matrix SHA-256: `8616fa3eec143af4014f7fc43d773e766e8c9dccac5e5d551af5a67f8b61083d`.
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:
