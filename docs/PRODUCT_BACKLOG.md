@@ -31962,6 +31962,11 @@ resident files even in the workload that used none of the extra pages.
 Test reclaiming untouched forward pages before evicting whole files.
 This comparison changed no runtime code.
 
+**Taken — session 1550, reclaim untouched forward suffixes.**
+Before a new 4 KiB window evicts resident data for local byte pressure,
+try reclaiming untouched forward pages from one recent intact window.
+Check previously cached files and nearby hits on the mounted owner.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
