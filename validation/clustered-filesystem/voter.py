@@ -268,6 +268,8 @@ def main():
                    help='check the stopped holder reports the first failed rename stage')
     p.add_argument('--abort-full-stderr', action='store_true',
                    help='abort the test mount and verify handback with a full stderr pipe')
+    p.add_argument('--signal-stop', action='store_true',
+                   help='send SIGTERM to an attached holder instead of unmounting it')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -446,6 +448,11 @@ def main():
     if args.abort_full_stderr and (not args.mounted or not args.overwrite or cut_leader or waiter
                                   or args.reply_cut or args.observe_stream):
         p.error('--abort-full-stderr requires a separate --mounted --overwrite run')
+    if args.signal_stop and (not args.mounted or waiter or cut_leader or args.abort_full_stderr
+                             or args.fuse_device_preflight or args.mount_refused or args.observe_stream
+                             or args.reply_cut not in (None, 'abandon')
+                             or (args.reply_cut is None and (args.overwrite or args.resize or args.rename_preflight))):
+        p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut abandon')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1365,6 +1372,32 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.signal_stop and not args.reply_cut:
+            target, proc, log = first = start_mount(1)
+            mounted.append(first)
+            require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
+            before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            proc.terminate()
+            require(proc.wait(timeout=30) == 0 and not target.is_mount(),
+                    f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
+            wait_for(lambda: all(any(cmd.startswith(b'TDLG\x01\x06') for _, _, cmd in
+                                     journal_commands(journal(i), committed_only=True)) for i in SLOTS),
+                     'missing grant return after SIGTERM')
+            rows = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+            require([cmd[:6] for _, _, cmd in rows] == [b'TDLG\x01' + bytes([kind]) for kind in (8, 5, 6)]
+                    and rows[-1][2][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
+                    'SIGTERM did not release the original grant')
+            for i in SLOTS:
+                check_retry_commands(journal(i), rows)
+            successor = start_mount(2)
+            mounted.append(successor)
+            require((successor[0] / 'source').read_bytes() == DATA, 'successor read different bytes')
+            sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
+            require(successor[1].wait(timeout=15) == 0, 'successor did not return')
+            require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                    'SIGTERM or successor changed a member')
+            print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
+            return
         if args.fuse_device_preflight:
             bogus_device = args.work / 'not-a-fuse-device'
             bogus_device.touch(exist_ok=False)
@@ -3043,8 +3076,12 @@ def main():
                 if args.reply_cut == 'abandon':
                     opened.close()
                     directory.close()
-                    sp.run(['umount', mount], timeout=10, check=True)
-                    require(client.wait(timeout=15) == 1, 'unresolved mount did not exit with status 1')
+                    if args.signal_stop:
+                        client.terminate()
+                    else:
+                        sp.run(['umount', mount], timeout=10, check=True)
+                    require(client.wait(timeout=15) == 1 and not mount.is_mount(),
+                            'unresolved mount did not stop with status 1')
                     edit = 'rename' if rename else 'resize' if args.resize else 'overwrite'
                     errors = [line for line in log.read_text().splitlines()
                               if line.startswith('cluster filesystem mount: ')]

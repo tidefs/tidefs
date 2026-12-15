@@ -2194,6 +2194,21 @@ performance.
 | No siblings | `1b3729bcae22a1a60589ef0fa3a150609330c444bc0ffeae686c6da817a8a6ba` |
 | 13 siblings | `4c0929478f0dbac94d5fa9e03812ad5a7790d4f19b9e49dc5c1ce40b908a141f` |
 
+### Stop an attached mount with SIGTERM
+
+Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.
+The holder stops accepting requests, tears down its FUSE session, and
+returns the grant. The test verifies the exact return in all three
+journals and reads the unchanged file through a successor mount. The
+old CLI exited on the signal and left the grant outstanding.
+
+In a separate work directory, add `--overwrite --reply-cut abandon`.
+The fixture withholds the reply to a committed edit. After `SIGTERM`,
+the mount stops but returns an error, and the cold voters still refuse
+the successor on the outstanding grant. The signal does not resolve a
+pending edit or replace the quorum check. A stop also waits for any
+request already dispatched; it is not an immediate abort.
+
 ### Unmount during a leader election
 
 ```sh

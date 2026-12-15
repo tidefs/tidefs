@@ -54917,9 +54917,10 @@ attachment.
 and returns the unused grant. The Linux test confirmed the release on
 all three voters and a third writer read the unchanged file.
 
-**Taken — session 6952, verify a controlled stop of attached clustered FUSE.**
-Check whether `SIGTERM` can stop the mount and return an idle grant without
-returning a grant whose edit outcome is unresolved.
+**Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
+stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),
+an idle mount returned its grant and a successor read the unchanged
+file. An unresolved overwrite still blocked grant return after stop.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
