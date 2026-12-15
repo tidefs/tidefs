@@ -870,6 +870,34 @@ from 0.91 to 4.55 ms on this guest. Use these results for attribution,
 not as a steady-state latency baseline or a claim about a different
 carrier. Strict coherence is unchanged.
 
+### Check overlapping fixed reads
+
+Run `fixed-overlap-read.py TIDEFSCTL SCRATCH --rounds 6` in the private
+Linux mount namespace with tracefs and a C compiler. Each case takes a
+fresh read-only import. Two callers open the same file independently
+and read one aligned 128 KiB range each. The fixture holds the first
+member read, then starts the second caller on the same range or a
+disjoint range. It traces both callers' FUSE requests and releases the
+second member read first if that read reaches the gate.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@258a6c39cc`, six rounds checked
+48 exact reads across 24 fresh mounts. All rounds matched these results:
+
+| Read mode and range | FUSE reads from both callers | Second reached member path and finished before first release |
+| --- | ---: | --- |
+| Buffered, same range | 1 | No |
+| Buffered, disjoint ranges | 2 | Yes |
+| `O_DIRECT`, same range | 2 | Yes |
+| `O_DIRECT`, disjoint ranges | 2 | Yes |
+
+The disjoint buffered case reported two pending workers. Each direct
+case reported one deferred read and one inline read because the direct
+slot was busy. The gate held the first transfer, not the owner process.
+The result distinguishes FUSE requests and member-path reads on this
+fixture; it does not count physical disk I/O or measure throughput.
+Sharing overlapping direct reads would make the second caller wait on
+the first. No cache or dispatch behavior changed.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

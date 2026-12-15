@@ -32909,9 +32909,12 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
-**Taken — session 1550, overlapping fixed reads.**
-Hold one member read and observe a second buffered or direct caller
-for the same file. Use a disjoint range as the concurrent control.
+**Measured — overlapping buffered reads share one FUSE request.**
+The [mounted overlap test](../validation/local-read-progress/README.md#check-overlapping-fixed-reads)
+saw one request for two buffered reads of the same range. Two direct
+reads of that range reached the member path separately, and the second
+finished while the first stayed held. No runtime change. Any direct
+read sharing proposal must account for the progress it would sacrifice.
 
 **Measured — strict descriptor-relative stat spends more time on request delivery than in the owner.**
 The [mounted stage trace](../validation/local-read-progress/README.md#time-strict-descriptor-relative-stat-stages)
