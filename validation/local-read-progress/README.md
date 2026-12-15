@@ -823,6 +823,14 @@ Closing the descriptor must release the entry and bytes without clearing
 activity. The second Pool's sample stays empty. Export and reimport the
 first Pool to check that its counters reset.
 
+The `size_bypasses` and `budget_refusals` fields count why a usable
+verified manifest was not retained. The `--large oversize` case reads
+two exact ranges, reports two size bypasses and zero budget refusals,
+and leaves no entry or bytes resident. Check both the Pool and dataset
+rows. An owner test fills the inode-state allowance after admitting
+an open read view. It checks one budget refusal and exact data, then
+releases the allowance and checks a fill and a hit.
+
 ### Check larger pinned manifests
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH --large retained` in a private

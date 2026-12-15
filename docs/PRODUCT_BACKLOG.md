@@ -32119,9 +32119,11 @@ avoided 320 of 512 worker reads on nearby demand with spare room.
 Sparse controls had overlapping ranges and higher medians at both
 widths. Keep repeat-only admission.
 
-**Taken — session 1550, pinned manifest retention reasons.**
-Expose size bypass and budget refusal in live Pool and dataset status.
-Keep verification, admission, and fallback unchanged.
+**Live status separates pinned manifest size bypasses from budget refusals.**
+The [mounted check](../validation/local-read-progress/README.md#check-pinned-manifest-status-and-pool-isolation)
+verifies the size counter, Pool isolation, and activity reset. The
+owner test forces insufficient credit and verifies that the read still
+returns exact bytes. Admission and fallback stay unchanged.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

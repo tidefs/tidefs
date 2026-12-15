@@ -78,7 +78,12 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                             TIDEFS_TEST_SHORT_VECTORED_FRAME=str(marker))
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
-        empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
+        empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0,
+                     size_bypasses=0, budget_refusals=0)
+        if large == 'legacy':
+            # This control runs a binary from before the reason counters.
+            empty.pop('size_bypasses')
+            empty.pop('budget_refusals')
         if check_status or large:
             other = Pool(cli, Path(work) / 'other', b'z')
             stack.callback(other.close)
@@ -117,10 +122,14 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                                           retained_bytes=before['retained_bytes']), before
                     assert 16 << 10 < before['retained_bytes'] <= 32 << 10, before
                 else:
-                    assert before == dict(empty, misses=1), before
+                    bypass = {'size_bypasses': 1} if large == 'oversize' else {}
+                    assert before == dict(empty, misses=1, **bypass), before
                 read(1)
                 resident = manifest_stats(pool, check_text=True)
-                assert resident == (dict(before, hits=1) if large == 'retained' else dict(before, misses=2)), resident
+                expected = dict(before, hits=1) if large == 'retained' else dict(before, misses=2)
+                if large == 'oversize':
+                    expected['size_bypasses'] = 2
+                assert resident == expected, resident
                 assert manifest_stats(other) == empty
             elif check_status:
                 before = manifest_stats(pool)

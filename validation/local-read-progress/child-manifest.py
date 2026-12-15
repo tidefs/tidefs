@@ -23,7 +23,8 @@ def load(name):
 mixed = load('mixed-reads')
 worker_reads = load('pinned-manifest').worker_reads
 ROOT = '00000000-0000-0000-0000-000000000000'
-EMPTY = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
+EMPTY = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0,
+             size_bypasses=0, budget_refusals=0)
 
 
 def sample(pool, text=False):

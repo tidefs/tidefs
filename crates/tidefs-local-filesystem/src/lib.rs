@@ -2701,6 +2701,10 @@ pub struct DirectManifestCacheStats {
     pub misses: u64,
     /// Successful insertions after verification and budget admission.
     pub fills: u64,
+    /// Usable manifests whose buffer capacity exceeded the slot limit.
+    pub size_bypasses: u64,
+    /// Verified, current manifests whose retention charge the governor refused.
+    pub budget_refusals: u64,
     /// Charged entries, including withdrawn views that a worker still owns.
     pub retained_entries: u64,
     /// Charged manifest buffer capacity; part of the inode-state budget.
@@ -2709,8 +2713,9 @@ pub struct DirectManifestCacheStats {
 
 impl std::fmt::Display for DirectManifestCacheStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "hits={} misses={} fills={} retained_entries={} retained_bytes={}",
-            self.hits, self.misses, self.fills, self.retained_entries, self.retained_bytes)
+        write!(f, "hits={} misses={} fills={} retained_entries={} retained_bytes={} size_bypasses={} budget_refusals={}",
+            self.hits, self.misses, self.fills, self.retained_entries, self.retained_bytes,
+            self.size_bypasses, self.budget_refusals)
     }
 }
 
@@ -2789,7 +2794,11 @@ impl OpenFileRead {
             return Ok(None);
         };
         let projected = use_bytes(&bytes)?;
-        if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
+        if projected.is_some() && bytes.capacity() > Self::MAX_CACHED_MANIFEST_BYTES {
+            stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+                stats.size_bypasses = stats.size_bypasses.saturating_add(1);
+            });
+        } else if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
             let governor = &self.charge.governor;
             // The slot and its inline stamp are part of the view charge.
             if let Ok(credit) = governor.admit_for_partition(
@@ -2806,6 +2815,10 @@ impl OpenFileRead {
                 *slot = Some(CachedDirectManifest {
                     stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
                     stats: Arc::clone(stats),
+                });
+            } else {
+                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+                    stats.budget_refusals = stats.budget_refusals.saturating_add(1);
                 });
             }
         }
@@ -24159,15 +24172,29 @@ mod orphan_index_integration_tests {
         let before = used();
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(child.dataset));
         let manifest_stats = &primary.direct_manifest_stats;
-        for _ in 0..2 {
+        let verify_read = || {
             let plan = MemberReadPlan::prepare_for_open(
                 held.source.pin().unwrap(), keyspace, &held, Some(manifest_stats), span as u64, span, false, false,
             ).unwrap().unwrap();
             assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
+        };
+        use tidefs_cache_core::BudgetCategory::InodeState;
+        // Leave the already charged view intact but refuse its manifest buffer.
+        let room = budget.partition_limit(dataset, InodeState) - used();
+        let pressure = budget.admit_for_partition(dataset, InodeState, room).unwrap();
+        verify_read();
+        let refused = DirectManifestCacheStats { misses: 1, budget_refusals: 1, ..Default::default() };
+        assert_eq!(manifest_stats.lock().unwrap().pool, refused);
+        assert_eq!(manifest_stats.lock().unwrap().datasets[&child.dataset], refused);
+        assert_eq!(used(), before + room);
+        budget.release_for_partition(dataset, InodeState, pressure.size);
+        for _ in 0..2 {
+            verify_read();
         }
         let cached = held.manifest.lock().unwrap().as_ref().unwrap().bytes.capacity() as u64;
         let resident = DirectManifestCacheStats {
-            hits: 1, misses: 1, fills: 1, retained_entries: 1, retained_bytes: cached,
+            hits: 1, misses: 2, fills: 1, retained_entries: 1, retained_bytes: cached,
+            size_bypasses: 0, budget_refusals: 1,
         };
         {
             let report = manifest_stats.lock().unwrap();

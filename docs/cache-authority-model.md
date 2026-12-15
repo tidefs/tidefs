@@ -916,7 +916,13 @@ pin, use the same entry cap and Pool/dataset credit, and keep
 checking the requested chunks. The worker's exact buffered EOF and fill
 ticket rules stay in force. The writable buffered path does not change.
 The existing `mounted_direct_manifest_cache` JSON field and the text
-`pinned manifest cache` row report both worker modes.
+`pinned manifest cache` row report both worker modes. `size_bypasses`
+counts usable verified manifests whose buffer capacity exceeds the slot
+limit. `budget_refusals` counts usable manifests with a current stamp
+that fail the Pool governor's retention charge. Both counters count
+misses, not distinct files or I/O errors. Their sum need not equal
+misses: a miss may fill the cache or fail without reaching admission.
+Pool counters last until import ends. Dataset rows follow the attachment.
 
 Do not create a second cache or hold the Pool owner across worker I/O.
 Reject the change if the buffered worker still reads the same manifest

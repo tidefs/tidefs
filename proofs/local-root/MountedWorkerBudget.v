@@ -264,3 +264,21 @@ Proof.
 Qed.
 
 Print Assumptions complete_vectored_frame_stays_within_index.
+
+(* Reason counters neither grant retention nor classify unusable bytes. *)
+Definition manifest_retention_reasons usable capacity cap available current :=
+  ((usable && (cap <? capacity))%bool,
+   (usable && (capacity <=? cap) && current && (available <? capacity))%bool).
+
+Theorem manifest_retention_reasons_disjoint usable capacity cap available current :
+  manifest_retention_reasons usable capacity cap available current <> (true, true).
+Proof.
+  unfold manifest_retention_reasons. intro Both.
+  injection Both as Size Budget.
+  rewrite Bool.andb_true_iff in Size.
+  rewrite !Bool.andb_true_iff in Budget.
+  destruct Size as [_ TooLarge]. destruct Budget as [[[_ Fits] _] _].
+  apply Nat.ltb_lt in TooLarge. apply Nat.leb_le in Fits. lia.
+Qed.
+
+Print Assumptions manifest_retention_reasons_disjoint.
