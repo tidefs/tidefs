@@ -44323,6 +44323,14 @@ than the current tail in both idle and loaded runs. The first accepted
 quotes needed bounded relocation. This is a separate 128 MiB owner-loss
 fixture; use it to check destroy-to-refill progress without relaxing the
 floor or changing retirement ownership.
+Test a bounded Store relocation when verified retirements leave a direct
+successor shorter than the predecessor tail. Budget copies from the bytes
+of exact births the inventory actually omits, not from a queue count or
+hypothetical free space. Preserve the existing append floor, whole frame
+staging, held locations and selector protocol. Require the loaded
+destroy-to-refill capacity and owner-loss checks before shipping this
+separately from mounted write admission.
+
 The [abandoned-write variant](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
 also gives this geometry work a smaller control: neither arm installed an
 inventory, though both reached the planner and all 711 quotes fit less

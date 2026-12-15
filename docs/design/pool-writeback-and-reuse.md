@@ -70,6 +70,23 @@ second empty checkpoint that leaves the member unchanged, and fenced cuts
 at both selector writes. This is a capacity and recovery gate, not a
 performance result. See the [carrier fixture](../../validation/ublk-to-native/README.md).
 
+## Pay for a reclaim window with exact retired bytes
+
+A projected inventory may fit its descriptor but leave a smaller append
+window than the selected span's unused tail. While the predecessor is
+still selected, do not lend retired addresses to the descriptor or to
+copies. Offer bounded whole-frame relocation outside the predecessor and
+the proposed new window. This extra search is for real physical retirement:
+cap copied frame bytes by both the existing limit and the exact excluded
+retired frame bytes. Already absent, still retained, pinned, and merely
+queued objects do not fund it. Accept only a successor strictly wider than
+the predecessor tail; leave the data and recovery reserves unchanged.
+
+Use the loaded owner-loss destroy fixture in both arm orders. Check actual
+synced refill bytes and all retained witnesses. A staged failure must not
+select the successor. This does not resolve a mounted write that needs its
+payload and signed root selected together.
+
 ## Fund a native write before rollover
 
 The ordinary native writer may build a new span when the current append
