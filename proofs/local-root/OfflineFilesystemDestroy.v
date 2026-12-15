@@ -135,8 +135,13 @@ Print Assumptions remove_selected_preserves_sibling.
 Definition deliver_filesystem_destroy {Identity : Type} (deleted : Identity)
     (exported written flushed : bool) :=
   if exported then
-    if written && flushed then (true, None) else (false, Some deleted)
+    (written && flushed, Some deleted)
   else (false, None).
+
+Theorem successful_filesystem_destroy_receipt_names_deleted_filesystem
+    {Identity : Type} (deleted : Identity) :
+  deliver_filesystem_destroy deleted true true true = (true, Some deleted).
+Proof. reflexivity. Qed.
 
 Theorem failed_filesystem_destroy_receipt_names_deleted_filesystem
     {Identity : Type} (deleted : Identity) written flushed :

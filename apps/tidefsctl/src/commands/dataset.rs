@@ -3104,6 +3104,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             "pool": target.pool,
             "name": name,
             "type": object_type.label(),
+            "id": deleted.to_string(),
             "force": args.force,
             "destroyed_entries": 1,
             "admission": {
