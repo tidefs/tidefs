@@ -61109,6 +61109,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — snajpagent a9a267b5: install the read-only SUME PCI preflight.**
+Ship the existing two-function PCI check in the default Linux package so an
+offline receiver can run it without a compiler or source checkout. Boot the
+card model with that installed executable and the stock Linux drivers. Do not
+change the PCI profile or qualify an external endpoint.
+
 **Journaled ext4 on quorum virtio-blk.** With the existing 4 KiB geometry,
 Linux 7.3.8 copied a file from quorum virtio-fs and synced it through ext4
 with data journaling. The guest observed committed journal transactions,
