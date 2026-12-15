@@ -37454,13 +37454,38 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M7 prerequisite: install the runtime closure into an empty offline store
 
-**Taken — session b851, x86 offline package for current local recovery.**
-Build the locked workspace, kernel and both native modules from one
-pinned master revision. Run the authenticated empty-store install and
-its mounted FUSE/ublk/native recovery gates from that package. Keep this
-separate from clustered and guest-only work, physical NVMe power cuts,
-and on-board FPGA acceptance. Do not mix earlier carrier binaries into
-the receiver profile or publish a bundle as a release.
+**December 15, 2026: repeat the local offline recovery on `87b283948`.**
+The locked build produced the workspace, Linux 7.3.8, and both native
+modules from that exact tree. A new vendor derivation was required for
+the changed Cargo lockfile; its locked inputs were staged in the private
+producer before building the workspace with no network. Do not reuse the
+older vendor directory solely because the crate checksums match.
+
+A QA-signed bundle installed 42 closure paths in a fresh disconnected
+Nix store. Six invalid bundles refused before import; two with valid
+signatures refused before profile publication (changed closure and swapped
+modules). From the installed profile, mounted FUSE rename and ublk flush
+survived a VM cut and a second cut during recovery. The gate passed the
+FUSE-to-native VFS handoff and recovered the acknowledged native block
+write through cold ublk. The same profile passed the external-boot fixture
+on emulated NVMe: wrong UUID and absent device left the image unchanged;
+both cuts recovered the exact file and volume data, and damaged payloads
+returned live `EIO` and refused fresh admission.
+
+Guest b851 `m2-b851-current-package.cbXGO8` retains the signed metadata,
+145,201,385-byte transfer, external-boot initramfs, both post-cut images,
+and consoles. The transfer SHA-256 is
+`cfb233bf1d6ad05073780b0f4122086d37766136e15b5db7c7b45fef855ec7b7`.
+The producer evidence manifest is
+`4443f13bdeab6c92d3348a4b4e96bd1877cd72579781f6575b2c49aec2b756e4`;
+receiver evidence manifest:
+`e01a95c6ecf716d03e3dca637235fbbdf837a3cc940c8d3148170358252b407b`.
+This was a local QA run, not release signing, a second-operator result,
+performance qualification, or a full M1–M7 matrix. Physical M2 still
+needs sacrificial NVMe, an independent console recorder, and a controller
+that demonstrably removes power from both machine and device at each
+[bench cut](../validation/power-cut/PHYSICAL.md). Neither cut here used
+physical power removal; this package has no on-board FPGA evidence.
 
 The default package, both native modules and pinned Linux 7.0 kernel at
 `tidefs/tidefs@6eeceeea5` pulled 141 store paths (6,497,536,808 NAR bytes).
