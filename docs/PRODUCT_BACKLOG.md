@@ -24037,9 +24037,11 @@ In the disposable compact mount, test whether repeated ordinary
 full-grain writes to one range can replace an unselected in-memory value
 before any placement or publication. Keep the existing barriers and
 synchronous WRITE contract. The [one-slot model and acceptance plan](design/foreground-storage-redesign.md#replace-a-pending-same-range-overwrite-before-placing-it)
-cover exact capture, refusal and read visibility. The mounted candidate
-is not implemented. This does not claim ordinary raw mount durability or
-a new replay format.
+cover exact capture, refusal and read visibility. Six mounted Linux
+cases passed, including owner loss before and after the covering barrier,
+peer-Pool progress and witness sync failure. Matched throughput and
+pressure remain open. This does not qualify ordinary raw mounts or add a
+replay format.
 
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload

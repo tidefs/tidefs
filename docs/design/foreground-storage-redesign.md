@@ -3759,6 +3759,28 @@ single-write control, or substitutes fewer writes at the application.
 The ordinary raw mount and its separate replay trial are outside this
 experiment.
 
+**The one-slot mounted trial passed its first six cases.** Three ordinary
+writes returned from the same handle. A second handle read each exact
+value without closing, and neither the selector nor the free destination
+changed before the barrier. A process cut before the barrier recovered
+the old bytes. A cut after `fsync`, dirty close, or `O_DSYNC` recovered
+the exact final bytes. The retained grains stayed unchanged.
+
+While the first Pool waited at its publisher, a second Pool completed a
+write and `fsync` on the same host service. In a separate case a witness
+sync error returned `EIO` and left the predecessor selected. These cases
+use the fixed `beta` range on disposable Linux, not ordinary Pool mount
+routing. They do not measure throughput or check power loss, all
+synchronous flag combinations, pressure, or node-wide overlay admission.
+Keep the runtime on `experiment/compact-overwrite-cut` pending those gates.
+
+| Mounted replacement evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture | `4e57a9da3521023f46fa09925b497464a64424ba` |
+| Linux release build log | `affca5393328a5c0d284fa37006a29247a7ee4029503bc6c1fa78ef91d2ebbd2` |
+| Six mounted cases | `4b235dad60d01844d837b7e85c04acab5d1d1c5b5ac7a393216673a4ee2282eb` |
+
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
