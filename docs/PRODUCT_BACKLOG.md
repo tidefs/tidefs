@@ -32242,6 +32242,11 @@ throughput from 14.46 to 10.74 MiB/s. The metadata reader issued more
 requests as replies sped up. Measure a fixed request rate before
 changing the admission policy. No runtime change landed.
 
+**Taken — session 1550, fixed offered metadata rates.**
+Compare fixed scan progress with the same scheduled metadata request
+rate in each build. Count unissued slots apart from completed replies.
+Change no runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
