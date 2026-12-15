@@ -43631,6 +43631,26 @@ leaves the unfunded drain unresolved. Do not enable the trial on `master`.
 Trace archive SHA-256:
 `ee1ddd02fc66047462d6f2a5f46b4df31403bec0708244c603f1ce8d5e17fe56`.
 
+Matched VM 104 fills pinned the first-fill drop to `69bc0885f2`:
+`104dbcbdcf` filled 257,556,480 bytes (61 files); its successor filled
+253,231,104 (60 files). Both refused the first named overwrite and
+recovered the exact file tree and named volume after owner loss.
+
+Later Writeback trials restored first fill and accepted the first 128 KiB
+write after truncate, but regressed the fourth mixed copy: 133,431,296
+bytes on stock `3d9f702a9c`, 110,886,912 with create batching only, and
+20,971,520 with creates and timestamps batched. All three stopped making
+file progress by pass five and reopened the accepted state exactly.
+Allowing create batching only while the local file retirement queue was
+empty restored neither first fill nor the first write after truncate.
+Keep all three variants private; the local queue is not an authoritative
+measure of physical availability. No new synchronous reply path landed.
+Matched pressure archives (stock, creates only, both, queue gate):
+`f66329d0f17b0eae702e8408decafcd93ccf74b164eec108cec7a32596e4f54f`,
+`469b38dc42968978cb633846d44be4d592d3f1af6af0bafed710302b5be6c23c`,
+`572e363b759137626776fafa70d624b47999c826065616680d764f1b92760fb4`,
+`afbe4c06ded6700e9a6682b089a190bb5b440e88c9161d73d48d089fd2421fc9`.
+
 **Trial complete — exact-demand retry of the first named overwrite after mounted fill.**
 VM 104 at `5391d874bd` with refusal tracing: both the mixed copy and the
 idle FUSE post-fill test refused the first aligned 4 KiB named write
