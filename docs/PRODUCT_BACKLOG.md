@@ -15723,13 +15723,46 @@ Evidence manifests (SHA-256):
 - M4 `m3-stack-signed-m4.2nUOT0`:
   `47e37bac193d30894bbbdc3701653c5dba9df67a5732960559cf1736ce851263`.
 
-**Taken — session b851, installed local host and guest handoff on `87b283948`.**
-Reinstall the already checked local-recovery package unchanged. Run owner
-loss, native block and ordinary native VFS, then the local virtiofs and
-vhost-user-blk reset and failure rows. Do not mix in clustered or card
-carriers, claim new semantic support, or substitute a new kernel for the
-packaged x86-64 kernel. Keep the separately pinned ARM64 guest inputs
-and all results identifiable.
+**December 15, 2026: local handoff on package `87b283948`.**
+The signed reinstall passed owner loss and ordinary native block write,
+cut and cold ublk. The native VFS matrix first stopped on an old whole-fold
+assertion: the two acknowledged overwrites each select a receipt, without
+changing the committed Pool root. The live-fold injection likewise hit
+the first overwrite instead of the checkpoint. The revised whole, live
+and partial fold rows passed on the same installed binaries. They require
+the exact pending prefix, a prepared checkpoint, unchanged non-selector
+bytes during sealing, and a cold native/FUSE reopen. The whole-fold row
+also refused a damaged dependency, absent witness and wrong normal order.
+
+The full native VFS matrix is **not passed**. It then reached the
+rollover-growth row. The 471,040-byte seed ended at receipt birth 2,017;
+a subsequent grow/fsync and create selected birth 2,048 but both raw span
+selectors remained at generation 1. The seed did not exercise the forced
+rollover or its two selector-write failures. Session b851 retains this
+row: measure and seed the actual boundary rather than loosening its
+postcondition. No runtime behavior was changed here.
+
+All seven local guest rows passed across two runs of this same package.
+Named and pinned virtiofs covered reset, replacement guest and fenced FUSE
+readback. Vhost-user-blk covered cold ublk handback, a held request during
+reset, a failed barrier, and a failed selector. An initial virtiofs setup
+used `umask 077` and masked the FUSE-seeded directory's required `0701`
+mode; replay with `umask 022` passed unchanged. ARM64 guest kernel, module,
+and BusyBox were separate pinned test inputs, not x86 package outputs.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| `m3-b851-current-host.kdHRJY` host manifest | `032c585a972564324f8a95fd609ae012649669b649081b39d1e7166f775ad7f1` |
+| `m3-b851-live-partial-fold.Kf9QTQ` fold manifest | `beeecac8f998747e6cfc772736aac549982a402d230f3fddd4de34d5deb7b5b5` |
+| `m3-b851-current-host-full.O3eZa7` rollover-stop log | `79b65adc4a718941ab168a56c236fdc79e1a9ac7df5627e6a8e259d9cddaee36` |
+| `m4-b851-current-guest.Uclhas` first matrix manifest | `004107947ef2b942b60fbc88328e5985d2d910d8459a532cf0d50e3abb23967b` |
+| `m4-b851-current-guest.96XBB2` virtiofs replay manifest | `883722fa884c804ec0643808f2d99d85f6bb81f35e39d8f0924a42f19edb02b3` |
+
+**Taken — session b851, installed native rollover-growth validation.**
+Restore a seed that provably forces the next growth across the native
+append window. Keep both interrupted span switches, exact old bytes after
+refusal, and the next write after the successful switch. Then resume the
+full native matrix on the already pinned package.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4

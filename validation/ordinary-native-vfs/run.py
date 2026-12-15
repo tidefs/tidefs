@@ -832,6 +832,17 @@ def native_metadata_sync(seed, full_sync=False):
         image.unlink()
 
 
+def assert_fold_continued(prior, selected, appends, folded):
+    a, b, witness = selected
+    assert a == b == witness and a[48:184] != bytes(136)
+    # Fold selects the new root, clears the covered prefix, then selects the
+    # first overwrite under that root. None of those transitions may vanish.
+    assert u64(a, 0) == u64(prior, 0) + appends + 3 and u64(a, 8) > u64(prior, 8)
+    if folded is not None:
+        assert a[8:48] == folded[8:48]
+    return a
+
+
 def native_live_fold(seed):
     slots = (282624, 286720, 290816)
     def selected(path):
@@ -841,11 +852,7 @@ def native_live_fold(seed):
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     conf = evidence / 'native-live-fold-fault.conf'
-    # Match the first normal's sector. The lower request may combine
-    # both normals and report the earlier sector as its starting offset.
-    first_sector = slots[(generation + 1) & 1] // 512
-    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
-                    f'sector = "{first_sector}"\n')
+    fail_first_fold_normal(conf, generation, 32)
     for armed in (True, False):
         image = work / ('live-fold-fault.raw' if armed else 'live-fold-clean.raw')
         sp.run(['cp', '--sparse=always', seed, image], check=True)
@@ -854,19 +861,17 @@ def native_live_fold(seed):
             output = boot(image, 'inline', 'livefault', fault=f'blkdebug:{conf}:{image}')
             assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
             staged = selected(image)
-            assert staged[:2] == original[:2]
-            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
+            folded = assert_prepared_intent_fold(original[0], staged, 32)
             boot(image, 'inline', 'pending', 'livefold-fault-pending')
+            assert selected(image) == staged
             boot(image, 'inline', 'partnext', 'livefold-prepared-continue')
-            assert selected(image) == [staged[2]] * 3
         else:
+            folded = None
             boot(image, 'inline', 'live')
-        final = selected(image)
-        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
-        assert u64(final[0], 8) > birth
+        final = assert_fold_continued(original[0], selected(image), 32, folded)
         boot(image, 'inline', 'partcheck', f'livefold-{suffix}-reopen')
         (evidence / f'native-live-fold-{suffix}.txt').write_text(
-            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+            f'old-birth={birth} new-birth={u64(final, 8)} repaired-witness={armed}\n')
         image.unlink()
 
 
@@ -879,9 +884,7 @@ def native_partial_fold(full):
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     config = evidence / 'native-partial-fold-fault.conf'
-    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
-                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
-                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    fail_first_fold_normal(config, generation, 0)
     for armed in (True, False):
         image = work / ('partial-fold-fault.raw' if armed else 'partial-fold-clean.raw')
         sp.run(['cp', '--sparse=always', full, image], check=True)
@@ -890,18 +893,17 @@ def native_partial_fold(full):
             output = boot(image, 'inline', 'partfault', fault=f'blkdebug:{config}:{image}')
             assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
             staged = selected(image)
+            folded = assert_prepared_intent_fold(original[0], staged, 0)
             assert staged[:2] == original[:2]
-            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
             boot(image, 'inline', 'pending', 'partfold-fault-pending')
+            assert selected(image) == staged
+        else:
+            folded = None
         boot(image, 'inline', 'partnext', f'partfold-{suffix}-continue')
-        final = selected(image)
-        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
-        assert u64(final[0], 8) > birth
-        if armed:
-            assert final == [staged[2]] * 3
+        final = assert_fold_continued(original[0], selected(image), 0, folded)
         boot(image, 'inline', 'partcheck', f'partfold-{suffix}-reopen')
         (evidence / f'native-partial-fold-{suffix}.txt').write_text(
-            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+            f'old-birth={birth} new-birth={u64(final, 8)} repaired-witness={armed}\n')
         image.unlink()
 
 
@@ -915,18 +917,35 @@ def native_whole_fold(disk):
             return [media[o:o + RAW_CHOICE_BYTES] for o in offsets]
     original = selected(arm)
     boot(arm, 'inline', 'whole')
-    assert selected(arm) == original
+    pending = selected(arm)
+    a, b, witness = pending
+    assert a == b == witness and a[8:48] == original[0][8:48]
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    assert u64(a, 0) == generation + 2 and a[48:184] != bytes(136)
+    # The second write selects its own complete data/entry/head triple.
+    with arm.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        end, head_sequence = struct.unpack_from('<QQ', a, 136)
+        at = 294912
+        rows = {}
+        while at < end and media[at:at + 8] == b'VLOSREC1':
+            size = u64(media, at + 24)
+            rows[u64(media, at + 16)] = (at, media[at + 96:at + 96 + size])
+            at += 224 + size
+        assert at == end
+        assert rows[head_sequence - 3][1] == struct.pack('<Q', 1)
+        head, value = rows[head_sequence]
+        assert value == struct.pack('<Q', 2)
+        assert rows[head_sequence - 2][1] == b'Ordinary native committed\n'
+    boot(arm, 'inline', 'wholepending', 'whole-acknowledged-overwrites')
+    assert selected(arm) == pending
     sp.run(['cp', '--sparse=always', arm, broken], check=True)
     config = evidence / 'native-whole-fold-fault.conf'
-    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
-                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
-                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    fail_first_fold_normal(config, generation + 2, 0)
     output = boot(broken, 'inline', 'wholefault', fault=f'blkdebug:{config}:{broken}')
     assert 'I/O error, dev vda' in output
     incomplete = selected(broken)
-    generation, birth = struct.unpack_from('<QQ', original[0])
-    assert incomplete[:2] == original[:2]
-    assert u64(incomplete[2], 0) == generation + 1 and u64(incomplete[2], 8) > birth
+    folded = assert_prepared_intent_fold(original[0], incomplete, 2)
+    assert incomplete[:2] == pending[:2]
     boot(broken, 'inline', 'wholepending')
     with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
         witness_birth = u64(incomplete[2], 8)
@@ -947,7 +966,7 @@ def native_whole_fold(disk):
             media.flush()
             os.fdatasync(f.fileno())
         try:
-            media[offsets[2]:offsets[2] + RAW_CHOICE_BYTES] = original[2]
+            media[offsets[2]:offsets[2] + RAW_CHOICE_BYTES] = pending[2]
             media.flush()
             os.fdatasync(f.fileno())
             out = boot(broken, 'inline', 'repairbad', 'repair-missing-witness')
@@ -959,7 +978,7 @@ def native_whole_fold(disk):
     # Construct the exact stopped state by persisting only the encoded
     # witness in the first normal slot of a real prepared image. This
     # isolates the selector boundary; it is not a physical power cut.
-    first = (generation + 1) & 1
+    first = u64(folded, 0) & 1
     mate = first ^ 1
     ordered = work / 'whole-repair-first-normal.raw'
     wrong = work / 'whole-repair-mate-first.raw'
@@ -972,46 +991,42 @@ def native_whole_fold(disk):
     for path, slot in [(ordered, first), (wrong, mate)]:
         sp.run(['cp', '--sparse=always', broken, path], check=True)
         put_selector(path, slot, incomplete[2])
-    expected = work / 'whole-repair-settled.raw'
-    sp.run(['cp', '--sparse=always', ordered, expected], check=True)
-    put_selector(expected, mate, incomplete[2])
-    with expected.open('rb') as f:
-        sealed_digest = hashlib.file_digest(f, 'sha256').hexdigest()
-    expected.unlink()
+    def outside_selectors(path):
+        digest = hashlib.sha256()
+        with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            pos = 0
+            for at in offsets:
+                digest.update(media[pos:at])
+                pos = at + RAW_CHOICE_BYTES
+            digest.update(media[pos:])
+        return digest.digest()
+
+    untouched = outside_selectors(broken)
     boot(wrong, 'inline', 'repairbad', 'repair-mate-first-refused')
     assert selected(wrong)[first] == incomplete[first]
+    assert outside_selectors(wrong) == untouched
     wrong.unlink()
     for evidence_name in ['repair-first-normal', 'repair-already-settled']:
         boot(ordered, 'inline', 'repairseal', evidence_name)
-        assert selected(ordered) == [incomplete[2]] * 3
-        with ordered.open('rb') as f:
-            assert hashlib.file_digest(f, 'sha256').hexdigest() == sealed_digest
+        sealed = assert_settled_checkpoint(original[0], selected(ordered), 4, folded)
+        assert outside_selectors(ordered) == untouched
     ordered.unlink()
     assert selected(broken) == incomplete
+    boot(broken, 'inline', 'repairseal', 'repair-witness-only')
+    assert selected(broken) == [sealed] * 3 and outside_selectors(broken) == untouched
     boot(broken, 'inline', 'repairwrite')
-    assert selected(broken) == [incomplete[2]] * 3
+    written = selected(broken)
+    assert written[0] == written[1] == written[2] and written[0][8:48] == sealed[8:48]
+    assert u64(written[0], 0) == u64(sealed, 0) + 1 and any(written[0][48:184])
     boot(broken, 'inline', 'repaircheck')
     (evidence / 'native-prepared-repair.txt').write_text(
-        f'repaired-generation={generation + 1} repaired-birth={witness_birth} '
+        f'repaired-generation={u64(folded, 0)} repaired-birth={witness_birth} '
         f'verified-and-tested-dependency={at}\n')
     broken.unlink()
     boot(arm, 'inline', 'wholefold')
-    committed = selected(arm)
-    assert committed == [committed[0]] * 3 and u64(committed[0], 0) == generation + 1
-    assert u64(committed[0], 8) > birth
-    # The kernel kept the acknowledged head while selecting the new root.
-    # No label or object bytes are restored before either cold read.
-    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        heads = []
-        at = 294912
-        while media[at:at + 8] == b'VLOSREC1':
-            end = at + 96 + u64(media, at + 24) + 16 + 112
-            if u64(media, at + 24) == 8 and u64(media, at + 96) == 2:
-                heads.append(at)
-            at = end
-        assert heads
-        (evidence / 'native-whole-fold.txt').write_text(
-            f'old-birth={birth} new-birth={u64(committed[0], 8)} acknowledged-head={heads[-1]}\n')
+    committed = assert_settled_checkpoint(original[0], selected(arm), 4)
+    (evidence / 'native-whole-fold.txt').write_text(
+        f'old-birth={birth} new-birth={u64(committed, 8)} acknowledged-head={head}\n')
     boot(arm, 'inline', 'wholeselected')
     arm.unlink()
 
