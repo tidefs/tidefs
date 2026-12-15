@@ -4,10 +4,12 @@ import argparse
 import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import secrets
 import signal
+import statistics
 import subprocess as sp
 import tempfile
 import time
@@ -38,7 +40,26 @@ def sync_file(path, data):
         os.fsync(f.fileno())
 
 
-def history(cli, row, destroy, idle_seconds, owner_loss):
+def foreground_syncs(root, row, seconds, count):
+    samples = []
+    start = time.monotonic()
+    for i in range(count):
+        due = start + (i + 1) * seconds / count
+        time.sleep(max(0, due - time.monotonic()))
+        data = hashlib.shake_256(f'foreground {i}'.encode()).digest(4096)
+        before = time.monotonic()
+        sync_file(root / f'foreground-{i}', data)
+        samples.append((time.monotonic() - before) * 1000)
+    elapsed = time.monotonic() - start
+    (row / 'foreground.json').write_text(json.dumps({
+        'window_seconds': seconds, 'elapsed_seconds': elapsed, 'sync_ms': samples,
+    }) + '\n')
+    p95 = sorted(samples)[math.ceil(.95 * len(samples)) - 1]
+    print(f'{row.name}: foreground={count}; elapsed={elapsed:.3f}s; '
+          f'median={statistics.median(samples):.3f}ms; p95={p95:.3f}ms', flush=True)
+
+
+def history(cli, row, destroy, idle_seconds, owner_loss, foreground_count):
     pool = 'destroyreuse' + secrets.token_hex(4)
     member = row / 'member'
     with member.open('xb') as f:
@@ -142,12 +163,18 @@ def history(cli, row, destroy, idle_seconds, owner_loss):
         if not destroy:
             verify_named(victim, 'payload', PAYLOAD)
         verify_named(successor, 'witness', SUCCESSOR)
-        # Leave time for the mounted owner to run retirement turns before
-        # the fill. Available bytes are diagnostic; only real writes count.
-        time.sleep(idle_seconds)
+        # Match the wait or the offered foreground load. Start filling right
+        # after the final foreground fsync; don't give that arm extra idle time.
+        if foreground_count:
+            foreground_syncs(root, row, idle_seconds, foreground_count)
+        else:
+            time.sleep(idle_seconds)
         after = available()
         synced = fill_mount(root)
         assert (root / 'control').read_bytes() == CONTROL
+        for i in range(foreground_count):
+            data = hashlib.shake_256(f'foreground {i}'.encode()).digest(4096)
+            assert (root / f'foreground-{i}').read_bytes() == data
         verify_named(successor, 'witness', SUCCESSOR)
         print(f'{row.name}: available before={before} after={after}; synced={synced}', flush=True)
         return synced
@@ -168,15 +195,25 @@ if __name__ == '__main__':
                         help='equal idle time before fill in each arm (default: 3)')
     parser.add_argument('--owner-loss', action='store_true',
                         help='kill the mounted owner instead of exporting before reopen')
+    parser.add_argument('--foreground-syncs', type=int, default=0,
+                        help='pace this many 4 KiB file creates and fsyncs over the wait in each arm')
+    parser.add_argument('--destroy-first', action='store_true',
+                        help='run destroy before keep to check order effects')
     args = parser.parse_args()
     if args.idle_seconds < 0:
         parser.error('--idle-seconds must be nonnegative')
+    if args.foreground_syncs < 0 or (args.foreground_syncs and not args.idle_seconds):
+        parser.error('--foreground-syncs must be nonnegative and requires a positive wait')
     cli = args.cli.resolve(strict=True)
     run = Path(tempfile.mkdtemp(prefix='destroy-reuse-', dir=args.scratch.resolve(strict=True)))
     print(f'fixture: {run}', flush=True)
     keep, destroy = run / 'keep', run / 'destroy'
     keep.mkdir()
     destroy.mkdir()
-    kept = history(cli, keep, False, args.idle_seconds, args.owner_loss)
-    released = history(cli, destroy, True, args.idle_seconds, args.owner_loss)
+    arms = [(keep, False), (destroy, True)]
+    if args.destroy_first:
+        arms.reverse()
+    result = {removed: history(cli, row, removed, args.idle_seconds, args.owner_loss,
+                               args.foreground_syncs) for row, removed in arms}
+    kept, released = result[False], result[True]
     assert released >= kept + 8 * MIB, f'expected at least 8 MiB of new synced data: {kept=} {released=}'

@@ -439,3 +439,30 @@ and reimports without exporting or repairing the Pools. Use `--idle-seconds`
 to give both arms the same wait before the fill (default: 3). The test
 retries only the explicit owner-busy refusal before filesystem unmount
 starts, and reports any retries. It does not inject a selector or power cut.
+
+To measure the foreground cost during this window, add `--foreground-syncs
+120 --idle-seconds 30`. Instead of waiting idle, each arm creates and syncs
+120 distinct 4 KiB files on the root filesystem, paced at four per second.
+The script records each create/write/fsync/close duration in `foreground.json`
+and verifies all foreground files again after the refill. Use
+`--destroy-first` to reverse the arm order. The capacity gate still applies
+only to the subsequent refill, not to the paced writes.
+
+The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
+`6.8.0-147-generic`, with `--owner-loss`. Each arm completed the paced writes
+in 30.02–30.05 seconds. All three loaded pairs synced 87 MiB in the keep arm
+and 103 MiB in the destroy arm during refill. The same binary without paced
+writes synced 98 and 109 MiB, respectively, after 30 seconds idle. The
+control, replacement, and all foreground files stayed exact.
+
+| Loaded pair | First arm | Keep median / p95 (ms) | Destroy median / p95 (ms) |
+| --- | --- | ---: | ---: |
+| 1 | Keep | 23.446 / 34.903 | 23.358 / 36.429 |
+| 2 | Destroy | 27.912 / 41.584 | 42.331 / 70.497 |
+| 3 | Keep | 24.386 / 37.325 | 23.664 / 32.898 |
+
+This confirms the refill gain after a paced workload, not a latency bound:
+the reverse-order pair had a materially worse p95 in the destroy arm. The
+fixture neither attributes that delay to one reclaim operation nor proves
+that every recovered byte was reclaimed before refill began. It is not an
+OpenZFS comparison and does not qualify production reclaim.

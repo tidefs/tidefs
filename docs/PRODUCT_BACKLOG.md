@@ -6833,8 +6833,13 @@ stopped owned-metadata retirement after each verified handoff phase.
 Read-only reopen kept the exact object visible after Prepared and hid it
 after Committed, retaining the nomination at both cuts. Writable reopen
 left Prepared work retryable or finished Committed retirement. The other
-dataset's receipt and selected root stayed exact. Other abandoned objects,
-larger manifests, deletion contention, and native admission remain open.
+dataset's receipt and selected root stayed exact. Three matched owner-loss
+FUSE pairs with 120 paced foreground syncs in 30 seconds refilled 87 MiB
+when kept and 103 MiB after destroy, with all witnesses intact. Two pairs
+had similar foreground p95; the reverse-order pair rose from 41.6 to
+70.5 ms. See the [fixture and per-run results](../validation/local-dataset-identity/README.md#space-after-destroy).
+The capacity gain survived the offered load; reclaim latency, remaining
+abandoned objects, larger manifests, and native admission remain open.
 No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
