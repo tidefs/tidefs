@@ -37431,6 +37431,14 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M7 prerequisite: install the runtime closure into an empty offline store
 
+**Taken — session b851, x86 offline package for current local recovery.**
+Build the locked workspace, kernel and both native modules from one
+pinned master revision. Run the authenticated empty-store install and
+its mounted FUSE/ublk/native recovery gates from that package. Keep this
+separate from clustered and guest-only work, physical NVMe power cuts,
+and on-board FPGA acceptance. Do not mix earlier carrier binaries into
+the receiver profile or publish a bundle as a release.
+
 The default package, both native modules and pinned Linux 7.0 kernel at
 `tidefs/tidefs@6eeceeea5` pulled 141 store paths (6,497,536,808 NAR bytes).
 The 1,634,042,673-byte compressed export exhausted receiver scratch during
