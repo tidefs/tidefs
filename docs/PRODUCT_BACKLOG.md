@@ -32733,6 +32733,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, bounded inode refusal history.**
+Try charged, inode-keyed history for fixed-root stat and xattr refusals.
+Bound the number of probes and keep other keys across admissions. Compare
+first-pass protection and adaptation at the same mounted inode budget.
+
 **Rejected — same-operation refusal hints stall inode working-set changes.**
 In the [fixed inode refill trial](../validation/local-read-progress/README.md#check-inode-cache-adaptation-after-a-scan),
 the candidate kept all 32 warm records and improved post-scan median p95
