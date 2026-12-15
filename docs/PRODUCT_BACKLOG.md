@@ -6816,8 +6816,14 @@ The worker now also uses the selected reclaim index to nominate direct
 chunks from earlier unlinks. The Linux fixture reclaimed a queued chunk
 absent from the final manifest, retained the index, and verified the
 replacement's payload across reopen. The mounted comparison still gave
-98 and 109 MiB. Other queue entries, contention during deletion, and
-native admission remain open. No production reclaim behavior has changed.
+98 and 109 MiB. The trial also authenticates complete paged manifests up
+to 32,768 rows outside the Pool owner. A Linux fixture with 6,100
+directories rejected a changed final page with a valid Store receipt and
+did not advance the append cursor. After restoring the page it retired a
+directory page and preserved the surviving filesystem. The fixture stages
+custody before growing the tree, not during a large checkpoint. Larger
+manifests, other queue entries, deletion contention, and native admission
+remain open. No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
