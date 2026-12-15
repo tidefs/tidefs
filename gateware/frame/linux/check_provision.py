@@ -734,7 +734,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # Keep the forced timeout within the simulator budget, while allowing
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
-    config['block']['timeout'] = 10_000_000 if lost_commit else 1_000_000_000
+    config['block']['timeout'] = 262_144 if lost_commit else 1_000_000_000
     raw = json.dumps(config).encode()
     if lost_commit:
         run_guest(kernel, initrd, card, peer, live, 'quorum-block-loss', 1,

@@ -178,6 +178,7 @@ struct Mac {
                 lost.clear(); saved.clear();
             }
             ++withheld;
+            cerr << "Withheld committed quorum block reply " << withheld << endl;
             return;
         }
         if (single_session) {

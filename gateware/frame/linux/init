@@ -37,6 +37,7 @@ cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
 *\ tidefs-quorum-block-loss\ *)
     $bb mount -t virtiofs "$tag" /mnt
+    echo 'Linux issuing aligned quorum block write'
     /bin/probe quorum-block-loss
     printf 'filesystem still writable' >/mnt/after-block-error
     $bb sync /mnt/after-block-error
