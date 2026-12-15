@@ -6401,8 +6401,8 @@ impl FuseVfsAdapter {
             Err(errno) => return Err(errno),
         };
         let resolved_open_flags = resolved_efh.map(|efh| efh.open_flags).unwrap_or(0);
-        let is_writeback_cached =
-            self.writeback_cache_enabled && (write_flags & FUSE_WRITE_CACHE) != 0;
+        let page_cache_write = (write_flags & FUSE_WRITE_CACHE) != 0;
+        let is_writeback_cached = self.writeback_cache_enabled && page_cache_write;
         let handle_allows_write = resolved_efh
             .map(|efh| open_flags_allow_write(efh.open_flags).unwrap_or(false))
             .unwrap_or(false);
@@ -6437,9 +6437,8 @@ impl FuseVfsAdapter {
         // ownership is published, then enters the normal barrier path.
         let write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
         // O_APPEND: atomically resolve current file size for uncached append
-        // requests. With negotiated writeback-cache, Linux already serialized
-        // append placement while dirtying the page cache; FUSE_WRITE_CACHE
-        // therefore carries an absolute offset that must not be moved again.
+        // requests. FUSE_WRITE_CACHE already names an absolute page offset,
+        // including mapped writes without negotiated writeback-cache.
         // ── Immutable / append-only inode flag enforcement ────────────
         // O_APPEND / writeback-cache reconciliation (A11/A16 append-edge
         // gap): when the file descriptor is opened with O_APPEND and
@@ -6453,7 +6452,7 @@ impl FuseVfsAdapter {
             && !self.guest_transport
             && handle_allows_write
             && request_open_flags_present
-            && write_flags & FUSE_WRITE_CACHE == 0;
+            && !page_cache_write;
         let current_append =
             use_current_open_flags.then_some(request_open_flags & libc::O_APPEND as u32 != 0);
         let append_requested = current_append.unwrap_or(saved_append
@@ -6461,7 +6460,7 @@ impl FuseVfsAdapter {
             || (!handle_allows_write
                 && !request_open_flags_present
                 && inode_open_state.has_writable_append));
-        let daemon_append = append_requested && !is_writeback_cached;
+        let daemon_append = append_requested && !page_cache_write;
         let max_dirty_end: u64 = if daemon_append && self.writeback_cache_enabled {
             self.dirty_state
                 .lock()
@@ -6509,7 +6508,7 @@ impl FuseVfsAdapter {
         // O_SYNC/O_DSYNC: durability still belongs to explicit sync/flush
         // boundaries.
         let posix_direct_io = write_request_uses_posix_direct_io(
-            (write_flags & FUSE_WRITE_CACHE) != 0,
+            page_cache_write,
             resolved_open_flags,
             request_open_flags,
             use_current_open_flags,
@@ -6746,7 +6745,14 @@ impl FuseVfsAdapter {
                 if let Some(errno) = metadata_error {
                     Err(errno)
                 } else {
-                    let result = if let Some(append) = current_append.filter(|&flag| flag != saved_append) {
+                    // The original handle still authorizes the write, but
+                    // its append flag must not move a mapped dirty page.
+                    let append_override = if page_cache_write && saved_append {
+                        Some(false)
+                    } else {
+                        current_append.filter(|&flag| flag != saved_append)
+                    };
+                    let result = if let Some(append) = append_override {
                         e.write_with_append(&efh, effective_offset as u64, data, append, ctx)
                     } else {
                         e.write(&efh, effective_offset as u64, data, ctx)
