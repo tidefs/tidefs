@@ -54880,6 +54880,10 @@ attachment.
 and returns the unused grant. The Linux test confirmed the release on
 all three voters and a third writer read the unchanged file.
 
+**Taken — session 6952, verify a controlled stop of attached clustered FUSE.**
+Check whether `SIGTERM` can stop the mount and return an idle grant without
+returning a grant whose edit outcome is unresolved.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
