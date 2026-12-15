@@ -15915,8 +15915,10 @@ attachment and rejects `--owner kernel`; `filesystem mount` accepts that
 option for the local owner. This is a missing deployment path, not a
 failed mounted I/O test. Guest b851 `m5-b851-native-vfs-admission.KchKaM`
 manifest: `5d71474f1f0345f16679d1d5bd2677afd4c42597ec20f643e07d3c8d1059d09e`.
-Trace the mounted kmod and quorum filesystem service before selecting the
-native attach path. First observable goal: mount with `tidefs_posix_vfs`,
+The [first attachment design](design/locking-audit-recommendation.md#native-vfs-on-clustered-backing)
+uses the existing quorum filesystem service and a kernel-controlled endpoint.
+The model and mounted acceptance run are not implemented. First observable
+goal: mount with `tidefs_posix_vfs`,
 not FUSE, commit one edit under the existing quorum grant, cut the holder,
 and recover the exact committed result without admitting a stale writer.
 This claim covers the clustered filesystem attachment, not allocation,

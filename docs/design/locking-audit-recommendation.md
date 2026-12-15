@@ -298,6 +298,111 @@ transport rather than dropping the majority or cache-serving check.
 [member claim]: ../../kmod/src/ordinary/member.h
 [clustered queue]: ../../crates/tidefs-pool-log/src/write_rpc/block_queue.rs
 
+### Native VFS on clustered backing
+
+**Proposed first mounted slice, not a supported profile.** The installed
+`5c71cc3ad` CLI rejects `cluster filesystem-mount --owner kernel`. The
+[clustered mount command](../../apps/tidefsctl/src/commands/cluster_filesystem_mount.rs)
+acquires a writer grant, pins a
+[`FilesystemQueue`](../../crates/tidefs-pool-log/src/write_rpc/filesystem_queue.rs),
+and starts FUSE. The [native VFS shim](../../crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c)
+activates a member-backed engine. Its `cluster_node_id` and
+`transport_carrier` strings do not attach a quorum member, hold a grant or
+fence an effect. Supplying them to the local path would leave a local writer
+outside quorum. A native block volume mounted with a separate filesystem
+would test a different namespace and storage format.
+
+Use a separate kernel superblock instance backed by the existing quorum
+filesystem service, with the same exclusive dataset grant used by FUSE and
+virtiofs. Keep Linux inode, dentry, open-file, iterator and completion rules
+in the kmod. A private endpoint transports typed filesystem observations and
+edits through the existing authenticated client and `FilesystemQueue`. It
+must not carry FUSE requests, ask a helper to serve Linux VFS callbacks, or
+access a member locally. The voter remains the only persistent mutation and
+receipt authority. The transport process is still required: this would be
+a native Linux mount with a userspace quorum transport, not proof of the
+full-kernel or daemonless target. Putting a second quorum or TLS stack in the
+module would duplicate a correctness boundary without fixing cached VFS
+access. Do not select either local storage or FUSE when this attach fails.
+
+Start with an already provisioned flat dataset, a fresh root observation
+from the pinned queue, and `lookup`, attributes, directory iteration,
+open/read, rename and sync. Use rename of an existing name for the first
+persistent operation because the installed quorum service already has an
+exact rename decision and replay mechanism. Take the mounted ABI to the
+same logical operations as the other carriers, not to the existing
+FUSE request numbers or its file handles. No new on-disk format, independent
+journal or replacement allocator is needed. The current quorum service does
+not implement the full native namespace: remaining edits must extend that
+shared service and its checked codec, not add a native-only replay path.
+
+* **Attach:** A private control fd binds one committed grant, Pool, dataset,
+  holder incarnation, first verified view and local mount incarnation before
+  `get_tree` can publish the superblock. The transport is trusted to carry
+  authenticated queue results, but a pathname, mount-option string or integer
+  reported by another client is not authority. Kernel references, not an fd
+  number in an ioctl argument, hold endpoint identity. A failed or interrupted
+  mount cannot return custody just because no mountpoint appeared.
+* **Observe and edit:** Admit one ordered request at a time with fixed sized
+  metadata and bounded value/data buffers; size the bound from the existing
+  filesystem codec, including the largest admitted flat directory. A sleeping
+  request must not hold locks needed by stop or final `put_super`. Bind a
+  response to its endpoint, mount incarnation, request sequence and expected
+  result kind/length. Use queue-verified root observations and the existing edit
+  identity and receipt lookup. A Linux request sequence is not an edit ID.
+  Reply only after verified quorum commit for edits; on an uncertain edit, do
+  not translate lost transport into a definite abort or create a fresh edit ID.
+* **Serve Linux:** Start with zero reusable data/attribute authority. Revalidate
+  positive and negative dentries on sleepable pathwalk; return `-ECHILD` from
+  the RCU path when fresh validation may sleep. Do not admit generic page-cache
+  reads, readahead, mmap, splice/copy or surviving detached inode data through
+  an unverified shortcut. Use kernel-held object identity on open descriptors,
+  never re-resolve them by current name. Gate directory iteration (including a
+  held cursor), lookup including a warm negative and inode reads after recall.
+  Before adding cached or mapped data, account for every cache-serving path
+  and drain/invalidate before return. Unsupported operations in the first
+  experiment are explicit refusals, not exemptions from the release profile.
+* **Stop and return:** Serialize stop against the last Linux-visible result,
+  not just the transport submission. A staged reply after stop may settle the
+  one exact pending operation but cannot publish data, names or success to
+  Linux, or complete another mount's request. Stop must wake a parked wait
+  even if the transport process disappears. Before the holder asks for return,
+  require kernel drain (including handles and provider completions) and a
+  definite quorum outcome for the saved edit. Deadline or missing evidence
+  retains custody. An unconfirmed holder cut admits no replacement; a successor
+  requires authenticated return or the existing independent fence protocol.
+
+Extend the existing filesystem attachment and native block completion models
+with a mount incarnation and a Linux observation publication step. Check that
+late completion cannot mutate any mounted namespace or user buffer, that drain
+cannot retire a live consumer or unresolved edit, and that replay binds to the
+old logical operation even when a Linux call received failure. A proof of this
+abstract gate alone does not establish that the C shim covers all kernel paths.
+
+**Reject the design if the mounted gate cannot enforce stop.** On the exact
+installed kernel and module, provision once through the quorum service and
+verify the mount type is the TideFS kmod, with no FUSE or lower ublk attachment.
+Keep warm positive and negative dentries plus a held descriptor; rename and
+sync; then hold an authenticated reply before the kmod publishes it and stop
+the holder. Check the old call receives no stale success, a replacement is
+refused without a return or fence, and the next admitted holder sees exactly
+one committed rename, unchanged bytes and correct grant history. Separately
+warm the same observations and isolate a minority: a warm cached name,
+attribute, directory entry or data read must not pass without fresh authority.
+Use matched FUSE semantics for the cross-carrier comparison and independent
+machines for acceptance; the nested-VM version is only a design rejection gate.
+
+Measure the endpoint crossings, copied bytes, quorum round trips per ordinary
+lookup/read/rename sequence, and the bound on stop while a transport waits.
+A small host must not pin an unbounded page list or wait for a worker slot to
+stop. Different datasets may progress independently where the existing voter
+placement/root authority permits it; an active dataset initially serializes
+one request and its applied floor. If pathwalk cannot validate every relevant
+return, add the necessary origin hooks or revisit the design. If the measured
+latency misses the matched gate, try bounded verified cohorts rather than
+silent attribute/cache TTLs or weakening quorum. Neither the first rename nor
+an improved timing qualifies the full M5 interface matrix.
+
 ## Earliest safe work, in order
 
 | Slice | Exact pass/fail boundary | Deliberately unchanged |
