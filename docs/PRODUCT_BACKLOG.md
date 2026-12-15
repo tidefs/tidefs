@@ -24018,6 +24018,14 @@ median of zero to two ready pairs across 384 writes and did not improve
 compact throughput consistently. Keep grouping off `master` and keep
 the buffered and all-direct OpenZFS results separate.
 
+**Taken — Pavel Snajdr, compact same-range overwrite before a barrier.**
+In the disposable compact mount, test whether repeated ordinary
+full-grain writes to one range can replace an unselected in-memory value
+before any placement or publication. Keep the existing barriers and
+synchronous WRITE contract. Model exact capture, pressure, and read
+visibility first. This does not claim ordinary raw mount durability or
+a new replay format.
+
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
 credit. [The reservation model](design/local-fuse-concurrency.md#budget-the-whole-request-in-each-reserved-slot)
