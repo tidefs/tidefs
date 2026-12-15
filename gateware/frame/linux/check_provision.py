@@ -184,15 +184,17 @@ def refuse_packets(peer, board_map, live, members, packet_fds):
     print('PASSED raw Ethernet binding, protocol and outgoing-copy refusals', flush=True)
 
 
-def refuse_open_ports(peer, board_map, live, members):
-    before = [(entry[2].read_bytes(), member_state(member))
-              for entry, member in zip(live, members, strict=True)]
+def refuse_open_ports(peer, board_map, live, members=(), quorum=None):
+    def unchanged():
+        return ([entry[2].read_bytes() for entry in live], [member_state(member) for member in members])
+
+    before = unchanged()
     with ExitStack() as stack:
         master, slave = pty.openpty()
         stack.callback(os.close, master)
         stack.callback(os.close, slave)
         args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, (),
-                                  'frame_interface', open_ports=True)
+                                  'frame_interface', open_ports=True, quorum=quorum)
         config = json.loads(args[-1].read_bytes())
         config['file']['frame_interface'] = 'no-tide-port'
         args[-1].write_text(json.dumps(config))
@@ -200,9 +202,7 @@ def refuse_open_ports(peer, board_map, live, members):
         require(failed.returncode != 0 and not failed.stdout and b'SUME launcher stopped (OSError)' in failed.stderr,
                 'missing interface did not prevent launch')
         require(not select.select([master], [], [], 0)[0], 'failed bootstrap sent a board command')
-    require(before == [(entry[2].read_bytes(), member_state(member))
-                       for entry, member in zip(live, members, strict=True)],
-            'failed bootstrap changed a history or Pool member')
+    require(before == unchanged(), 'failed bootstrap changed a history or Pool member')
     print('PASSED missing second interface left both attachments untouched', flush=True)
 
 
@@ -782,6 +782,7 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
 def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
     files = selected.get('filesystem')
+    open_ports = selected.get('open_ports', False)
     if files is None:
         file, root, _ = provision(cli, work, True)
     else:
@@ -799,6 +800,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
     lost_return = selected.get('lost_return', False)
+    require(not open_ports or (files is not None and not lost_commit and not lost_return),
+            'packet startup requires both quorum-backed devices and clean handback')
     require(not (lost_commit and lost_return) and (files is None or not (lost_commit or lost_return)),
             'choose one block fault with an independent local file port')
     config['block']['timeout'] = 262_144 if lost_commit else 1_000_000_000
@@ -830,10 +833,12 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         quorum = {'block': (cli, args)}
         if files is not None:
             quorum['file'] = (cli, files['holder_args'][session - 1])
+        if open_ports and session == 1:
+            refuse_open_ports(peer, raw, live, quorum=quorum)
         cut_return = lost_return and session == 1
         reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
                             board_map=raw, configured=True, quorum=quorum,
-                            cut_return='block' if cut_return else None)
+                            cut_return='block' if cut_return else None, open_ports=open_ports)
         if cut_return:
             with live[0][2].open('rb') as state:
                 recorded, opened, busy = load_history(state.fileno(), binding(block))

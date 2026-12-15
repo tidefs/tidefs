@@ -134,13 +134,16 @@ def run(opts, base):
                                                         if opts.litex_card_file else None),
                                             lost_commit=opts.litex_card_lost_commit,
                                             lost_return=opts.litex_card_lost_return,
+                                            open_ports=opts.litex_card_packet,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
             os.chown(path, uid, gid)
+            caps = (['--bounding-set=-all,+net_raw', '--inh-caps=-all,+net_raw', '--ambient-caps=-all,+net_raw']
+                    if opts.litex_card_packet else [])
             guest = start('litex-card', ['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
                 '--kill-child', '--mount-proc', '--', 'setpriv', f'--reuid={uid}', f'--regid={gid}',
-                '--init-groups', '--no-new-privs', HERE.parents[1] / 'gateware/frame/linux/check.sh',
+                '--init-groups', '--no-new-privs', *caps, HERE.parents[1] / 'gateware/frame/linux/check.sh',
                 '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card, opts.kernel, 'builtin'])
             require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
         if opts.litex_card_lost_commit:
@@ -248,6 +251,8 @@ def main():
                             help='withhold a clean block return receipt and recover the exact history before cold boot')
     p.add_argument('--litex-card-file', type=Path,
                    help='use two already enrolled filesystem card owners in the block roundtrip')
+    p.add_argument('--litex-card-packet', action='store_true',
+                   help='open two raw Ethernet ports for the dual quorum card run')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
@@ -257,6 +262,8 @@ def main():
         p.error('card faults require --litex-card')
     if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
+    if opts.litex_card_packet and not opts.litex_card_file:
+        p.error('--litex-card-packet requires --litex-card-file')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:

@@ -238,6 +238,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         'bootstrap did not admit both raw ports')
                 time.sleep(0.1)
             check_unprivileged(broker)
+            print('PASSED raw Ethernet launcher and storage workers dropped startup capabilities', flush=True)
         guest_input = sp.DEVNULL
         if replace_pair or replace is not None:
             guest_input, guest_output = pair()
