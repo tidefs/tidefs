@@ -15852,6 +15852,28 @@ including exact selector state, repair and native/FUSE reopen. Guest
 `m3-b851-partial-console-cut.CeqMM1` manifest SHA-256:
 `c8b2f6101cd6cf299dd2c61ce39d054cbcad14c5d168794f40701865f2816b74`.
 
+The exact `5c71cc3ad0b0937b80f195a81f36fcd849b24580` tree was then
+built into one QA-signed closure and installed in an empty disconnected
+store. The installer rejected the unsigned, wrong-key, wrong-revision,
+changed archive/roots/closure, and signed swapped-module controls. The
+installed package passed FUSE rename and ublk flush recovery after QEMU
+cuts, damaged-media refusal, and both FUSE-to-native-VFS and
+ublk-to-native-block handoffs. The external-boot rehearsal also passed
+with emulated NVMe, including device/UUID refusal before media writes.
+This does not qualify physical NVMe or the FPGA.
+
+Guest b851 package `m2-b851-exact-densefold-package.OC8TRJ`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed runtime export | `4339e0890fb336f5998521b6aa15c2f222179fa9f6a21a93c8ad2f0d6aa7baf8` |
+| Signed manifest | `44ef9a1d79df77226b33670a6e8379d0d489630675ed5746a0108423b6b27adf` |
+| Installed evidence manifest | `90e83d2ac45d1ca6779a4e518673e72b6773de3d7f76a5120c9f1485c55aa95b` |
+| Producer evidence manifest | `1cbfad058805993330212e266520667fc50d5f6293d424925e5bb7dca5999da1` |
+
+The full native VFS matrix is being rerun with those installed binaries
+and the independently tested serial-console fixture fix from `34a9a3032`.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and
