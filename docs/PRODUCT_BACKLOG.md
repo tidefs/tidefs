@@ -32626,10 +32626,13 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
-**Taken — Pavel Snajdr, prepay writable FUSE receipt generations.**
-Try the existing reservation on the exact quiet singleton owner before
-FUSE ingress. Compare import plus first durable write, include a
-read-only control, and fail closed at the reservation barriers.
+**Keep the prepaid writable FUSE receipt reservation experimental.**
+[Mounted trials](../validation/local-read-progress/README.md#reserve-the-first-receipt-before-writable-ingress)
+moved one marker append before writable ingress using the existing
+reservation protocol. Either injected sync failure refused startup.
+Successive idle imports advanced the ceiling without changing the
+selected receipt generation. Timing varied across six pairs. Do not
+charge idle imports a reservation without a verified service gain.
 
 **Measured — first writable receipt reservation blocks direct READ replies.**
 The [mounted transition trace](../validation/local-read-progress/README.md#trace-the-first-receipt-reservation-on-a-writable-import)

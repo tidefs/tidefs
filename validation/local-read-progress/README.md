@@ -2039,6 +2039,66 @@ largest phase median in both range-read runs. This comparison does not
 establish crash or distributed parity, and it does not change any
 carrier's kernel page policy.
 
+
+### Reserve the first receipt before writable ingress
+
+The opt-in candidate moves the first receipt reservation before a
+managed Linux FUSE root starts serving writable requests. It uses the
+existing Pool owner and the existing marker write, barriers, and
+readback. It changes neither read authorization nor when the allocator
+issues a receipt. The candidate skips read-only and ineligible imports.
+Keep lazy reservation as the default. Reserving before ingress charges
+an idle writable import for work it may never need.
+
+In the separate traced runs, the lazy mode appended one receipt ceiling
+marker during the first durable write. The prepaid mode appended one
+before mount readiness and none during that write. The read-only import
+left the whole member unchanged. Failing either of the first two gated
+member syncs produced `EIO` before a FUSE mount or live owner socket
+appeared. Startup withheld label export, and read-only reopen recovered
+the exact predecessor. Across two prepaid mounts killed without user
+writes or export, the reported ceilings rose from 4,099 to 8,195 to
+12,291. All three raw receipt selector copies agreed at each check, and
+the selected receipt generation remained 36. Read-only reopen verified
+the file bytes. These are process cuts, not power-loss tests.
+
+The uninstrumented comparison alternated order across six pairs, using
+the same executable and fresh file-backed media. Each run imported the
+Pool, opened the file, overwrote 128 KiB, and called `fsync()`. The import
+interval ends at observed mount and control readiness. The total starts
+before import and ends after the write and sync. All 12 rows reopened
+byte-exact after process kill. Each cell below is the median of six
+individual rows, so interval medians need not sum to the total median.
+
+| Mode | Import to ready (ms) | Open, write, and sync after ready (ms) | Import through sync (ms) |
+| --- | ---: | ---: | ---: |
+| Lazy | 210.16 | 85.52 | 313.47 |
+| Prepaid | 181.41 | 50.65 | 258.54 |
+
+Prepay reduced total time in four of six pairs. Guest CPU steal ranged
+from 9.46% to 42.96%. The import median was lower in the prepaid arm
+despite doing the extra marker work at startup, so the timings do not
+isolate its cost or establish a service gain. This trial compares only
+the two reservation policies. It does not measure OpenZFS, mixed
+foreground traffic, or host-wide worker capacity.
+
+Run `writable-receipt-prepay.py CLI SCRATCH lazy|prepaid|readonly|fault|restart`
+from the experimental branch in a disposable guest with a fresh private
+`/run`. Use `TIDEFS_TEST_PREPAY_WITNESS=1` for the separate append witness
+and `TIDEFS_TEST_PREPAY_SYNC_ORDINAL=1` or `2` with `fault`. Keep the hooks
+off for timing. The Rocq model checks that prepay admits startup only
+after barrier and readback and does not issue a receipt generation. It
+also checks that a new owner skips the previous durable ceiling.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime, model, and fixture | `6b8a25a5cf8976a938047f0b9c808e4724457e34` |
+| Timed pairs | `16f3a29628db9f3c1f8b5d3c6bd016650f1f6695438124a6e904ada0834e8579` |
+| Faults, restart, and witness runs | `06cf5e3825c746f10fcab46c77fc21be0c08a432fd73dd88322de1ce415bf39b` |
+| Final binary and fixture manifest | `6e7328edde0ef9e9edca8ce2735c64f9adbadbe22e9ad68eafd24c5ce0f00d3a` |
+| Rocq compile and kernel check | `2de4d25cb3ce72f769ef917b6d4ae00e96b8beec55c744d0ab24e158c02406cb` |
+| Linux | `7.0.0-44-generic` |
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

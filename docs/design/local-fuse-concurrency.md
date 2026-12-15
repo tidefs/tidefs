@@ -639,10 +639,13 @@ receipt issue in either case. An independent completion proposal needs
 its own evidence that the earlier selected view is still authorized:
 exact handle and view, live selector and layout authority, and an ordered
 way to stop admission on failure. Showing that one old file survived a
-failed reservation does not establish those conditions. If a separate
-proposal funds a reservation before foreground demand, charge that
-write, barrier, and readback to import or measured preparation. Refuse
-write admission if the earlier reservation cannot be verified.
+failed reservation does not establish those conditions. The
+[prepaid startup trial](../../validation/local-read-progress/README.md#reserve-the-first-receipt-before-writable-ingress)
+moved the existing marker operation before ingress and tested failure
+before mount. It did not establish a timing gain and advanced the
+ceiling on idle startups. Keep lazy reservation by default. Any future
+proposal that moves this cost must count the marker write, barriers,
+and readback through the full foreground completion boundary.
 
 The first mounted gate must return the exact 256 KiB reply before releasing
 the sibling sync in all held pairs. Repeat the overwrite, truncate, rollback,
