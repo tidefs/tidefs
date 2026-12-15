@@ -59410,10 +59410,11 @@ both histories busy. Linux also synced and cold-read both quorum devices
 over raw Ethernet in the wide-DDR LiteX model, and recovered a separate
 lost block handback receipt. See the [startup and handback instructions](../gateware/frame/README.md#attach-virtio-fs-to-a-quorum-filesystem).
 
-**Taken — FPGA gateware maintainer: preflight both native PCI functions.**
-Check the standard capability lists on the Linux configuration interface
-before using a candidate endpoint shell. Keep PCIe IP and physical
-qualification outside this check.
+**PCI enumeration preflight available.** The [read-only Linux check](../gateware/frame/README.md#check-pci-function-enumeration-before-storage-io)
+passed for both functions on two guest boots using the wide-DDR LiteX
+model. Linux then synced and cold-read both quorum-backed devices. The
+check can reject a candidate endpoint's configuration layout, but does
+not implement that endpoint or qualify its DMA, reset, or physical links.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
