@@ -6945,12 +6945,16 @@ records. A second cold reopen confirmed the distinction. The fixture is on
 the trial branch at `a90675676d`. Keep detached custody selected; a complete
 scan does not establish that all writes were accounted for.
 
-**Taken — snajpagent a013, bind exact overwrite receipts to the detached trial owner.**
-On the opt-in ordinary singleton, record ownership during the existing
-full-file overwrite payload writes. Replay must keep exact candidates from a
-failed selection and must not retire the predecessor or a same-named successor.
-Keep selected writes pending until a later slice proves exact settlement.
-No change to mounted admission, mapped placement, or stock destroy.
+**The detached trial keeps exact overwrite receipts across root selection.**
+On the opt-in Linux file-backed singleton, a full-file overwrite bound its
+descriptor and two chunks to the dataset in the same receipt writes. A failed
+checkpoint reopened the predecessor's exact file; a selected checkpoint
+reopened the overwrite. In both cases the pending index retained all three
+exact receipts. After destroy, the worker retired those records and a
+same-named replacement reopened with exact file bytes. The unowned control
+still leaked its records. Trial commits `80b2dd9917` and `18d6cf13b2` do not
+settle selected receipts, cover other write paths, or establish refill
+capacity. Stock destroy and mapped placement are unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
