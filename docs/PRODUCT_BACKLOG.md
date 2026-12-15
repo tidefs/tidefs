@@ -42999,6 +42999,17 @@ recovery; session five retains buffered write admission; session eight
 retains manifest construction. Do not change any synchronous request's
 durability contract. The 256 MiB mixed gate remains open.
 
+A private VM 104 trial deferred only ordinary empty regular creates and
+timestamp-only setattr into the dirty Writeback group; it did not append
+a raw intent. The first fill returned to 257,556,480 bytes (61 full files)
+and the first named overwrite completed. The next named `pwrite` refused.
+The second copy returned to 215,875,584 bytes with `O_TRUNC` refused and
+`cp -f` replacing the inode. The fixture stopped there, before recovery.
+This isolates the cost of the new commit schedule in this workload but
+leaves the unfunded drain unresolved. Do not enable the trial on `master`.
+Trace archive SHA-256:
+`ee1ddd02fc66047462d6f2a5f46b4df31403bec0708244c603f1ce8d5e17fe56`.
+
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
 filesystem root. Add the Pool-side ability for an exact, bounded candidate
