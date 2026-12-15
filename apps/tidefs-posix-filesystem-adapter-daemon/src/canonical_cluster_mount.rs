@@ -40,6 +40,26 @@ fn routed_failure(mut line: String, route: Option<(u64, io::ErrorKind)>) -> Stri
     line
 }
 
+fn observe_until_stop<T>(
+    runtime: &tokio::runtime::Runtime,
+    stop: Option<&AsyncFd<BorrowedFd<'_>>>,
+    observation: impl std::future::Future<Output = io::Result<T>>,
+) -> io::Result<Option<T>> {
+    // Leave the stop signal readable so the loop won't dispatch again.
+    // Only use this with observations that cannot resolve or submit edits.
+    if let Some(stop) = stop {
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                ready = stop.readable() => ready.map(|_| None),
+                result = observation => result.map(Some),
+            }
+        })
+    } else {
+        runtime.block_on(observation).map(Some)
+    }
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     report: &'q mut QuorumMountReport,
@@ -165,20 +185,11 @@ impl<'q, 'h> Adapter<'q, 'h> {
     ) -> Result<(NamedFile, Vec<u8>), i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        let range = self.queue.read_range(inode, offset, size);
-        // The observation cannot submit an edit. Leave the stop signal
-        // readable so the session loop will not dispatch another request.
-        let result = if let Some(stop) = self.stop {
-            self.runtime.block_on(async {
-                tokio::select! {
-                    biased;
-                    ready = stop.readable() => ready.map(|_| None),
-                    result = range => result.map(Some),
-                }
-            })
-        } else {
-            self.runtime.block_on(range).map(Some)
-        };
+        let result = observe_until_stop(
+            self.runtime,
+            self.stop,
+            self.queue.read_range(inode, offset, size),
+        );
         match result
             .map_err(|error| {
                 self.report.first_read_failure.get_or_insert_with(|| {
@@ -676,11 +687,14 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(rows) = self.directories.handles[&fh].as_deref() else {
             return reply.error(libc::EIO);
         };
-        if let Err(error) = self.runtime.block_on(self.queue.check_mounted_view()) {
-            self.remember_directory_failure("READDIR", error.kind());
-            return reply.error(libc::EIO);
+        match observe_until_stop(self.runtime, self.stop, self.queue.check_mounted_view()) {
+            Ok(Some(())) => super::canonical_mount::directory_page(rows, offset, reply),
+            Ok(None) => reply.error(libc::EINTR),
+            Err(error) => {
+                self.remember_directory_failure("READDIR", error.kind());
+                reply.error(libc::EIO);
+            }
         }
-        super::canonical_mount::directory_page(rows, offset, reply);
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
         if node != ROOT || !self.directories.remove(fh) {

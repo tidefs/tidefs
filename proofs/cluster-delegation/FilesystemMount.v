@@ -430,6 +430,24 @@ Theorem minority_never_serves_directory {A} s (capture : list A) :
   directory_rows s false capture = None.
 Proof. now destruct s. Qed.
 
+Definition finish_native_listing {A} stop_ready s majority (capture : list A) :=
+  (s, if stop_ready : bool then None else directory_rows s majority capture).
+
+Theorem stopped_listing_publishes_no_names_and_preserves_return_gate
+    {A} s majority (capture : list A) destroyed :
+  snd (finish_native_listing true s majority capture) = None /\
+  may_return (fst (finish_native_listing true s majority capture)) destroyed =
+    may_return s destroyed.
+Proof. split; reflexivity. Qed.
+
+Theorem live_listing_still_needs_fresh_majority {A} stopped s majority (capture reply : list A) :
+  snd (finish_native_listing stopped s majority capture) = Some reply ->
+  stopped = false /\ s = Idle /\ majority = true /\ reply = capture.
+Proof.
+  destruct stopped; simpl; try discriminate.
+  intro H. split; [reflexivity | exact (directory_reply_is_captured _ _ _ _ H)].
+Qed.
+
 (* File and directory sync share the exact retry and final barrier. A
    directory capture is only a handle check here, never a durability token. *)
 Definition directory_sync live s exact retry_majority barrier_majority :=
