@@ -230,6 +230,17 @@ credit. If fewer than two pages fit, use the normal one-page fill.
 A revoked ticket installs neither copy. A first miss still copies only
 the requested page, so an isolated scan cannot buy forward pages.
 
+Before a new one-page window evicts resident data for local byte pressure,
+look at the sixteen most recent queue entries. One intact forward window
+can fund the refill by returning whole pages from its untouched suffix.
+Keep the demanded page, all pages that served owner-cache hits, and the
+original clock order. If no single suffix funds the entire refill and
+table growth, leave the entries intact and follow ordinary replacement.
+This does not grow the entry limit or reclaim from another dataset.
+Compare the nearby and outside-read workloads and reread the existing
+files. Reject the change if it loses nearby hits or fails to preserve
+those files in the outside-read case.
+
 ### Fixed local FUSE ring trial
 
 Do not adopt the single-dispatcher ring prototype. It registered two

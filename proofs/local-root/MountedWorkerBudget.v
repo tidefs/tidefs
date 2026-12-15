@@ -217,3 +217,29 @@ Proof. reflexivity. Qed.
 
 Print Assumptions first_forward_touch_is_counted_once.
 Print Assumptions forward_touch_cannot_restore_an_accounted_page.
+From Stdlib Require Import Lists.List.
+
+
+(* Each bit stands for one page that has not served an owner hit. The
+   retained prefix includes the demanded page, which is not speculative. *)
+Theorem forward_suffix_trim_preserves_used prefix removed :
+  Forall (fun untouched => untouched = true) removed ->
+  forall page, nth_error (prefix ++ removed) page = Some false ->
+  nth_error prefix page = Some false.
+Proof.
+  intros Untouched page Used.
+  destruct (lt_dec page (length prefix)) as [Inside | Outside].
+  - now rewrite nth_error_app1 in Used.
+  - rewrite nth_error_app2 in Used by lia.
+    apply nth_error_In in Used.
+    rewrite Forall_forall in Untouched.
+    specialize (Untouched false Used). discriminate.
+Qed.
+
+Theorem forward_suffix_trim_uses_no_new_credit old saved payload table_growth :
+  saved <= old -> payload + table_growth <= saved ->
+  old - saved + payload + table_growth <= old.
+Proof. lia. Qed.
+
+Print Assumptions forward_suffix_trim_preserves_used.
+Print Assumptions forward_suffix_trim_uses_no_new_credit.

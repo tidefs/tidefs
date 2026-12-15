@@ -1615,6 +1615,24 @@ impl ReadCacheEntry {
         Some(true)
     }
 
+    fn trim_forward_suffix(&mut self, pages: usize) -> Option<usize> {
+        if self.layout != CopyLayout::Window || self.back_pages == 0 {
+            return None;
+        }
+        let count = self.bytes.len() / PAGE_BYTES;
+        let keep = count.checked_sub(pages).filter(|keep| *keep > 0)?;
+        let suffix = (1_u16 << count) - (1_u16 << keep);
+        if self.back_pages & suffix != suffix {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(keep * PAGE_BYTES).ok()?;
+        bytes.extend_from_slice(&self.bytes[..keep * PAGE_BYTES]);
+        self.bytes = bytes.into_boxed_slice();
+        self.back_pages &= !suffix;
+        Some(pages * PAGE_BYTES)
+    }
+
     fn touch_forward_pages(&mut self, start: usize, end: usize) -> u64 {
         // Called only for a nonempty hit in this intact, at most eight-page window.
         debug_assert!(start < end && end <= 8 * PAGE_BYTES);
@@ -2565,7 +2583,12 @@ impl ReadCache {
         // A successful trim funds the entire new entry from held credit.
         // Keep that credit until insertion, then release the surplus below.
         if self.current_bytes > remaining && self.data.len() < limit && !self.data.contains_key(&ino) {
-            self.trim_clock_head(entry_len, table_bytes.saturating_sub(old_tables));
+            let tables = table_bytes.saturating_sub(old_tables);
+            let trimmed = matches!(shape, FillShape::Window(_)) && entry_len == PAGE_BYTES
+                && self.trim_recent_forward(entry_len + tables);
+            if !trimmed {
+                self.trim_clock_head(entry_len, tables);
+            }
         }
         let victims = self.refill_victim_bytes(ino, remaining);
         let after = self.current_bytes - victims + entry_len + table_bytes;
@@ -2683,6 +2706,23 @@ impl ReadCache {
             self.order.make_contiguous()[start..].rotate_left(recent);
         }
         recent + 1
+    }
+
+    fn trim_recent_forward(&mut self, needed: usize) -> bool {
+        // Bound the search even when recent windows were used in full.
+        const LOOKBACK: usize = 16;
+        let pages = needed.div_ceil(PAGE_BYTES);
+        for &ino in self.order.iter().rev().take(LOOKBACK) {
+            let entry = self.data.get_mut(&ino).expect("queue tracks resident entries");
+            if let Some(saved) = entry.trim_forward_suffix(pages) {
+                self.current_bytes -= saved;
+                self.forget_window_hint(ino);
+                self.stats.window_trims = self.stats.window_trims.saturating_add(1);
+                self.stats.window_trim_bytes = self.stats.window_trim_bytes.saturating_add(saved as u64);
+                return true;
+            }
+        }
+        false
     }
 
     fn trim_clock_head(&mut self, payload: usize, tables: usize) {
@@ -3088,6 +3128,37 @@ mod tests {
         state.fill(7, Some(4), &data, LIVE_HISTORY_TAG);
         assert_eq!(state.get_through_eof(7, demand + WINDOW_UNIT, 1, 0), Some(vec![13]));
         assert_eq!(state.stats.forward_extra_pages_first_hit, 2);
+    }
+
+    #[test]
+    fn forward_trim_pays_for_new_window_without_dropping_used_pages() {
+        let budget = Governor::mounted_read_cache();
+        let mut state = ReadCache::with_byte_limit(4, 6 * PAGE_BYTES);
+        assert!(state.set_budget(budget.clone(), [1; 16].into()));
+        state.insert(1, [5; PAGE_BYTES], LIVE_HISTORY_TAG);
+        let cache = Mutex::new(state);
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &[13; 4 * PAGE_BYTES]);
+        let mut state = cache.into_inner().unwrap();
+        assert_eq!(state.used_bytes(), 5 * PAGE_BYTES);
+        let base = 4 * WINDOW_UNIT;
+        assert_eq!(state.get_through_eof(7, base + 2 * WINDOW_UNIT, 1, 0), Some(vec![13]));
+        assert!(!state.trim_recent_forward(2 * PAGE_BYTES));
+        let before = budget.total_used();
+        state.fill(8, Some(4), &[9; PAGE_BYTES], LIVE_HISTORY_TAG);
+        assert_eq!(state.order, [1, 7, 8]);
+        assert_eq!(state.stats.evictions, 0);
+        assert_eq!(state.stats.window_trims, 1);
+        assert_eq!(state.stats.window_trim_bytes, WINDOW_UNIT);
+        assert_eq!(state.used_bytes(), 5 * PAGE_BYTES);
+        assert_eq!(budget.total_used(), before);
+        assert_eq!(state.get_range(1, 0, 1, 0), Some(vec![5]));
+        assert_eq!(state.get_through_eof(7, base, 1, 0), Some(vec![13]));
+        assert_eq!(state.get_through_eof(7, base + 2 * WINDOW_UNIT, 1, 0), Some(vec![13]));
+        assert!(state.get_through_eof(7, base + 3 * WINDOW_UNIT, 1, 0).is_none());
+        assert_eq!(state.get_through_eof(8, base, 1, 0), Some(vec![9]));
+        assert_eq!(state.stats.forward_extra_pages_first_hit, 1);
+        state.clear();
+        assert_eq!(budget.total_used(), 0);
     }
 
     #[test]

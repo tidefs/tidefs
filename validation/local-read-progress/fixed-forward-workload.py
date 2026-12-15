@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Compare forward and one-page policies on exact mounted buffered reads."""
+"""Compare forward fills, one-page fills, or suffix trim on mounted buffered reads."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,7 +22,7 @@ FAR = (11 * PAGE, 18 * PAGE, FRAME + 14 * PAGE, 2 * FRAME + 9 * PAGE,
        2 * FRAME + 18 * PAGE, 3 * FRAME + 7 * PAGE, 3 * FRAME + 12 * PAGE)
 FILLER_BYTES = 96 << 10
 ACTIVITY = ('hits', 'misses', 'window_hits', 'window_fills', 'window_fill_bytes', 'refused_fills',
-            'evictions', 'evicted_bytes', 'sibling_grants', 'sibling_evictions', 'window_trims',
+            'evictions', 'evicted_bytes', 'sibling_grants', 'sibling_evictions', 'window_trims', 'window_trim_bytes',
             'fixed_reads_deferred', 'forward_fill_attempts', 'forward_fill_fallbacks',
             'forward_extra_offered_bytes', 'forward_extra_retained_bytes', 'forward_extra_pages_first_hit')
 
@@ -33,15 +33,15 @@ def write(path, data):
         os.fsync(f.fileno())
 
 
-def measure(pool, phase, layout, pressure, order, files, fillers, forward):
+def measure(pool, phase, layout, pressure, order, files, fillers, build, reread):
     pool.mount(phase, '--read-only', '--active-worker-limit', '3')
     try:
-        return on_mount(pool, layout, pressure, order, files, fillers, forward)
+        return on_mount(pool, layout, pressure, order, files, fillers, build, reread)
     finally:
         pool.export()
 
 
-def on_mount(pool, layout, pressure, order, files, fillers, forward):
+def on_mount(pool, layout, pressure, order, files, fillers, build, reread):
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     assert order and len(order) % 2 == 0
 
@@ -71,9 +71,12 @@ def on_mount(pool, layout, pressure, order, files, fillers, forward):
 
         hot = opened(pool.file)
         assert os.pread(hot, PAGE, 0) == pool.payload
+        resident = []
         if pressure:
             for path, data in fillers:
-                assert os.pread(opened(path), FILLER_BYTES, 0) == data
+                fd = opened(path)
+                assert os.pread(fd, FILLER_BYTES, 0) == data
+                resident.append((fd, data))
         fds = [opened(path) for path, _ in files]
         before = snapshot()
         assert before['residency']['whole_files'] == (len(fillers) if pressure else 0) + 1, before
@@ -91,14 +94,26 @@ def on_mount(pool, layout, pressure, order, files, fillers, forward):
             for at in offsets:
                 follow_ns.append(read(fd, at, PAGE, data[at:at + PAGE]))
         after = snapshot()
+        reread_ns = 0
+        reread_misses = 0
+        if reread and pressure:
+            # Reread in the original order, after the target timings.
+            # Exact hits count; a miss can also change the replacement order.
+            reread_ns = sum(read(fd, 0, len(data), data) for fd, data in resident)
+            final = snapshot()
+            reread_misses = final['activity']['misses'] - after['activity']['misses']
+            reread_hits = final['activity']['hits'] - after['activity']['hits']
+            assert reread_hits + reread_misses == len(resident), final
         assert os.pread(fds[0], PAGE, len(files[0][1]) - 97) == files[0][1][-97:]
         assert os.pread(fds[0], PAGE, len(files[0][1])) == b''
 
     delta = {key: after['activity'][key] - before['activity'][key] for key in ACTIVITY}
     installed, touched = delta['forward_extra_retained_bytes'], delta['forward_extra_pages_first_hit']
     assert 0 <= touched * PAGE <= installed <= delta['forward_extra_offered_bytes'], delta
-    assert all(delta[key] == 0 for key in ('sibling_grants', 'sibling_evictions', 'window_trims')), delta
-    if forward:
+    assert all(delta[key] == 0 for key in ('sibling_grants', 'sibling_evictions')), delta
+    if build != 'trim' or not pressure:
+        assert delta['window_trims'] == 0, delta
+    if build != 'one-page':
         assert delta['forward_fill_attempts'] > 0 and installed > 0, delta
         assert 0 <= delta['forward_fill_fallbacks'] <= delta['forward_fill_attempts'], delta
         assert (touched == 0) == (layout == 'far'), delta
@@ -114,7 +129,7 @@ def on_mount(pool, layout, pressure, order, files, fillers, forward):
                 follow_p95_ns=p95(follow_ns), hot_p95_ns=p95(hot_ns),
                 target_ns=sum(search_ns) + sum(follow_ns),
                 resident_bytes=after['retained_bytes'], resident_windows=after['residency']['window_bytes'],
-                activity=delta)
+                reread_ns=reread_ns, reread_misses=reread_misses, activity=delta)
 
 
 def main(args):
@@ -128,6 +143,8 @@ def main(args):
         (workers / f'slot-{i}').touch(exist_ok=False)
     count = 64
     arms = [('forward', args.forward), ('one-page', args.one_page)]
+    if args.trim:
+        arms.append(('trim', args.trim))
     layouts = ('nearby', 'half', 'far')
     with tempfile.TemporaryDirectory(prefix='fixed-forward-workload-', dir=args.scratch) as root, ExitStack() as stack:
         pool = Pool(args.forward, Path(root) / 'pool', b's')
@@ -152,7 +169,7 @@ def main(args):
                             continue
                         pool.cli = cli
                         phase = f'{trial}-{layout}-{pressure}-{label}'
-                        result = measure(pool, phase, layout, pressure, order, files, fillers, label == 'forward')
+                        result = measure(pool, phase, layout, pressure, order, files, fillers, label, bool(args.trim))
                         print(json.dumps(dict(build=label, round=trial, layout=layout, pressure=pressure, **result)), flush=True)
 
 
@@ -161,8 +178,11 @@ if __name__ == '__main__':
     for key in ('forward', 'one_page', 'scratch'):
         p.add_argument(key, type=Path)
     p.add_argument('--rounds', type=int, default=4)
+    p.add_argument('--trim', type=Path, help='add a suffix-trim build and reread the cached files')
     args = p.parse_args()
     args.forward = args.forward.resolve(strict=True)
     args.one_page = None if args.one_page == Path('-') else args.one_page.resolve(strict=True)
+    if args.trim:
+        args.trim = args.trim.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)
     main(args)
