@@ -31663,9 +31663,12 @@ one Pool served a cached header while the other served a whole file of
 the same length. Reading or reimporting the second Pool left the first
 Pool's counters and charges intact.
 
-**Taken — session 1550, fund a second resident window at the Pool limit.**
-A repeated missing page can fund a disjoint pair without replacing the
-already resident page. Keep exact refusal keys and the donor floor.
+**A read window can grow to two pages at the Pool limit.**
+In the [four-dataset mounted check](../validation/mounted-ram-admission/README.md#fund-a-second-4-kib-window-at-the-pool-limit),
+the first refusal left the existing page in place. The exact retry
+funded 4 KiB of growth by retiring one cold 8 KiB sibling copy. The old
+owner refused that request again. The new owner served three exact
+warm hits across the pair, without changing either unrelated dataset.
 
 **A repeated read window can use cold sibling space within one Pool.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)
