@@ -492,6 +492,22 @@ Definition root_page h s majority :=
   | Captured rows => directory_rows s majority rows
   end.
 
+(* Only a fresh capture waits on quorum. A pending edit can still open
+   a sync-only handle without capturing names or resolving the edit. *)
+Definition native_open_root s stopped admitted majority rows :=
+  match s with
+  | Idle => if stopped : bool then None else open_root s admitted majority rows
+  | _ => open_root s admitted majority rows
+  end.
+
+Theorem stopped_capture_returns_no_handle admitted majority rows :
+  native_open_root Idle true admitted majority rows = None.
+Proof. reflexivity. Qed.
+
+Theorem stop_does_not_change_sync_only_open stopped admitted majority rows :
+  native_open_root Pending stopped admitted majority rows = open_root Pending admitted majority rows.
+Proof. reflexivity. Qed.
+
 Theorem pending_open_never_serves fixed admitted barrier rows h later majority :
   open_root Pending admitted barrier rows = Some h ->
   root_attr fixed Pending barrier = Some fixed /\ admitted = true /\

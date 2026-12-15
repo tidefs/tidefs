@@ -25,6 +25,7 @@ set -- "$@" native_setup_stop_refuses_attachment_and_permits_idle_return
 set -- "$@" direct_stop_reports_only_exact_return direct_stop_without_row_stays_unconfirmed
 set -- "$@" stop_preempts_new_request stopped_range_publishes_no_bytes_and_preserves_return_gate
 set -- "$@" stopped_listing_publishes_no_names_and_preserves_return_gate live_listing_still_needs_fresh_majority
+set -- "$@" stopped_capture_returns_no_handle stop_does_not_change_sync_only_open
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return

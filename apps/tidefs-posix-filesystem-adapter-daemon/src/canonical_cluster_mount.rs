@@ -662,11 +662,12 @@ impl Filesystem for Adapter<'_, '_> {
             // the root must neither retry the edit nor offer any names.
             None
         } else {
-            match self.runtime.block_on(self.queue.capture_directory()) {
-                Ok(rows) => match self.directories.prepare(rows, self.queue.dataset_identity()) {
+            match observe_until_stop(self.runtime, self.stop, self.queue.capture_directory()) {
+                Ok(Some(rows)) => match self.directories.prepare(rows, self.queue.dataset_identity()) {
                     Ok(capture) => Some(capture),
                     Err(error) => return reply.error(error),
                 },
+                Ok(None) => return reply.error(libc::EINTR),
                 Err(error) => {
                     self.remember_directory_failure("OPENDIR", error.kind());
                     return reply.error(libc::EIO);
