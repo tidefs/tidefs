@@ -1901,6 +1901,17 @@ would have to save at least one sector in this placement, including any
 index and authentication overhead. This is not a bound on all placements,
 a selected checkpoint, or evidence that subsequent replacements fit.
 
+A separate trial narrowed each checkpoint row's birth field using the
+authenticated exclusive frontier. At the captured frontier this saves six
+bytes per row, but does not reduce the bytes held by the selected file
+graph. On VM 104, the first fills matched `4402340d5` in both profiles.
+The uniform second copy fell from 222,035,968 bytes to 198,443,008 in
+Strict and 198,836,224 in Writeback; no run reached copy three. The mixed
+tree recovered all 231 paths exactly after owner loss, but still left
+49 paths short in both profiles. Keep this format off `master`. Smaller
+staging does not ensure a usable successor, and the same live graph
+still has to coexist with it.
+
 ### Let the selected file mapping own plain singleton body placement
 
 The existing path pays for a body and its separate placement receipt, then
