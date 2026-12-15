@@ -44,7 +44,7 @@ pub(crate) fn promote_serial<'a>(
     if member.clean_identity(pool)? != (base.id, base.placement_epoch, base.member_end) {
         return Err(dirty());
     }
-    rotate(member, &mut base, started, |_, _, _| Ok(None))?;
+    rotate_inner(member, &mut base, started, None, false, |_, _, _| Ok(None))?;
     let after = admit_pool_root(member, pool, true)?;
     let cursor = after.write.as_ref().ok_or_else(dirty)?;
     if after.prepared.is_some()
@@ -433,24 +433,14 @@ fn verify_span(member: &Member, at: u64, expected: &[u8; SELECTOR_LEN]) -> Resul
 }
 
 #[inline(never)]
-pub(crate) fn rotate(
-    member: &Member,
-    base: &mut WriteBase,
-    started: &mut bool,
-    project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
-) -> Result<()> {
-    rotate_quoted(member, base, started, None, project)
-}
-
-#[inline(never)]
 pub(crate) fn rotate_quoted(
     member: &Member,
     base: &mut WriteBase,
     started: &mut bool,
-    quote: Option<Credit>,
+    quote: Credit,
     project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
 ) -> Result<()> {
-    rotate_inner(member, base, started, quote, false, project)
+    rotate_inner(member, base, started, Some(quote), false, project)
 }
 
 /// Quiescent maintenance must select a retirement projection or leave the

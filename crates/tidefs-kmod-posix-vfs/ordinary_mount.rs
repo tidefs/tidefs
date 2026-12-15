@@ -125,25 +125,22 @@ fn publish_graph(
     started: &mut bool,
     projection_key: Option<&[u8; 32]>,
 ) -> Result<()> {
-    use ordinary::publish::{publish, Credit};
-    let mut full = false;
-    let first = publish(member, base, graph, started, &mut full, |_| Ok(()));
-    if !full {
-        return first;
-    }
+    use ordinary::publish::publish;
+    let mut unfunded = None;
+    let first = publish(member, base, graph, started, &mut unfunded, |_| Ok(()));
+    let Some(credit) = unfunded else { return first; };
     debug_assert!(!*started);
-    let credit = Credit::graph(base, graph)?;
     ordinary::rollover::rotate_quoted(
         member,
         base,
         started,
-        Some(credit),
+        credit,
         |member, base, rows| match projection_key {
             Some(key) => retirement::project(member, base, rows, key),
             None => Ok(None),
         },
     )?;
-    publish(member, base, graph, started, &mut false, |_| Ok(()))
+    publish(member, base, graph, started, &mut None, |_| Ok(()))
 }
 
 // The publisher installed the exact read-back index after selecting both

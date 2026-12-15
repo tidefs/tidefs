@@ -494,7 +494,7 @@ pub(crate) fn publish<T>(
     base: &mut WriteBase,
     objects: &[NewObject],
     started: &mut bool,
-    window_full: &mut bool,
+    unfunded: &mut Option<Credit>,
     prepare_consumer: impl FnOnce(&[Frame<'_>]) -> Result<T>,
 ) -> Result<T> {
     let root_key = pool_keys_wire::canonical_root_key();
@@ -517,19 +517,20 @@ pub(crate) fn publish<T>(
     // use exactly the same two publication barriers.
     let credit = Credit::graph(base, objects)?;
     let appended = credit.records;
-    if base
-        .records
-        .checked_add(appended)
-        .is_none_or(|rows| rows > MAX_RECORDS)
-    {
-        *window_full = true;
-        return Err(code::ENOSPC);
-    }
     let end_birth = base
         .next
         .checked_add(appended as u64)
         .filter(|s| *s < u64::MAX)
         .ok_or(code::ENOSPC)?;
+    verify_graph_vacancy(&base.index, objects)?;
+    if base
+        .records
+        .checked_add(appended)
+        .is_none_or(|rows| rows > MAX_RECORDS)
+    {
+        *unfunded = Some(credit);
+        return Err(code::ENOSPC);
+    }
     let marker_key = pool_keys_wire::generation_high_water_key();
     let marker_body = pool_keys_wire::encode_generation_high_water(base.id.pool_guid, held_through);
     let marker = if refill {
@@ -563,7 +564,6 @@ pub(crate) fn publish<T>(
     let mut payloads = KVVec::new();
     let mut cursor = frame_start;
     let mut seq = first;
-    verify_graph_vacancy(&base.index, objects)?;
     for (i, object) in objects.iter().enumerate() {
         let key = object.reference.key;
         let receipt_key_for_object = pool_keys_wire::placement_receipt_key(key);
@@ -611,7 +611,7 @@ pub(crate) fn publish<T>(
         return Err(dirty());
     }
     if !at_least_credit(base, base.stop, end) {
-        *window_full = true;
+        *unfunded = Some(credit);
         return Err(code::ENOSPC);
     }
     let len = (end - frame_start) as usize;

@@ -180,40 +180,15 @@ impl State {
             return Err(code::EIO);
         }
         let mut started = false;
-        let mut window_full = false;
-        let mut result = super::ordinary_publish::advance(
-            &mut self.member,
+        let result = super::ordinary_publish::advance(
+            &self.member,
             &mut writer.base,
             &mut self.graph,
             &mut writer.pages,
             byte,
             data,
             &mut started,
-            &mut window_full,
         );
-        if window_full {
-            debug_assert!(!started);
-            result = super::ordinary_rollover::rotate(
-                &self.member,
-                &mut writer.base,
-                &mut started,
-                super::ordinary_retirement::project,
-            );
-            if result.is_ok() {
-                started = false;
-                window_full = false;
-                result = super::ordinary_publish::advance(
-                    &mut self.member,
-                    &mut writer.base,
-                    &mut self.graph,
-                    &mut writer.pages,
-                    byte,
-                    data,
-                    &mut started,
-                    &mut window_full,
-                );
-            }
-        }
         if result.is_err() && started {
             writer.fenced = true;
         }

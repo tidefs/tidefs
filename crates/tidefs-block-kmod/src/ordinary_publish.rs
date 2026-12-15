@@ -16,14 +16,13 @@ use kernel::{
 
 #[inline(never)]
 pub(super) fn advance(
-    member: &mut Member,
+    member: &Member,
     base: &mut WriteBase,
     graph: &mut Verified,
     pages: &mut RBTree<u64, Object>,
     at: u64,
     data: &[u8; BLOCK as usize],
     started: &mut bool,
-    window_full: &mut bool,
 ) -> Result<()> {
     let authority = base.objects(member);
     let edit = overwrite(
@@ -34,26 +33,36 @@ pub(super) fn advance(
         data,
         graph.usage,
     )?;
-    let page = publish::publish(
-        member,
-        base,
-        edit.objects.as_slice(),
-        started,
-        window_full,
-        |framed| {
-            let data_frame = framed.first().ok_or(code::EINVAL)?;
-            let data_object = edit.objects.first().ok_or(code::EINVAL)?;
-            RBTreeNode::new(
-                at,
-                Object::from_checked_frame(
-                    data_frame.header,
-                    data_frame.range,
-                    data_object.reference.digest,
-                ),
-                GFP_KERNEL,
-            )
-        },
-    )?;
+    let objects = edit.objects.as_slice();
+    let prepare_page = |framed: &[crate::ordinary::frame::Frame<'_>]| {
+        let data_frame = framed.first().ok_or(code::EINVAL)?;
+        let data_object = objects.first().ok_or(code::EINVAL)?;
+        RBTreeNode::new(
+            at,
+            Object::from_checked_frame(
+                data_frame.header,
+                data_frame.range,
+                data_object.reference.digest,
+            ),
+            GFP_KERNEL,
+        )
+    };
+    let mut unfunded = None;
+    let first = publish::publish(member, base, objects, started, &mut unfunded, prepare_page);
+    let page = if let Some(credit) = unfunded {
+        debug_assert!(!*started);
+        super::ordinary_rollover::rotate_quoted(
+            member,
+            base,
+            started,
+            credit,
+            super::ordinary_retirement::project,
+        )?;
+        *started = false;
+        publish::publish(member, base, objects, started, &mut None, prepare_page)?
+    } else {
+        first?
+    };
     graph.volume = edit.volume;
     graph.usage = edit.usage;
     drop(pages.insert(page));
