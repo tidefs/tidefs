@@ -152,6 +152,32 @@ receipt write did not remove the need for the old and new placement trees
 to coexist until selection. Do not carry the new leaf layout into the
 replacement design or claim native recovery from the successful build.
 
+#### Plan mapped file dependencies without selecting them first
+
+The ordinary buffered claim estimates a future split publication. At
+refill pressure, a 128 KiB write can fail that estimate even when its
+complete signed checkpoint might fit. Do not waive the estimate when
+that would leave more unfunded buffered work. Test an exact, synchronous
+checkpoint as a distinct option under the same exclusive owner.
+
+The Pool must assign data and dependent-manifest receipts in the same
+order as selection. Use the existing placement policy, digest and
+receipt codec. The filesystem supplies the dependent content and retains
+its own signed-root validation. Tentative receipts cannot be read as
+published receipts. Revalidate the canonical predecessor and receipt
+frontier under the selected owner, and do not spend retired sectors at
+prepare time. Selection must fund both the actual predecessor-free
+staging and the actual successor with the full peer and recovery reserve.
+A clean refusal cannot publish a dependency, consume a receipt generation
+or change the writer's accepted prefix; a late failure fences the owner.
+
+Start with a bounded fresh immutable batch on the private raw singleton.
+Do not introduce a second publisher or relax the buffered path. Check an
+exact write and an unfundable write on Linux loop media, then require
+actual mixed mounted refills and cold recovery before claiming a fix.
+Measure barriers and end-to-end performance rather than count successful
+quotes. Any full signed closure that still cannot stage must refuse.
+
 #### Finish an admitted mapped edit whose Data credit has moved
 
 The burst admission check and flush can see different selected roots. On a

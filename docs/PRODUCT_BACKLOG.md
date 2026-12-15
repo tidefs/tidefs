@@ -42642,6 +42642,26 @@ archive SHA-256 `10b404bc43e69865c17ead589545638f5a468fdd3296a604b9dcb0269401588
 unmodified Strict and Writeback combined log SHA-256
 `01ce2d4ca5b667c82d8f8c64ebe0bfd6fbe8153da3fb49c4cb17a5e7b84d29f0`.
 
+**Taken — session three, plan file receipts for one mapped Pool checkpoint.**
+The current mapped singleton publishes the data/receipt batch, then the
+filesystem root. Add the Pool-side ability for an exact, bounded candidate
+under one owner to prepare the receipt generations and dependent parents
+without that first selection. Check that the selected checkpoint consumes
+those exact dependencies with the existing staging and recovery floors.
+Session five retains mounted admission; session eight retains manifest
+construction and optimization. No alternate receipt format or buffer hold.
+
+On VM 104, tracing `cp` in the first Writeback refill found 19 `write`
+refusals and no `close` or `fsync` refusal for the destination files. Eight
+of the refused writes shortened previously populated files. The carrier
+recovered accepted data exactly. Trace SHA-256
+`d0f93d60628945f0cb15f9e07663770cb70d28222b22862a2b194a35adc69c3b`.
+The same binary with 512 KiB chunks reached 258,605,056 bytes/61 complete
+files on the first fill, then 257,425,408 bytes on each refill in both
+profiles, all short; named flushes continued and cold recovery was exact.
+Combined log SHA-256 `9531827482a90096559c122a4318c96e2c43feb35f911f6a1230e50c2b709c3d`.
+Neither control qualifies a release or changes the default grain.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
