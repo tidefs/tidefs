@@ -54935,9 +54935,9 @@ verified one overwrite after cold restart, and both holders returned
 their grants. The two warm trials opened a new connection before the
 cut, so warm-stream reuse remains unverified on this build.
 
-**Taken — session 6952, distinguish warm clustered FUSE stream expiry from reply spacing.**
-Measure the first edit send and the second connection choice on the VM
-switch. Keep the product reuse policy unchanged.
+In the diagnostic run without an intervening `fsync`, the first reply
+took 262 ms from the edit request. That exceeded the client’s 100 ms
+reuse window before the next write. The reuse policy is unchanged.
 
 **Clustered FUSE retry after a second interruption.** An append-only
 voter that skips an abandoned window now seals just the takeover allocator

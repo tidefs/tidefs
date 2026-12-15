@@ -1602,6 +1602,14 @@ Another ordinary run stopped before FUSE started: all three listeners
 came up, but no voter reported a fresh majority before the deadline.
 These are VM cuts on one physical host, not power-loss tests.
 
+In a diagnostic repeat without the `fsync` between writes, the switch
+measured 262 ms from the first edit request to its reply. The client
+checks a 100 ms reuse window from the send, so the first reply was
+already too late for reuse. The second edit used a new connection.
+Two instrumented runs with the intervening `fsync` stalled before
+the mount; neither measured the synchronized path. This explains
+non-reuse in the diagnostic run, not the earlier VM stalls.
+
 ### Lost reply during follower replay
 
 Run `machine.py` with `--raw-members --replay-cut --repair-full-window
