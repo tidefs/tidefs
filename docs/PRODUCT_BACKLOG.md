@@ -62318,6 +62318,17 @@ for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
 kernel refinement. Sustained native writes in a mixed catalog, wide
 working sets, native performance parity and physical cuts remain open.
 
+**Taken — session three, sustain native named block overwrites beside a filesystem.**
+The mixed-catalog writer currently retains all records and stops on a
+fixed working set. Work on the ordinary native block rollover only:
+preserve all pre-attachment births and test reclaiming obsolete pairs
+created under one exclusive native owner. Keep volume snapshot and clone
+custody, both selected recovery roots, and selector readback. Verify the
+same 64 MiB mixed Pool across a VM cut, including the filesystem's data
+and all 2,048 blocks of each volume view. No FUSE writeback, on-disk
+layout, native filesystem edits, or native block barrier attribution is
+in scope.
+
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
 while authenticating a valid Pool record. The kernel BLAKE3 path now
