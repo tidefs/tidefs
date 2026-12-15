@@ -37723,6 +37723,18 @@ build plan needs 5,843 MiB of unpacked uncached dependencies before kernel
 compilation; the development guest has 2.2 GiB free. No benchmark or
 exact-package release pass is claimed by this Ubuntu handoff.
 
+### M3: reopen FUSE-created symbolic links in the ordinary native VFS
+
+**Taken — session b851, ordinary read-only symlink handoff.** Reopen the
+same FUSE-created singleton dataset through a native read-only mount,
+with exact `readlink`, nofollow inode and link attributes, relative path
+resolution and a dangling target. Bind the bytes to the selected inode
+and receipted content; damage must not become a shorter target or a
+regular file. Cold read-only attempts leave the whole member unchanged.
+This covers shared-format read admission and Linux `get_link`, not
+writable symlink creation or editing, FUSE directory performance, or
+clustered VFS custody.
+
 ### M3: native VFS read-only handoff with a neighboring volume
 
 Native VFS now opens the closed canonical FUSE dataset even when the member
