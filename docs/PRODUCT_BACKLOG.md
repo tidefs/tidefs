@@ -31941,6 +31941,10 @@ verified partial admission and a one-page fallback in Pool and dataset
 activity. The text and JSON counters agree and reset on reimport.
 The cache still returns the same data and holds the same charges.
 
+**Taken — session 1550, fixed forward page reuse.**
+Count each extra page once on its first owner-cache hit while the original
+window remains intact. Keep the existing slot size and replacement policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
