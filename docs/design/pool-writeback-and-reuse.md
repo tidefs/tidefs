@@ -5,6 +5,39 @@ add a storage mode or say that TideFS can sustain load today. The
 [product contract](../../README.md#product-contract) and the
 [product backlog](../PRODUCT_BACKLOG.md) define the outcomes and their order.
 
+## Native block reuse beside an unchanged filesystem
+
+On the ordinary native writer, the lower-device claim is exclusive. A
+publication updates one volume root and the member frontier; it copies
+all other catalog rows unchanged. The existing volume-only rollover can
+follow all volume and snapshot roots, but cannot interpret filesystem
+roots. Keeping every record in a mixed Pool stops a one-block working set
+at about 5,900 synced writes on the 64 MiB control.
+
+For a mixed Pool, keep every physical birth that predates the native
+attachment. A closed sibling graph already exists at that boundary, and
+no sibling is edited during the attachment. At rollover, use the existing
+exact volume-pair projection only for the target volume's authenticated
+post-attachment history. Keep its current and previous graphs. Both
+members of an omitted pair must be new to the attachment; any existing
+pin ledger, pending deletion or unsupported Pool authority still vetoes
+omission. The selected filesystem reclaim-index directory can be present:
+its exact bytes must agree throughout the attachment's history, and its
+pre-attachment objects are kept with the rest of the sibling state. Keep the existing stage-before-selection and reuse-after-both-
+selectors rules. The first-attachment birth is volatile; a new owner does
+not inherit authority over existing mixed-catalog records. Do not have the
+block driver decode the filesystem's signed manifests or share its secret.
+On small hosts the bounded scan is still on the synchronous rollover
+path. Preattachment allocations can accumulate across repeated owners;
+this is not general mixed-dataset reclaim or OpenZFS parity.
+
+Reject the design if the same 64 MiB mixed Pool cannot complete 12,288
+writes on one native attachment, or if a whole-VM cut loses any of the
+current, cloned, or captured volume blocks, filesystem data, or clean
+handback. Preserve both selector-failure controls and run the existing
+volume-only case. A matched durable performance run must still count
+rollover latency and recovery, not just per-write receipt traffic.
+
 ## Ordinary volume checkpoint prepare
 
 A healthy direct singleton can append new immutable Data objects, their

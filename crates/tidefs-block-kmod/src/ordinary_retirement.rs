@@ -280,21 +280,58 @@ fn walk(
     Ok(true)
 }
 
-fn supported(root: &Root<'_>) -> bool {
+// Whole-history retirement still requires every root to be traversable.
+// Local retirement may treat other rows as opaque: all of their births
+// predate the exclusive writer, whose publisher modifies only its own row.
+#[derive(Clone, Copy)]
+enum Scope {
+    AllVolumeRoots,
+    ThisAttachment { first: u64, volume: [u8; 16] },
+}
+
+impl Scope {
+    fn owns(self, birth: u64) -> bool {
+        match self {
+            Self::AllVolumeRoots => true,
+            Self::ThisAttachment { first, .. } => birth >= first,
+        }
+    }
+
+    fn includes(self, id: [u8; 16]) -> bool {
+        match self {
+            Self::AllVolumeRoots => true,
+            Self::ThisAttachment { volume, .. } => id == volume,
+        }
+    }
+}
+
+fn supported(root: &Root<'_>, scope: Scope) -> bool {
     root.replica.is_none()
+        && root.pack_directory.is_none()
         && root.reclaim_cursors.is_empty()
-        && root.reclaim_indexes.is_empty()
+        && (matches!(scope, Scope::ThisAttachment { .. }) || root.reclaim_indexes.is_empty())
         && root.dataset_count() <= ROOT_LIMIT
-        && root.datasets().all(|r| {
-            matches!(r.kind, 2 | 3)
-                && r.reserved == 0
-                && r.generation != 0
-                && volume_keys::semantic(&r.id, r.kind, r.generation, &r.digest, name_key) == r.key
-        })
+        && {
+            let mut selected = 0;
+            let valid = root.datasets().filter(|r| scope.includes(r.id)).all(|r| {
+                selected += 1;
+                (match scope {
+                    Scope::AllVolumeRoots => matches!(r.kind, 2 | 3),
+                    Scope::ThisAttachment { .. } => r.kind == 2,
+                }) && r.reserved == 0
+                    && r.generation != 0
+                    && volume_keys::semantic(&r.id, r.kind, r.generation, &r.digest, name_key) == r.key
+            });
+            valid && match scope {
+                Scope::AllVolumeRoots => true,
+                Scope::ThisAttachment { .. } => selected == 1,
+            }
+        }
 }
 
 #[inline(never)]
-fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64) -> Result<Option<(u64, u64)>> {
+fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64, scope: Scope) -> Result<Option<(u64, u64)>> {
+    let attachment_indexes = Root::decode(&src.base.pool_root).map_err(|_| dirty())?.reclaim_indexes;
     let root_key = keys::canonical_root_key();
     let roots = src.versions(root_key);
     let receipts = src.versions(src.receipt);
@@ -306,6 +343,11 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64) -> Result<Opti
     let mut retained_receipt = selected;
     let mut retained_root = roots.last().map(|r| r.sequence).ok_or_else(dirty)?;
     for i in 0..BIRTH_LIMIT {
+        // Pre-attachment roots cannot nominate fresh objects and never
+        // lose any of their physical births, including their receipts.
+        if !scope.owns(prior) {
+            return Ok(Some((retained_receipt, retained_root)));
+        }
         let Ok(at) = receipts.binary_search_by_key(&prior, |r| r.sequence) else {
             // Store may have discarded the prefix at an earlier checkpoint.
             return Ok(Some((retained_receipt, retained_root)));
@@ -337,12 +379,14 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64) -> Result<Opti
         if i == 0 && bytes.as_slice() != src.base.pool_root.as_slice() {
             return Ok(None);
         }
-        if !supported(&root) {
+        // The native publisher copies the entire index directory. It and
+        // its dependencies already existed at the attachment boundary.
+        if !supported(&root, scope) || root.reclaim_indexes != attachment_indexes {
             return Ok(None);
         }
-        // Unlike the native I/O target, the protection set is every typed
-        // root. A clone's immutable map may also be reached from a snapshot.
-        for r in root.datasets() {
+        // A volume-only catalog may share immutable objects across clones
+        // and snapshots. Mixed catalogs keep their pre-attachment births.
+        for r in root.datasets().filter(|r| scope.includes(r.id)) {
             let item = if r.kind == 2 {
                 Item::Root(r.generation)
             } else {
@@ -398,9 +442,15 @@ pub(super) fn project(
     member: &Member,
     base: &WriteBase,
     rows: &[Row],
+    first_birth: u64,
 ) -> Result<Option<KVVec<Row>>> {
     let root = Root::decode(base.pool_root.as_slice()).map_err(|_| dirty())?;
-    if !supported(&root) || protection_present(rows) {
+    let scope = if root.datasets().any(|r| r.kind == 1) {
+        Scope::ThisAttachment { first: first_birth, volume: base.reference.id }
+    } else {
+        Scope::AllVolumeRoots
+    };
+    if !supported(&root, scope) || protection_present(rows) {
         return Ok(None);
     }
     let canonical = keys::canonical_root_key();
@@ -427,7 +477,7 @@ pub(super) fn project(
     }
     let mut graph = Seen::new();
     let selected = base.choice.receipt.ok_or_else(dirty)?.sequence;
-    let Some((retained_receipt, retained_root)) = walk_ancestry(&src, &mut graph, selected)? else {
+    let Some((retained_receipt, retained_root)) = walk_ancestry(&src, &mut graph, selected, scope)? else {
         return Ok(None);
     };
     let mut omitted = RBTree::new();
@@ -448,7 +498,9 @@ pub(super) fn project(
         let [proof] = src.versions(placement) else {
             continue;
         };
-        if row.kind != Kind::Current
+        if !scope.owns(row.sequence)
+            || !scope.owns(proof.sequence)
+            || row.kind != Kind::Current
             || proof.kind != Kind::Current
             || proof.sequence >= visit.frontier
             || proof.sequence <= row.sequence
@@ -491,10 +543,11 @@ pub(super) fn project(
     }
     let mut keep = KVVec::new();
     for &r in rows {
-        if omitted.get(&r.key).is_some()
-            || (r.key == canonical && r.kind != Kind::Current && r.sequence < retained_root)
-            || (r.key == receipt && r.sequence < retained_receipt)
-            || (r.key == high && r.kind != Kind::Current)
+        if scope.owns(r.sequence)
+            && (omitted.get(&r.key).is_some()
+                || (r.key == canonical && r.kind != Kind::Current && r.sequence < retained_root)
+                || (r.key == receipt && r.sequence < retained_receipt)
+                || (r.key == high && r.kind != Kind::Current))
         {
             continue;
         }

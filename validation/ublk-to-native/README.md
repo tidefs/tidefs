@@ -113,11 +113,17 @@ verifies the live volume, the original clone, and a fresh clone made
 from the retained snapshot. `--profile ordinary-native-retained-fault`
 repeats these recovery checks after failure to write each span selector.
 
-`--profile ordinary-native-space-cut` includes an ordinary filesystem
-root and tests the conservative retaining path. It expects two `ENOSPC`
-returns with the same full-member digest and verifies the live volume and
-clone after the cut. This limit remains a product gap, not an acceptance
-or performance target.
+Use `--profile ordinary-native-mixed-cut` on the same 64 MiB member
+with a sibling filesystem. It requires the complete overwrite workload
+on one native attachment, and checks the current volume, retained clone,
+snapshot and a 128 KiB FUSE file after a VM cut. Use
+`--profile ordinary-native-mixed-fault` to fail each span-selector write
+in turn and verify the same views at the acknowledged frontier.
+
+`--profile ordinary-native-space-cut` is the old mixed-catalog control.
+On the previous module it requires two `ENOSPC` returns with the same
+full-member digest, then checks the acknowledged volume and retained
+clone after the cut. Do not expect this refusal with reuse enabled.
 
 ## Mounted ext4 on native block
 

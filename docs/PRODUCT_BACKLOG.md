@@ -62389,16 +62389,33 @@ for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
 kernel refinement. Sustained native writes in a mixed catalog, wide
 working sets, native performance parity and physical cuts remain open.
 
-**Taken — session three, sustain native named block overwrites beside a filesystem.**
-The mixed-catalog writer currently retains all records and stops on a
-fixed working set. Work on the ordinary native block rollover only:
-preserve all pre-attachment births and test reclaiming obsolete pairs
-created under one exclusive native owner. Keep volume snapshot and clone
-custody, both selected recovery roots, and selector readback. Verify the
-same 64 MiB mixed Pool across a VM cut, including the filesystem's data
-and all 2,048 blocks of each volume view. No FUSE writeback, on-disk
-layout, native filesystem edits, or native block barrier attribution is
-in scope.
+**Landed — native named block overwrites beside a filesystem.**
+The native block writer can reuse records created by the target volume
+under the same exclusive attachment. It leaves every earlier physical
+birth in the inventory, including the filesystem's reclaim index and
+snapshot/clone state. It protects the current and preceding volume graphs.
+The ordinary span selector and readback protocol is unchanged.
+
+On VM 104, Linux 7.3.8, the 64 MiB mixed Pool sustained 12,288 synced
+4 KiB overwrites on one attachment, reaching span generation 8. After
+QEMU SIGKILL, cold native and ublk reads matched all 2,048 current
+blocks. ublk also matched every clone and captured snapshot block, and
+read-only FUSE matched the 128 KiB sibling file. Separate faults at each
+span selector fenced the writer and recovered all four views after the
+cut at 840 acknowledged writes. The volume-only retained and fault
+controls passed. The old module refused the same mixed workload; its
+saturation control acknowledged 6,303 writes and a refused retry left
+the entire member unchanged.
+
+`NativeAttachmentRetirement.v` checks abstract birth and reuse invariants;
+exclusive custody, on-media graph resolution and durable writes remain
+trusted or tested boundaries. This does not qualify repeated attachment
+reuse, physical power loss or OpenZFS parity. VM evidence SHA-256:
+`c3c80a26040405f2e017764450eeb716d3620016104d499987f82a6a9be01d3c`
+(mixed), `c9ea6e083f954b53ae4a8454f0e07dd5ffabf78745193ce3e77377b28b508044`
+(selector faults), and
+`46087925ab92087747c0a0aeebf2247118b8cf72b740c325f0d556bdc6fbcd5f`
+(old saturation control).
 
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
