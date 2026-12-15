@@ -797,22 +797,34 @@ pub fn run_quorum_mount(
     *report = QuorumMountReport::default();
     // The device may have changed during handoff.
     check_fuse_path()?;
-    runtime
-        .block_on(queue.check_native_mount_view())
-        .map_err(|error| {
+    let interrupted = || {
+        io::Error::new(
+            io::ErrorKind::Interrupted,
+            "mount interrupted before attachment",
+        )
+    };
+    runtime.block_on(async {
+        let stop = tokio::io::unix::AsyncFd::new(signals.fd().as_fd())?;
+        let view = tokio::select! {
+            biased;
+            ready = stop.readable() => {
+                let _ready = ready?;
+                return Err(interrupted());
+            }
+            view = queue.check_native_mount_view() => view,
+        };
+        view.map_err(|error| {
             io::Error::other(routed_failure(
                 format!("pre-mount quorum view check failed ({:?})", error.kind()),
                 queue.first_failed_route(),
             ))
-        })?;
+        })
+    })?;
     if fs::read_dir(path)?.next().transpose()?.is_some() {
         return Err(io::Error::other("need an empty mount directory"));
     }
     if signals.take_pending()? {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "mount interrupted before attachment",
-        ));
+        return Err(interrupted());
     }
     // The quorum check can wait through an election. Compare the pathname
     // with the directory pinned before acquisition, not an earlier match.

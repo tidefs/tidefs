@@ -116,6 +116,14 @@ Theorem native_mount_needs_empty_post_view_directory_and_clear_stop ready same e
   ready = true /\ same = true /\ empty = true /\ stopped = false.
 Proof. destruct ready, same, empty, stopped; simpl; intuition discriminate. Qed.
 
+(* Canceling the read-only setup check leaves the idle grant unused. *)
+Definition native_setup_view ready stopped := ready && negb stopped.
+
+Theorem native_setup_stop_refuses_attachment_and_permits_idle_return ready same empty :
+  native_mount_admits (native_setup_view ready true) same empty false = false /\
+  may_return Idle true = true.
+Proof. destruct ready; split; reflexivity. Qed.
+
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only
    committed events; seeing a recall is not a release. *)

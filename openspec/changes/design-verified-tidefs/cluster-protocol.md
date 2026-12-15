@@ -61,10 +61,12 @@ After acquiring a writer grant, verify the current view before
 attaching to FUSE. If the last serving voter refuses the connection
 and two other routes close, native setup can recheck at 250, 1,750,
 2,500 and 2,800 ms. The final recheck uses the existing three-second
-retry deadline and must confirm a fresh majority. Mounted I/O and
-guest startup keep their previous schedule. If the check fails, do
-not attach; return the unused grant through the existing authenticated
-return path.
+retry deadline and must confirm a fresh majority. A stop signal during
+native setup cancels the read-only view check without waiting for its
+reply. If the check fails or is canceled, do not attach; return the
+unused grant through the existing authenticated return path. Mounted I/O
+and guest startup keep their previous schedule. A dispatched edit is not
+canceled by this setup rule.
 
 The clustered FUSE carrier does not have a verified capacity result.
 It returns `EOPNOTSUPP` for `STATFS` instead of returning a successful

@@ -66,6 +66,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 default = []
 block-volume = ["dep:tidefs-block-volume-adapter-daemon"]
 cluster = [
+    "tokio/net",
     "dep:tidefs-pool-log",
     "dep:bincode",
     "dep:tidefs-auth",
