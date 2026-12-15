@@ -15647,13 +15647,47 @@ Pinned build `3c44788c2d8176605ef12f19237dc678101511145ba0316b425cc0ef95f44131`;
 real disk tests `71b0d3cf2a3169f1d933899097ca7f46ef587a5a9048baadfe3df0cf5fb41abe`;
 Rocq mailbox and digest models `f2655d18a1730ec83b3c6c3687ac5f11f97bca03dea75c69195ea5ac6ef057fb`.
 
+**Private native block quorum handback.** Reply staging is now inert. The
+holder invokes a scalar nonwaiting publication under the exact local grant
+lock; a contended kernel gate returns without copying or completing. The
+kernel independently serializes the final copy and request completion
+against stop. The same three real-disk tests passed with that split (normal
+I/O, staged read stopped before copying, and control-fd death). The latter
+two are still local fixtures, not a quorum recall test.
+
+The full workspace at `c12aacda5f5eff1d92b4d0ed4e19b685ec684792` and the
+native module built at `1e9b0a7b545761c58377d718b6193f13dbf1490a` shared
+the exact checked mailbox ABI. A native holder with no lower device wrote
+and flushed two blocks, read them back and returned grant 1 at index 6.
+After all three voter VMs were killed and reopened their original members,
+a fresh Linux ublk holder read both blocks and an untouched hole. It wrote
+and synced a third block, then returned grant 2 at index 11. Another native
+holder read all three exact blocks and the hole and returned grant 3 at
+index 14. Both native guests refused a buffered open. All three holder
+VMs exited cleanly. The wrapper's final status was nonzero because it
+appended verification output to the file it was verifying; its original
+status and manifest are retained alongside a separately verified frozen
+manifest. No package acceptance inferred. All VMs shared one physical host.
+
+| Private evidence | Manifest SHA-256 |
+| --- | --- |
+| Pinned native module and Linux build | `bdba2abecb48a1707ffc7ca3f7d02afc4a1d8dad300d75734b63f5bdd802a46f` |
+| Native split-publication local tests | `ebabfc46f8edbfba550ed1a6fa993351429d96eb419f444c359ee6fce106fa77` |
+| Workspace build | `89c2d4456b85e3bbc5e34dd9a53613d676adcfbc918c9c8f9dd1623b628afc0b` |
+| Frozen authenticated handback logs | `2f550d972888ac8cc6654d84cad610b1cb3582415654c3d82c8d3c3fdf6581d2` |
+
+Still required: minimum-origin Linux admission regression, minority warm
+read and unknown-write checks, a staged successful reply racing an
+**authenticated** recall, and exact installed-package evidence. This
+private trial does not change `master`'s supported carrier set.
+
 The [native clustered block design](design/locking-audit-recommendation.md#native-block-on-clustered-backing)
 uses the existing quorum block queue and a native completion gate, with
 no raw-member access by the holder and no lower ublk device. Linux
 7.3.8 can service buffered reads and mappings above the native request
 queue. A first candidate must refuse those accesses at the originating
-kernel, not depend on a cooperative `O_DIRECT` caller. No runtime path
-or physical fence is established yet. The [native completion model](../proofs/cluster-delegation/NativeBlockCompletion.v)
+kernel, not depend on a cooperative `O_DIRECT` caller. Neither a shipped native cluster runtime nor a physical fence is
+established. The [native completion model](../proofs/cluster-delegation/NativeBlockCompletion.v)
 is on `master` at `557e5128c`. Coq 8.20.1 checked eleven closed
 properties: stop and completion share one gate; exact settlement cannot
 reopen it; returning custody needs a joined device and no live consumers;
@@ -16471,6 +16505,15 @@ of an uninstrumented speedup. It identifies repeated validation across
 the entire graph as the next design problem, not disk reads alone.
 Pinned build manifest `31f4d3794dd5f7df93ceaa0125ca4e3875d70d8904e974432bb030e6dec2992b`;
 carrier manifest `e5a2ce00b5e560a38beb5f5003956554a9e6c76f634e866615abfb42f0e037ed`.
+
+**Small-record hash-prefix trial (not proposed for master).** Three
+matched pairs at private revision `b55f9ebdfed0d72ff9f711a7289021a594ceb6d3`
+passed all six abrupt cuts and exact cold checks. Native reached 261.894
+ops/s and 3.917 ms p95 against OpenZFS 1,347.376 ops/s and 0.796 ms p95.
+Both arms were within 5% spread. The 0.194 throughput and 4.921 latency
+ratios still miss the gate; another small hash change does not address
+the work repeated over all live rows. Keep this trial separate from the
+next test of fresh, exact frame equality within one transaction.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
