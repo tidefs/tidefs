@@ -16286,6 +16286,43 @@ member, not physical power-loss evidence, an installable release, or a
 comparison of cross-directory rename, FUSE, or block volumes.
 Evidence manifest: `037a3465c5974fa586652471845edad6feae9e89f5a0ccb2f749ac0968fec415`.
 
+**Same-kernel, disk-backed repeat: native durable rename still misses parity.**
+The signed receiver CLI at `627f184f34133858b3a2e98dd3df2aca2a562325`
+ran with its native VFS module rebuilt against the exact comparison Linux
+7.3.8 kernel used by OpenZFS 2.4.5, including the package's FUSE patch
+and two ZFS crypto options. Both arms used fresh 2 GiB disk-backed raw
+virtual members with `cache=none`, not tmpfs. The same 544 serial renames
+and cold checks ran in alternating order; every trial confirmed all 32
+final names, regular-file link counts and bytes, and the absence of the old names
+after killing QEMU. This used the installed CLI and a comparison module,
+not the unchanged signed kernel package or physical power-cut equipment.
+
+| Arm | Median ops/s | Median p95 (ms) | Throughput spread | p95 spread |
+| --- | ---: | ---: | ---: | ---: |
+| Native VFS | 231.241 | 4.460 | 1.76% | 3.14% |
+| OpenZFS | 1350.135 | 0.792 | 0.83% | 1.22% |
+
+Native delivered 17.1% of reference throughput at 5.63× p95.
+Build manifest: `75d3422521d91d1966b6b0b28dd36d67c361554e5756bff659d8dbc547bf09b2`.
+Carrier manifest: `d6d5ae44966908ed58985ccdbbd95900d1ac65d91cb48ec08dacb5789dcff2cf`.
+
+**Taken — session b851, M3 native same-directory durable rename cost.**
+In a separate three-pair repeat, counters bracketed just the 544 calls.
+Both arms again passed cold verification. These are lower disk counters,
+not exclusive time in the rename syscall or physical-device performance:
+
+| Arm | Read I/Os | Write I/Os | Written sectors | Flushes | Median lower flush time (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native VFS | 582 | 3,808 | 35,784 | 1,632 | 0.340 |
+| OpenZFS | 0 | 1,088 | 4,352 | 544 | 0.242 |
+
+The native path averages seven lower writes and three flushes per call.
+Attribute the graph, receipt and selector work separately before proposing
+another publication path. Preserve the current stable-on-rename contract
+in a parity comparison. Do not compare it with a merely visible rename
+or use a cache-only shortcut. Counter run manifest:
+`fa1a8ab351203fdb5ed3153f138a1fc70fdba9e716c0801d64e72bc1b9e83d2f`.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
