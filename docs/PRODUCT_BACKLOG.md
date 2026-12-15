@@ -42666,6 +42666,20 @@ archive SHA-256 `10b404bc43e69865c17ead589545638f5a468fdd3296a604b9dcb0269401588
 unmodified Strict and Writeback combined log SHA-256
 `01ce2d4ca5b667c82d8f8c64ebe0bfd6fbe8153da3fb49c4cb17a5e7b84d29f0`.
 
+**Taken — session three, fund the mounted zero-truncate at the public raw singleton's refill boundary.**
+VM 104 on unmodified `ad0bba830b`: the 256 MiB mixed Writeback copy fell
+from 257,556,480 to 215,875,584 bytes. On `blob-000`, `open(O_TRUNC)`
+returned `ENOSPC`; `cp -f` then unlinked and recreated the file. The ACL
+and mode were unchanged. Trace archive SHA-256:
+`d3f7c6e135b5d189f4704c9c10a1f4380558bbb2790b64bed4870dd41512c35e`.
+The named volume refused a new `pwrite` rather than an accepted write's
+flush. Isolate whether the truncate refuses while draining previous
+writes or while selecting the empty successor, then fix its Pool funding
+on the existing public path. Preserve the inode, prior acknowledged data,
+peer claims and recovery reserve. Session five retains mounted write
+admission and session eight retains manifest construction. Require the
+unchanged mixed gate and cold recovery for a full refill claim.
+
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
 filesystem root. Add the Pool-side ability for an exact, bounded candidate
