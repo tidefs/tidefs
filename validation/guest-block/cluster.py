@@ -218,7 +218,10 @@ def run(opts, base):
                 send(relay, 'LEADER CUT')
                 boundary = wait(relay, f'RELAY-LOSS-RELEASED {elected}')
                 successor = wait_ready({i: job for i, job in voters.items() if i != elected})
-            require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
+            # The journal replay case has two guest runs, each with its own
+            # 600 s deadline, plus model compilation, admission and drain.
+            timeout = 1800 if opts.litex_card_guest_loss else 900
+            require(guest[0].wait(timeout=timeout) == 0, f'LiteX card failed: {guest[1]}')
             if relay is not None:
                 traffic = lines(relay)
                 writes = [line for line in traffic if line.startswith('RELAY-WRITE ')]

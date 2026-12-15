@@ -129,8 +129,12 @@ case " $cmdline " in
             fi
         elif $bb grep -qw tidefs-quorum-crash-read /proc/cmdline; then
             /bin/probe check-dirty-ext4
+            echo 'QUORUM: cold ext4 volume needs journal recovery'
             $bb mount -t ext4 -o ro,noload /dev/vda /disk
-            [ ! -e /disk/copy ]
+            if [ -e /disk/copy ]; then
+                echo 'QUORUM: ext4 had already checkpointed the rename; replay not tested'
+                exit 1
+            fi
             $bb umount /disk
             /bin/probe check-dirty-ext4
             echo 'QUORUM: synced rename absent without ext4 journal replay'

@@ -1048,6 +1048,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         if open_ports and session == 1:
             refuse_open_ports(peer, raw, live, quorum=quorum)
         cut_return = lost_return and session == 1
+        if guest_loss:
+            print(f'Quorum ext4 guest loss: boot {session} ({phase})', flush=True)
         reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
                             board_map=raw, configured=True, quorum=quorum,
                             cut_return='block' if cut_return else None, open_ports=open_ports,
