@@ -42526,6 +42526,19 @@ claim and the selecting quote separately before changing either floor.
 Mixed log SHA-256:
 `df0f09f2a045ba68e2ee966141b25ea90a5c72e090471cddfe46e31742b9882b`.
 
+**Taken — session three, select one funded mapped volume overwrite after a clean refusal.**
+The named write was refused before placement: 3,879 bytes remained after
+peer claims, against a 9,190-byte claim for the 4 KiB overwrite. Try the
+existing mapped selector under the same mounted owner, only for a clean
+volume with one aligned overwrite and an exact predecessor turnover.
+Keep peer claims and independent control space untouched while staging;
+verify the exact whole-sector recovery balance of the successor before
+starting. A prepared witness has no reuse authority, and a clean refusal
+must leave the earlier error intact. This is not a new dirty-admission
+rule, a wider FUSE claim, a format change or stock enablement. Reject it
+on any lost cold bytes, failed reserve check or first-fill regression;
+the mixed refill and matched OpenZFS gates still apply.
+
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
 plan returning `ENOSPC` from `open(O_TRUNC)` before the first replacement
