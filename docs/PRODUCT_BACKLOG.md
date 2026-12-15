@@ -32892,6 +32892,10 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
+**Taken — session 1550, strict directory stat attribution.**
+Attribute owner revalidation to the parent or child. Compare pathname
+and descriptor-relative stats without changing strict coherence.
+
 **Measured — fixed buffered TideFS leads the first attribute listing in the matched reference.**
 The [mounted rerun](../validation/local-read-progress/README.md#repeat-the-directory-reference-after-plus-retention)
 measured 25.09 ms at the median for 1,024 children, versus 41.67 ms on
