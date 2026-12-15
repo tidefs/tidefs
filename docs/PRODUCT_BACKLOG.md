@@ -60130,6 +60130,11 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: retire the file port when Linux only used virtio-blk.**
+Check retirement and cold reattach when Linux never mounts the admitted file
+port. Require the existing platform fence and card drain, and distinguish an
+unused file attachment from a partial FUSE request or an unclean unmount.
+
 **Linux can remount the quorum LiteX filesystem without replacing its writer grant.**
 Linux 7.3.8 unmounted virtio-fs, read the unchanged sibling block payload,
 and mounted the same tag without detaching either function. It verified the
