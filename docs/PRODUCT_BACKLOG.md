@@ -31560,6 +31560,11 @@ cut worker read syscalls from six to three per 128 KiB request. The
 existing Pool and dataset report includes the charge and reuse; closing
 the file releases the entry. This does not establish a throughput gain.
 
+**Taken — session 1550, keep warm hits moving beside a fixed buffered page miss.**
+Use the existing pinned reader for an aligned full 4 KiB buffered request
+on the fixed local read-only mount. Check a held member read, cache fill,
+and the no-credit fallback. Keep the existing worker and reply limits.
+
 **Warm reads can finish beside two fixed buffered misses.**
 In the [mounted check](../validation/local-read-progress/README.md#check-progress-beside-two-fixed-buffered-misses),
 a warm read finished while both cold reads were held. The baseline and
