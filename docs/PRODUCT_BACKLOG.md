@@ -6838,9 +6838,14 @@ FUSE pairs with 120 paced foreground syncs in 30 seconds refilled 87 MiB
 when kept and 103 MiB after destroy, with all witnesses intact. Two pairs
 had similar foreground p95; the reverse-order pair rose from 41.6 to
 70.5 ms. See the [fixture and per-run results](../validation/local-dataset-identity/README.md#space-after-destroy).
-The capacity gain survived the offered load; reclaim latency, remaining
-abandoned objects, larger manifests, and native admission remain open.
-No production reclaim behavior has changed.
+A follow-up trial checked signed and queued candidates off-owner, then
+rechecked the exact births at handoff. It refused a stale nomination for
+an identical replacement, but did not improve foreground p95 in the
+paired comparisons. The baseline refilled 87/103 MiB in both keep/destroy
+pairs; the trial refilled 87/101 and 87/87 MiB. Keep payload checks under
+the owner for now. Reclaim latency, remaining abandoned objects, larger
+manifests, and native admission remain open. No production reclaim
+behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

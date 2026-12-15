@@ -466,3 +466,25 @@ the reverse-order pair had a materially worse p95 in the destroy arm. The
 fixture neither attributes that delay to one reclaim operation nor proves
 that every recovered byte was reclaimed before refill began. It is not an
 OpenZFS comparison and does not qualify production reclaim.
+
+A follow-up trial moved signed and queued candidate payload and receipt
+checks outside the Pool owner. It checked the exact births again before
+handoff on a later scheduler turn. Focused tests rejected stale evidence
+for a replacement with identical bytes and verified both durable cuts.
+The mounted comparison used the same Linux guest and paced owner-loss
+fixture; each arm completed all foreground syncs and verified its files.
+
+| Worker | First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) |
+| --- | --- | ---: | ---: |
+| Baseline | Keep | 87 / 103 | 53.840 / 47.962 |
+| Off-owner trial | Keep | 87 / 101 | 48.362 / 52.645 |
+| Off-owner trial | Destroy | 87 / 87 | 59.651 / 66.758 |
+| Baseline | Destroy | 87 / 103 | 55.650 / 58.317 |
+
+Do not adopt this trial. One run failed the 8 MiB refill gate and neither
+comparison showed lower destroy-arm p95. The test did not attribute the
+lost refill to a particular worker phase. The baseline uses the
+`41f1000a67` trial build; the off-owner build used the same trial rebased
+at `fa899b0782` plus the candidate-check changes. Those bases also differ
+in clustered mount code and vectored reads, so this is not a single-change
+latency attribution.
