@@ -91,7 +91,7 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
               configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False,
-              replace_pair=False, pair_fault=None, quorum=None, cut_block_return=False):
+              replace_pair=False, pair_fault=None, quorum=None, cut_return=None):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
@@ -99,10 +99,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     block_commit_loss = mode == 'quorum-block-loss'
-    block_fault = bridge_loss or block_commit_loss or cut_block_return
+    require(cut_return is None or (configured and not paired and cut_return in (quorum or {})),
+            'receipt cut requires an independent quorum port')
+    block_fault = bridge_loss or block_commit_loss or cut_return == 'block'
     file_sync_loss = mode == 'file-sync-loss'
     lost_edit = mode == 'quorum-lost-edit'
-    failed_return = block_fault or file_sync_loss or lost_edit
+    file_fault = file_sync_loss or lost_edit or cut_return == 'file'
+    failed_return = block_fault or file_fault
     require(not file_sync_loss or (configured and board_map is not None),
             'file failure requires configured serial management')
     require(not bridge_loss or tap, 'bridge loss requires TAP')
@@ -164,7 +167,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--bridge-loss'
         if block_commit_loss:
             model_mode = '--quorum-block-loss'
-        if cut_block_return:
+        if cut_return == 'block':
             model_mode = '--quorum-block-lost-return'
         if file_sync_loss:
             model_mode = '--file-sync-loss'
@@ -190,17 +193,17 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             reports = None
             if configured:
                 env = None
-                if cut_block_return:
-                    cli, holder_args = quorum['block']
-                    env = dict(os.environ, TIDEFS_TEST_CUT_BLOCK_CLI=str(cli))
-                    shim = Path(__file__).resolve().with_name('cut_block_return.py')
-                    quorum = dict(quorum, block=(str(shim), holder_args))
+                if cut_return is not None:
+                    cli, holder_args = quorum[cut_return]
+                    env = dict(os.environ, TIDEFS_TEST_CUT_RETURN_CLI=str(cli))
+                    shim = Path(__file__).resolve().with_name('cut_quorum_return.py')
+                    quorum = dict(quorum, **{cut_return: (str(shim), holder_args)})
                 args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links,
                                           frame_kind, open_ports, paired, quorum)
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
-                if (paired and file_sync_loss) or lost_edit or block_commit_loss or cut_block_return:
+                if (paired and file_sync_loss) or lost_edit or block_commit_loss or cut_return is not None:
                     broker_errors = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -339,11 +342,12 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         if broker_errors is not None:
                             reason = (b'outcome unresolved; writer grant not returned' if lost_edit else
                                       b'SUME launcher stopped (ValueError)' if block_commit_loss else
-                                      b'Withheld committed quorum block return at index ' if cut_block_return else
+                                      f'Withheld committed quorum {cut_return} return at index '.encode()
+                                      if cut_return is not None else
                                       b'incomplete paired handback')
                             require(reason in os.pread(broker_errors.fileno(), 65536, 0),
                                     'owner did not refuse the unresolved handback')
-                            if cut_block_return:
+                            if cut_return is not None:
                                 print(next(line.decode() for line in os.pread(broker_errors.fileno(), 65536, 0)
                                            .splitlines() if line.startswith(reason)), flush=True)
                         fences.close()  # Keep the MAC descriptors live until the owners return.
@@ -364,7 +368,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
                                     'paired rebind lost the durable generation floor')
                             actual = actual[3:]
-                        healthy = (() if paired and file_sync_loss else (0,) if file_sync_loss or lost_edit
+                        healthy = (() if paired and file_sync_loss else (0,) if file_fault
                                    else (1,) if block_fault else (0, 1))
                         require(len(actual) == 1 + len(healthy) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')

@@ -691,6 +691,31 @@ def quorum_unused(spec, profile):
     print('PASSED regressed quorum grant never reached the card and left history unchanged', flush=True)
 
 
+def reconcile_return(device, attachment, cli, args, session, expected_error=None):
+    selection, _, history, _ = attachment
+    before = history.read_bytes()
+    path = history.with_name(f'{device}-recovery.json')
+    # No serial or frame descriptors are supplied to receipt recovery.
+    path.write_text(json.dumps({device: dict(selection=selection, history=str(history),
+                                            quorum_cli=str(cli), quorum_args=args)}))
+    launcher = os.environ['TIDEFS_TEST_SUME_LAUNCHER']
+    result = sp.run([launcher, f'--recover-{device}-return', str(session), path], stdin=sp.DEVNULL,
+                    capture_output=True, timeout=130)
+    if expected_error is not None:
+        require(result.returncode == 1 and not result.stdout and expected_error in result.stderr
+                and history.read_bytes() == before, f'bad recovery refusal: {result.stderr!r}')
+        return None
+    require(result.returncode == 0, f'{device} return recovery failed: {result.stderr!r}')
+    report = json.loads(result.stdout)
+    closed = report['closed']
+    require(report == dict(event='recovered-handback', device=device, session=session, closed=closed),
+            'wrong recovery receipt')
+    with history.open('rb') as state:
+        require(load_history(state.fileno(), binding(selection)) == (session, closed, False),
+                'exact committed receipt did not clear the history')
+    return closed
+
+
 def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
     block, _, _ = provision(cli, work, False)
@@ -702,16 +727,31 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     # Allow for a quorum operation, not just a local-memory round trip.
     config['file']['timeout'] = 1_000_000_000
     lost_edit = selected.get('lost_edit', False)
+    wrong_holder = selected.get('recovery_holder_args')
+    require(not (lost_edit and wrong_holder), 'choose one quorum file fault')
+    args = selected['holder_args']
     mode, marker = (('quorum-lost-edit', b'PASSED Linux saw quorum edit EIO and synced local virtio-blk')
                     if lost_edit else ('quorum-file', b'PASSED Linux synced quorum virtio-fs and local virtio-blk'))
     reports = run_guest(kernel, initrd, card, peer, live, mode, 1, marker,
                         board_map=json.dumps(config).encode(), configured=True,
-                        quorum={'file': (cli, selected['holder_args'])})
-    if lost_edit:
+                        quorum={'file': (cli, args)}, cut_return='file' if wrong_holder else None)
+    if lost_edit or wrong_holder:
         with live[1][2].open('rb') as state:
             session, opened, busy = load_history(state.fileno(), binding(file))
-            require(session == 1 and opened >= 1 and busy, 'unresolved edit cleared the file history')
-        print('PASSED unresolved quorum edit retained the card history', flush=True)
+            require(session == 1 and opened >= 1 and busy, 'lost reply cleared the file history')
+        recover = partial(reconcile_return, 'file', live[1], cli)
+        if lost_edit:
+            recover(args, session, b'no valid checkpoint')
+            print('PASSED unresolved quorum edit retained the card history', flush=True)
+            return
+        recover(args, session + 1, b'SUME launcher stopped (ValueError)')
+        recover(wrong_holder, session, b'does not match the recorded owner or seed')
+        wrong_seed = list(args)
+        wrong_seed[wrong_seed.index('--root') + 1] = '55' * 32
+        recover(wrong_seed, session, b'does not match the recorded owner or seed')
+        closed = recover(args, session)
+        require(closed > opened, 'regressed recovered quorum return')
+        print(f'PASSED recovered exact quorum file handback at committed index {closed}', flush=True)
         return
     returned = reports[2]
     with live[1][2].open('rb') as state:
@@ -747,26 +787,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     if files is not None:
         config['file']['timeout'] = 1_000_000_000
     raw = json.dumps(config).encode()
-    def reconcile(args, session, expected_error=None):
-        history = live[0][2]
-        before = history.read_bytes()
-        path = work / 'block-recovery.json'
-        # No serial or frame descriptors are supplied to receipt recovery.
-        path.write_text(json.dumps(dict(block=dict(selection=block, history=str(history),
-                                                   quorum_cli=str(cli), quorum_args=args))))
-        launcher = os.environ['TIDEFS_TEST_SUME_LAUNCHER']
-        result = sp.run([launcher, '--recover-block-return', str(session), path], stdin=sp.DEVNULL,
-                        capture_output=True, timeout=130)
-        if expected_error is not None:
-            require(result.returncode == 1 and not result.stdout and expected_error in result.stderr
-                    and history.read_bytes() == before, f'bad recovery refusal: {result.stderr!r}')
-            return None
-        require(result.returncode == 0, f'block return recovery failed: {result.stderr!r}')
-        report = json.loads(result.stdout)
-        closed = report['closed']
-        require(report == dict(event='recovered-handback', device='block', session=session, closed=closed),
-                'wrong recovery receipt')
-        return closed
+    reconcile = partial(reconcile_return, 'block', live[0], cli)
 
     if lost_commit:
         run_guest(kernel, initrd, card, peer, live, 'quorum-block-loss', 1,
@@ -793,7 +814,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             quorum['file'] = (cli, files['holder_args'][session - 1])
         cut_return = lost_return and session == 1
         reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
-                            board_map=raw, configured=True, quorum=quorum, cut_block_return=cut_return)
+                            board_map=raw, configured=True, quorum=quorum,
+                            cut_return='block' if cut_return else None)
         if cut_return:
             with live[0][2].open('rb') as state:
                 recorded, opened, busy = load_history(state.fileno(), binding(block))
@@ -802,9 +824,6 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             reconcile(selected['holder_args'][1], session, b'does not match the recorded owner or roster')
             closed = reconcile(args, session)
             require(closed > opened, 'regressed recovered quorum return')
-            with live[0][2].open('rb') as state:
-                require(load_history(state.fileno(), binding(block)) == (session, closed, False),
-                        'exact committed receipt did not clear the history')
             print(f'PASSED recovered exact quorum block handback at committed index {closed}', flush=True)
             continue
         for n, device in enumerate(('block', 'file')):

@@ -183,6 +183,8 @@ def main():
                    help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
     p.add_argument('--litex-card-lost-edit', action='store_true',
                    help='withhold an edit reply and check retained card and quorum custody')
+    p.add_argument('--litex-card-lost-return', action='store_true',
+                   help='withhold a clean handback receipt and recover the original card history')
     p.add_argument('--litex-card-unused', action='store_true',
                    help='reject a grant below the required index and let a new holder take over without a guest boot')
     p.add_argument('--litex-card-both', action='store_true',
@@ -386,11 +388,12 @@ def main():
         if (waiter or args.mount_refused or os.geteuid() != 0 or int(os.environ.get('SUDO_UID', '0')) <= 0
                 or args.cli != (args.litex_card / 'bin/tidefsctl').resolve(strict=True)):
             p.error('run the card fixture with sudo and the same CLI from the card profile')
-    if (args.litex_card_lost_edit or args.litex_card_unused) and not args.litex_card:
+    card_faults = (args.litex_card_lost_edit, args.litex_card_unused, args.litex_card_lost_return)
+    if any(card_faults) and not args.litex_card:
         p.error('card fault scenarios require --litex-card')
-    if args.litex_card_lost_edit and args.litex_card_unused:
+    if sum(card_faults) > 1:
         p.error('select one card fault scenario')
-    if args.litex_card_both and (not args.litex_card or args.litex_card_lost_edit or args.litex_card_unused
+    if args.litex_card_both and (not args.litex_card or any(card_faults)
                                  or args.guest_module):
         p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
@@ -1798,7 +1801,7 @@ def main():
             with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as holder_dir:
                 private = Path(holder_dir)
                 owners = []
-                for holder in ((1, 2) if args.litex_card_both else (1,)):
+                for holder in ((1, 2) if args.litex_card_both or args.litex_card_lost_return else (1,)):
                     flags = holder_options(holder)
                     state = private / f'state{holder}'
                     state.mkdir(mode=0o700)
@@ -1814,6 +1817,7 @@ def main():
                 spec = private / 'selection.json'
                 spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
                                                 lost_edit=args.litex_card_lost_edit,
+                                                recovery_holder_args=owners[1] if args.litex_card_lost_return else None,
                                                 holder_args=owners if args.litex_card_both else owners[0])))
                 for entry in private.iterdir():
                     os.chown(entry, uid, gid)
