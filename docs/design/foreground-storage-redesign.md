@@ -3674,6 +3674,91 @@ mount routing.
 | Mounted correctness log SHA-256 | `eddaedebbc2a46c2641a4bfebf012c23d201c3c50fe38263e37a4d21632292d4` |
 | Complete comparison log SHA-256 | `46b4797033a9274917d7cec3785a354b697a80100cc391bdf7e1478ebbdf5b7a` |
 
+
+#### Replace a pending same-range overwrite before placing it
+
+The early-reply arena still placed and selected each overwrite. The
+checkpoint group shared waits only when two distinct inodes were ready.
+Neither removes durable work for repeated writes to one range between
+barriers. Test that case by keeping one replaceable value in the owner
+until the first durability boundary. A workload that calls `fsync`
+after every WRITE still needs one durable turn per WRITE. This trial
+will not reduce its publication count.
+
+Use the disposable compact mount at `be519b616` as the control. Its
+FUSE `write` validates shape and submits a physical placement before it
+can answer. `Reader::submit_write` chooses free grains and births, hashes
+the bytes and sends a sealed buffer to the shared WRITE service. The
+publisher verifies the placed bytes and metadata between the existing two
+barriers. `fsync` and `flush` share the mount's completion path. They do
+not currently capture a value that has yet to reach the broker.
+
+Start with ordinary, non-append writes of one whole aligned grain to
+one existing inode at a fixed offset. Qualify request-time synchronous
+flags as well as open flags. Keep application `O_DIRECT`, synchronous
+writes, partial writes and namespace changes on their old path when the
+slot is empty; if they would overlap accepted dirty state, settle that
+state or refuse before doing work. The initial fixture may refuse other
+writes in that Pool while the slot is occupied. No new media format,
+per-mount worker, kernel writeback-cache mode or idle batching delay.
+
+1. Before accepting the first value, charge one 128 KiB overlay and a
+   completion entry and reserve the right to finish one ordinary singleton
+   publication. The owner must back this right with a free destination,
+   exact edit capacity and a funded fold if one is due. Keep competing
+   mutations from spending that capacity. Do not assign a physical birth,
+   hold a shared worker or create a broker offer yet. A subsequent whole
+   overwrite to the same range replaces the buffer in place and changes
+   the live revision without adding any of those charges.
+2. A new read of the accepted range sees that value. Do not admit the
+   first overwrite while an old read of that inode is in flight. While
+   the slot is dirty or frozen, read its value until exact collection.
+   Other eligible media reads still use the host READ service.
+3. The first covering `fsync`, `fdatasync` or dirty `FLUSH` freezes the
+   exact owner epoch, inode, range, revision and value. Stop replacement
+   for that range. Submit the frozen bytes to the existing shared WRITE
+   lane, using the original publisher and both barriers. Debit the overlay,
+   the outbound sealed copy and the worker's existing scratch separately
+   while they overlap. A bounded attached waiter gets success only after
+   the owner collects the exact selected result. `RELEASE` does not drop
+   the accepted value or answer a barrier. Clean drain must settle the slot
+   or return an error.
+4. A typed clean refusal preserves the latest live value and its debit;
+   the covering barrier reports the error and can retry the same value.
+   A stale or uncertain completion fences the owner. It must not restore
+   older bytes to the live view or authorize reuse. Cold recovery uses
+   only the existing selectors, regardless of the live revision. Before
+   any selector write, an owner cut must recover the predecessor. After
+   a successful covering barrier, it must recover the exact frozen value.
+
+[CompactOverwriteCut.v](../../proofs/local-root/CompactOverwriteCut.v)
+checks the one-slot state transitions. It assumes backed credit and an
+exact completion from the existing publisher. It proves neither funding
+nor live FUSE ordering and does not model device failure. The mutation
+that acknowledged a replacement but kept the prior value failed the
+visibility proof. Rocq compile and kernel check log SHA-256:
+`3968114d94badc9d447adbfd9e44029f72007abd2e3d53ddcf13538dee921f18`.
+
+Require three different values to return from real mounted writes before
+placement, each readable through another handle. Hold the frozen write at
+the publisher and exercise an overlapping write, a dirty close, explicit
+sync, and progress on a second Pool using the same lanes. Test clean
+broker refusal against post-write uncertainty, owner loss before selection
+and after successful barriers, and exact retained bytes after cold reopen.
+Check `O_DSYNC` and request-time synchronous flags against the old path.
+
+For timing, compare one-write and eight-write cuts, each with a no-reuse
+control. Use an ordinary application open in each matched arm and keep
+application-direct results separate. In a barrier-free same-range prefix
+of eight writes, expect one placement and two waits instead of eight
+placements and sixteen waits; measure through sync, all closes and drain.
+Report pressure, allocation, exact reopen and media traffic. Compare the
+whole workload with standard OpenZFS on the same backing, with matched
+usable occupancy. Reject a result that just defers work, harms the
+single-write control, or substitutes fewer writes at the application.
+The ordinary raw mount and its separate replay trial are outside this
+experiment.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |

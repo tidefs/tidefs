@@ -24026,8 +24026,9 @@ the buffered and all-direct OpenZFS results separate.
 In the disposable compact mount, test whether repeated ordinary
 full-grain writes to one range can replace an unselected in-memory value
 before any placement or publication. Keep the existing barriers and
-synchronous WRITE contract. Model exact capture, pressure, and read
-visibility first. This does not claim ordinary raw mount durability or
+synchronous WRITE contract. The [one-slot model and acceptance plan](design/foreground-storage-redesign.md#replace-a-pending-same-range-overwrite-before-placing-it)
+cover exact capture, refusal and read visibility. The mounted candidate
+is not implemented. This does not claim ordinary raw mount durability or
 a new replay format.
 
 **Protect shared WRITE capacity by request width.** The compact broker
