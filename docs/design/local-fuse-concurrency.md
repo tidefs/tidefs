@@ -228,6 +228,39 @@ should account for the difference between dispatch and reply ownership
 before adding another queue. No product defaults or cache authority
 changed.
 
+### Sealed backing files cannot replace cache entries during an open
+
+A fixed read-only import is the narrowest place to bypass the FUSE
+read reply. One design would replace a complete, verified, charged
+file in the Pool cache with a sealed backing file, then pass that file
+to Linux. It would leave the Pool as the authority for source bytes and
+would not expose member files. The ordinary carrier would still serve
+files that have no backing, including when admission is refused.
+
+Do not promote a live inode opportunistically. In three private Linux
+7.0.0-44 probes, a disposable FUSE mount registered a sealed 5,020-byte
+file. Passthrough reads returned exact data, the short tail, and EOF
+without a daemon READ. Adding `FOPEN_DIRECT_IO` with the same backing
+sent one read through the daemon. Switching to passthrough while an
+ordinary buffered open was live returned `EIO`. Switching back to an
+ordinary or an unbacked direct open while the passthrough file was live
+also returned `EIO`.
+
+Closing the descriptor and unregistering the backing did not invalidate
+an outstanding read-only mapping. It still returned the exact 5,020
+bytes. The kernel withheld RELEASE and refused normal unmount with
+`EBUSY` until the mapping closed. An ordinary open then worked again.
+This was a kernel carrier probe, not a TideFS mount or throughput test.
+
+Keep the current FUSE carrier unless a replacement can choose inode
+mode before the first open, preserve ordinary opens when no credit is
+available, and hold the charge through mapping and teardown. A cache
+entry eviction or a close of the backing descriptor is not the lifetime
+boundary. Do not trade open compatibility, charged memory, or exact
+source verification for a shorter warm path. A new design must compare
+verified cold reads and mixed opens with the ordinary carrier as well as
+warm throughput; do not time only files that already have a backing.
+
 ## Rebalance and rebake execution boundary
 
 The mounted `device remove` path moves receipt-backed objects, reconciles

@@ -31596,9 +31596,11 @@ owner showed the counters only in the Pool totals. The new owner also
 reports the live dataset in JSON and text. Charge and history rows stay
 separate, and export and reimport reset the counters.
 
-**Taken — session 1550, qualify sealed file backing for fixed reads.**
-Test whether a verified full-file cache can use Linux FUSE passthrough
-without refusing ordinary opens or losing charge custody across mappings.
+**Do not promote existing FUSE opens to sealed backing files.**
+The [kernel carrier probe](design/local-fuse-concurrency.md#sealed-backing-files-cannot-replace-cache-entries-during-an-open)
+avoided READ callbacks but returned `EIO` when switching between ordinary
+and passthrough opens of the same inode while another handle was live.
+A mapping held custody after descriptor close. No TideFS carrier changed.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
