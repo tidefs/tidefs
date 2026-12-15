@@ -241,6 +241,31 @@ static void file_allocation(int seed) {
     CHECK(close(zero) == 0);
 }
 
+static void publish_tmpfile(int seed) {
+    static const char name[] = "published";
+    unsigned char expected[4096], observed[sizeof expected];
+    for (unsigned i = 0; i < sizeof expected; ++i)
+        expected[i] = i * 31 + (i >> 8);
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    CHECK(dir >= 0);
+    struct stat st, fd_st;
+    if (seed) {
+        int fd = openat(dir, ".", O_TMPFILE | O_RDWR, 0600);
+        CHECK(fd >= 0);
+        CHECK(fstat(fd, &fd_st) == 0 && fd_st.st_nlink == 0);
+        CHECK(write(fd, expected, sizeof expected) == sizeof expected && fsync(fd) == 0);
+        CHECK(fstatat(dir, name, &st, 0) == -1 && errno == ENOENT);
+        CHECK(linkat(fd, "", dir, name, AT_EMPTY_PATH) == 0);
+        CHECK(fstatat(dir, name, &st, 0) == 0 && st.st_ino == fd_st.st_ino && st.st_nlink == 1);
+        CHECK(fsync(dir) == 0 && close(fd) == 0);
+    }
+    int fd = openat(dir, name, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(fstat(fd, &st) == 0 && st.st_nlink == 1 && st.st_size == sizeof expected);
+    CHECK(read(fd, observed, sizeof observed) == sizeof observed && !memcmp(observed, expected, sizeof expected));
+    CHECK(close(fd) == 0 && close(dir) == 0);
+}
+
 static void file_sync_loss(int recover) {
     static const char expected[] = "file sync reached the Pool";
     int fd = open("/mnt/ambiguous-sync", recover ? O_RDONLY : O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -301,6 +326,10 @@ static void quorum_file_resize(int cold) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "tmpfile-seed") || !strcmp(argv[1], "tmpfile-read"))) {
+        publish_tmpfile(!strcmp(argv[1], "tmpfile-seed"));
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-resize-read"))) {
         quorum_file_resize(!strcmp(argv[1], "quorum-resize-read"));
         return 0;

@@ -305,6 +305,22 @@ case " $cmdline " in
         echo 'PASSED Linux recovered the block write and sibling file'
     fi
     exit 0 ;;
+*\ tidefs-tmpfile-seed\ *|*\ tidefs-tmpfile-read\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    if $bb grep -qw tidefs-tmpfile-seed /proc/cmdline; then
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync &
+        writing=$!
+        /bin/probe tmpfile-seed
+        wait "$writing"
+    else
+        /bin/probe tmpfile-read
+    fi
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+    $bb cmp /prefix /observed
+    finish_pair
+    echo 'PASSED Linux checked the published temporary file and sibling volume'
+    exit 0 ;;
 *\ tidefs-allocation-seed\ *|*\ tidefs-allocation-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

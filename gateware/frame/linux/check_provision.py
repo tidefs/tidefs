@@ -651,12 +651,11 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
         selected[wrong] = (wrong_selection, key, wrong_history, None)
         paired_refused(peer, raw, selected, member, b'wrong dataset identity')
     print('PASSED each wrong paired dataset refused without activating the Pool', flush=True)
-    run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
-              b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True, paired=True)
-    run_guest(kernel, initrd, card, peer, live, 'paired-read', 2,
-              b'PASSED Linux read both datasets after the shared Pool was reopened',
-              board_map=raw, configured=True, paired=True)
-    print('PASSED two live datasets on one writable Pool across cold handback')
+    for session, mode in enumerate(('tmpfile-seed', 'tmpfile-read'), start=1):
+        run_guest(kernel, initrd, card, peer, live, mode, session,
+                  b'PASSED Linux checked the published temporary file and sibling volume',
+                  board_map=raw, configured=True, paired=True)
+    print('PASSED published temporary file and sibling volume across a cold shared-Pool reopen')
 
 
 def quorum_selection(selected, floor=1):
