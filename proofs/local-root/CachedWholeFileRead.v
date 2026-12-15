@@ -2126,3 +2126,44 @@ Qed.
 
 Print Assumptions kept_cluster_never_serves_an_overwritten_byte.
 Print Assumptions kept_cluster_stays_within_overwrite_authority.
+
+(* The adapter supplies the accepted bytes only after a trusted, full,
+   in-file overwrite. Cache publication is under the same engine guard. *)
+Definition overwrite_byte {A : Type} (before payload : nat -> A)
+    (start stop address : nat) : A :=
+  if (start <=? address) && (address <? stop)
+  then payload (address - start) else before address.
+
+Definition refresh_window_byte {A : Type} (before payload : nat -> A)
+    (base width start stop slot byte : nat) : A :=
+  let lo := base + slot * width in
+  let address := lo + byte in
+  if (Nat.max lo start <=? address) && (address <? Nat.min (lo + width) stop)
+  then payload (address - start) else before address.
+
+Theorem refreshed_window_matches_authoritative_overwrite
+    (A : Type) (before payload : nat -> A) base width start stop slot byte :
+  byte < width ->
+  refresh_window_byte before payload base width start stop slot byte =
+  overwrite_byte before payload start stop (base + slot * width + byte).
+Proof.
+  intro Covered. unfold refresh_window_byte, overwrite_byte.
+  assert ((Nat.max (base + slot * width) start <=? base + slot * width + byte)
+    = (start <=? base + slot * width + byte)) as Lower.
+  { destruct (start <=? base + slot * width + byte) eqn:B;
+    [apply Nat.leb_le in B; apply Nat.leb_le |
+     apply Nat.leb_gt in B; apply Nat.leb_gt]; lia. }
+  assert ((base + slot * width + byte <? Nat.min (base + slot * width + width) stop)
+    = (base + slot * width + byte <? stop)) as Upper.
+  { destruct (base + slot * width + byte <? stop) eqn:B;
+    [apply Nat.ltb_lt in B; apply Nat.ltb_lt |
+     apply Nat.ltb_ge in B; apply Nat.ltb_ge]; lia. }
+  now rewrite Lower, Upper.
+Qed.
+
+Theorem accepted_overwrite_reads_only_supplied_bytes start length address :
+  start <= address < start + length -> address - start < length.
+Proof. lia. Qed.
+
+Print Assumptions refreshed_window_matches_authoritative_overwrite.
+Print Assumptions accepted_overwrite_reads_only_supplied_bytes.

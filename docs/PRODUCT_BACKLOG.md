@@ -32299,10 +32299,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, refresh packed windows after a small bounded overwrite.**
-Try updating just the resident bytes after a fully accepted ordinary
-local Linux FUSE root write. Keep the existing charge and fill fence.
-Compare exact reader reopens and write cost with whole-entry eviction.
+**Refresh resident packed windows after a small bounded overwrite.**
+The [mounted comparison](../validation/mounted-ram-admission/README.md#check-in-place-refresh-on-writable-reopens)
+replaced 1,536 owner misses with hits per run after overlapping writes
+of up to 16 KiB. Cache charge stayed unchanged, and larger overlapping
+writes and size changes still evicted the entry.
 
 **Measured — reader reopens expose misses after overlapping writes.**
 Across two [mounted reopen runs](../validation/mounted-ram-admission/README.md#count-owner-reads-on-writable-reader-reopens),
@@ -32319,9 +32320,8 @@ that stays open masked demand that the reopen runs exposed.
 **Preserve packed writable read windows across a bounded disjoint overwrite.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-packed-window-retention-after-an-overwrite)
 kept all 32 cached windows after an eight-byte write outside them and
-avoided 64 owner misses per case. Pending fills are still revoked. A
-write to a resident window, growth, append, and truncate use the
-existing whole-inode fallback.
+avoided 64 owner misses per case. That slice still evicted the whole
+entry on overlap. Both slices revoke pending fills.
 
 **Measured — an overwrite can evict nonoverlapping writable read windows.**
 The [mounted check](../validation/mounted-ram-admission/README.md#measure-writable-read-cache-invalidation)

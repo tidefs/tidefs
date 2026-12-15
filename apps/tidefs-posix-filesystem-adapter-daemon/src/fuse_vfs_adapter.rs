@@ -6995,7 +6995,8 @@ impl FuseVfsAdapter {
         drop(ds);
         if let Ok(mut cache) = self.page_cache.lock() {
             if let Some(end) = bounded_overwrite_end {
-                cache.invalidate_overwrite(ino, offset, end);
+                debug_assert_eq!(end.checked_sub(offset), Some(data.len() as u64));
+                cache.publish_overwrite(ino, offset, data);
             } else {
                 cache.invalidate(ino);
             }

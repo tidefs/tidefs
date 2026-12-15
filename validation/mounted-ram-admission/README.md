@@ -945,6 +945,39 @@ overlapping overwrite, the first pass missed and the second rebuilt
 the cluster. These runs show repeat demand without forced discards;
 they do not measure an alternative write path or another filesystem.
 
+### Check in-place refresh on writable reopens
+
+Run `writable-refresh.py BASELINE CANDIDATE SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). The test rotates the
+build and case order on one Pool. In each writable import, it warms
+32 windows, keeps the writer open, and checks two exact read passes
+before the next of four repeated writes. The reader either reopens for
+each pass or stays open. It does not request kernel page discards.
+
+Two runs on Linux 7.0.0-44 compared the candidate with
+`tidefs/tidefs@84e370ee5a`. Across 72 writable imports, both builds
+returned the expected bytes for 18,432 post-write reads and the full
+file after read-only reimport. In each run, the candidate turned all
+1,536 misses after small overlapping writes on reader reopens into
+hits, including the windows the writes changed. Each retained entry
+kept its 131,268-byte charge. The larger overlap and growth controls
+still evicted the entry. No measured reads on a held reader probed the
+owner cache on either build. The candidate kept the governed charge
+on that control, even though its reads gained no hits.
+
+The table reports the median `pwrite` and `fsync` syscall latencies in
+microseconds on the held-reader controls for each run. These controls
+measure the cost without measuring a read-cache benefit. Timing on this
+guest varies. The eight-byte candidate write median was higher in
+both runs, the four-window write median changed direction, and the
+sync medians were lower in both held-reader controls. These syscall
+timings do not isolate cache refresh cost.
+
+| Operation | Baseline write, runs 1 / 2 | Candidate write, runs 1 / 2 | Baseline sync, runs 1 / 2 | Candidate sync, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Eight-byte overwrite | 10,206 / 8,843 | 24,488 / 12,927 | 289,663 / 279,862 | 237,884 / 211,869 |
+| Four-window overwrite | 4,248 / 45,992 | 8,285 / 13,477 | 240,198 / 324,308 | 192,629 / 269,981 |
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same

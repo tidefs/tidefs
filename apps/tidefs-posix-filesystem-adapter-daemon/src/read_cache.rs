@@ -30,6 +30,9 @@ const WIDE_BITMAP_BYTES: usize = size_of::<u128>();
 const PAGE_BYTES: usize = WINDOW_UNIT as usize;
 
 const MAX_CLUSTER_PAYLOAD: usize = 1 << 20;
+// Limit work under the cache and engine locks. Larger disjoint writes
+// still preserve the entry without touching its payload.
+const MAX_CLUSTER_REFRESH: usize = 16 * 1024;
 
 // Bitmap positions cover whole, naturally aligned requests. Keep all
 // absolute addresses and displacement history in 4 KiB file pages.
@@ -1310,10 +1313,14 @@ impl ReadCacheEntry {
         (mask & (bit - 1)).count_ones() as usize * width
     }
 
-    // Check occupied slots only. A write in a sparse gap does not touch
-    // any bytes in the packed copy. Other layouts keep whole-inode fallback.
-    fn disjoint_cluster_write(&self, start: u64, end: u64) -> bool {
-        if self.layout != CopyLayout::Cluster || start >= end {
+    // Retain a plain packed entry by refreshing only the occupied bytes
+    // covered by the accepted write. The bitmap and its rank order do not
+    // change. Mixed and EOF-bearing layouts keep whole-inode fallback.
+    fn refresh_cluster(&mut self, start: u64, data: &[u8]) -> bool {
+        let Some(end) = start.checked_add(data.len() as u64) else {
+            return false;
+        };
+        if self.layout != CopyLayout::Cluster || data.is_empty() {
             return false;
         }
         let base = u64::from(self.page) * WINDOW_UNIT;
@@ -1321,15 +1328,34 @@ impl ReadCacheEntry {
             return true;
         }
         let mask = self.cluster_mask();
-        let width = self.cluster_width(mask) as u64;
-        let first = start.saturating_sub(base) / width;
+        let width = self.cluster_width(mask);
+        let first = start.saturating_sub(base) / width as u64;
         if first >= u64::from(u128::BITS) {
             return true;
         }
-        let last = ((end - 1 - base) / width).min(u64::from(u128::BITS - 1));
+        let last = ((end - 1 - base) / width as u64).min(u64::from(u128::BITS - 1));
         let below_last = u128::MAX >> (u64::from(u128::BITS - 1) - last);
         let at_or_above_first = u128::MAX << first;
-        mask & below_last & at_or_above_first == 0
+        let mut affected = mask & below_last & at_or_above_first;
+        if affected == 0 {
+            return true;
+        }
+        if data.len() > MAX_CLUSTER_REFRESH {
+            return false;
+        }
+        while affected != 0 {
+            let slot = affected.trailing_zeros();
+            let bit = 1_u128 << slot;
+            let window = base + u64::from(slot) * width as u64;
+            let lo = window.max(start);
+            let hi = (window + width as u64).min(end);
+            let from = (lo - start) as usize;
+            let at = Self::cluster_rank(mask, bit, width) + (lo - window) as usize;
+            let len = (hi - lo) as usize;
+            self.bytes[at..at + len].copy_from_slice(&data[from..from + len]);
+            affected &= affected - 1;
+        }
+        true
     }
 
     fn cluster_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
@@ -2879,11 +2905,11 @@ impl ReadCache {
         self.evict_inode(ino);
     }
 
-    /// At the ordinary write publication point, keep a complete sparse
-    /// cluster only if every resident range lies outside this overwrite.
-    pub(super) fn invalidate_overwrite(&mut self, ino: u64, start: u64, end: u64) {
+    /// At the ordinary write publication point, reconcile the resident
+    /// packed copy with the full accepted payload, or evict it.
+    pub(super) fn publish_overwrite(&mut self, ino: u64, start: u64, data: &[u8]) {
         self.revoke_fills(Some(ino));
-        if self.data.get(&ino).is_some_and(|entry| entry.disjoint_cluster_write(start, end)) {
+        if self.data.get_mut(&ino).is_some_and(|entry| entry.refresh_cluster(start, data)) {
             self.forget_inode_demand(ino);
         } else {
             self.evict_inode(ino);
@@ -5171,27 +5197,58 @@ mod tests {
     }
 
     #[test]
-    fn bounded_overwrite_keeps_only_a_disjoint_cluster_and_revokes_its_fills() {
+    fn bounded_overwrite_refreshes_occupied_windows_across_a_gap_and_revokes_fills() {
         let mut cache = ReadCache::new(1);
         grow_returning_pages(&mut cache);
         let pos = |p: u64| p * WINDOW_UNIT;
         let bytes = cache.used_bytes();
         let slot = cache.reserve_fill(1).unwrap();
         let other = cache.reserve_fill(2).unwrap();
-        for (start, end) in [(0, pos(64)), (pos(67), pos(68)), (pos(128), u64::MAX)] {
-            cache.invalidate_overwrite(1, start, end);
+        for (start, len) in [(0, 64 * PAGE_BYTES), (pos(67), PAGE_BYTES), (pos(128), PAGE_BYTES)] {
+            cache.publish_overwrite(1, start, &vec![0xff; len]);
             assert_eq!(cache.used_bytes(), bytes);
             assert_eq!(cache.get_through_eof(1, pos(64), 1, 9), Some(vec![64]));
         }
         assert!(cache.pending_fills[slot].as_ref().unwrap().revoked);
         assert!(!cache.pending_fills[other].as_ref().unwrap().revoked);
-        cache.invalidate_overwrite(1, pos(68) - 1, pos(68) + 1);
+
+        let mut payload = vec![0xf1; PAGE_BYTES + 2];
+        payload[0] = 0xfe;
+        payload[PAGE_BYTES + 1] = 0xfd;
+        cache.publish_overwrite(1, pos(67) - 1, &payload);
+        assert_eq!(cache.used_bytes(), bytes);
+        assert_eq!(cache.stats.invalidations, 0);
+        assert_eq!(cache.get_through_eof(1, pos(67) - 2, 2, 9), Some(vec![66, 0xfe]));
+        assert!(cache.get_through_eof(1, pos(67), 1, 9).is_none());
+        assert_eq!(cache.get_through_eof(1, pos(68), 2, 9), Some(vec![0xfd, 68]));
+
+        cache.publish_overwrite(1, pos(68), &vec![0xab; MAX_CLUSTER_REFRESH + 1]);
+        assert_eq!(cache.stats.invalidations, 1);
         assert_eq!(cache.used_bytes(), 0);
         assert!(cache.get_through_eof(1, pos(64), 1, 9).is_none());
 
         cache.insert(1, b"complete".to_vec(), 9);
-        cache.invalidate_overwrite(1, pos(68), pos(68) + 1);
+        cache.publish_overwrite(1, 0, &[0xab]);
         assert!(cache.get(1).is_none());
+    }
+
+    #[test]
+    fn bounded_overwrite_updates_the_last_wide_bitmap_slot_without_changing_layout() {
+        let mask = 1_u128 | (1 << 2) | (1 << 63) | (1 << 127);
+        let mut bytes = vec![0x42; 4 * PAGE_BYTES];
+        bytes.extend_from_slice(&mask.to_le_bytes());
+        let mut entry = ReadCacheEntry {
+            bytes: bytes.into_boxed_slice(), generation: 9, page: 17,
+            back_pages: u16::from_be_bytes([127, 2]), layout: CopyLayout::Cluster, chances: 1,
+        };
+        let end = (17 + 128) * WINDOW_UNIT;
+        assert!(entry.refresh_cluster(end - 1, &[0x21, 0x22]));
+        assert_eq!(entry.bytes.len(), 4 * PAGE_BYTES + WIDE_BITMAP_BYTES);
+        assert_eq!(entry.cluster_mask(), mask);
+        assert_eq!(&entry.bytes[4 * PAGE_BYTES - 2..4 * PAGE_BYTES], &[0x42, 0x21]);
+        assert_eq!(entry.back_pages, u16::from_be_bytes([127, 2]));
+        assert!(!entry.refresh_cluster(u64::MAX, &[0x42]));
+        assert!(!entry.refresh_cluster(end, &[]));
     }
 
     #[test]
