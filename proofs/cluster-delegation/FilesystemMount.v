@@ -108,13 +108,13 @@ Proof. destruct selected; split; reflexivity. Qed.
 
 (* The directory observation used for native attachment comes after the
    verified-view wait. An earlier match does not authorize attachment. *)
-Definition native_mount_admits view_ready same_directory_after_wait signal_pending :=
-  mountpoint_admits view_ready same_directory_after_wait && negb signal_pending.
+Definition native_mount_admits view_ready same_directory_after_wait empty_after_wait signal_pending :=
+  mountpoint_admits view_ready same_directory_after_wait && empty_after_wait && negb signal_pending.
 
-Theorem native_mount_needs_post_view_directory_and_clear_stop ready same stopped :
-  native_mount_admits ready same stopped = true ->
-  ready = true /\ same = true /\ stopped = false.
-Proof. destruct ready, same, stopped; simpl; intuition discriminate. Qed.
+Theorem native_mount_needs_empty_post_view_directory_and_clear_stop ready same empty stopped :
+  native_mount_admits ready same empty stopped = true ->
+  ready = true /\ same = true /\ empty = true /\ stopped = false.
+Proof. destruct ready, same, empty, stopped; simpl; intuition discriminate. Qed.
 
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only

@@ -795,14 +795,14 @@ pub fn run_quorum_mount(
     signals: &HandoffSignals,
 ) -> io::Result<()> {
     *report = QuorumMountReport::default();
-    if fs::read_dir(path)?.next().transpose()?.is_some() {
-        return Err(io::Error::other("need an empty mount directory"));
-    }
-    // The device or mount directory may have changed during handoff.
+    // The device may have changed during handoff.
     check_fuse_path()?;
     runtime
         .block_on(queue.check_mounted_view())
         .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
+    if fs::read_dir(path)?.next().transpose()?.is_some() {
+        return Err(io::Error::other("need an empty mount directory"));
+    }
     if signals.take_pending()? {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
