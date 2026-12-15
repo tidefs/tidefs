@@ -31931,6 +31931,10 @@ retained four pages where the old path retained one. Three nearby
 reads became cache hits without evicting a file or borrowing credit.
 The ordinary one-page fallback remains when fewer than two pages fit.
 
+**Taken — session 1550, forward fill counters.**
+Show offered and retained extra bytes, attempts, and one-page fallbacks
+in live Pool and dataset activity. Verify partial admission and reset.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
