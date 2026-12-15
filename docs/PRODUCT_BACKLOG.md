@@ -56317,6 +56317,10 @@ observed both stop and FUSE readiness after attachment. The holder stopped
 before reading `FUSE_INIT`, detached at the unchanged path, and returned its
 unused grant. A successor read the exact bytes. No runtime behavior changed.
 
+**Taken — session 6952, verify the unprivileged native clustered FUSE carrier.**
+Exercise the `fusermount3` fallback in a private Linux namespace. Check the
+mount options, ordinary unmount, signal shutdown, and exact grant returns.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
