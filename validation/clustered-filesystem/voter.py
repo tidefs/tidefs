@@ -205,6 +205,8 @@ def main():
                    help='lose all direct writer replies and check the reservation with a second holder')
     p.add_argument('--recover-lost-grant', action='store_true',
                    help='lose direct grant replies but allow the still-unused holder to return')
+    p.add_argument('--stop-during-acquire', choices=('return', 'unconfirmed'),
+                   help='stop a direct writer while its original grant reply is held')
     p.add_argument('--lost-ticket', action='store_true',
                    help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
@@ -527,8 +529,9 @@ def main():
         p.error('--shared-directories requires an ordinary mounted rename workload')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
-    if args.recover_lost_grant:
-        require(not args.lost_grant, "choose the unavailable or recoverable grant-reply cut")
+    if sum((args.lost_grant, args.recover_lost_grant, args.stop_during_acquire is not None)) > 1:
+        p.error('choose one direct grant-reply cut')
+    if args.recover_lost_grant or args.stop_during_acquire:
         args.lost_grant = True
     if args.lost_grant and (args.mounted or args.mount_refused or args.virtiofs or waiter):
         p.error('--lost-grant needs a separate direct writer run')
@@ -1102,8 +1105,8 @@ def main():
         hold = EditGate()
     if args.cut_edit_connect:
         hold = EditConnectCut()
-    if args.recover_lost_grant:
-        hold = DirectGrantReply()
+    if args.recover_lost_grant or args.stop_during_acquire:
+        hold = DirectGrantReply(paused=args.stop_during_acquire is not None)
     elif args.lost_grant:
         hold = HeldReply(QueueReply.protocol)
         hold.resume.set()  # Drop every reply, but let the client retry immediately.
@@ -1562,15 +1565,47 @@ def main():
         if args.lost_grant:
             target, argv = mount_cmd(1)
             cutting.set()
-            failed = lab.run(*argv, check=False)
+            if args.stop_during_acquire:
+                log = args.work / 'holder-1.log'
+                marker = args.work / 'mount-syscall-result'
+                env = gate_environment(args.work / 'unused-arm', marker, args.work / 'unused-resume')
+                env['TIDEFS_TEST_FUSE_REFUSE_TARGET'] = str(target.resolve(strict=True))
+                with log.open('wb') as out:
+                    proc = sp.Popen([args.cli, *argv], env=env, stdout=out, stderr=out)
+                mounted.append((target, proc, log))
+                try:
+                    slot, size = dropped.get(timeout=5)
+                    require(size > 0 and proc.poll() is None, 'no protected acquisition reply held')
+                    require(any(cmd.startswith(b'TDLG\x01\x08') and cmd[48:64] == bytes.fromhex('aa' * 16)
+                                for _, _, cmd in journal_commands(journal(slot), committed_only=True)),
+                            'no committed acquisition behind the held reply')
+                    if args.stop_during_acquire == 'unconfirmed':
+                        stop()
+                    proc.terminate()
+                    try:
+                        status = proc.wait(timeout=3)
+                    except sp.TimeoutExpired:
+                        raise RuntimeError('holder kept waiting for the acquisition after SIGTERM') from None
+                    report = log.read_bytes()
+                    require(b'filesystem writer acquisition interrupted; ' in report and not marker.exists()
+                            and target.is_dir(), f'wrong direct stop result: {report!r}')
+                finally:
+                    hold.resume.set()
+                if args.stop_during_acquire == 'unconfirmed':
+                    for i in SLOTS:
+                        start('restore', i)
+                    wait_for(lambda: ready(0), 'voters did not recover after the direct stop')
+            else:
+                failed = lab.run(*argv, check=False)
+                status, report = failed.returncode, failed.stderr
+                require(not dropped.empty(), 'no protected acquisition reply was lost')
             cutting.clear()
-            require(failed.returncode == 1 and not target.is_mount(), 'unconfirmed writer mounted')
-            require(not dropped.empty(), 'no protected acquisition reply was lost')
-            print(f'direct writer: {failed.stderr.decode(errors="replace").strip()}', flush=True)
-            if args.recover_lost_grant:
+            require(status == 1 and not target.is_mount(), 'unconfirmed writer mounted')
+            print(f'direct writer: {report.decode(errors="replace").strip()}', flush=True)
+            if args.recover_lost_grant or args.stop_during_acquire == 'return':
                 prefix = b'unused filesystem writer grant 1 returned at committed index '
-                require(prefix in failed.stderr, 'the unused writer did not return its exact grant')
-                index = int(failed.stderr.split(prefix, 1)[1].split(b';', 1)[0])
+                require(prefix in report, 'the unused writer did not return its exact grant')
+                index = int(report.split(prefix, 1)[1].split(b';', 1)[0])
                 wait_for(lambda: all(boundary(i)['committed']['index'] >= index for i in SLOTS),
                          'the voters did not settle on the unused release')
                 for i in SLOTS:
@@ -1595,7 +1630,7 @@ def main():
             check_blocked_writer(SLOTS, recalled=False)
             for _, (member, checksum) in seeded.values():
                 require(fingerprint(member) == checksum, 'lost acquisition changed a member')
-            require(b'filesystem writer grant unconfirmed; a reservation may remain' in failed.stderr,
+            require(b'filesystem writer grant unconfirmed; a reservation may remain' in report,
                     'the direct writer did not warn about a possible reservation')
             return
         if waiter:

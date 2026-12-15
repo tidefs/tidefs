@@ -27,9 +27,10 @@ class PausedReply:
 
 
 class DirectGrantReply(HeldReply):
-    def __init__(self):
+    def __init__(self, *, paused=False):
         super().__init__(QueueReply.protocol)
-        self.resume.set()
+        if not paused:
+            self.resume.set()
 
     @staticmethod
     def acquire_result(records):

@@ -55734,11 +55734,13 @@ now checks cancellation during the quorum view itself. `SIGTERM` stopped
 the read-only check and returned the unused grant before the reply was
 delivered. A dispatched edit still completed before grant return.
 
-**Taken — session 6952, interrupt direct clustered FUSE acquisition.**
-Stop retrying direct native acquisition on a stop signal. If the grant
-reply was lost, verify exact unused-grant return or report that the
-reservation is unconfirmed. Keep queued acquisition and guest startup
-unchanged.
+**Stop during direct clustered FUSE acquisition.** The
+[held-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant)
+sent `SIGTERM` before the acquisition reply arrived. The holder stopped
+retrying and returned the unused grant without mounting. With no voters
+available, it reported an unconfirmed reservation instead; a different
+writer remained blocked after restart. Queued acquisition and guest
+startup are unchanged.
 
 The [SIGTERM release-reply cut](../validation/clustered-filesystem/README.md#lose-the-release-reply-after-sigterm)
 confirmed the original release after leader loss, both with the holder

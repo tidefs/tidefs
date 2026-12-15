@@ -203,6 +203,16 @@ process reports an unconfirmed return and has saved a drain checkpoint, use
 `filesystem-recover-return`. Do not delete the holder state or treat an
 unknown result as a release.
 
+**Stop during direct acquisition.** Run `voter.py` with
+`--stop-during-acquire return` to send `SIGTERM` after acquisition commits
+but before the holder receives its grant reply. The old CLI kept waiting.
+The new CLI skipped `mount(2)` and returned grant 1 at index 6 without
+receiving the grant reply. A successor read the exact seeded bytes and
+returned. With `--stop-during-acquire unconfirmed`, stop all voters before
+sending the signal. The holder reports that a reservation may remain.
+The restarted voters still show the original grant and refuse a different
+writer. Neither case changed the member bytes.
+
 **Lose both acquisition and status replies.** Run `voter.py` with `--lost-grant`
 on a disposable enrollment. The relay drops the replies to the first
 writer's acquisition attempts. That writer must exit without mounting
