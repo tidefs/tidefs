@@ -37327,6 +37327,29 @@ same guarantees end to end. This covers the ordinary raw-member block
 writer and its matched zvol gate, not the separate indexed-volume path,
 cluster election, or the hosted overwrite arena.
 
+**Paired write-cost diagnostic.** The comparison kernel, both module
+sets, and userspace binaries matched the preceding run byte-for-byte.
+The diagnostic repeated each full workload and cold verification, adding
+syscall timing and lower virtio disk counters every 256 writes. Native
+ran first within each pair, as in the uninstrumented comparison.
+
+| Arm | `pwrite` (s) | `fdatasync` (s) | Lower read sectors | Lower written sectors | Lower flushes | Lower flush time (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native block | 15.074 | 0.669 | 69,120 | 605,088 | 24,609 | 4.976 |
+| OpenZFS zvol | 0.834 | 8.308 | 0 | 200,376 | 12,300 | 4.454 |
+
+Columns are medians, not sums of independently sampled intervals. Lower
+flush time is device accounting, not the cost of the whole filesystem
+barrier: the latter also includes writeback and waiting for publication.
+The ordinary native writer already stabilizes each successful write;
+its FLUSH checks for a fenced owner and has no separate member barrier.
+Making that syscall free would save less than 0.7 seconds of a 6.7-second
+measured gap. The next comparison needs to account for all graph and
+lower I/O work through bounded reuse, not just lower flush count or
+checkpoint time. This run was instrumented and is not a new parity
+result. Manifest SHA-256:
+`6e15ec2f3dcdf0cceeeb4b8cf05834fc57131781ef5d24275db8bd7485c86009`.
+
 Native block missed the OpenZFS target on a same-kernel QD1 direct,
 flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
 Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
