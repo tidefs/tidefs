@@ -15,6 +15,7 @@ from pathlib import Path
 RAW_CHOICE_BYTES = 216
 FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
+symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 symlink_only = sys.argv[-1] == '--symlink-only'
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
@@ -26,10 +27,10 @@ full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
+if symlink_only or symlink_unlink_only or live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -90,6 +91,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'dircreate': 'M3:ordinary-dircreate-cut',
               'dirsync': 'M3:ordinary-dirsync-cut',
               'linkupdate': 'M3:ordinary-symlink-update-ack',
+              'linkunlink': 'M3:ordinary-symlink-unlink-ack',
+              'linkunlinkfault': 'M3:ordinary-symlink-unlink-fenced',
               'crosslive': 'M3:ordinary-crosslive-cut',
               'crossfault': 'M3:ordinary-crossfault-cut',
               'crossrepair': 'M3:ordinary-crossrepair-cut',
@@ -153,7 +156,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
-        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault',
+        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault', 'linkunlinkfault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
@@ -1765,8 +1768,84 @@ def symbolic_link_handoff():
     print('PASS ordinary native symbolic link handoff, writeback and damaged-target refusal')
 
 
+def last_symlink_unlink():
+    seed = work / 'same-member-before-symlink-unlink.raw'
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    boot(seed, 'inline', 'linkseed')
+    slots = (282624, 286720, 290816)
+
+    def selectors(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, slot) for slot in slots]
+
+    old = selectors(seed)
+    assert old == [old[0]] * 3
+    first = (u64(old[0], 0) + 1) & 1
+    for label, fail in [('ack', None), ('prepared', slots[first])]:
+        path = work / f'symlink-unlink-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, path], check=True)
+        if fail is None:
+            output = boot(path, 'inline', 'linkunlink')
+            assert 'exact detached raw target retained by nofollow handle' in output
+        else:
+            conf = evidence / 'symlink-unlink-first-normal.conf'
+            conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                            f'sector = "{fail // 512}"\n')
+            boot(path, 'inline', 'linkunlinkfault', fault=f'blkdebug:{conf}:{path}')
+        selected = selectors(path)
+        new = selected[2]
+        assert u64(new, 0) == u64(old[0], 0) + 1 and u64(new, 8) > u64(old[0], 8)
+        if fail is not None:
+            assert selected[:2] == old[:2]
+            with path.open('r+b') as f, mmap.mmap(f.fileno(), 0) as image:
+                before = hashlib.sha256(image).digest()
+                boot(path, 'inline', 'linknative', 'unlink-old')
+                assert hashlib.sha256(image).digest() == before
+            damaged = work / 'symlink-unlink-damaged.raw'
+            sp.run(['cp', '--sparse=always', path, damaged], check=True)
+            with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as image:
+                table = image.rfind(b'VFSDIRS1')
+                assert table >= 0 and b'raw-target' not in image[table:table+80]
+                image[table + 28] ^= 0x80
+                image.flush()
+                os.fsync(f.fileno())
+                before = hashlib.sha256(image).digest()
+                output = boot(damaged, 'inline', 'linkunlinkdamaged')
+                assert f'payload checksum mismatch at {table}' in output
+                assert hashlib.sha256(image).digest() == before
+            damaged.unlink()
+            partial = work / 'symlink-unlink-one-normal.raw'
+            sp.run(['cp', '--sparse=always', path, partial], check=True)
+            with partial.open('r+b') as f:
+                assert os.pwrite(f.fileno(), new, slots[first]) == len(new)
+                os.fsync(f.fileno())
+            assert selectors(partial)[first] == new
+            boot(partial, 'inline', 'linkunlinkrepair', 'unlink-repair-one-normal')
+            assert selectors(partial) == [new] * 3
+            boot(partial, 'inline', 'linkunlinkfuse', 'unlink-handoff-one-normal')
+            assert selectors(partial) == [new] * 3
+            partial.unlink()
+            boot(path, 'inline', 'linkunlinkrepair')
+        assert selectors(path) == [new] * 3
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            after = hashlib.sha256(image).digest()
+            for phase in ('linkunlinknative', 'linkunlinkfuse'):
+                output = boot(path, 'inline', phase, f'{phase}-{label}')
+                assert 'last raw target absent; neighbors unchanged' in output
+                assert hashlib.sha256(image).digest() == after
+        path.unlink()
+    seed.unlink()
+    print('PASS ordinary native last-symlink unlink, open handle and cold handback')
+
+
 if symlink_only:
     symbolic_link_handoff()
+    raise SystemExit(0)
+
+
+if symlink_unlink_only:
+    last_symlink_unlink()
     raise SystemExit(0)
 
 

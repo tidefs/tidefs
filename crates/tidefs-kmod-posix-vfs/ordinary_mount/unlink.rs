@@ -5,7 +5,7 @@ use super::{
     envelope::{self, metadata_key, u64_at},
     fold::{alloc, extent_key, push, replace_edge, set64, successor, verify_prepared_graph},
     growth_map::Map,
-    namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
+    namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET, SYMLINK},
     rename, wire, write,
 };
 use crate::{
@@ -80,7 +80,7 @@ fn dropped_content(
 // Publication never retires the underlying raw records here.
 pub(super) struct Retirement<'a> {
     inode: u64,
-    file: &'a super::content::File,
+    file: Option<&'a super::content::File>,
     size: u64,
     keys: RBTree<Key, u16>,
     dropped: usize,
@@ -99,12 +99,28 @@ impl<'a> Retirement<'a> {
         let (attr, version, file) = state.namespace.unlink_base(inode)?;
         Ok(Self {
             inode,
-            file,
+            file: Some(file),
             size: attr.size(),
             keys: dropped_content(held, id, inode, version, attr.size(), &state.manifest)?,
             dropped: 0,
             has_map: false,
             accounted: 0,
+        })
+    }
+
+    fn symlink(
+        held: &VerifiedPoolRoot<'_>, id: [u8; 16], inode: u64, state: &'a envelope::Verified,
+    ) -> Result<Self> {
+        let (attr, version, _) = state.namespace.unlink_symlink_base(inode)?;
+        let size = attr.size();
+        Ok(Self {
+            inode,
+            file: None,
+            size,
+            keys: dropped_content(held, id, inode, version, size, &state.manifest)?,
+            dropped: 0,
+            has_map: false,
+            accounted: size,
         })
     }
 
@@ -128,11 +144,15 @@ impl<'a> Retirement<'a> {
         if u64_at(&bytes, 8)? != self.inode {
             return Ok(false);
         }
+        // The admitted dense symlink already accounts for exactly its target
+        // length and has no separate extent ownership map. Refuse an
+        // unexpected map rather than either retaining it or debiting twice.
+        let file = self.file.ok_or_else(unsupported)?;
         let map = Map::read(&bytes, tx)?;
-        if self.has_map || key != extent_key(id, &bytes) || map.count != self.file.len() {
+        if self.has_map || key != extent_key(id, &bytes) || map.count != file.len() {
             return Err(unsupported());
         }
-        for (n, extent) in self.file.iter().enumerate() {
+        for (n, extent) in file.iter().enumerate() {
             let entry = map.entry(n);
             let payload = extent.resident()?;
             let len = payload.len() as u64;
@@ -149,7 +169,9 @@ impl<'a> Retirement<'a> {
     }
 
     pub(super) fn remove_inode(self, sb: &mut [u8], count: u64) -> Result<()> {
-        if self.keys.iter().count() != self.dropped || (!self.has_map && self.size != 0) {
+        if self.keys.iter().count() != self.dropped
+            || (self.file.is_some() && !self.has_map && self.size != 0)
+        {
             return Err(unsupported());
         }
         clear_inode(sb, self.inode, count, self.accounted)
@@ -190,9 +212,12 @@ pub(super) fn plan(
     if state.namespace.lookup(r.parent, r.name)? != r.child {
         return Err(code::ENOENT);
     }
+    let child_kind = state.namespace.inode_kind(r.child)?;
     let mut retirement = if r.directory {
         state.namespace.remove_empty_dir(r.child)?;
         None
+    } else if child_kind == SYMLINK {
+        Some(Retirement::symlink(held, reference.id, r.child, state)?)
     } else {
         Some(Retirement::new(held, reference.id, r.child, state)?)
     };
@@ -271,7 +296,7 @@ pub(super) fn plan(
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     let n = u64_at(&bytes, 12)?;
                     if n == r.child {
-                        if removed || u32_at(&bytes, 28)? != if r.directory { 1 } else { 2 } {
+                        if removed || u32_at(&bytes, 28)? != child_kind {
                             return Err(dirty());
                         }
                         removed = true;

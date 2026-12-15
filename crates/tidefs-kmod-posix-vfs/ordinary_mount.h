@@ -609,7 +609,8 @@ static int tidefs_ordinary_remove_inode(struct inode *dir, struct dentry *entry,
 
 	if (sb_rdonly(dir->i_sb))
 		return -EROFS;
-	if (directory ? !S_ISDIR(victim->i_mode) : !S_ISREG(victim->i_mode))
+	if (directory ? !S_ISDIR(victim->i_mode) :
+	    !(S_ISREG(victim->i_mode) || (S_ISLNK(victim->i_mode) && victim->i_nlink == 1)))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_unlink(view->state, dir->i_ino, victim->i_ino,

@@ -675,9 +675,15 @@ struct Mount {
 
 /// The C I/O mutex protects this state and every borrow from its live graph.
 /// Read-only mounts use only the immutable initial namespace.
+enum DetachedData {
+    Directory,
+    File(Arc<content::File>),
+    Symlink(KVVec<u8>),
+}
+
 struct Detached {
     attr: namespace::Attr,
-    file: Option<Arc<content::File>>,
+    data: DetachedData,
     charge: usize,
 }
 
@@ -721,15 +727,21 @@ impl Live {
         stamp: i64,
         directory: bool,
     ) -> Result<(RBTreeNode<u64, Detached>, usize, namespace::Attr)> {
-        let (mut attr, file, charge) = if directory {
-            (namespace.remove_empty_dir(child)?, None, 256)
+        let (mut attr, data, charge) = if directory {
+            (namespace.remove_empty_dir(child)?, DetachedData::Directory, 256)
+        } else if namespace.inode_kind(child)? == namespace::SYMLINK {
+            let (attr, _, target) = namespace.unlink_symlink_base(child)?;
+            let charge = 256usize.checked_add(target.len()).ok_or(code::EOVERFLOW)?;
+            let mut copy = KVVec::new();
+            copy.extend_from_slice(target, GFP_KERNEL)?;
+            (attr, DetachedData::Symlink(copy), charge)
         } else {
             let (attr, _, file) = namespace.unlink_base(child)?;
             let charge = file.iter().try_fold(256usize, |n, e| {
                 n.checked_add(e.charge())
                     .ok_or(code::EOVERFLOW)
             })?;
-            (attr, Some(file.clone()), charge)
+            (attr, DetachedData::File(file.clone()), charge)
         };
         attr.detach(stamp);
         let total = self
@@ -740,8 +752,9 @@ impl Live {
         if self.detached.get(&child).is_some() {
             return Err(ordinary::dirty());
         }
-        // Reserve storage before publication. The admitted data need no copy.
-        let pin = RBTreeNode::new(child, Detached { attr, file, charge }, GFP_KERNEL)?;
+        // Reserve the bounded pin before publication. Files share their
+        // verified extent vector; a symlink owns only a small target copy.
+        let pin = RBTreeNode::new(child, Detached { attr, data, charge }, GFP_KERNEL)?;
         Ok((pin, total, attr))
     }
 
@@ -1414,10 +1427,20 @@ unsafe extern "C" fn tidefs_ordinary_link_target(
     // SAFETY: the C caller pins the mount, supplies disjoint local outputs,
     // and holds its I/O mutex until it has copied the borrowed bytes.
     let state = unsafe { &*mount.cast::<Mount>() };
-    let rc = state.current().and_then(|ns| ns.link_target(n)).map(|target| unsafe {
-        *out = target.as_ptr();
-        *len = target.len();
-    });
+    let rc: Result<()> = (|| {
+        let ns = state.current()?; // check the writer fence before consulting any pin
+        let live = unsafe { &*state.live.get() }.as_ref();
+        let target = match live.and_then(|live| live.detached.get(&n)) {
+            Some(Detached { data: DetachedData::Symlink(bytes), .. }) => bytes.as_slice(),
+            Some(_) => return Err(ordinary::dirty()),
+            None => ns.link_target(n)?,
+        };
+        unsafe {
+            *out = target.as_ptr();
+            *len = target.len();
+        }
+        Ok(())
+    })();
     rc.map_or_else(|e| e.to_errno(), |()| 0)
 }
 
@@ -1445,9 +1468,11 @@ unsafe extern "C" fn tidefs_ordinary_segment(
             Some(live) if live.writer.is_fenced() => Err(code::EIO),
             Some(live) => {
                 let (data, len) = match live.detached.get(&n) {
-                    Some(pin) => namespace::file_segment(
-                        pin.file.as_deref().ok_or(code::EISDIR)?, pin.attr.size(), offset, len,
-                    ),
+                    Some(pin) => match &pin.data {
+                        DetachedData::File(file) => namespace::file_segment(file, pin.attr.size(), offset, len),
+                        DetachedData::Directory => return Err(code::EISDIR),
+                        DetachedData::Symlink(_) => return Err(code::EINVAL),
+                    },
                     None => live.writer.segment(live.current.as_ref().unwrap_or(&state.namespace), n, offset, len),
                 }?;
                 Ok(copy(data, len))

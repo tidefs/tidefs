@@ -37990,12 +37990,30 @@ performance qualification. Keep the upstream test unchanged. The next
 local M3 work is to fix its missing unlink and timestamp paths and rerun
 that row; rename and hard-link behavior remain separate.
 
-**Taken — session b851, ordinary native last-symlink unlink.** Fix the
-cleanup failure on the same reader/writer, including a nofollow handle
-held over the last unlink and cold handback to FUSE. Use the existing
-retirement and prepared-recovery path, and retain the target only for
-open handles. Do not change mapped singleton open-unlink, FUSE,
-clustered custody, aliases, rename or explicit timestamp policy here.
+**Native ordinary VFS removes the last name of an existing symlink.**
+The shared signed unlink publishes the new directory, inode membership and
+byte accounting before success. An open nofollow handle retains the exact
+original target only until eviction. On a FUSE-seeded member the mounted
+check held the handle across a VM process cut and verified the raw non-UTF-8
+bytes and zero links before the cut, then found the name absent with both
+native and FUSE readers. A first-normal lower write failure fenced the live
+writer; read-only selected the exact predecessor. Writable recovery sealed
+both the intact staged successor and a separate constructed one-normal
+prefix. It refused a damaged staged directory table without media change.
+The regular-file alias and final-unlink regression also passed. This does
+not add symlink hard links or rename and does not qualify `generic/005`.
+
+Guest b851: 12 symlink boots and 172 ordinary unlink regression boots;
+`m3-b851-native-inode-edits-gate.18MfPA` checkset
+`36417e151e68917db1d515e855deb42c3739b328ee077b11b5b2b242c95dfc62`.
+Tested module source `7a1041725c6d01f4d1e00d46e100352c7864881a`,
+`m3-b851-native-inode-edits-build.M9gN49` build manifest
+`29ae0d408bb088a603e32efb23a7f490c1e4a173d13d32c0d913635511766695`.
+The paired Linux 7.3.8 kernel includes the current block patch and differs
+from the historical comparison image. This is VM coverage, not physical
+power-loss or comparative performance acceptance. Rocq checked six
+abstract pin/retirement properties in `NativeSymlinkUnlink.v` (manifest
+`b233b601c7028c21cf9786b5022c2dd5a2655d6ec67f8da3aea4f0a74006ff98`).
 
 **Taken — session b851, ordinary native explicit regular-file times.**
 Fix `generic/005`'s `touch` failure through the actual Linux `setattr`

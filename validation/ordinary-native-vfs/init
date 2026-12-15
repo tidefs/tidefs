@@ -12,7 +12,7 @@ exec </dev/console >/dev/console 2>&1
 signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
-        M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
+        M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
@@ -81,7 +81,7 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
-linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeafter|linkfuseafter|linkfenced)
+linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeafter|linkfuseafter|linkfenced|linkunlink|linkunlinkfault|linkunlinknative|linkunlinkfuse|linkunlinkrepair|linkunlinkdamaged)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     [ "$($bb cat /sys/block/vda/size)" = 262144 ]
     $bb insmod /vfs.ko
@@ -92,7 +92,7 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
         import
         /bin/check-symlink seed
         export_pool;;
-    linkfuse|linkfuseafter)
+    linkfuse|linkfuseafter|linkunlinkfuse)
         tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
         pid=$!
         i=0
@@ -113,7 +113,26 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
             $bb sleep 0.01
         done
         $bb umount /child;;
-    linknative|linknativeafter|linkupdate|linkdamaged|linkdamagewrite)
+    linkunlink|linkunlinkfault|linkunlinkrepair|linkunlinkdamaged)
+        $bb dmesg -n 1
+        tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+        if [ "$phase" = linkunlinkdamaged ]; then
+            if tidefsctl filesystem mount "$target" /child --owner kernel --range-writes >/refusal 2>&1; then exit 90; fi
+            $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
+            ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            $bb dmesg | $bb grep -F 'payload checksum mismatch'
+        else
+            tidefsctl filesystem mount "$target" /child --owner kernel --range-writes
+            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            /bin/check-symlink "${phase#link}"
+            if [ "$phase" = linkunlinkfault ]; then
+                signal M3:ordinary-symlink-unlink-fenced
+                while :; do $bb sleep 1; done
+            fi
+            $bb umount /child
+        fi
+        tidefsctl pool export "$p" --owner kernel;;
+    linknative|linknativeafter|linkunlinknative|linkupdate|linkdamaged|linkdamagewrite)
         access=read-only
         case "$phase" in linkupdate|linkdamagewrite) access=range-writes;; esac
         tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"

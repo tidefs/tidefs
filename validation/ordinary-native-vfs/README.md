@@ -59,8 +59,18 @@ The successful write arm updates an existing regular file twice with
 while the writer works. The harness kills QEMU only after the stable
 update and link checks, before unmount. Cold native and FUSE opens must
 both find the updated file, exact targets and original inode numbers.
-Attempts to create, link, unlink, rename or replace symlinks natively
-must still fail.
+Native creation, hard-linking, rename and replace of symlinks are
+outside the carry fixture.
+
+Pass `--symlink-unlink-only` to remove the last name of a FUSE-created
+symlink containing non-UTF-8 target bytes. An open `O_PATH | O_NOFOLLOW`
+handle must keep the original inode and return the exact bytes with link
+count zero. The VM cut occurs while that handle is still open. Cold
+native VFS and FUSE must both see the name gone and the neighbors intact.
+The first-normal fault must fence the mounted writer and leave the old
+graph readable. Writable recovery seals the exact prepared unlink, but
+must refuse a damaged parent table without any member change. A separate
+copy with a constructed one-normal prefix checks that recovery boundary.
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
 absent names on the live named inline mount. It checks the applied umask,

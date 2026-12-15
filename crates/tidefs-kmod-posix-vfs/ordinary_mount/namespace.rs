@@ -19,7 +19,7 @@ use kernel::{
 const ROOT: u64 = 1;
 const DIR: u32 = 1;
 const FILE: u32 = 2;
-const SYMLINK: u32 = 3;
+pub(super) const SYMLINK: u32 = 3;
 const SYMLINK_MAX: u64 = 4095;
 pub(super) const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
@@ -602,7 +602,18 @@ impl Namespace {
         Ok(inode.attr)
     }
 
-    // Return at most one authenticated extent or one hole, clipped to EOF.
+    pub(super) fn unlink_symlink_base(&self, n: u64) -> Result<(Attr, u64, &[u8])> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != SYMLINK || inode.links != 1 {
+            return Err(unsupported());
+        }
+        Ok((inode.attr, inode.data_version, self.link_target(n)?))
+    }
+
+    pub(super) fn inode_kind(&self, n: u64) -> Result<u32> {
+        self.0.get(&n).map(|inode| inode.kind).ok_or_else(dirty)
+    }
+
     pub(super) fn unlink_base(&self, n: u64) -> Result<(Attr, u64, &Arc<File>)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         if inode.kind != FILE || inode.links != 1 {
@@ -615,6 +626,7 @@ impl Namespace {
         ))
     }
 
+    // Return at most one authenticated extent or one hole, clipped to EOF.
     pub(super) fn segment(&self, n: u64, at: u64, limit: usize) -> Result<(Option<&[u8]>, usize)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         let file = inode.file.as_ref().ok_or_else(dirty)?;

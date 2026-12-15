@@ -50,7 +50,6 @@ static void check_update(void)
     /* Linux refuses the absent directory symlink operation before calling us. */
     CHECK(symlink("target","uncreated")==-1 && errno==EPERM);
     CHECK(link("dangling","uncreated")==-1 && errno==EOPNOTSUPP);
-    CHECK(unlink("dangling")==-1 && errno==EOPNOTSUPP);
     CHECK(rename("dangling","uncreated")==-1 && errno==EOPNOTSUPP);
     CHECK(rename("target","dangling")==-1 && errno==EOPNOTSUPP);
     CHECK(lstat("uncreated",&after)==-1 && errno==ENOENT);
@@ -94,6 +93,52 @@ static int check_fenced(void)
     return 0;
 }
 
+static int unlinked(void)
+{
+    struct stat s;
+    CHECK(lstat("raw-target", &s) == -1 && errno == ENOENT);
+    check_link("dangling", "missing-target");
+    check_link("sub/relative", "../target");
+    int fd = open("sub/relative", O_RDONLY | O_CLOEXEC);
+    char buf[64];
+    CHECK(fd >= 0 && read(fd, buf, sizeof(buf)) == sizeof(payload)-1);
+    CHECK(!memcmp(buf, payload, sizeof(payload)-1) && close(fd) == 0);
+    puts("SYMLINK: last raw target absent; neighbors unchanged");
+    return 0;
+}
+
+static int unlink_last(int fault)
+{
+    struct stat s, prior;
+    check_link("raw-target", raw);
+    int fd = open("raw-target", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(fd >= 0 && fstat(fd, &prior) == 0 && S_ISLNK(prior.st_mode));
+    if (fault) {
+        char buf[64], untouched[64];
+        memset(untouched, 0x55, sizeof(untouched));
+        memcpy(buf, untouched, sizeof(buf));
+        CHECK(unlink("raw-target") == -1 && errno == EIO);
+        CHECK(readlinkat(fd, "", buf, sizeof(buf)) == -1 && errno == EIO);
+        CHECK(memcmp(buf, untouched, sizeof(buf)) == 0 && close(fd) == 0);
+        return 0;
+    }
+    CHECK(unlink("raw-target") == 0);
+    CHECK(fstat(fd, &s) == 0 && s.st_ino == prior.st_ino && s.st_dev == prior.st_dev);
+    CHECK(S_ISLNK(s.st_mode) && s.st_size == prior.st_size && s.st_nlink == 0 && s.st_blocks == 0);
+    char buf[64]; memset(buf, 0x55, sizeof(buf));
+    CHECK(readlinkat(fd, "", buf, sizeof(buf)) == sizeof(raw)-1);
+    CHECK(!memcmp(buf, raw, sizeof(raw)-1) && buf[sizeof(raw)-1] == 0x55);
+    int dfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(dfd >= 0 && fsync(dfd) == 0 && close(dfd) == 0);
+    puts("SYMLINK: exact detached raw target retained by nofollow handle");
+    CHECK(unlinked() == 0 && fflush(stdout) == 0);
+    int serial = open("/dev/ttyS1", O_WRONLY | O_CLOEXEC);
+    static const char ack[] = "M3:ordinary-symlink-unlink-ack\n";
+    CHECK(serial >= 0 && write(serial, ack, sizeof(ack)-1) == sizeof(ack)-1);
+    // The host cuts the VM before the handle can drop its pin.
+    for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc==2 && chdir("/child")==0);
@@ -105,6 +150,10 @@ int main(int argc, char **argv)
         fd=open("sub",O_RDONLY|O_DIRECTORY|O_CLOEXEC); CHECK(fd>=0 && fsync(fd)==0 && close(fd)==0);
         fd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC); CHECK(fd>=0 && fsync(fd)==0 && close(fd)==0);
     }
+    if (!strcmp(argv[1],"unlink") || !strcmp(argv[1],"unlinkfault"))
+        return unlink_last(!strcmp(argv[1],"unlinkfault"));
+    if (!strcmp(argv[1],"unlinknative") || !strcmp(argv[1],"unlinkfuse") || !strcmp(argv[1],"unlinkrepair"))
+        return unlinked();
     if (!strcmp(argv[1],"fenced"))
         return check_fenced();
     if (!strcmp(argv[1],"update"))
