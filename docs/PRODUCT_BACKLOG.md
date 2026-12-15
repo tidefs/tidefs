@@ -58901,6 +58901,12 @@ Linux synced both devices and distinct holders read back their exact
 payloads after cold handback. This tests the Linux packet socket and
 LiteX model boundary, not a physical SFP+ link.
 
+**Taken — FPGA gateware maintainer: keep both quorum card attachments
+across block leader loss.** Stop the elected block voter after a guest
+sync. Verify file sync while the block quorum is unavailable, then sync
+new block data on the same attachment after a new majority forms. Check
+both datasets from a cold successor guest.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
