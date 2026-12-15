@@ -276,6 +276,8 @@ def main():
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
+    p.add_argument('--observation-phase', choices=('quorum', 'local-view'),
+                   help='check the voter diagnostic for a refused file sync')
     p.add_argument('--check-read-report', action='store_true',
                    help='check the stopped holder reports the first failed range read')
     p.add_argument('--check-rename-report', action='store_true',
@@ -509,6 +511,11 @@ def main():
                                   or args.delay_edit_reply or args.cut_edit_connect
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
+    if args.observation_phase and (not args.mounted or args.read_siblings or args.reply_cut
+                                   or waiter or cut_leader or args.signal_stop or args.stop_during_edit
+                                   or args.stop_during_setup or args.mount_refused or args.mount_election
+                                   or args.measure_read or args.measure_overwrite):
+        p.error('--observation-phase requires a separate --mounted run')
     metadata = args.stop_during_metadata
     gate_opcode = None
     if metadata:
@@ -624,6 +631,8 @@ def main():
     protected = 104 if timed or args.journal_cut else 7
     writes = protected - args.one_short
     siblings = {f'sibling-{n:02}': bytes([n + 1]) * 4032 for n in range(args.read_siblings)}
+    if args.observation_phase == 'local-view':
+        siblings['sibling-00'] = b'clustered filesystem observation fixture payload' * 13
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
@@ -1471,6 +1480,98 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.observation_phase:
+            target, holder, log = first = start_mount(1)
+            mounted.append(first)
+            with (target / 'source').open('rb', buffering=0) as file:
+                fd = file.fileno()
+                require(file.read() == DATA, 'wrong original bytes before refusing sync')
+                os.fsync(fd)
+                leader, term = current_leader()
+                rows = tuple(journal_commands(journal(leader), committed_only=True))
+                wait_for(lambda: all(tuple(journal_commands(journal(i), committed_only=True)) == rows
+                                     for i in SLOTS), 'journals did not settle before sync')
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                logs = [(path, path.stat().st_size) for _, path in running.values()]
+                if args.observation_phase == 'quorum':
+                    for i in SLOTS:
+                        if i != leader:
+                            kill(i)
+                    fail_with(errno.EIO, lambda: os.fsync(fd), 'minority acknowledged sync')
+                else:
+                    sibling = siblings['sibling-00']
+                    saved_votes = {i: boundary(i)['vote'] for i in SLOTS}
+
+                    def put_byte(file, at, byte):
+                        require(os.pwrite(file.fileno(), byte, at) == 1, 'short fixture fault write')
+                        os.fsync(file.fileno())
+
+                    with ExitStack() as restored:
+                        for i in SLOTS:
+                            member = seeded[i][1][0]
+                            require(member.parent == args.work and not member.is_symlink() and member.is_file(),
+                                    'fault injection requires an owned disposable member file')
+                            image = member.read_bytes()
+                            at = image.find(sibling)
+                            require(LABEL_AREA <= at < len(image) - LABEL_AREA - len(sibling)
+                                    and image.find(sibling, at + 1) == -1, 'sibling payload is not unique')
+                            raw = restored.enter_context(member.open('r+b', buffering=0))
+                            require(os.pread(raw.fileno(), 1, at) == sibling[:1], 'wrong fault byte')
+                            restored.callback(put_byte, raw, at, sibling[:1])
+                            put_byte(raw, at, bytes([sibling[0] ^ 1]))
+                        fail_with(errno.EIO, lambda: os.fsync(fd), 'damaged view acknowledged sync')
+                        require(current_leader() == (leader, term) and all(
+                            boundary(i)['vote'] == saved_votes[i] for i in SLOTS),
+                            'election overlapped the local view refusal')
+                reports = [line for path, at in logs
+                           for line in path.read_bytes()[at:].decode(errors='replace').splitlines()
+                           if line.startswith('cluster filesystem observation: barrier failed at ')]
+                require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                        'failed sync changed a member')
+                for i in SLOTS:
+                    check_retry_commands(journal(i), rows)
+                if args.observation_phase == 'quorum':
+                    stop()
+                    for i in SLOTS:
+                        start('observation-cold', i)
+                    wait_for(lambda: ready(term), 'no majority after the observation cut')
+                os.fsync(fd)
+                require(os.pread(fd, len(DATA), 0) == DATA, 'sync recovery changed the file')
+            sp.run(['umount', '-c', target], check=True, timeout=10)
+            require(holder.wait(timeout=15) == 0, f'holder did not return: {log.read_text()}')
+            wait_for(lambda: all(any(cmd.startswith(b'TDLG\x01\x06') for _, _, cmd in
+                                     journal_commands(journal(i), committed_only=True)) for i in SLOTS),
+                     'missing grant return after observation refusal')
+            result = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+            grant = result[-1][2]
+            require(result[:-2] == rows and [cmd[5] for _, _, cmd in result[-2:]] == [5, 6]
+                    and grant[48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
+                    'unexpected command while returning after observation refusal')
+            for i in SLOTS:
+                check_retry_commands(journal(i), result)
+            successor = start_mount(2)
+            mounted.append(successor)
+            require((successor[0] / 'source').read_bytes() == DATA, 'successor read different bytes')
+            sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
+            require(successor[1].wait(timeout=15) == 0, 'successor did not return its grant')
+            require('first sync EIO during FSYNC (quorum barrier:' in log.read_text(),
+                    'holder did not report failure of the final sync check')
+            want = args.observation_phase.replace('-', ' ')
+            prefix = f'cluster filesystem observation: barrier failed at {want}; voter {leader} round '
+            if 'TIDEFS_TRACE_FILESYSTEM_OBSERVATION' in os.environ:
+                report = next((line for line in reports if re.fullmatch(
+                    re.escape(prefix) + r'[1-9][0-9]* \([A-Za-z]+\)', line)), None)
+                require(report is not None, f'missing voter observation phase {want}: {reports}')
+                if want == 'quorum':
+                    require(not any('failed at local view' in line for line in reports),
+                            f'minority reached a member view: {reports}')
+                print(report, flush=True)
+            else:
+                require(not reports, f'voter traced an observation without opt-in: {reports}')
+                print('no voter observation trace without opt-in', flush=True)
+            print('sync returned EIO, recovered on the same descriptor, and returned the grant without an edit',
+                  flush=True)
+            return
         if ((args.signal_stop and not args.reply_cut) or args.stop_during_edit
                 or args.stop_during_setup or stop_observation):
             if args.stop_during_setup:

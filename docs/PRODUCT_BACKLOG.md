@@ -56541,9 +56541,10 @@ stream and `UnexpectedEof` on a reused one. A later failure did not
 replace the first. A confirmed space refusal alone produced no report.
 A killed holder can lose the report. Sustained `EIO` remains open.
 
-**Taken — session 6952, distinguish clustered filesystem observation failures at the voter.**
-Check whether an observation failed during the quorum check or local view
-verification. Keep wire results, retry rules, and grant fencing unchanged.
+The [opt-in voter trace](../validation/clustered-filesystem/README.md#distinguish-voter-failures-during-the-sync-check)
+distinguishes quorum and local-view failures that both appear as `EIO`
+to `fsync`. Both controlled failures recovered and returned their grants
+without an edit. Wire results, retries, and grant fencing are unchanged.
 
 In one run the new majority recovered write 37, then `fsync` returned
 `EIO` after write 61. All three voters had applied 61 edits through

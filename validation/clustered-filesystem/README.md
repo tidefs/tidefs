@@ -2324,6 +2324,24 @@ performance.
 | No siblings | `1b3729bcae22a1a60589ef0fa3a150609330c444bc0ffeae686c6da817a8a6ba` |
 | 13 siblings | `4c0929478f0dbac94d5fa9e03812ad5a7790d4f19b9e49dc5c1ce40b908a141f` |
 
+#### Distinguish voter failures during the sync check
+
+Set `TIDEFS_TRACE_FILESYSTEM_OBSERVATION=1` in the voter environment.
+In separate private Linux mount and network namespaces, run the mounted
+fixture with `--observation-phase quorum` and `--observation-phase
+local-view`. The quorum test stops two voters. The local-view test
+temporarily damages a sibling payload on the disposable members while
+all three voters remain online. Both cases return `EIO` from `fsync`,
+but the voter reports `quorum` for the first and `local view` for the
+second. The local-view label covers grant, applied root, and member
+checks; it does not identify which check failed. Neither run recorded
+an edit. Sync on the original descriptor and grant return worked after
+recovery.
+
+With the environment variable unset, the local-view test still returned
+`EIO` and recovered, without a voter trace. These tests do not establish
+the cause of the earlier sustained-run failure.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.
