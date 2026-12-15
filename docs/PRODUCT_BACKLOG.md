@@ -45301,6 +45301,20 @@ control / charged):
 `8ac16bc89908d9bd9bae43647ba13631da16631c8d75887a871fd55e3e589704` /
 `64c2003095320eab1fed5076e3d27b2130565935da628417a3bfc8e5f0608749`.
 
+**Denser placement leaves recovered two chunks, not full refill.** On
+VM 104, the current private allocator split leaves by the existing packed
+byte limit rather than at 32 rows, preserving whole object/receipt pairs.
+First fill rose from 257,294,336 to 257,556,480 bytes in both profiles,
+still 131,072 bytes below the gate. Strict completed 58 of 61 files in
+each refill, and Writeback completed 58 on the first and 59 thereafter.
+Both profiles completed named flushes during every refill and recovered
+the accepted files and whole volume after killing the owner. The reserve,
+mounted admission rules, and packed page wire did not change. Session
+three will compare the archived compact inline extent maps on this same
+baseline, without changing the mounted retirement policy or enabling a
+new format on stock. Evidence SHA-256:
+`40b7c5d3496e990d1e89025455ed22f2aab3733377cccf05cc28cf71c36b55d3`.
+
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
 removing only the fixed control lane left 59 of 61 files complete in
