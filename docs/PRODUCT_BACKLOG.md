@@ -42526,7 +42526,7 @@ claim and the selecting quote separately before changing either floor.
 Mixed log SHA-256:
 `df0f09f2a045ba68e2ee966141b25ea90a5c72e090471cddfe46e31742b9882b`.
 
-**Taken — session three, select one funded mapped volume overwrite after a clean refusal.**
+**Trial complete — one funded mapped volume overwrite after a clean refusal.**
 The named write was refused before placement: 3,879 bytes remained after
 peer claims, against a 9,190-byte claim for the 4 KiB overwrite. Try the
 existing mapped selector under the same mounted owner, only for a clean
@@ -42554,6 +42554,20 @@ profile. Do not enable this on `master`: it does not restore filesystem
 capacity, and selector-cut and matched durability-cost checks are not yet
 qualified on this code. Linux run SHA-256:
 `6f192b8c70914e4d4c48f2478c9544ba80cf6da375243d093636d190d89acc2c`.
+
+**Taken — session three, restore whole-sector space at mapped truncate.**
+Use the selected Store footprint immediately before and after the
+existing mounted truncate to distinguish exhausted physical capacity
+from conservative dirty admission. Price the whole sectors held by
+surviving records, pages, and the serial predecessor separately; the
+next owner cannot spend bytes in a partly occupied sector. Change the
+physical turnover only if it can release the measured deficit without
+new file-format or manifest authority, a smaller first fill, or a
+smaller recovery reserve. Accept the change only if both mounted profiles
+repeat the full uncapped fill with ongoing named flushes, recover exact
+contents, and do not write on read-only reopen. This covers the private
+Store allocator, not FUSE transport, buffered manifest charging, or
+clustered block handback.
 
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
