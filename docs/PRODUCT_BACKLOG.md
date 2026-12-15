@@ -60361,6 +60361,11 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: check shared mappings through local virtio-fs.**
+Check Linux mapped writes, truncate and exact cold readback over the real
+named TideFS Pool, using the existing LiteX card and sibling block device.
+Do not change quorum caching or extend the export on an unqualified carrier.
+
 **A block-only Linux boot can cleanly retire both LiteX ports.**
 The installed shared-Pool test wrote and synced virtio-blk without mounting
 virtio-fs. The old owner refused handback after both functions drained. With
