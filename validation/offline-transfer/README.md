@@ -30,7 +30,8 @@ need QEMU, access to the build host, or a signing key.
    native modules, use the packaged `profile/bzImage` kernel. Keep the
    install directory in place and use a separate directory for each revision.
    The `revision` file records the exact installed Git revision. The
-   profile also includes `bin/tidefs-sume-launch` and `bin/tidefs-card-owner`.
+   profile also includes `bin/tidefs-sume-launch`, `bin/tidefs-card-owner`,
+   and `bin/tidefs-sume-pci-preflight`.
    Use the [SUME deployment procedure](../../gateware/frame/README.md#provision-sume-from-named-storage-owners)
    to run the installed launcher with the trusted supervisor. It starts
    the card owner with inherited Ethernet and control descriptors. The

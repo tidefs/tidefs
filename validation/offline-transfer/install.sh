@@ -49,7 +49,7 @@ release=$(python3 -IB "$here/kernel-release.py" "$kernel")
 module_dir="lib/modules/$release/extra"
 candidate="$install_dir/.nix-profile"
 nx profile install --offline --profile "$candidate" "${roots[@]}"
-for program in tidefsctl tidefs-virtiofs-worker tidefs-card-owner; do
+for program in tidefsctl tidefs-virtiofs-worker tidefs-card-owner tidefs-sume-pci-preflight; do
     path=$(readlink -e -- "$candidate/bin/$program") || fail "missing $program in the profile"
     [ "$path" = "${roots[0]}/bin/$program" ] && [ -x "$path" ] || fail "incorrect installed $program"
 done

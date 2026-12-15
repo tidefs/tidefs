@@ -164,12 +164,13 @@ Use these byte offsets in a separate 4 KiB BAR on each function:
 
 #### Check PCI function enumeration before storage I/O
 
-On Linux, build the read-only [PCI preflight](linux/pci-preflight.c).
-On an isolated test host, substitute the two PCI addresses of the card:
+On an isolated Linux test host, run the installed read-only
+[PCI preflight](linux/pci-preflight.c). Substitute the card's two PCI
+addresses and the offline installation directory:
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror -o pci-preflight gateware/frame/linux/pci-preflight.c
-sudo ./pci-preflight /sys/bus/pci/devices/0000:01:00.0 /sys/bus/pci/devices/0000:01:00.1
+sudo "$install_dir/profile/bin/tidefs-sume-pci-preflight" \
+  /sys/bus/pci/devices/0000:01:00.0 /sys/bus/pci/devices/0000:01:00.1
 ```
 
 The check reads both standard capability lists and verifies the IDs,
@@ -178,7 +179,8 @@ write configuration or map BARs. It checks the `PCI_CFG` header, not
 its live data field.
 A pass does not verify how the endpoint forwards `PCI_CFG` accesses,
 handles DMA and FLR, or drives the physical links. The Linux guest test
-runs this same check before starting its storage workload.
+runs this same executable from the selected profile before starting its
+storage workload.
 
 #### Select an external endpoint for a physical build
 

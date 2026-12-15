@@ -44,6 +44,13 @@
             mkdir -p "$out/bin"
             cc -O2 -Wall ${./scripts/tidefs-mmap-workload.c} -o "$out/bin/tidefs-mmap-workload"
           '';
+          sumePciPreflight = pkgs.runCommandCC "tidefs-sume-pci-preflight" {
+            buildInputs = [ pkgs.glibc.static ];
+          } ''
+            mkdir -p "$out/bin"
+            $CC -static -std=c11 -O2 -Wall -Wextra -Werror ${./gateware/frame/linux/pci-preflight.c} \
+              -o "$out/bin/tidefs-sume-pci-preflight"
+          '';
           xfstests = pkgs.xfstests.overrideAttrs (old: {
             nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ pkgs.ocaml ];
             buildInputs = (old.buildInputs or []) ++ [ pkgs.gdbm ];
@@ -207,6 +214,7 @@
         in
         rec {
           rustBindgenLinuxKbuild = pkgs.rust-bindgen;
+          inherit sumePciPreflight;
 
           default = (import ./nix/packages/tidefs.nix {
             inherit (pkgs) lib pkg-config;
@@ -237,6 +245,7 @@
               } > "$scripts/sume_launch.py"
               chmod 755 "$scripts/sume_launch.py"
               ln -s ../libexec/tidefs-sume/sume_launch.py "$out/bin/tidefs-sume-launch"
+              install -m755 ${sumePciPreflight}/bin/tidefs-sume-pci-preflight "$out/bin/"
             '';
           });
 
