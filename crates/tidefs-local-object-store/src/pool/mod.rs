@@ -39857,6 +39857,40 @@ mod tests {
     }
 
     #[test]
+    fn shared_checkpoint_prefix_readback_failure_exposes_dependency_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let key = ObjectKey::from_name(b"dependency of unselected checkpoint");
+        let before = b"predecessor";
+        let after = b"unselected";
+        let body = b"scoped filesystem metadata";
+        pool.put(IoClass::Data, root, before).unwrap();
+        pool.sync_all().unwrap();
+
+        let mut started = false;
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        let result = pool.try_put_canonical_root_with_shared_dependencies(
+            &[(key, body)], after.len(), 0, false, &mut started, &mut || {}, |_| after.to_vec(),
+        );
+        assert!(started, "combined path was not admitted: {result:?}");
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.replace(false)));
+        assert!(matches!(result, Err(StoreError::Io { source, .. })
+            if source.to_string() == "injected batch readback failure"));
+        assert!(pool.mutation_requires_reopen());
+        drop(pool);
+
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        let selected = cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0;
+        assert_eq!(selected, before);
+        let dependency = cold.get_with_current_receipt(IoClass::Data, key).unwrap();
+        assert_eq!(dependency.as_ref().map(|(bytes, _)| bytes.as_slice()), Some(body.as_slice()));
+    }
+
+    #[test]
     fn shared_checkpoint_leaves_held_data_on_every_member() {
         for copies in [1, 2] {
             let dir = tempfile::tempdir().unwrap();

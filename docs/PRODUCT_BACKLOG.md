@@ -6780,8 +6780,11 @@ On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
 [retirement design and cut test](design/pool-writeback-and-reuse.md#keep-destroyed-filesystem-data-owned-until-reclaim-finishes)
-for the ordinary singleton before extending to other modes. No reclaim change
-has landed.
+for the ordinary singleton before extending to other modes. A Linux
+regular-file test failed the shared checkpoint after its prefix was synced.
+Reopen kept the predecessor root but exposed the new dependency's receipt.
+Reusing the shared checkpoint alone cannot account for all births during
+retirement. No reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
