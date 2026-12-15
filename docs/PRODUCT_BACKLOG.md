@@ -58865,6 +58865,11 @@ index 11, a different holder booted a fresh guest and card model, read
 the exact resized file and independent block payload, and returned at
 index 14. The test did not change the file format or qualify physical I/O.
 
+**Taken — FPGA gateware maintainer: deploy both quorum card ports through
+raw Ethernet.** Use the installed launcher's own port bootstrap, verify
+privilege drop and no admission if an interface is missing, then sync and
+read both datasets after a cold handback over isolated Ethernet links.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
