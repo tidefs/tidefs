@@ -82,7 +82,10 @@ def verify_frame_port(port, fd, owner_mac, interfaces):
 
 
 def deployment(config, probe=False):
-    mapping = plan(config['map'])
+    try:
+        mapping = plan(config['map'])
+    except (ValueError, KeyError, TypeError, AttributeError, struct.error):
+        raise LaunchRefused('invalid board map; check DMA windows, MACs, attachment IDs, timeouts and tag') from None
     paired = config.get('shared_pool', False)
     if type(paired) is not bool or (probe and not paired):
         raise LaunchRefused('root probe requires shared_pool')

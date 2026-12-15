@@ -1176,6 +1176,10 @@ mount `tag`, and `block` and `file` objects. Each object supplies
 in system clocks. Use the same MAC addresses and attachment IDs as the
 owner selections. Derive the DMA ranges from the external endpoint's
 actual host mappings, never from a guest request. The map contains no keys.
+Give each port a nonempty DMA window with both endpoints aligned to 4 KiB,
+two distinct nonzero unicast MAC addresses, a nonzero attachment ID and a
+timeout of at least 512 clocks. The launcher checks the map before it opens
+the card or starts either owner. The card still checks the map independently.
 
 For [explicit recovery](#recover-a-busy-attachment), include the exact
 `retired_session` in each affected selection and an `approved_root` beside

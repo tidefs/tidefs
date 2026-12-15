@@ -34,11 +34,17 @@ def plan(config):
     raw = struct.pack('<I', region)
     for key in ('block', 'file'):
         p = config[key]
+        base, limit = p['dma_base'], p['dma_limit']
+        attachment, timeout = p['attachment'], p['timeout']
         macs = [bytes.fromhex(p[n].replace(':', '')) for n in ('card_mac', 'owner_mac')]
-        if any(len(mac) != 6 for mac in macs):
-            raise ValueError('invalid MAC address')
-        raw += struct.pack('<QQ8s8sQI', p['dma_base'], p['dma_limit'], *macs,
-                           p['attachment'], p['timeout'])
+        # Match the card's static map checks before collecting storage grants.
+        if not (0 <= base < limit < 1 << 64) or (base | limit) & 4095:
+            raise ValueError(f'{key} DMA window must be nonempty and 4 KiB aligned')
+        if macs[0] == macs[1] or any(len(mac) != 6 or not any(mac) or mac[0] & 1 for mac in macs):
+            raise ValueError(f'{key} requires two distinct nonzero unicast MAC addresses')
+        if not (0 < attachment < 1 << 64 and 512 <= timeout < 1 << 32):
+            raise ValueError(f'{key} requires a nonzero attachment ID and a timeout of at least 512 clocks')
+        raw += struct.pack('<QQ8s8sQI', base, limit, *macs, attachment, timeout)
     return raw + tag.ljust(36, b'\0')
 
 
