@@ -32489,6 +32489,10 @@ verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
 TideFS hit on every reopened read but took longer per write–sync–read
 cycle than OpenZFS and kernel CephFS in both runs.
 
+**Taken — session 1550, refresh complete cached files on bounded writes.**
+Reuse the local buffered overwrite fence for complete files without
+changing their size or cache charge. Verify the mounted path and fallbacks.
+
 **Pool status counts packed read-window refresh work.**
 The [mounted check](../validation/mounted-ram-admission/README.md#count-packed-window-refresh-work)
 records two accepted writes and 19 copied bytes in text and JSON. A
