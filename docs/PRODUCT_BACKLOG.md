@@ -55899,6 +55899,10 @@ submitting an edit. The holder returned its grant, and successors saw
 the original name and bytes. Lost-reply recovery still confirmed edits
 that had already committed.
 
+**Taken — session 6952, stop native clustered FUSE during the sync barrier.**
+Interrupt only the final read-only quorum check. Verify that stop does
+not cancel confirmation of a saved pending edit or reset the retry budget.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
