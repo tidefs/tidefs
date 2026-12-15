@@ -61223,12 +61223,15 @@ real TideFS storage. The dual-device RTL mapped to XC7; timing and board
 operation remain untested. Uncertain writes still fence. Quorum writes
 are unchanged.
 
-**Taken — FPGA gateware maintainer: keep local virtio-blk online after a range admission refusal.**
-Exercise discard and write-zeroes against a full named Pool through Linux.
-Only a refusal before staging may return an I/O error without fencing.
-Preserve the exact range bytes, allow later I/O on the same attachment,
-and keep uncertain publication and quorum behavior unchanged. This covers
-the named card owner, LiteX block link and the shared-Pool pressure test.
+**Fixed: local virtio-blk stays online after a range admission refusal.**
+On Linux 7.3.8, growing a file reservation through virtio-fs left too
+little Pool space to zero two mapped blocks. The old owner exited. With
+the fix, Linux got `EIO` and read the unchanged blocks, then flushed,
+released the reservation, and retried the refused write on the same
+attachment. A fresh guest verified the bytes after both devices handed back.
+This used the installed owner and the wide-DDR LiteX model. The same
+refusal rule covers discard, but the pressure test exercised write-zeroes.
+Errors after admission still fence. Quorum exports are unchanged.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
