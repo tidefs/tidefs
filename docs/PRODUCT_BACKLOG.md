@@ -43015,6 +43015,28 @@ leaves the unfunded drain unresolved. Do not enable the trial on `master`.
 Trace archive SHA-256:
 `ee1ddd02fc66047462d6f2a5f46b4df31403bec0708244c603f1ce8d5e17fe56`.
 
+**Taken — session three, fund the first refused named overwrite after mounted fill.**
+VM 104 at `5391d874bd` with refusal tracing: both the mixed copy and the
+idle FUSE post-fill test refused the first aligned 4 KiB named write
+with zero Data credit. The mounted protection walk did not finish in one
+bounded turn during mixed copy. In the idle test the ordinary attempt
+was unavailable even with no read pin. Both cases reopened the exact
+partial filesystem and unchanged named volume. Archives: mixed
+`d32c1f217370799f2f1f4cc482631c26b993bab2197329bd82c9550a0bc409f0`,
+idle `77f2f9a8f6dd53350ee163613c55b74c4fcb3127e841a20d597b7837a9e1ca83`.
+
+Try the existing exact-demand raw checkpoint when the ordinary turn
+cannot yield space, including when the selected file grant is zero. It
+must preserve the full selected inventory except exact named retirement
+nominations, the recovery floor, and all file grants. Keep the bounded
+ordinary file protection walk; do not extend its time slice or run with
+a dirty claim, unresolved root or detached read. The exact turn must
+fund the whole claim before the caller tries fresh admission. Reject on
+short first fill, a failed post-fill gate, or damage after a fresh import.
+The mixed six-pass refill still needs its separate gate. Session three
+owns local Pool publication and the retry, not the mounted file writer
+or clustered block path.
+
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
 filesystem root. Add the Pool-side ability for an exact, bounded candidate
