@@ -11,6 +11,7 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     num::NonZeroU64 as Nz,
+    os::fd::AsFd,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -146,9 +147,13 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     // Keep signal delivery blocked across acquisition, the request loop, and
     // the authenticated return. Do not lose a stop between those phases.
     let signals = HandoffSignals::new()?;
+    let start = match args.handoff_timeout {
+        Some(seconds) => WriterStart::Handoff { seconds, signals: &signals },
+        None => WriterStart::NativeDirect(&signals),
+    };
     with_writer(
         args.cluster,
-        args.handoff_timeout.map(|seconds| (seconds, &signals)),
+        start,
         |c, h, rt, slot, grant| {
             let serial = grant.serial;
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
@@ -362,9 +367,15 @@ pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
     report_return(scope, g, result)
 }
 
+pub(super) enum WriterStart<'a> {
+    Direct,
+    NativeDirect(&'a HandoffSignals),
+    Handoff { seconds: u64, signals: &'a HandoffSignals },
+}
+
 pub(super) fn with_writer<T>(
     cfg: ClusterFilesystem,
-    handoff: Option<(u64, &HandoffSignals)>,
+    start: WriterStart<'_>,
     serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
 ) -> io::Result<T> {
     check_state_dir(&cfg.state_dir)?;
@@ -373,7 +384,7 @@ pub(super) fn with_writer<T>(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (slot, grant) = if let Some((seconds, signals)) = handoff {
+    let (slot, grant) = if let WriterStart::Handoff { seconds, signals } = start {
         let stop = AtomicBool::new(false);
         let granted = rt.block_on(async {
             let fd = tokio::io::unix::AsyncFd::new(signals.fd().try_clone()?)?;
@@ -420,13 +431,23 @@ pub(super) fn with_writer<T>(
         });
         granted?
     } else {
-        rt.block_on(acquire_writer(&c, &h, scope))?
+        let signals = match start {
+            WriterStart::NativeDirect(signals) => Some(signals),
+            _ => None,
+        };
+        rt.block_on(acquire_writer(&c, &h, scope, signals))?
     };
     serve(&c, &h, &rt, slot, grant)
 }
 
-async fn acquire_writer(client: &Client, holder: &Holder, scope: Scope) -> io::Result<(u64, GrantOffer)> {
-    let answer = tokio::time::timeout(Duration::from_secs(8), async {
+async fn acquire_writer(
+    client: &Client,
+    holder: &Holder,
+    scope: Scope,
+    signals: Option<&HandoffSignals>,
+) -> io::Result<(u64, GrantOffer)> {
+    let stop = signals.map(|s| tokio::io::unix::AsyncFd::new(s.fd().as_fd())).transpose()?;
+    let acquisition = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             for id in 1..=3 {
                 match client.try_acquire(id, holder, Access::Write, Nz::MIN).await {
@@ -444,13 +465,30 @@ async fn acquire_writer(client: &Client, holder: &Holder, scope: Scope) -> io::R
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await;
-    if let Ok(decision) = answer {
-        return decision;
-    }
+    });
+    let interrupted = tokio::select! {
+        biased;
+        ready = async {
+            match &stop {
+                Some(fd) => fd.readable().await,
+                None => std::future::pending().await,
+            }
+        } => Some(ready.err().map_or_else(
+            || io::Error::new(io::ErrorKind::Interrupted, "filesystem writer acquisition interrupted"),
+            |error| io::Error::new(error.kind(), format!("filesystem writer acquisition signal check failed: {error}")),
+        )),
+        answer = acquisition => match answer {
+            Ok(decision) => return decision,
+            Err(_) => None,
+        },
+    };
+    let report = |outcome: String| match &interrupted {
+        Some(error) => io::Error::new(error.kind(), format!("{error}; {outcome}")),
+        None => io::Error::new(io::ErrorKind::TimedOut, outcome),
+    };
 
-    // No offer from this single-use activation reached the carrier. Inspect
-    // independently: another acquire could issue, whereas status cannot.
+    // Dropping acquisition does not withdraw a request already sent. Only
+    // inspect status now, and return the exact unused grant if it is found.
     let row = route(client, 1, async |id| {
         client.filesystem_reservations(id, scope).await?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
@@ -462,14 +500,15 @@ async fn acquire_writer(client: &Client, holder: &Holder, scope: Scope) -> io::R
     let Some((id, serial)) = row else {
         // Even a confirmed empty observation is not a decision for a request
         // that could still be in flight.
-        return Err(io::Error::new(io::ErrorKind::TimedOut,
-            "filesystem writer grant unconfirmed; a reservation may remain; no filesystem mounted"));
+        return Err(report(
+            "filesystem writer grant unconfirmed; a reservation may remain; no filesystem mounted".into(),
+        ));
     };
     let outcome = match return_serial(client, holder, serial, id).await {
         Ok(index) => format!("unused filesystem writer grant {serial} returned at committed index {index}; no filesystem mounted"),
         Err(e) => format!("unused filesystem writer return unconfirmed; {e}; no filesystem mounted"),
     };
-    Err(io::Error::new(io::ErrorKind::TimedOut, outcome))
+    Err(report(outcome))
 }
 
 fn access_name(mode: Access) -> &'static str {

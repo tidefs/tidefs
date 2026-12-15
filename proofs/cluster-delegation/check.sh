@@ -22,6 +22,7 @@ set -- "$@" fuse_open_failure_sends_no_writer_request
 set -- "$@" replaced_mountpoint_refuses_attachment_and_permits_idle_return
 set -- "$@" native_mount_needs_empty_post_view_directory_and_clear_stop
 set -- "$@" native_setup_stop_refuses_attachment_and_permits_idle_return
+set -- "$@" direct_stop_reports_only_exact_return direct_stop_without_row_stays_unconfirmed
 set -- "$@" stop_preempts_new_request
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check

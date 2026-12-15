@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::filesystem_guest::serve_with_recall;
-use super::filesystem_mount::{with_writer, ClusterFilesystem};
+use super::filesystem_mount::{with_writer, ClusterFilesystem, WriterStart};
 use crate::commands::quorum_holder::{replay_return, return_grant};
 use rustix::net::{send, sockopt, AddressFamily, SendFlags, SocketType};
 use serde::Deserialize;
@@ -178,7 +178,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         return Err(invalid("quorum card authority does not match the selected dataset"));
     }
     let link = Link { ethernet: wire.as_fd(), manager: manager.as_fd() };
-    with_writer(args.cluster, None, |client, holder, rt, slot, offer| {
+    with_writer(args.cluster, WriterStart::Direct, |client, holder, rt, slot, offer| {
         if (offer.scope.pool, offer.scope.dataset) != (s.pool, s.dataset) {
             return Err(invalid("wrong quorum grant"));
         }

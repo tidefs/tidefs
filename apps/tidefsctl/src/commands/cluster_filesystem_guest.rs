@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::filesystem_mount::{ClusterFilesystem, with_writer};
+use super::filesystem_mount::{ClusterFilesystem, WriterStart, with_writer};
 use crate::commands::quorum_holder::return_grant;
 use rustix::event::{EventfdFlags, eventfd};
 use std::{
@@ -283,7 +283,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     } else {
         GuestOpenAbi::Strict
     };
-    with_writer(args.cluster, None, |c, h, rt, slot, grant| {
+    with_writer(args.cluster, WriterStart::Direct, |c, h, rt, slot, grant| {
         let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
         let view = Namespace {
             queue: &mut queue,

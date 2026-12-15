@@ -124,6 +124,24 @@ Theorem native_setup_stop_refuses_attachment_and_permits_idle_return ready same 
   may_return Idle true = true.
 Proof. destruct ready; split; reflexivity. Qed.
 
+(* The original attempt may commit after the holder stops waiting. A
+   status miss is not a withdrawal, and status alone is not a receipt. *)
+Inductive DirectStop := ReservationUnconfirmed | ReturnUnconfirmed | UnusedGrantReturned.
+
+Definition direct_stop_status (exact_row exact_receipt : bool) :=
+  if exact_row then
+    if exact_receipt then UnusedGrantReturned else ReturnUnconfirmed
+  else ReservationUnconfirmed.
+
+Theorem direct_stop_reports_only_exact_return exact_row exact_receipt :
+  direct_stop_status exact_row exact_receipt = UnusedGrantReturned ->
+  exact_row = true /\ exact_receipt = true.
+Proof. destruct exact_row, exact_receipt; simpl; intuition discriminate. Qed.
+
+Theorem direct_stop_without_row_stays_unconfirmed exact_receipt :
+  direct_stop_status false exact_receipt = ReservationUnconfirmed.
+Proof. reflexivity. Qed.
+
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only
    committed events; seeing a recall is not a release. *)

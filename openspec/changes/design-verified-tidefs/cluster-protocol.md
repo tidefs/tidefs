@@ -57,6 +57,16 @@ Pool-wide quota, snapshot pins and replicated *logical* reservation limits parti
 
 ### Check the selected view before mounting
 
+If the native FUSE holder receives a stop signal while waiting for direct
+acquisition, it stops sending acquisition requests and does not attach.
+It uses the independent quorum reservation query to look for this
+holder's exact grant, then uses the existing authenticated return path
+if it finds the grant. An empty or failed query does not prove that an
+already-sent acquisition cannot still commit. Report the reservation as
+unconfirmed if the query doesn't identify it. A known grant's return
+still requires the exact release receipt. Queued handoff and guest
+acquisition are unchanged.
+
 After acquiring a writer grant, verify the current view before
 attaching to FUSE. If the last serving voter refuses the connection
 and two other routes close, native setup can recheck at 250, 1,750,
