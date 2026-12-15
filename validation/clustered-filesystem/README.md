@@ -1189,6 +1189,24 @@ serial boot with `6.8.0-155-generic` also hit the setup deadline before
 admission. The passing run used nested KVM and three voter processes in
 one host VM; it does not qualify separate failure domains or power loss.
 
+#### Lose a committed write reply on x86-64
+
+With the same x86-64 kernel and guest tools, run `--virtiofs-lost-reply`
+and `--virtiofs-retry` separately, each with `--guest-x86-kvm` and a fresh
+work directory. Both runs committed the overwrite at index 8 before
+the guest received `EIO`.
+
+- **Stop the guest.** After all voters restarted, the host FUSE successor
+  still found grant 1 outstanding and could not mount. The journals held
+  one copy of the overwrite and no grant release.
+- **Retry on the same descriptor.** Guest `fsync` confirmed the original
+  overwrite without another journal command or a change to member bytes.
+  The guest returned grant 1 at index 10. The host FUSE successor read
+  the exact resulting file and returned grant 2 at index 13.
+
+All three stopped journals agreed in both runs. These are lost-reply and
+process-restart tests, not power-loss tests.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

@@ -55746,9 +55746,11 @@ passed with Linux `6.8.0-155-generic` and explicit x86-64 guest flags.
 All three voters agreed on the three edits and both grant returns. The
 host FUSE successor read the exact file after the guest shut down.
 
-**Taken — session 6952, verify x86-64 virtiofs lost-reply recovery.**
-Check that a stopped guest keeps its unresolved grant and that a live
-guest can recover the same edit through `fsync` without republishing it.
+The [x86-64 lost-reply tests](../validation/clustered-filesystem/README.md#lose-a-committed-write-reply-on-x86-64)
+also passed. After guest stop and voter restart, the unresolved grant
+still blocked a successor. With the guest still running, `fsync`
+confirmed the same edit without republishing it, and the host FUSE
+successor read the exact file after handback.
 
 | Artifact | SHA-256 |
 | --- | --- |
