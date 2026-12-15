@@ -59202,6 +59202,12 @@ again verified 1,024 blocks each. Median TideFS throughput and p95 were
 The gate still fails. Rerun log SHA-256
 `ac0ba8bf017f008bf6d1114e1d1fd9f6fd56a6f36de041d630dc4300026a5e82`.
 
+**Taken — FPGA gateware maintainer: compare the native quorum block reader
+with a read-only OpenZFS zvol.** Measure exact direct 4 KiB reads through the
+existing ublk reader and authenticated frame source after a cold reopen, then
+measure the same warm workload. This covers the read path needed for a
+quorum-backed read-only virtio-blk export; it does not add the card mode.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
