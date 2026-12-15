@@ -382,6 +382,12 @@ virtio drivers built in. Keep `lo` up for voter traffic. The fixture
 starts the unprivileged carrier with `CAP_NET_RAW` and checks that the
 installed launcher and its storage workers drop their capabilities.
 
+Add `--litex-card-failover` to stop the block leader and one follower
+after a guest sync. The guest syncs a file while the block quorum is
+unavailable, then syncs another block on the same attachment after a new
+leader confirms its writer. A cold guest verifies both writes, the hole,
+and the file. The cut is between block requests, not during a write.
+
 Run `--bridge-loss` in that same private namespace with a fresh rule
 dropping stable block write replies for sector 32 on the card-facing TAP:
 

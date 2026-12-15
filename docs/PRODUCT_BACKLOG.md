@@ -58917,11 +58917,15 @@ Linux synced both devices and distinct holders read back their exact
 payloads after cold handback. This tests the Linux packet socket and
 LiteX model boundary, not a physical SFP+ link.
 
-**Taken — FPGA gateware maintainer: keep both quorum card attachments
-across block leader loss.** Stop the elected block voter after a guest
-sync. Verify file sync while the block quorum is unavailable, then sync
-new block data on the same attachment after a new majority forms. Check
-both datasets from a cold successor guest.
+Linux 7.3.8 synced a block through the LiteX card model over raw Ethernet.
+The fixture stopped the block leader and one follower. Linux synced a
+file while only one block voter was running. After the follower reopened
+its original state, a new leader confirmed the original block writer.
+Linux synced a second block without reattaching either device. Both
+grants returned at index 7 in their respective quorums. Different holders
+booted a fresh guest and card model, read both exact blocks, the untouched
+hole and the file, and returned at index 10. The test stopped voters
+between block writes; it did not test a write in flight or physical I/O.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
