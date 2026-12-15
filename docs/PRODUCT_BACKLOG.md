@@ -43099,6 +43099,23 @@ those exact dependencies with the existing staging and recovery floors.
 Session five retains mounted admission; session eight retains manifest
 construction and optimization. No alternate receipt format or buffer hold.
 
+The private VM 104 checkpoint fixture now selects and reopens a retained
+chunk, a hole, and the changed short tail. It borrows the admitted rows
+so a decline leaves them intact for ordinary writeback. It still rejects
+wrong receipt generations and another writer's claim. This is not a
+mounted `fsync` result. Linux test log SHA-256:
+`840e72014863e200b56e175220bff51a5457e26061563230a3c579cdd2154f05`.
+
+The first mounted trial is limited to one bounded file image at a point
+where the ordinary mounted owner already owes a commit. Price and sign the
+candidate before materializing its content separately. Reuse mounted extent,
+accounting, and commit-completion rules; on a clean decline leave them and
+all claims available for normal completion. An uncertain selection must
+fence, not fall back. Keep the existing FUSE preparation pipeline, sync
+contract, and namespace and manifest ownership; no new sync on ordinary
+Writeback close. Qualify through real FUSE and fresh recovery before the
+mixed gate. This is not a proposal to enable the private layout on `master`.
+
 On VM 104, tracing `cp` in the first Writeback refill found 19 `write`
 refusals and no `close` or `fsync` refusal for the destination files. Eight
 of the refused writes shortened previously populated files. The carrier
