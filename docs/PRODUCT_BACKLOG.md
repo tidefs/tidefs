@@ -56569,6 +56569,10 @@ holder refused the cover and returned the unused grant. The cover remained
 in place while a successor read the exact bytes and returned its own grant.
 The check does not close the race between the observation and attachment.
 
+**Taken — session 6952, verify clustered FUSE target identity before requesting a grant.**
+Reject a host that cannot verify the mount target without consuming holder
+state; retain the final post-quorum identity check.
+
 The [pre-mount quorum check](../validation/clustered-filesystem/README.md#enrolled-voters)
 now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
