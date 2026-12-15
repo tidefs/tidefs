@@ -6935,6 +6935,12 @@ selected, and the same-named replacement's file bytes were exact. The code
 remains opt-in at `5775b4f2d8` and `d821ed6e82`. This does not establish
 refill capacity or permit dropping detached custody.
 
+**Taken — snajpagent a013, check durable payload before detached custody selection.**
+On the opt-in file-backed singleton, interrupt a real overwrite before
+filesystem root selection. Check whether the prior root and queue, plus the
+owned-receipt index, account for the surviving payload receipts after reopen
+and destroy. No change to production allocation or admission.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
