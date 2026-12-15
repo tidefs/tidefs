@@ -32829,9 +32829,12 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, warm xattr daemon timing.**
-Compare warm pathname and descriptor calls. Bound the daemon's receive-to-reply
-interval separately from FUSE ingress and caller return.
+**Measured — warm xattr hits spend little time in the owner.**
+The [mounted trace](../validation/local-read-progress/README.md#split-warm-xattr-latency-at-the-daemon-boundary)
+measured 4.0–4.5 µs from daemon receive to reply submission. Removing
+pathname resolution with an open descriptor saved about 4 µs before
+submission but kept the FUSE exchange. More inode retention does not
+address the waits in this workload. No runtime change.
 
 **Measured — fixed-root scan protection leaves a warm xattr latency gap.**
 The [reference rerun](../validation/local-read-progress/README.md#rerun-the-xattr-reference-with-confirmed-refills)

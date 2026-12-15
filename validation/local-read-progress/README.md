@@ -555,6 +555,40 @@ resumption of the caller. The trace does not partition CPU time by
 subsystem. Removing owner record lookup alone cannot remove the
 observed round trip.
 
+### Split warm xattr latency at the daemon boundary
+
+Run `warm-xattr-stages.py TIDEFSCTL SCRATCH --rounds 4` in the same
+private mount runtime, with the FUSE, syscall, and scheduler events in
+tracefs. The fixture keeps both pathnames and open descriptors for the
+same 32 files. It alternates which one runs first and measures each
+with tracing enabled and disabled. All 4,096 calls returned exact bytes
+and each phase recorded 256 owner inode hits and zero misses.
+
+The fixture matches one FUSE request per traced call by connection
+and request ID. It uses the completing daemon thread, request size,
+and `/dev/fuse` descriptor to bound the interval from the `read`
+return to `writev` entry. It rejects ambiguous matches and dropped
+trace events. These intervals include any scheduling delays within
+those bounds; they do not measure owner CPU time.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@823dddc14a`, the medians of
+four traced run p50s were:
+
+| Interval | Pathname | Descriptor |
+| --- | ---: | ---: |
+| Caller start to request submission | 8.5 µs | 4.4 µs |
+| Submission to daemon read return | 29.5 µs | 32.5 µs |
+| Daemon read return to reply submission | 4.0 µs | 4.5 µs |
+| Reply submission to kernel completion | 2.0 µs | 3.0 µs |
+| Kernel completion to caller return | 34.1 µs | 33.2 µs |
+
+Within that last interval, the wait to the observed caller switch-in
+was 27.5 µs for pathnames and 27.0 µs for descriptors. Untraced whole-call
+p95 medians were 96.2 and 87.9 µs, respectively. Neither mode avoids a
+FUSE exchange. Even eliminating the measured owner interval would leave
+the waits around it. This local trace does not compare the carriers or
+predict scheduling costs on other hosts.
+
 ### Check inode-cache adaptation after a scan
 
 A trial on Linux 7.0.0-44 kept the existing four refusal hints and
