@@ -890,6 +890,45 @@ def quorum_preboot(spec, profile):
                 'invalid DMA window changed an attachment history')
         print('PASSED invalid DMA window refused before either owner or BOOT', flush=True)
 
+        serial, args, fds = launch_inputs(0, 1)
+        config = json.loads(args[-1].read_bytes())
+        # Delay only the block owner's startup, not its checks or receipts.
+        # The old launcher starts the file owner independently during this
+        # wait. Let it obtain a real grant, then give block the same refusal.
+        gate = Path(work) / 'block-start'
+        wrapper = Path(work) / 'delayed-block'
+        wrapper.write_text(f'#!{sys.executable}\n'
+                           'import os, sys, time\n'
+                           f'while not os.path.exists({str(gate)!r}): time.sleep(0.02)\n'
+                           f'os.execv({cli!r}, [{cli!r}, *sys.argv[1:]])\n')
+        wrapper.chmod(0o700)
+        config['block']['quorum_cli'] = str(wrapper)
+        # Refuse before consuming holder 1's activation, which the following
+        # file-refusal case uses to obtain a prepared block grant.
+        invalid_state = Path(work) / 'not-private'
+        invalid_state.mkdir()
+        invalid_state.chmod(0o755)
+        block_args = config['block']['quorum_args']
+        block_args[block_args.index('--state-dir') + 1] = str(invalid_state)
+        args[-1].write_text(json.dumps(config))
+        with sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, pass_fds=fds) as child:
+            try:
+                until = time.monotonic() + 8
+                while (time.monotonic() < until and child.poll() is None
+                       and live[1][2].read_bytes() == file_before):
+                    time.sleep(0.05)
+                gate.touch()
+                out, err = child.communicate(timeout=50)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        require(child.returncode == 1 and not out and b'holder state_dir must be an absolute owner-only directory' in err,
+                f'unexpected block refusal: {err!r}')
+        require(not select.select([serial], [], [], 0)[0], 'refused block startup attempted BOOT')
+        require(live[0][2].read_bytes() == block_before, 'refused block startup changed its history')
+        require(live[1][2].read_bytes() == file_before, 'refused block startup reserved the file writer')
+        print('PASSED refused block startup left the file writer untouched without BOOT', flush=True)
+
         serial, args, fds = launch_inputs(0, (1 << 64) - 1)
         result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
         require(result.returncode == 1 and b'regressed quorum grant' in result.stderr and
