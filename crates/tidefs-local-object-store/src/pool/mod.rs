@@ -13320,14 +13320,20 @@ impl Pool {
         )
     }
 
-    /// Select a scrub wave under the owner through worker join. Only a
-    /// normal read-only import of a read-only member can share its pin.
+    /// Select a scrub wave under the owner through worker join. A quiet,
+    /// writable raw singleton may share a pin without admitting reuse.
     pub fn prepare_member_scrub_reads(
         &self,
         keys: &[(ObjectKey, u64, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
         let [member] = self.devices.as_slice() else { return Ok(None); };
-        if !self.read_only || self.missing_member_rebuild_only || !member.store().is_read_only() {
+        let shared = if self.read_only {
+            !self.missing_member_rebuild_only && member.store().is_read_only()
+        } else {
+            self.raw_checkpoint_roster_ready() && self.has_single_raw_checkpoint_inventory()
+                && !self.raw_singleton_checkpoint_needed()
+        };
+        if !shared {
             return self.prepare_member_reads(keys);
         }
         self.prepare_bound_member_reads(
@@ -37874,7 +37880,7 @@ mod tests {
     }
 
     #[test]
-    fn scrub_member_reads_share_only_on_read_only_import() {
+    fn scrub_member_reads_leave_one_slot_without_checkpoint_pressure() {
         let dir = tempfile::tempdir().unwrap();
         let config = regular_file_pool_config(dir.path(), "scrub-pin-scope", 8 << 20);
         let props = PoolProperties::default();
@@ -37887,10 +37893,12 @@ mod tests {
         let keys = [(key, receipt.generation, bytes.len() as u64)];
 
         let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        assert!(!pool.raw_singleton_checkpoint_needed());
         let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        let peer = source.pin().expect("quiet writable scrub leaves a shared slot");
         assert!(source.pin().is_none());
         assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
-        drop((source, pool));
+        drop((peer, source, pool));
 
         let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
         let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
@@ -37901,6 +37909,36 @@ mod tests {
         assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
         assert!(source.pin().is_some());
         drop(peer);
+    }
+
+    #[test]
+    fn scrub_member_reads_keep_exclusive_pin_under_checkpoint_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "scrub-pressure", 64 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"scrub pressure guard");
+        let payload = b"verified while checkpoint is due";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        let store = pool.raw_primary_store_mut();
+        let body = vec![0xb2; 3 << 20];
+        let discarded: Vec<_> = (0..14)
+            .map(|index| ObjectKey::from_name(format!("scrub pressure retired birth {index}").as_bytes()))
+            .collect();
+        for &key in &discarded {
+            store.put(key, &body).unwrap();
+        }
+        for key in discarded {
+            store.delete_and_retire_raw_current(key).unwrap();
+        }
+        store.sync_strict_pool_authority().unwrap();
+
+        assert!(pool.raw_singleton_checkpoint_needed());
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let keys = [(key, receipt.generation, payload.len() as u64)];
+        let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        assert!(source.pin().is_none());
+        assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), payload);
+        assert!(source.pin().is_some());
     }
 
     #[test]
