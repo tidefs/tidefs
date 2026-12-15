@@ -533,9 +533,12 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(inode) = file_inode(node) else {
             return reply.error(libc::ENOENT);
         };
-        let size = match self.runtime.block_on(self.queue.inode_before_edit(inode)) {
-            Ok(Some(file)) => file.size,
-            Ok(None) => return reply.error(libc::ENOENT),
+        // The inode check cannot submit an edit. Once overwrite starts,
+        // let it finish so stop cannot discard an unconfirmed outcome.
+        let size = match observe_until_stop(self.runtime, self.stop, self.queue.inode_before_edit(inode)) {
+            Ok(Some(Some(file))) => file.size,
+            Ok(Some(None)) => return reply.error(libc::ENOENT),
+            Ok(None) => return reply.error(libc::EINTR),
             Err(_) => {
                 // A previous unresolved request can also block this check.
                 if !self.queue.pending() {

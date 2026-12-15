@@ -750,6 +750,14 @@ Qed.
 
 Definition overwrite_preflight s live wanted trace reply :=
   checked_inode_size s live wanted (length QuorumCut.inode_rechecks) trace reply.
+
+Definition native_overwrite_preflight (stopped : bool) s live wanted trace reply :=
+  if stopped then None else overwrite_preflight s live wanted trace reply.
+
+Theorem stopped_write_inode_check_cannot_admit_overwrite s live wanted trace reply :
+  native_overwrite_preflight true s live wanted trace reply = None.
+Proof. reflexivity. Qed.
+
 Theorem overwrite_requires_fresh_inode s live wanted trace reply size :
   overwrite_preflight s live wanted trace reply = Some size ->
   s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 5 /\
