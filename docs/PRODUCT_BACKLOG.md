@@ -31896,6 +31896,11 @@ rounds. OpenZFS reached 0.048 ms. Mixed scan throughput split the six
 paired TideFS rounds and fell from 3.43 to 3.23 MiB/s at the median.
 Keep the worker path for warm progress, not as a scan accelerator.
 
+**Taken — session 1550, fixed verified page windows.**
+After an aligned page repeats, reuse at most eight complete pages from the
+same verified member frame. Keep the FUSE reply short, the fill ticket and
+cache budget intact, and check nearby reuse and isolated-page costs.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
