@@ -2144,7 +2144,13 @@ struct PendingFilesystemCommit {
     publication: persistence::FilesystemStatePublication,
     #[cfg(target_os = "linux")]
     had_intent_log_entries: bool,
-    sync: Option<(InodeId, Instant)>,
+    sync: Option<InodeSyncReply>,
+}
+
+struct InodeSyncReply {
+    inode: InodeId,
+    started: Instant,
+    datasync: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -2199,8 +2205,10 @@ impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
                         }
                         owner.accept_committed_filesystem(publication)?;
                         owner.finish_commit_tail(had_intent_log_entries, false)?;
-                        let (inode, started) = sync.expect("mounted inode sync captured its reply");
-                        if std::env::var_os("TIDEFS_TEST_DEFER_FINAL_MEMBER_SYNC").is_some() {
+                        let InodeSyncReply { inode, started, datasync } = sync.expect("mounted inode sync captured its reply");
+                        if datasync {
+                            owner.finish_data_sync(inode, started)?;
+                        } else if std::env::var_os("TIDEFS_TEST_DEFER_FINAL_MEMBER_SYNC").is_some() {
                             if let Some(sync) = owner.store.begin_final_inode_sync()? {
                                 return Ok(Some(MountedSyncPhase::Final { sync, inode, started }));
                             }
@@ -3232,14 +3240,18 @@ impl SharedPoolDatasetOwner {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_sync_open_handle(&self, inode: InodeId)
+    fn begin_sync_open_handle(&self, inode: InodeId, datasync: bool)
         -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredFileSync>>>
     {
         let owner = self.lock_selected();
         let preserve_view = !owner.has_buffered_file_state(inode)
             && !owner.inode_has_pending_sync_work(inode);
         let commit = self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
-            owner.prepare_inode_sync(inode, true)
+            if datasync {
+                owner.prepare_data_sync(inode, true, true)
+            } else {
+                owner.prepare_inode_sync(inode, true)
+            }
         })?;
         Ok(commit.map(|commit| Box::new(PendingMountedSync { owner: self.clone(), phase: Some(MountedSyncPhase::Select(commit)) }) as _))
     }
@@ -17278,7 +17290,7 @@ impl PoolDatasetOwner {
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
         if let Some(mut pending) = self.run_commit(false, defer_selector)? {
-            pending.sync = Some((inode_id, started));
+            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: false });
             return Ok(Some(pending));
         }
         self.finish_inode_sync(inode_id, started)?;
@@ -17387,6 +17399,15 @@ impl PoolDatasetOwner {
     /// publishes the complete dirty filesystem root here.  A narrower future
     /// implementation must retain the same recovery boundary.
     pub fn fdatasync_inode(&mut self, inode_id: InodeId, datasync: bool) -> Result<()> {
+        if self.prepare_data_sync(inode_id, datasync, false)?.is_some() {
+            unreachable!("serial data sync does not park");
+        }
+        Ok(())
+    }
+
+    fn prepare_data_sync(&mut self, inode_id: InodeId, datasync: bool, defer_selector: bool)
+        -> Result<Option<PendingFilesystemCommit>>
+    {
         self.ensure_mutation_allowed("synchronize mounted inode data")?;
         let started = Instant::now();
 
@@ -17398,7 +17419,7 @@ impl PoolDatasetOwner {
 
         if datasync && !had_dirty_buffer && !self.filesystem.state.dirty_content.contains(&inode_id)
         {
-            return Ok(());
+            return Ok(None);
         }
 
         let record = self
@@ -17413,7 +17434,15 @@ impl PoolDatasetOwner {
         // owns the clean transition and real commit-group sync gate; a
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
-        self.do_commit()?;
+        if let Some(mut pending) = self.run_commit(false, defer_selector)? {
+            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: true });
+            return Ok(Some(pending));
+        }
+        self.finish_data_sync(inode_id, started)?;
+        Ok(None)
+    }
+
+    fn finish_data_sync(&mut self, inode_id: InodeId, started: Instant) -> Result<()> {
         self.finish_scoped_sync()?;
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,

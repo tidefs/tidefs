@@ -1965,7 +1965,7 @@ pub trait VfsEngineStatFs: VfsEngine {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_file_sync(&self, _handle: &EngineFileHandle) -> Result<FileSyncStart, Errno> {
+    fn begin_file_sync(&self, _handle: &EngineFileHandle, _datasync: bool) -> Result<FileSyncStart, Errno> {
         Ok(FileSyncStart::Unsupported)
     }
 

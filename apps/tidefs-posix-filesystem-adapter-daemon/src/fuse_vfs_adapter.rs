@@ -3146,6 +3146,7 @@ struct FileSyncDirtyBoundary {
 #[cfg(target_os = "linux")]
 struct DeferredSelectorSync {
     inode: u64,
+    operation: FileBarrierOp,
     started: std::time::Instant,
     reply: ReplyEmpty,
     work: Box<dyn tidefs_vfs_engine::DeferredFileSync>,
@@ -7355,6 +7356,15 @@ impl FuseVfsAdapter {
         Ok(true)
     }
 
+    #[cfg(target_os = "linux")]
+    fn can_defer_selector(&self, op: FileBarrierOp) -> bool {
+        self.defer_selector_sync && match op {
+            FileBarrierOp::Sync { datasync: false } => true,
+            FileBarrierOp::Sync { datasync: true } => std::env::var_os("TIDEFS_TEST_DEFER_DATA_SELECTOR").is_some(),
+            FileBarrierOp::Flush { .. } => false,
+        }
+    }
+
     fn serve_file_barrier(&mut self, req: &Request<'_>, ino: u64, fh: u64, operation: FileBarrierOp, reply: ReplyEmpty) {
         let started = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
@@ -7408,9 +7418,9 @@ impl FuseVfsAdapter {
             }
         } else { None };
         #[cfg(target_os = "linux")]
-        if self.defer_selector_sync && matches!(operation, FileBarrierOp::Sync { datasync: false }) {
+        if self.can_defer_selector(operation) {
             if let Some(exclusion) = _exclusion {
-                return self.serve_selector_sync(ino, fh, &ctx, started, reply, exclusion, None);
+                return self.serve_selector_sync(ino, fh, &ctx, operation, started, reply, exclusion, None);
             }
         }
         let result = self.dispatch_file_barrier(&ctx, ino, fh, operation);
@@ -7418,19 +7428,19 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn serve_selector_sync(&mut self, ino: u64, fh: u64, ctx: &RequestCtx,
+    fn serve_selector_sync(&mut self, ino: u64, fh: u64, ctx: &RequestCtx, op: FileBarrierOp,
         started: std::time::Instant, reply: ReplyEmpty,
         exclusion: Box<dyn tidefs_vfs_engine::FileBarrierGuard>,
         reply_credit: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
     ) {
         use tidefs_vfs_engine::FileSyncStart;
-        let op = FileBarrierOp::Sync { datasync: false };
+        let FileBarrierOp::Sync { datasync } = op else { unreachable!("selector requires a sync") };
         // Kernel writeback and block-volume projections have separate dirty
         // tracking and retain their existing synchronous contract.
         if self.writeback_cache_enabled || self.writeback_range_tracker.is_some()
             || self.block_volume.lock().unwrap().is_some()
         {
-            return op.finish(ino, started, self.dispatch_fsync(ctx, ino, fh), reply);
+            return op.finish(ino, started, self.dispatch_file_barrier(ctx, ino, fh, op), reply);
         }
         let handle = match self.resolve_file_handle(ino, fh, 0) {
             Ok(handle) => handle,
@@ -7441,9 +7451,9 @@ impl FuseVfsAdapter {
         let result = {
             let engine = self.engine.lock().unwrap();
             let bridge = crate::fuse_flush_fsync::PageCacheDirtyFlush::new(&**engine, &handle, ctx);
-            tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(&bridge, handle.inode_id, false)
+            tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(&bridge, handle.inode_id, datasync)
                 .map_err(Errno::from)
-                .and_then(|()| engine.begin_file_sync(&handle))
+                .and_then(|()| engine.begin_file_sync(&handle, datasync))
         };
         match result {
             Ok(FileSyncStart::Pending(work)) => {
@@ -7453,7 +7463,7 @@ impl FuseVfsAdapter {
                 drop(gate);
                 assert!(self.deferred_selector_sync.is_none());
                 self.deferred_selector_sync = Some(DeferredSelectorSync {
-                    inode: ino, started, reply, work, dirty, _exclusion: exclusion, _reply_credit: reply_credit,
+                    inode: ino, operation: op, started, reply, work, dirty, _exclusion: exclusion, _reply_credit: reply_credit,
                 });
             }
             Ok(FileSyncStart::Complete) => {
@@ -7462,7 +7472,7 @@ impl FuseVfsAdapter {
             }
             Ok(FileSyncStart::Unsupported) => {
                 drop(gate);
-                op.finish(ino, started, self.dispatch_fsync(ctx, ino, fh), reply);
+                op.finish(ino, started, self.dispatch_file_barrier(ctx, ino, fh, op), reply);
             }
             Err(error) => op.finish(ino, started, Err(error), reply),
         }
@@ -7475,13 +7485,13 @@ impl FuseVfsAdapter {
             sync.work.readiness(descriptors);
             return;
         };
-        let DeferredSelectorSync { inode, started, reply, dirty, _exclusion, _reply_credit, .. } =
+        let DeferredSelectorSync { inode, operation, started, reply, dirty, _exclusion, _reply_credit, .. } =
             self.deferred_selector_sync.take().unwrap();
         if result.is_ok() {
             let _gate = self.write_cache_reconciliation.lock(inode);
             self.retire_file_sync_dirty(inode, &dirty);
         }
-        FileBarrierOp::Sync { datasync: false }.finish(inode, started, result, reply);
+        operation.finish(inode, started, result, reply);
     }
 
     #[cfg(target_os = "linux")]
@@ -7515,10 +7525,9 @@ impl FuseVfsAdapter {
             }
             let DeferredFileBarrier { inode, fh, operation, ctx, started, reply, _reply_credit, .. } = self.deferred_file_barriers.remove(i);
             match decision {
-                Ok(FileBarrierAdmission::Run(guard)) if self.defer_selector_sync
-                    && matches!(operation, FileBarrierOp::Sync { datasync: false }) =>
+                Ok(FileBarrierAdmission::Run(guard)) if self.can_defer_selector(operation) =>
                 {
-                    self.serve_selector_sync(inode, fh, &ctx, started, reply, guard, Some(_reply_credit));
+                    self.serve_selector_sync(inode, fh, &ctx, operation, started, reply, guard, Some(_reply_credit));
                     // This continuation was posted after the selector poll at
                     // the start of this turn. Do not sleep on /dev/fuse alone.
                     if let Some(sync) = &self.deferred_selector_sync {

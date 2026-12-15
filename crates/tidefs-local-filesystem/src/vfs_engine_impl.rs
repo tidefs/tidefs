@@ -8511,7 +8511,7 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_file_sync(&self, handle: &EngineFileHandle)
+    fn begin_file_sync(&self, handle: &EngineFileHandle, datasync: bool)
         -> std::result::Result<tidefs_vfs_engine::FileSyncStart, Errno>
     {
         use tidefs_vfs_engine::FileSyncStart;
@@ -8519,7 +8519,7 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
             return Ok(FileSyncStart::Unsupported);
         }
         self.validate_file_handle(handle)?;
-        let pending = self.fs.begin_sync_open_handle(handle.inode_id).map_err(|error| map_errno(&error))?;
+        let pending = self.fs.begin_sync_open_handle(handle.inode_id, datasync).map_err(|error| map_errno(&error))?;
         Ok(pending.map_or(FileSyncStart::Complete, FileSyncStart::Pending))
     }
 
