@@ -21,6 +21,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -267,19 +268,26 @@ fn receive_fusermount_message(socket: &UnixStream) -> Result<File, Error> {
     }
 }
 
+fn with_fusermount_socket(mut command: Command, socket: UnixStream) -> Command {
+    command.env(FUSERMOUNT_COMM_ENV, socket.as_raw_fd().to_string());
+    // SAFETY: the command holds the socket open; the callback uses only
+    // async-signal-safe fcntl and captures errno without allocating.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                return Err(Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
 fn fuse_mount_fusermount(
     mountpoint: &OsStr,
     options: &[MountOption],
 ) -> Result<(File, Option<UnixStream>), Error> {
     let (child_socket, receive_socket) = UnixStream::pair()?;
-
-    // SAFETY: fcntl F_SETFD/0 clears close-on-exec on a valid open fd;
-    // this is a standard POSIX operation with no UB risk.
-    // SAFETY: fcntl F_SETFD/0 clears close-on-exec on a valid open fd;
-    // this is a standard POSIX operation with no UB risk.
-    unsafe {
-        libc::fcntl(child_socket.as_raw_fd(), libc::F_SETFD, 0);
-    }
 
     let mut builder = Command::new(detect_fusermount_bin());
     builder.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -292,14 +300,9 @@ fn fuse_mount_fusermount(
         builder.arg("-o");
         builder.arg(driver_options.join(","));
     }
-    builder
-        .arg("--")
-        .arg(mountpoint)
-        .env(FUSERMOUNT_COMM_ENV, child_socket.as_raw_fd().to_string());
-
-    let fusermount_child = builder.spawn()?;
-
-    drop(child_socket); // close socket in parent
+    builder.arg("--").arg(mountpoint);
+    // The temporary command closes the parent's copy when spawn returns.
+    let fusermount_child = with_fusermount_socket(builder, child_socket).spawn()?;
 
     let file = match receive_fusermount_message(&receive_socket) {
         Ok(f) => f,
@@ -608,6 +611,28 @@ fn fuse_mount_sys(mountpoint: &OsStr, options: &[MountOption]) -> Result<Option<
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_helper_inherits_its_socket() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let path = format!("/proc/self/fd/{}", socket.as_raw_fd());
+        let target = std::fs::read_link(&path).unwrap();
+        let mut helper = Command::new("/bin/sh");
+        helper.args(["-c", "exec readlink /proc/self/fd/\"$_FUSE_COMMFD\""]);
+        let mut helper = with_fusermount_socket(helper, socket);
+
+        let unrelated = Command::new("readlink").arg(path).output().unwrap();
+        assert_ne!(
+            unrelated.stdout.strip_suffix(b"\n"),
+            Some(target.as_os_str().as_bytes())
+        );
+        let intended = helper.output().unwrap();
+        assert!(intended.status.success());
+        assert_eq!(
+            intended.stdout.strip_suffix(b"\n"),
+            Some(target.as_os_str().as_bytes())
+        );
+    }
 
     #[test]
     fn fusermount_channel_has_close_on_exec_at_receipt() {

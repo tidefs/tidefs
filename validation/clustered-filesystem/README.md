@@ -2443,6 +2443,15 @@ mount refusal, and shutdown before `FUSE_INIT`. The unprivileged holder
 still mounted through `fusermount3` and returned its exact grant after
 ordinary unmount or `SIGTERM`. Mountpoint selection on teardown is unchanged.
 
+### Check inheritance of the fusermount startup socket
+
+On Linux `6.8.0-147-generic`, clearing close-on-exec in the parent let an
+unrelated exec'd child inherit the helper's startup socket. With the flag
+cleared only in the helper's child, the intended process received the same
+socket and the unrelated child did not. The pure FUSE unit suite and the
+no-libfuse CLI tests for unprivileged handback and kernel mount refusal
+passed. This test does not change or qualify mountpoint selection on teardown.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.

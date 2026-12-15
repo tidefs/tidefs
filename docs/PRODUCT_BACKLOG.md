@@ -56516,8 +56516,10 @@ The [pure Linux FUSE carrier](../validation/clustered-filesystem/README.md#check
 sets close-on-exec when it receives the device from `fusermount3`, not later
 in mount setup. Unprivileged attachment and exact grant return still pass.
 
-**Taken — session 6952, restrict inheritance of the pure FUSE helper socket.**
-Pass the socket to the mount helper without exposing it to unrelated children.
+The [pure FUSE helper socket test](../validation/clustered-filesystem/README.md#check-inheritance-of-the-fusermount-startup-socket)
+reproduced inheritance by an unrelated child. TideFS now clears close-on-exec
+only in the mount helper's child process. Unprivileged clustered attachment
+and exact grant return still pass.
 
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before

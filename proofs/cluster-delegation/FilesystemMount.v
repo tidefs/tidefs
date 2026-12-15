@@ -178,6 +178,17 @@ Theorem fusermount_receive_sets_close_on_exec_at_install incoming :
   channel_after_exec (receive_fusermount_channel incoming false) = incoming.
 Proof. destruct incoming; repeat split. Qed.
 
+(* The parent keeps close-on-exec set. Only the helper's pre-exec step
+   clears the bit in that child's descriptor table. *)
+Definition fusermount_socket_for_child (socket : nat) (helper prepared : bool) :=
+  channel_after_exec (Some (socket, negb (helper && prepared))).
+
+Theorem fusermount_socket_exec_is_scoped socket prepared :
+  fusermount_socket_for_child socket false prepared = None /\
+  fusermount_socket_for_child socket true true = Some socket /\
+  fusermount_socket_for_child socket true false = None.
+Proof. repeat split. Qed.
+
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 
