@@ -37900,6 +37900,45 @@ native readback, cold FUSE handback after an acknowledged VM cut, and a
 cut during publication. Unlink, rename and alias mutation remain
 separate. No clustered custody or FUSE directory change is in scope.
 
+The private creation candidate passed the focused mounted fixture but
+is **not landing** yet. Linux 7.3.8 read back the same inode and exact
+target through native VFS and FUSE after the acknowledgement cut, for a
+relative link and a 4,095-byte non-UTF-8 target in an indexed directory.
+The live first-normal selector fault fenced the writer. Cold read-only
+access still saw the old graph; writable recovery sealed the exact
+prepared graph and refused a damaged target without changing the
+member. A separately reconstructed one-normal prefix also recovered.
+The first candidate put the inode before its content rows and FUSE
+correctly refused it; emitting layout and chunk before the inode fixed
+handback without changing physical publication order or the format.
+
+Unmodified xfstests `generic/005` at
+`63a29724a85f1999e49bf0a9bf0d22643b6116e5` passed all three ext4 runs
+and failed all three native runs on the same VM kernel. Deep links and
+self-links both returned `ELOOP`. The upstream test still saw
+`EOPNOTSUPP` on `touch`'s timestamp update and on cleanup of the
+probe symlink and the link chain. Native elapsed times were
+0.522/0.567/0.523 s versus 0.331/0.387/0.398 s for ext4. The raw
+median ratio is 1.351; because the native row failed, this is not a
+performance qualification. Keep the upstream test unchanged. The next
+local M3 work is to fix its missing unlink and timestamp paths and rerun
+that row; rename and hard-link behavior remain separate.
+
+Private source `f58e49e82fddd0169534faf480f3af855b1f6b8a`;
+module input `0e23ec8699f67317571ec73743797517ee029caf`.
+Evidence manifests on the authorized guest (SHA-256):
+
+- `m3-b851-native-symlink-create-gate.p660mT`:
+  `f7f748061c496fb62e250820e5cfe86f665bfac40f1496f1efc071202b848568`.
+- `m3-b851-native-symlink-create-row.OXfXkQ`:
+  `0f1398ae0349a481d31a2c50f84627026dff2ca28da6e33a0c0c78a876fb5e86`.
+- `m3-b851-native-symlink-create-model.TVC3ck`, Rocq 9.1.1 with Stdlib
+  9.0.0, seven closed abstract properties:
+  `d3d1b327ce4d143dbfc24e3332f9027c34f2b5ae10e3f1de276754f24802b4e8`.
+  The model checks append-position and birth arithmetic, canonical
+  row order, abstract exact target/placement equality, and the admission
+  quote. It does not prove Rust/C refinement or physical durability.
+
 ### M3: native VFS read-only handoff with a neighboring volume
 
 Native VFS now opens the closed canonical FUSE dataset even when the member
