@@ -873,6 +873,23 @@ def quorum_preboot(spec, profile):
             live[1][2].write_bytes(file_before)
         print('PASSED damaged quorum file history refused before either owner or BOOT', flush=True)
 
+        serial, args, fds = launch_inputs(0, 1)
+        config = json.loads(args[-1].read_bytes())
+        config['map']['file']['dma_base'] += 1
+        args[-1].write_text(json.dumps(config))
+        refused = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
+        if select.select([serial], [], [], 0)[0]:
+            require(receive_serial_boot(serial) and refused.returncode == 1 and not refused.stdout,
+                    'unexpected serial traffic during invalid DMA window check')
+            require(history(0)[::2] == (1, True) and history(1)[::2] == (1, True),
+                    'unexpected attachment state after invalid BOOT')
+            raise RuntimeError('invalid DMA window reached BOOT with both grants unresolved')
+        require(refused.returncode == 1 and not refused.stdout and b'invalid board map' in refused.stderr,
+                'unaligned DMA window did not give a map refusal')
+        require(live[0][2].read_bytes() == block_before and live[1][2].read_bytes() == file_before,
+                'invalid DMA window changed an attachment history')
+        print('PASSED invalid DMA window refused before either owner or BOOT', flush=True)
+
         serial, args, fds = launch_inputs(0, (1 << 64) - 1)
         result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
         require(result.returncode == 1 and b'regressed quorum grant' in result.stderr and
