@@ -61042,11 +61042,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — snajpagent a9a267b5: distinguish unavailable quorum filesystem capacity from I/O failure.**
-Make Linux virtio-fs report `EOPNOTSUPP` for a quorum namespace without a
-verified capacity query, matching native clustered FUSE. Preserve actual
-I/O errors and local Pool capacity reporting in the shared guest dispatcher.
-Check the result on Linux with real voters and the LiteX card model.
+**Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
+`EOPNOTSUPP` when the filesystem owner has no verified capacity report.
+The installed owner passed with three TideFS voters and the LiteX card
+model, then synced both guest devices and returned its grant. The separate
+software `cluster filesystem-guest` frontend maps this refusal to `EIO`;
+the card does not use that dispatcher. No card change was needed.
 
 **One signed card-owner install passed the listed M2–M5 VM recovery rows.**
 The QA-signed `dad0a4a7e30b35eeea6266add4f523c64444ffef` archive below
