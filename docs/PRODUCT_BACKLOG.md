@@ -31989,6 +31989,10 @@ At 32 KiB, the larger manifest exceeded the pinned cache limit and the
 mixed-read trace fetched it again for each page. Keep the default and
 measure the cost of retaining larger manifests separately.
 
+**Taken — session 1550, larger pinned manifests.**
+Test retaining verified manifests up to 32 KiB in the existing pinned
+cache and dataset budget. Check worker traffic, close and Pool isolation.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
