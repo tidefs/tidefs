@@ -443,6 +443,21 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         self.complete(Some((shape, data)));
     }
 
+    // Take the wider fill only with spare local credit. On refusal, the
+    // demanded page still follows the ordinary replacement policy.
+    pub(super) fn install_forward(mut self, page: u32, data: &[u8]) {
+        let Some(slot) = self.slot.take() else { return };
+        let Ok(mut cache) = self.cache.borrow().lock() else { return };
+        if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
+            let shape = FillShape::Window(page);
+            if cache.try_insert_forward(pending.inode, shape, data) {
+                cache.record_fill(pending.inode, shape, data.len(), FillFunding::Local);
+            } else {
+                cache.fill_shape(pending.inode, shape, &data[..PAGE_BYTES], LIVE_HISTORY_TAG);
+            }
+        }
+    }
+
     // Only the size observed with these bytes can prove a short EOF.
     pub(super) fn install_eof_tail(
         mut self, page: u32, requested: u32, visible_size: Option<u64>, data: &[u8],
@@ -2111,13 +2126,7 @@ impl ReadCache {
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
         let window = shape.page();
         if let Some(funding) = self.try_insert(ino, shape, data, generation) {
-            self.denied.after_fill(ino, funding);
-            self.stats.fills = self.stats.fills.saturating_add(1);
-            self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
-            if window.is_some() {
-                self.stats.window_fills = self.stats.window_fills.saturating_add(1);
-                self.stats.window_fill_bytes = self.stats.window_fill_bytes.saturating_add(data.len() as u64);
-            }
+            self.record_fill(ino, shape, data.len(), funding);
         } else {
             self.stats.refused_fills = self.stats.refused_fills.saturating_add(1);
             if window.is_some() {
@@ -2128,6 +2137,37 @@ impl ReadCache {
 
     // Fund the missing range without evicting either this entry or a sibling.
     // The pair is one entry in file order, with the original EOF witness.
+    fn record_fill(&mut self, ino: u64, shape: FillShape, len: usize, funding: FillFunding) {
+        self.denied.after_fill(ino, funding);
+        self.stats.fills = self.stats.fills.saturating_add(1);
+        self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(len as u64);
+        if shape.page().is_some() {
+            self.stats.window_fills = self.stats.window_fills.saturating_add(1);
+            self.stats.window_fill_bytes = self.stats.window_fill_bytes.saturating_add(len as u64);
+        }
+    }
+
+    fn try_insert_forward(&mut self, ino: u64, shape: FillShape, data: &[u8]) -> bool {
+        if self.data.contains_key(&ino) || self.data.len() >= self.entry_limit() {
+            return false;
+        }
+        let Some(ReadCacheBudget(governor, dataset)) = &self.budget else { return false };
+        let Some(tables) = self.prepare_tables(ino) else { return false };
+        if self.current_bytes + tables.bytes + data.len() > self.max_bytes {
+            return false;
+        }
+        // A table rebuilt after deletions can be smaller. Let the usual
+        // refill path reconcile that credit rather than underflow here.
+        let Some(growth) = tables.bytes.checked_sub(self.table_bytes())
+            .and_then(|bytes| bytes.checked_add(data.len())) else { return false };
+        if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64).is_err() {
+            return false;
+        }
+        self.recent_fills = 0;
+        self.install_copy(ino, shape, data, LIVE_HISTORY_TAG, Some(tables));
+        true
+    }
+
     fn try_pair_eof_tail(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) -> Option<bool> {
         let current = self.current_bytes;
         let cap = self.max_bytes;
@@ -2928,6 +2968,34 @@ mod tests {
         assert_eq!(state.sample().history.pending_fills, 0);
         assert!(!state.data.contains_key(&1));
         assert!(state.data.contains_key(&2));
+    }
+
+    #[test]
+    fn forward_fill_needs_local_room_and_a_live_ticket() {
+        let data = [13; 8 * PAGE_BYTES];
+        let page = 5;
+        let offset = u64::from(page) * WINDOW_UNIT;
+        for (limit, expected) in [(16 * PAGE_BYTES, data.len()), (2 * PAGE_BYTES, PAGE_BYTES)] {
+            let governor = Governor::mounted_read_cache();
+            let home = [1; 16].into();
+            let mut state = ReadCache::with_byte_limit(4, limit);
+            assert!(state.set_budget(governor.clone(), home));
+            let cache = Mutex::new(state);
+            let old = FillTicket::reserve(&cache, 7).unwrap();
+            cache.lock().unwrap().invalidate(7);
+            old.install_forward(page, &data);
+            assert_eq!(governor.total_used(), 0);
+            FillTicket::reserve(&cache, 7).unwrap().install_forward(page, &data);
+            let mut state = cache.into_inner().unwrap();
+            assert_eq!(state.used_bytes(), expected);
+            assert_eq!(state.stats.window_fill_bytes, expected as u64);
+            assert_eq!(state.stats.sibling_grants, 0);
+            assert_eq!(governor.total_used(), (expected + state.table_bytes()) as u64);
+            assert_eq!(state.get_through_eof(7, offset, PAGE_BYTES as u32, 0).unwrap(), &data[..PAGE_BYTES]);
+            assert_eq!(state.get_through_eof(7, offset + expected as u64, 1, 0), None);
+            state.invalidate(7);
+            assert_eq!(governor.total_used(), 0);
+        }
     }
 
     #[test]

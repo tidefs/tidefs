@@ -198,6 +198,15 @@ represent identical raw I/O. Advice did not purge the host's caches.
 This comparison covers local reads only. It does not measure Ceph,
 failover, memory pressure, or matched cache sizes.
 
+### Check reuse within a verified fixed frame
+
+Run `fixed-verified-window.py BEFORE AFTER SCRATCH` in a private runtime.
+Repeat a 4 KiB page before requesting seven nearby pages. Check bytes,
+reply size, and the number and size of fills. At a frame boundary,
+check that a fill covers only the two remaining pages. The next frame
+must miss. An isolated page gets no fill. The test samples the live
+Pool charge and checks the short tail and EOF after a fresh import.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

@@ -2039,9 +2039,10 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
         buffered: bool,
+        repeated_page_fill: bool,
     ) -> Result<Option<Self>> {
         let small_page = Self::fixed_buffered_page(offset, len, buffered);
-        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, small_page, |reader, key, clipped| {
+        let plan = Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, small_page, |reader, key, clipped| {
             let decode = |bytes: &[u8]| decode_detached_manifest_window(view.file, bytes, offset, clipped);
             if let Some(stats) = retained_stats {
                 view.with_pinned_manifest(reader, key, stats, decode)
@@ -2049,7 +2050,18 @@ impl MemberReadPlan {
                 let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
                 decode(&bytes)
             }
-        })
+        })?;
+        Ok(plan.map(|mut plan| {
+            if repeated_page_fill && small_page && plan.len == len && plan.read.is_some() {
+                // The validated chunk grain is a power of two and at least one
+                // page. This only copies more bytes from the same leased row.
+                let grain = u64::from(plan.manifest.chunk_size);
+                let within_frame = grain - offset % grain;
+                let available = (view.file.size - offset).min(within_frame).min((8 * len) as u64);
+                plan.len = (available as usize / len) * len;
+            }
+            plan
+        }))
     }
 
     fn prepare_detached_with(

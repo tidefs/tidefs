@@ -213,6 +213,21 @@ views keep their existing admission. A new view still needs the exact
 validated handle, committed inode and selected member receipts. The
 worker and reply limits do not change.
 
+### Reuse bytes from the verified fixed frame
+
+An aligned fixed page miss already pays to verify the covering member
+frame. When the read cache sees a repeat and has a fill ticket, let the
+worker copy up to eight forward pages from that verified frame. Stop
+at the frame boundary or the last complete page in the pinned file.
+Leave short replies, holes, and unsupported frames on the existing
+path. The FUSE response includes only the original requested bytes.
+
+A wide fill must fit in spare cache bytes and a vacant entry using local
+credit. It cannot replace another entry, grow the entry limit or ask
+another dataset for credit. On refusal, use the normal one-page fill.
+A revoked ticket installs neither copy. A first miss still copies only
+the requested page, so an isolated scan cannot buy forward pages.
+
 ### Fixed local FUSE ring trial
 
 Do not adopt the single-dispatcher ring prototype. It registered two

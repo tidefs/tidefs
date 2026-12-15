@@ -8204,6 +8204,7 @@ impl VfsEngine for VfsLocalFileSystem {
         offset: u64,
         size: u32,
         buffered: bool,
+        repeated_page_fill: bool,
     ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
         use tidefs_vfs_engine::FixedReadRefusal;
         if self.timestamp_policy != TimestampPolicy::Noatime
@@ -8221,7 +8222,8 @@ impl VfsEngine for VfsLocalFileSystem {
             return Err(FixedReadRefusal::Unavailable);
         }
         self.fs.prepare_fixed_open_read(
-            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only, buffered,
+            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only,
+            buffered, repeated_page_fill,
         )
     }
 

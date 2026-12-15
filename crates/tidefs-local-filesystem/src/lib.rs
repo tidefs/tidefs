@@ -3507,10 +3507,10 @@ impl SharedPoolDatasetOwner {
     // read-only VFS wrapper alone does not make the backing store fixed.
     fn prepare_fixed_open_read(
         &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
-        buffered: bool,
+        buffered: bool, repeated_page_fill: bool,
     ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
         use tidefs_local_object_store::worker_budget::OptionalWorkerRefusal;
-        use tidefs_vfs_engine::FixedReadRefusal;
+        use tidefs_vfs_engine::{FixedReadData, FixedReadRefusal};
         // A read-only child mount does not fix a writable Pool's view.
         if !self.supports_open_read() || (self.attached && read_only) || (buffered && !read_only) {
             return Err(FixedReadRefusal::Unavailable);
@@ -3560,7 +3560,8 @@ impl SharedPoolDatasetOwner {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, retained.then_some(&owner.direct_manifest_stats), offset, len, buffered,
+                    reader, keyspace, &view, retained.then_some(&owner.direct_manifest_stats),
+                    offset, len, buffered, repeated_page_fill,
                 );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
@@ -3568,19 +3569,21 @@ impl SharedPoolDatasetOwner {
                 });
                 let data = if buffered {
                     read.and_then(|bytes| match bytes {
-                        Some(bytes) => Ok((bytes, Some(view.file.size))),
+                        Some(bytes) => Ok(FixedReadData {
+                            reply_len: bytes.len().min(len), bytes, visible_size: Some(view.file.size),
+                        }),
                         None => owner.borrow().read_buffered_with_retained_manifest(
                             &owner.read_cache_budget, inode, offset, len,
-                        ).map(|(bytes, size)| (bytes, Some(size))),
+                        ).map(|(bytes, size)| FixedReadData::exact(bytes, Some(size))),
                     })
                 } else if read_only {
                     read.and_then(|bytes| match bytes {
                         Some(bytes) => Ok(bytes),
                         None => owner.direct_member_read(inode, offset, len),
-                    }).map(|bytes| (bytes, None))
+                    }).map(|bytes| FixedReadData::exact(bytes, None))
                 } else {
                     owner.complete_mutable_open_read(&view, binding, offset, len, read)
-                        .map(|bytes| (bytes, None))
+                        .map(|bytes| FixedReadData::exact(bytes, None))
                 };
                 drop(view);
                 let result = data.map_err(|error| vfs_engine_impl::map_errno(&error));
@@ -24158,7 +24161,7 @@ mod orphan_index_integration_tests {
         let manifest_stats = &primary.direct_manifest_stats;
         for _ in 0..2 {
             let plan = MemberReadPlan::prepare_for_open(
-                held.source.pin().unwrap(), keyspace, &held, Some(manifest_stats), span as u64, span, false,
+                held.source.pin().unwrap(), keyspace, &held, Some(manifest_stats), span as u64, span, false, false,
             ).unwrap().unwrap();
             assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
         }

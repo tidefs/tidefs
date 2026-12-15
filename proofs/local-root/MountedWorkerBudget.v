@@ -134,3 +134,30 @@ Qed.
 
 Print Assumptions transient_view_needs_fixed_credited_buffered_request.
 Print Assumptions two_slots_bound_transient_views.
+
+(* A larger cache fill does not grant another member read or enlarge the
+   caller's reply. Limits here are in complete 4 KiB pages. *)
+Definition verified_forward_pages frame_remaining file_remaining :=
+  Nat.min 8 (Nat.min frame_remaining file_remaining).
+
+Theorem verified_forward_window_stays_within_frame_and_file frame_remaining file_remaining :
+  let pages := verified_forward_pages frame_remaining file_remaining in
+  pages <= 8 /\ pages <= frame_remaining /\ pages <= file_remaining.
+Proof.
+  unfold verified_forward_pages. repeat split; lia.
+Qed.
+
+Definition select_fixed_window repeated credited verified frame_remaining file_remaining :=
+  if repeated && credited && verified
+  then verified_forward_pages frame_remaining file_remaining else 0.
+
+Theorem fixed_window_requires_repeat_credit_and_verification
+    repeated credited verified frame_remaining file_remaining :
+  1 < select_fixed_window repeated credited verified frame_remaining file_remaining ->
+  repeated = true /\ credited = true /\ verified = true.
+Proof.
+  unfold select_fixed_window. destruct repeated, credited, verified; simpl; tauto || lia.
+Qed.
+
+Print Assumptions verified_forward_window_stays_within_frame_and_file.
+Print Assumptions fixed_window_requires_repeat_credit_and_verification.

@@ -590,7 +590,22 @@ pub enum FlushEffect {
 
 /// Fixed-view read result. Buffered reads carry EOF from the same view.
 #[cfg(feature = "alloc")]
-pub type FixedReadData = (Vec<u8>, Option<u64>);
+pub struct FixedReadData {
+    /// Requested bytes, optionally followed by a verified forward window.
+    pub bytes: Vec<u8>,
+    /// File size from the same fixed view, when the engine can establish it.
+    pub visible_size: Option<u64>,
+    /// Reply prefix in `bytes`; extra bytes are only for a cache fill.
+    pub reply_len: usize,
+}
+
+#[cfg(feature = "alloc")]
+impl FixedReadData {
+    /// Construct a reply that contains only the requested bytes.
+    pub fn exact(bytes: Vec<u8>, visible_size: Option<u64>) -> Self {
+        Self { reply_len: bytes.len(), bytes, visible_size }
+    }
+}
 
 /// Completion after the carrier relinquishes its receive buffer.
 #[cfg(feature = "alloc")]
@@ -958,6 +973,7 @@ pub trait VfsEngine {
         _offset: u64,
         _size: u32,
         _buffered: bool,
+        _repeated_page_fill: bool,
     ) -> Result<FixedRead, FixedReadRefusal> {
         Err(FixedReadRefusal::Unavailable)
     }

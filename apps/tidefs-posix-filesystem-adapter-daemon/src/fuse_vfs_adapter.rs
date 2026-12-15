@@ -3893,11 +3893,11 @@ impl FuseVfsAdapter {
         {
             return None;
         }
-        self.prepare_host_pinned_read(&handle, offset as u64, size, false)
+        self.prepare_host_pinned_read(&handle, offset as u64, size, false, false)
     }
 
     fn prepare_host_pinned_read(
-        &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool,
+        &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool, repeated_page_fill: bool,
     ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
         let mut completion = self.fixed_read_completion.lock().ok()?;
         for slot in completion.iter_mut() {
@@ -3915,7 +3915,7 @@ impl FuseVfsAdapter {
             }
             return None;
         };
-        let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered);
+        let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered, repeated_page_fill);
         match admission {
             Ok(start) => Some((slot, start)),
             Err(refusal) => {
@@ -3946,11 +3946,15 @@ impl FuseVfsAdapter {
         start(Box::new(move |result| {
             drop(pending);
             match result {
-                Ok((bytes, size)) => {
+                Ok(data) => {
+                    let reply_bytes = &data.bytes[..data.reply_len];
                     if let Some((ticket, plan, window)) = fill {
-                        Self::install_read_fill(ticket, plan, window, size, &bytes);
+                        match window.filter(|_| data.bytes.len() > data.reply_len) {
+                            Some(page) => ticket.install_forward(page, &data.bytes),
+                            None => Self::install_read_fill(ticket, plan, window, data.visible_size, reply_bytes),
+                        }
                     }
-                    reply.data(&bytes);
+                    reply.data(reply_bytes);
                 }
                 Err(error) => {
                     drop(fill);
@@ -6174,7 +6178,10 @@ impl FuseVfsAdapter {
                 && self.fixed_host_reader()
                 && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
         }) {
-            if let Some(start) = self.prepare_host_pinned_read(&resolved_engine_fh, plan.offset, plan.size, true) {
+            let repeated_page_fill = fixed_page && repeated_window.is_some() && fill_ticket.is_some();
+            if let Some(start) = self.prepare_host_pinned_read(
+                &resolved_engine_fh, plan.offset, plan.size, true, repeated_page_fill,
+            ) {
                 let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
                 self.start_host_pinned_read(start, fh, true, reply.take().expect("FUSE read reply"), fill, timer);
                 return Ok(None);
