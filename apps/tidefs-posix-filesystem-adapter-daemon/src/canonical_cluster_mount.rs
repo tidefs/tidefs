@@ -799,7 +799,12 @@ pub fn run_quorum_mount(
     check_fuse_path()?;
     runtime
         .block_on(queue.check_mounted_view())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
+        .map_err(|error| {
+            io::Error::other(routed_failure(
+                format!("pre-mount quorum view check failed ({:?})", error.kind()),
+                queue.first_failed_route(),
+            ))
+        })?;
     if fs::read_dir(path)?.next().transpose()?.is_some() {
         return Err(io::Error::other("need an empty mount directory"));
     }

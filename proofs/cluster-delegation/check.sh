@@ -25,6 +25,7 @@ set -- "$@" stop_preempts_new_request
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return
+set -- "$@" mount_view_diagnostic_requires_failed_view
 set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh
 set -- "$@" interrupted_edit_keeps_pending interrupted_edit_exact
 set -- "$@" first_write_failure_sticks write_report_pending_exact

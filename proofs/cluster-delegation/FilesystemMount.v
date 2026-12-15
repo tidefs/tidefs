@@ -820,6 +820,16 @@ Theorem mount_error_reports_only_exact_return serving_failed returned index :
   serving_failed = true /\ returned = Some index.
 Proof. destruct serving_failed, returned; simpl; intuition congruence. Qed.
 
+(* A pre-mount view failure can name a route, not a cause or a grant
+   outcome. Later setup errors must not carry a failed-view diagnostic. *)
+Definition mount_view_diagnostic (view_ok : bool) (first_failed_route : option nat) :=
+  if view_ok then None else Some first_failed_route.
+
+Theorem mount_view_diagnostic_requires_failed_view ready route reported :
+  mount_view_diagnostic ready route = Some reported <->
+  ready = false /\ route = reported.
+Proof. destruct ready; simpl; intuition congruence. Qed.
+
 Theorem mount_success_requires_confirmed_return serving_failed returned :
   fst (stopped_mount_result serving_failed returned) = false <->
   serving_failed = false /\ exists index, returned = Some index.
