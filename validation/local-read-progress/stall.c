@@ -139,8 +139,9 @@ ssize_t write(int fd, const void *buf, size_t count) {
     // Fail before even the header so the other member can hold the only
     // complete new reservation regardless of guest/device write caching.
     const unsigned char *header = buf;
+    const char *ceiling_trace = getenv("TIDEFS_TEST_CEILING_APPEND_LOG");
     int ceiling = count == 96 && (getenv("TIDEFS_TEST_STALL_CEILING_APPEND") ||
-                  getenv("TIDEFS_TEST_ARM_CEILING_SYNC")) && !memcmp(header, "VLOSREC1", 8) &&
+                  getenv("TIDEFS_TEST_ARM_CEILING_SYNC") || ceiling_trace) && !memcmp(header, "VLOSREC1", 8) &&
                   !memcmp(header + 56, "TFSPRGHW", 8);
     if (ceiling && getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, 0)) {
         errno = EIO;
@@ -148,6 +149,13 @@ ssize_t write(int fd, const void *buf, size_t count) {
     }
     int probe = before_member_write(fd, buf, count);
     ssize_t result = real(fd, buf, count);
+    const char *ceiling_member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (ceiling && result == 96 && ceiling_trace && ceiling_member && exact_member(fd, ceiling_member)) {
+        int saved = errno;
+        int log = open(ceiling_trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(191);
+        errno = saved;
+    }
     if (ceiling && result == 96 && getenv("TIDEFS_TEST_ARM_CEILING_SYNC")) {
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         if (member && exact_member(fd, member)) {
@@ -438,13 +446,22 @@ static void count_cold_member_sync(int fd) {
     errno = saved;
 }
 
+static int receipt_prepay_sync_gate(int fd) {
+    static atomic_uint count;
+    const char *nth = getenv("TIDEFS_TEST_PREPAY_SYNC_ORDINAL");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    return !nth || (arm && member && !access(arm, F_OK) && exact_member(fd, member)
+        && atomic_fetch_add(&count, 1) + 1 == strtoul(nth, NULL, 10));
+}
+
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
     count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
         && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
-        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && receipt_prepay_sync_gate(fd) && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
@@ -463,7 +480,7 @@ int fdatasync(int fd) {
     count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
         && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
-        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && receipt_prepay_sync_gate(fd) && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
