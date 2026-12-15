@@ -56003,6 +56003,10 @@ budget. A [Linux 7.4-rc6 repeat](../validation/clustered-filesystem/README.md#st
 also traced the mount-wide `SYNCFS` request and its `EINTR` reply before
 grant return. A successor read the unchanged file.
 
+**Taken — session 6952, stop native clustered FUSE after canceled receive readiness.**
+Check shutdown if Linux removes a request between readiness and device
+read. Keep dispatched edits on their existing confirmation path.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
