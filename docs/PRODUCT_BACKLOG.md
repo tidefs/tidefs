@@ -55885,6 +55885,11 @@ and exact grant return are unchanged.
 successor read the unchanged file. A write that had already committed
 still completed before the holder returned its grant.
 
+**Taken — session 6952, stop native clustered FUSE resize and rename preflight.**
+Interrupt the read-only checks before a size or name edit. Verify that
+the original grant returns without submitting the edit and that pending
+requests keep their existing recovery path.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
