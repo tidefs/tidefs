@@ -31925,9 +31925,11 @@ median warm p95 was 181 µs on TideFS, 41 µs on OpenZFS, and
 median mixed scan rate. The reference uses loopback and one storage
 replica. No runtime change landed.
 
-**Taken — session 1550, forward fills fit spare credit.**
-Retain the largest whole-page prefix that fits the existing spare budget.
-Use one admission turn and leave victims, other datasets, and the reply alone.
+**Verified forward fills use the pages that fit under pressure.**
+The [mounted pressure check](../validation/local-read-progress/README.md#check-forward-fills-under-cache-pressure)
+retained four pages where the old path retained one. Three nearby
+reads became cache hits without evicting a file or borrowing credit.
+The ordinary one-page fallback remains when fewer than two pages fit.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

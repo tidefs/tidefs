@@ -279,6 +279,15 @@ four pages in the root dataset. Repeat an aligned 4 KiB read and check
 that the fill stays within that room. Verify the following seven reads,
 exact Pool charges, EOF, and unchanged eviction and sibling counters.
 
+On Linux 7.0.0-44 the four paired rounds left room for four complete
+pages after charging the resident files and tables. The baseline
+(`tidefs/tidefs@93d6b968ee`) retained one page. The candidate retained
+four and hit on three of the seven following reads. The median sum of
+those seven reads was 5.11 ms before and 5.21 ms after, with ranges of
+4.84–8.21 and 4.60–5.44 ms. These timings describe the tested
+pressure point, not the throughput of a full scan or physical I/O.
+With spare room, the existing eight-page fill still passed.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
