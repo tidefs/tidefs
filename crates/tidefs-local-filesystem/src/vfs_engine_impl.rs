@@ -2062,7 +2062,7 @@ impl VfsLocalFileSystem {
         let live_mount = fs
             .dataset_catalog()
             .lookup(name)
-            .map(|dataset_id| *dataset_id.as_bytes() == fs.mounted_dataset_id())
+            .map(|dataset_id| fs.filesystem_is_attached(dataset_id))
             .unwrap_or(false);
         let mut hazards = Vec::new();
         if child_count > 0 {
@@ -2073,6 +2073,15 @@ impl VfsLocalFileSystem {
         }
         if live_mount {
             hazards.push("a live mount".to_string());
+        }
+        if object_label == "filesystem" && !hazards.is_empty() {
+            return live_admin_error(
+                1,
+                format!(
+                    "filesystem destroy: '{name}' has {}; remove its snapshots and child datasets and unmount it before destroying it",
+                    hazards.join(", ")
+                ),
+            );
         }
         if !hazards.is_empty() && !force {
             return live_admin_error(
@@ -2126,12 +2135,6 @@ impl VfsLocalFileSystem {
         }
         if dataset_type != DatasetType::Filesystem {
             return live_admin_error(1, "object destroy: unsupported object type");
-        }
-        if child_count != 0 || snapshot_count != 0 || live_mount {
-            return live_admin_error(
-                1,
-                "filesystem destroy: recursive or live destruction is not implemented; destroy snapshots and children and unmount the target first",
-            );
         }
         let id = match fs.destroy_filesystem_dataset(name) {
             Ok(id) => id,

@@ -23,6 +23,14 @@ Proof.
   repeat rewrite andb_true_iff. rewrite Nat.eqb_eq. tauto.
 Qed.
 
+Definition admits_filesystem_destroy_target (_force mounted children snapshots : bool) :=
+  negb (mounted || children || snapshots).
+
+Theorem force_never_overrides_filesystem_destroy_prerequisites force mounted children snapshots :
+  mounted = true \/ children = true \/ snapshots = true ->
+  admits_filesystem_destroy_target force mounted children snapshots = false.
+Proof. destruct mounted, children, snapshots; simpl; intuition discriminate. Qed.
+
 (* A mounted owner supplies the exclusive claim, not authentication for a
    different detached filesystem selected through the shared catalog. *)
 Theorem live_owner_still_requires_detached_authentication quiet leaf admitted recovered :

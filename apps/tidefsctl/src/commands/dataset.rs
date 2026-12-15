@@ -447,7 +447,7 @@ pub struct DatasetDestroyArgs {
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
 
-    /// Required when the object has children, snapshots, or a live mount
+    /// Request force where supported; does not bypass filesystem destroy prerequisites
     #[arg(long = "force")]
     pub force: bool,
 
@@ -1540,38 +1540,14 @@ fn destroy_admission_from_catalog(
 fn require_destroy_admission(
     path: &str,
     admission: &DestroyAdmission,
-    force: bool,
 ) -> Result<(), String> {
-    if !admission.has_hazards() || force {
+    if !admission.has_hazards() {
         return Ok(());
     }
     Err(format!(
-        "object '{path}' has {}; retry with --force to destroy it",
+        "filesystem '{path}' has {}; remove its snapshots and child datasets and unmount it before destroying it",
         admission.hazards().join(", ")
     ))
-}
-
-#[cfg(test)]
-fn destroy_catalog_subtree(catalog: &mut DatasetCatalog, path: &str) -> Result<usize, String> {
-    let prefix = format!("{path}/");
-    let mut descendants: Vec<String> = catalog
-        .list_all()
-        .into_iter()
-        .map(|(entry_path, _, _, _, _, _)| entry_path)
-        .filter(|entry_path| entry_path.starts_with(&prefix))
-        .collect();
-    descendants.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| right.cmp(left)));
-    let mut destroyed = 0;
-    for descendant in descendants {
-        catalog
-            .destroy(&descendant)
-            .map_err(|err| format!("catalog error destroying '{descendant}': {err}"))?;
-        destroyed += 1;
-    }
-    catalog
-        .destroy(path)
-        .map_err(|err| format!("catalog error destroying '{path}': {err}"))?;
-    Ok(destroyed + 1)
 }
 
 #[derive(Args, Debug)]
@@ -3082,10 +3058,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         let catalog = runtime.dataset_catalog();
         let id = require_catalog_object_type(catalog, &name, object_type)?;
         let admission = destroy_admission_from_catalog(catalog, &name, None)?;
-        require_destroy_admission(&name, &admission, args.force)?;
-        if admission.has_hazards() {
-            return Err("recursive or live filesystem destruction is not implemented; destroy snapshots and children and unmount the target first".into());
-        }
+        require_destroy_admission(&name, &admission)?;
         let key = super::required_root_authentication_key(command)?;
         tidefs_local_filesystem::check_detached_filesystem_destroy(runtime, id, key)
             .map_err(|error| error.to_string())?;
@@ -3552,7 +3525,7 @@ mod dataset_lifecycle_command_tests {
     }
 
     #[test]
-    fn destroy_admission_requires_force_for_children_snapshots_or_live_mount() {
+    fn destroy_admission_reports_children_snapshots_and_live_mount() {
         let mut catalog = catalog_with(&[
             ("data", DatasetType::Filesystem),
             ("data/child", DatasetType::Filesystem),
@@ -3567,24 +3540,11 @@ mod dataset_lifecycle_command_tests {
             destroy_admission_from_catalog(&catalog, "data", Some(DatasetId::from_bytes(mounted_dataset_id))).unwrap();
         assert_eq!(admission.snapshot_count, 1);
         assert!(admission.has_hazards());
-        let err = require_destroy_admission("data", &admission, false).unwrap_err();
-        assert!(err.contains("--force"));
-        assert!(require_destroy_admission("data", &admission, true).is_ok());
-    }
-
-    #[test]
-    fn forced_destroy_removes_descendants_before_parent() {
-        let mut catalog = catalog_with(&[
-            ("data", DatasetType::Filesystem),
-            ("data/child", DatasetType::Filesystem),
-            ("data/child/grand", DatasetType::Filesystem),
-        ]);
-
-        let destroyed = destroy_catalog_subtree(&mut catalog, "data").unwrap();
-        assert_eq!(destroyed, 3);
-        assert!(!catalog.contains("data"));
-        assert!(!catalog.contains("data/child"));
-        assert!(catalog.contains("root"));
+        let err = require_destroy_admission("data", &admission).unwrap_err();
+        for blocker in ["1 child object(s)", "1 snapshot(s)", "a live mount"] {
+            assert!(err.contains(blocker), "{err}");
+        }
+        assert!(!err.contains("--force"), "{err}");
     }
 
     #[test]
