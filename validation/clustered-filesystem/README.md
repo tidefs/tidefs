@@ -2416,6 +2416,20 @@ also passed. These tests kept the mountpoints stable.
 
 Trial log SHA-256: `4d0d531722af0c0b431498f280ffbb194659c238257f3321cc652a623bfd25ec`.
 
+### Check that an exec'd child does not inherit the FUSE channel
+
+On Linux `6.8.0-147-generic`, a shell started from a mounted libfuse3 test
+process inherited TideFS's duplicate `/dev/fuse` descriptor. The same test
+found no `/dev/fuse` descriptor in the child after TideFS switched to
+`F_DUPFD_CLOEXEC`. The libfuse3 CLI also passed the real mount-refusal,
+unprivileged handback, and stop-before-`FUSE_INIT` tests. The change does
+not alter how the carrier selects a mount to detach.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Open descriptor inherited by child | `7840984e0c3ee04489736d2a9969434fdf8e094f28435da5cca99fe99e62038d` |
+| Fixed libfuse3 unit suite | `51a653ca9a5badab33502dc393f64eb1554ba51cf98eb6a8ab8e601192d8819c` |
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.

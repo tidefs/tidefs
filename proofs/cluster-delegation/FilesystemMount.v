@@ -153,6 +153,20 @@ Theorem pure_linux_mount_uses_only_supported_target_metadata mode :
   pure_linux_root_mode None = None /\ may_return Idle true = true.
 Proof. repeat split. Qed.
 
+(* Duplication keeps the same open device and sets close-on-exec in one
+   step. This models the carrier's copy, not the library's original. *)
+Definition libfuse3_copy_channel (device : nat) (duplicated : bool) : option (nat * bool) :=
+  if duplicated then Some (device, true) else None.
+
+Definition channel_after_exec (channel : option (nat * bool)) : option nat :=
+  match channel with Some (device, false) => Some device | _ => None end.
+
+Theorem libfuse3_channel_copy_preserves_device_and_closes_on_exec device duplicated :
+  libfuse3_copy_channel device duplicated =
+    (if duplicated then Some (device, true) else None) /\
+  channel_after_exec (libfuse3_copy_channel device duplicated) = None.
+Proof. destruct duplicated; split; reflexivity. Qed.
+
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 

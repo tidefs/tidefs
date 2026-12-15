@@ -56459,8 +56459,10 @@ grant return after both ordinary unmount and signal shutdown at stable
 paths. A third holder read the unchanged bytes and returned its own grant.
 No runtime behavior changed.
 
-**Taken — session 6952, close the libfuse3 channel copy on exec.**
-Check descriptor inheritance at a real mount and preserve clustered handback.
+The [libfuse3 channel test](../validation/clustered-filesystem/README.md#check-that-an-execd-child-does-not-inherit-the-fuse-channel)
+reproduced an inherited `/dev/fuse` descriptor. TideFS now sets close-on-exec
+when it duplicates the channel. The child no longer inherits it, and
+clustered handback still passes.
 
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before

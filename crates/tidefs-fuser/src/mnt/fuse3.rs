@@ -54,15 +54,14 @@ impl Mount {
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // We dup the fd here as the existing fd is owned by the fuse_session, and we
-            // don't want it being closed out from under us:
-            // SAFETY: dup(2) is safe; fd is a valid open FUSE device fd.
-            let fd = unsafe { libc::dup(fd) };
+            // libfuse owns the original. Duplicate it with close-on-exec set
+            // atomically so an exec cannot inherit the channel we own.
+            // SAFETY: the live session owns fd; F_DUPFD_CLOEXEC takes a minimum fd.
+            let fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: fd was just returned by dup(2) and is a valid open fd.
-            // Ownership is transferred to File.
+            // SAFETY: fcntl returned a new descriptor owned by this code.
             let file = unsafe { File::from_raw_fd(fd) };
             Ok((Arc::new(file), mount))
         })
@@ -85,3 +84,42 @@ impl Drop for Mount {
 // contract, fuse_session internals are reference-counted and thread-safe,
 // so sending the pointer across threads is safe.
 unsafe impl Send for Mount {}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_channel_does_not_survive_exec() {
+        if !Path::new("/dev/fuse").exists() {
+            return;
+        }
+        let target = tempfile::tempdir().unwrap();
+        let (_channel, mount) = match Mount::new(target.path(), &[]) {
+            Ok(mount) => mount,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("/dev/fuse mount not permitted: {error}");
+                return;
+            }
+            Err(error) => panic!("mount: {}", error),
+        };
+        let result = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"for fd in /proc/self/fd/*; do
+    if [ "$fd" -ef /dev/fuse ]; then
+        printf 'child inherited %s for /dev/fuse\n' "$fd"
+        exit 1
+    fi
+done"#,
+            ])
+            .output();
+        drop(mount);
+        let result = result.unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+}
