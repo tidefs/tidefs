@@ -32068,6 +32068,11 @@ verifying the payload and 49 µs between handoff and worker planning.
 Trace the member transfer and verification separately before changing
 scan architecture. Don't tune cache lookup to close the warm gap.
 
+**Taken — session 1550, pinned payload attribution.**
+Measure member transfer, raw frame validation, and placement digest
+work inside exact mixed reads. Compare untraced batches and change no
+runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
