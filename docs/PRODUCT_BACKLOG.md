@@ -42614,6 +42614,27 @@ This covers already accepted writes on the private local raw singleton,
 not clustered block handback, buffered filesystem manifest pricing,
 or cold sibling victim selection.
 
+On VM 104, an 18 ms delay between a successful named `pwrite` and
+`fsync` reproduced the Writeback refusal after 596 flushes. Pool Runtime
+compared the admitted 9,190-byte claim against 7,975 bytes of current Data
+credit, excluding 1,241 bytes held by a peer. It did not ask the Store to
+place the successor. Unchanged control archive SHA-256:
+`b9d48f92b8f58639345e7ffa597753d3f762792e7e2a4f36c6679746f4965172`.
+
+The private replacement tried the exact selecting path only for an
+already accepted, mapped one-block overwrite. It completed three delayed
+flushes that the scalar check refused, with the recovery floor and peer
+claim unchanged. The delayed Writeback arm and both unmodified profiles
+flushed throughout all five refills and recovered the accepted files and
+whole named volume byte-for-byte after owner loss. All three kept the
+first fill at 258,080,768 bytes and 61 complete files, but all subsequent
+refills were short. Keep the candidate private: this does not establish
+power-loss durability or the equal-durability performance baseline, and
+the mapped writer still fails the sustained refill gate. Delayed candidate
+archive SHA-256 `10b404bc43e69865c17ead589545638f5a468fdd3296a604b9dcb0269401588e`;
+unmodified Strict and Writeback combined log SHA-256
+`01ce2d4ca5b667c82d8f8c64ebe0bfd6fbe8153da3fb49c4cb17a5e7b84d29f0`.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
