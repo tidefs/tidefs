@@ -55101,9 +55101,9 @@ attachment.
 and returns the unused grant. The Linux test confirmed the release on
 all three voters and a third writer read the unchanged file.
 
-**Taken — session 6952, recheck the clustered FUSE target after the mount quorum check.**
-Refuse a directory replaced during the verified-view check and return
-the unused grant. Keep the existing mount and teardown contracts.
+The same fixture now checks replacement after grant acquisition, before
+the quorum-view check. The mount refuses the new directory and returns
+the unused grant after the wait. The final path-based attach is not atomic.
 
 **Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
 stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),

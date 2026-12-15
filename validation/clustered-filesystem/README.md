@@ -292,8 +292,16 @@ it held open. If they differ, it refuses attachment and returns the
 unused grant. The test checks the exact release in all three journals,
 then verifies a third writer reads the original bytes and returns.
 
-The check detects replacement during handoff. It does not make the
-subsequent path-based mount atomic with the check.
+Run `--mounted --mount-election replaced` to replace the directory after
+grant acquisition, just before the quorum-view check. The old CLI mounted
+on the replacement. The new CLI checks the pinned directory's identity
+after the quorum wait, refuses the replacement, and returns the unused
+grant. On Linux 6.8.0-147, all three voters recorded the release at index 6.
+Neither directory nor the members changed, and a successor read the exact
+file and returned its own grant.
+
+The final check does not make the subsequent path-based mount atomic.
+Keep the mount path stable during attachment.
 
 <a id="withdraw-during-election"></a>
 **Withdraw during election.** Stop the leader just before sending

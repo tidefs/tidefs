@@ -56,9 +56,13 @@ ssize_t read(int fd, void *buf, size_t count)
    sending the first observation. These wrappers do not change its metadata. */
 static void hold_setup(const char *path)
 {
+    static unsigned setup_checks;
     const char *arm = getenv("TIDEFS_TEST_FUSE_OPEN_ARM");
-    if (getenv("TIDEFS_TEST_FUSE_SETUP") && arm &&
-        strcmp(path, "/dev/fuse") == 0 && unlink(arm) == 0)
+    if (!getenv("TIDEFS_TEST_FUSE_SETUP") || !arm || strcmp(path, "/dev/fuse") != 0)
+        return;
+    if (getenv("TIDEFS_TEST_FUSE_SETUP_SECOND") && setup_checks++ == 0)
+        return;
+    if (unlink(arm) == 0)
         hold_request(0);
 }
 
