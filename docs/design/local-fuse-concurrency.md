@@ -182,6 +182,36 @@ separately held member requests and a concurrent warm hit, exact data
 after release, a one-credit control, and a matched ordinary stream. This
 is not an attempt to speed up an isolated warm request.
 
+### Fixed local FUSE ring trial
+
+Do not adopt the single-dispatcher ring prototype. It registered two
+slots per possible CPU queue on one userspace ring. It reused the
+existing request parser and Pool cache, staged replies in the matching
+slots, and kept `/dev/fuse` for non-ring operations. The two carriers
+used the same 1 MiB transfer limit.
+
+On Linux 7.0.0-44, three paired runs used 4,096 advised 4 KiB reads per
+reader. A native reader checked the bytes and used separate warm files
+under concurrency. An untimed trace observed 64 commit-and-fetch calls
+for 64 advised ring reads and none on `/dev/fuse`. Pool counters
+confirmed owner cache hits. The runs checked short EOF, sibling Pool
+isolation, clean export, and legacy fallback with the kernel ring disabled.
+They did not qualify interrupted reads or teardown with a held worker.
+
+| Fixed read-only TideFS import | `/dev/fuse` reads/s | Ring reads/s |
+| --- | ---: | ---: |
+| One reader | 6,578–7,982 | 5,806–6,936 |
+| Four readers | 27,552–29,968 | 16,177–25,590 |
+
+A libfuse 3.18.3 control in the same guest used a patterned file with no
+Pool. The native reader measured 6,591–10,527 reads/s on `/dev/fuse`
+versus 13,840–18,408 on the ring with one reader, and 31,702–38,309
+versus 39,789–64,432 with four. That control establishes neither a
+TideFS gain nor the cause of the regression. A future carrier trial
+should account for the difference between dispatch and reply ownership
+before adding another queue. No product defaults or cache authority
+changed.
+
 ## Rebalance and rebake execution boundary
 
 The mounted `device remove` path moves receipt-backed objects, reconciles
