@@ -45363,6 +45363,18 @@ baseline, without changing the mounted retirement policy or enabling a
 new format on stock. Evidence SHA-256:
 `40b7c5d3496e990d1e89025455ed22f2aab3733377cccf05cc28cf71c36b55d3`.
 
+Adding the archived compact inline extent maps on the dense-leaf baseline
+met the uncapped first-fill target in both profiles (257,687,552 bytes,
+61 complete files). It still left every refill short, with 57–58 complete
+files. Both profiles made more than 240 named flushes in every refill
+and recovered the accepted image after owner loss. Some last file writes
+refused before Store staging with no named claim held. This rules out
+concurrent named claims as the only cause. Keep the format private: native
+extent-map readers do not decode this spelling. The next comparison must
+fund the actual selecting turn, not make the buffered claim cheaper by a
+fixed number. Evidence SHA-256:
+`8cf3664316d91ca16fbdf52c31f854be13b9a7feb1ae801ec216c639fca22c3d`.
+
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
 removing only the fixed control lane left 59 of 61 files complete in
