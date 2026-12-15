@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Count owner reads of untouched windows during repeated overwrites."""
+"""Count owner reads of untouched windows during repeated writes and reader reopens."""
 
 import argparse
 from contextlib import ExitStack
@@ -75,7 +75,48 @@ def observe(pool, body, advised, width, rng):
         return body, results
 
 
-def main(cli, scratch, rounds):
+def reopen_pass(pool, path, body, touched, reverse=False):
+    groups = [('untouched', [page for page in OFFSETS if page not in touched]), ('changed', touched)]
+    if reverse:
+        groups.reverse()
+    with path.open('rb', buffering=0) as reader:
+        fd = reader.fileno()
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        windows = invalidation.report(pool)['residency']['windows']
+        samples = {name: read_group(pool, fd, body, offsets, advised=False) for name, offsets in groups}
+        return dict(windows_at_open=windows, **samples)
+
+
+def observe_reopens(pool, body, mode, rng):
+    path = pool.mnt / 'hot'
+    with path.open('r+b', buffering=0) as writer:
+        # Warm the owner with ordinary reopens, not with page-discard advice.
+        prime = [reopen_pass(pool, path, body, [])['untouched'] for _ in range(3)]
+        assert [p['window_hits'] for p in prime] == [0, 0, len(OFFSETS)], prime
+        results = []
+        for epoch in range(EPOCHS):
+            width = 4 if mode == 'overlap-four' else 1
+            first = (7 * epoch) % (len(OFFSETS) - width + 1)
+            offset = ((64 + first) * PAGE if mode.startswith('overlap') else 17 * PAGE) + 29
+            data = rng.randbytes((width - 1) * PAGE + 8)
+            stop = offset + len(data)
+            touched = [] if mode == 'none' else [p for p in OFFSETS if p < stop and offset < p + PAGE]
+            assert len(touched) == (width if mode.startswith('overlap') else 0)
+            before = invalidation.report(pool)['residency']['windows']
+            assert before == len(OFFSETS), before
+            if mode != 'none':
+                assert data != body[offset:stop]
+                assert os.pwrite(writer.fileno(), data, offset) == len(data)
+                body = body[:offset] + data + body[stop:]
+            os.fsync(writer.fileno())
+            after = invalidation.report(pool)['residency']['windows']
+            passes = [reopen_pass(pool, path, body, touched, reverse=(epoch + lap) % 2 == 1)
+                      for lap in range(2)]
+            results.append(dict(epoch=epoch, windows_before=before, windows_after=after, passes=passes))
+        return body, results
+
+
+def main(cli, scratch, rounds, reader_reopen):
     require_private_runtime()
     configure('one')
     with tempfile.TemporaryDirectory(prefix='writable-overlap-demand-', dir=scratch) as root, ExitStack() as stack:
@@ -89,17 +130,24 @@ def main(cli, scratch, rounds):
             assert writer.write(body) == len(body)
             os.fsync(writer.fileno())
         pool.export()
-        cases = ((False, 1), (False, 4), (True, 1), (True, 4))
+        cases = (('none', 'disjoint', 'overlap-one', 'overlap-four') if reader_reopen else
+                 ((False, 1), (False, 4), (True, 1), (True, 4)))
         for seq in range(rounds):
-            for advised, width in cases[seq % 4:] + cases[:seq % 4]:
-                pool.mount(f'{seq}-{advised}-{width}', '--options', 'noatime')
+            for case in cases[seq % 4:] + cases[:seq % 4]:
+                pool.mount(f'{seq}-{case}', '--options', 'noatime')
                 try:
                     assert not os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
-                    body, rows = observe(pool, body, advised, width, rng)
+                    if reader_reopen:
+                        body, rows = observe_reopens(pool, body, case, rng)
+                        keys = dict(mode=case)
+                    else:
+                        advised, width = case
+                        body, rows = observe(pool, body, advised, width, rng)
+                        keys = dict(advised=advised, width=width)
                 finally:
                     pool.export()
                 for row in rows:
-                    print(json.dumps(dict(round=seq, advised=advised, width=width, **row)), flush=True)
+                    print(json.dumps(dict(round=seq, **keys, **row)), flush=True)
         pool.mount('verify', '--read-only')
         try:
             assert (pool.mnt / 'hot').read_bytes() == body
@@ -111,7 +159,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--reader-reopen', action='store_true', help='Reopen only the reader before each pass')
     parser.add_argument('--rounds', type=int, choices=range(1, 13), default=4)
     args = parser.parse_args()
     assert __debug__
-    main(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)
+    main(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reader_reopen)

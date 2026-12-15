@@ -919,6 +919,32 @@ not the hit rate of a selective-eviction implementation. The open,
 kernel-resident case does not justify adding work to the write path.
 Reopen or memory-pressure workloads may behave differently.
 
+### Count owner reads on writable reader reopens
+
+Run `writable-overlap-demand.py TIDEFSCTL SCRATCH --reader-reopen`.
+The writer stays open while the reader reopens for every warmup and
+post-write pass. The reader does not request kernel page discards.
+Each case starts with 32 warm owner windows and repeats one operation
+four times: sync without a write, a disjoint overwrite, or an overwrite
+that touches one or four of the original windows.
+
+Two runs on Linux 7.0.0-44 with the adapter from
+`tidefs/tidefs@dfcf417d99` verified 8,192 post-operation reads across
+32 writable imports. Both runs also checked the whole file after
+read-only reimport. All post-operation reads reached the owner cache.
+
+| Operation | Owner hits | Misses on touched windows | Misses on untouched windows |
+| --- | ---: | ---: | ---: |
+| Sync without a write | 2,048 | 0 | 0 |
+| Disjoint overwrite | 2,048 | 0 | 0 |
+| One-window overwrite | 0 | 64 | 1,984 |
+| Four-window overwrite | 0 | 256 | 1,792 |
+
+Reopen preserved the resident owner copy in both controls. After each
+overlapping overwrite, the first pass missed and the second rebuilt
+the cluster. These runs show repeat demand without forced discards;
+they do not measure an alternative write path or another filesystem.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same
