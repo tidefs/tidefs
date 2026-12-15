@@ -55591,6 +55591,11 @@ separate a run with no commit from a run that committed a new term but
 did not report readiness. Copies of the first run's journals recovered
 without bootstrap or member changes. Neither stall recurred under trace.
 
+**Taken — session 6952, classify separate-kernel FUSE startup stalls.**
+Inspect saved state disks from the Linux `6.8.0-155-generic` fixtures.
+Distinguish a missing console, a missing commit, and a missing readiness
+report without changing boot or election settings.
+
 **Clustered FUSE recovery after a split vote.** Four of six writes in the
 [leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
 succeeded. Two failed at the inode check with a split vote.
