@@ -32207,9 +32207,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, preserve disjoint writable read windows.**
-Try retaining a fully disjoint owner copy only after a bounded, ordinary
-local write. Keep whole-inode fallback and pending-fill revocation.
+**Preserve packed writable read windows across a bounded disjoint overwrite.**
+The [mounted comparison](../validation/mounted-ram-admission/README.md#check-packed-window-retention-after-an-overwrite)
+kept all 32 cached windows after an eight-byte write outside them and
+avoided 64 owner misses per case. Pending fills are still revoked. A
+write to a resident window, growth, append, and truncate use the
+existing whole-inode fallback.
 
 **Measured — an overwrite can evict nonoverlapping writable read windows.**
 The [mounted check](../validation/mounted-ram-admission/README.md#measure-writable-read-cache-invalidation)

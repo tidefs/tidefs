@@ -1398,6 +1398,7 @@ struct InodeOpenState {
 struct WriteDispatchFlags {
     write: u32,
     request_open: u32,
+    host_callback: bool,
 }
 
 impl InodeOpenState {
@@ -6409,6 +6410,7 @@ impl FuseVfsAdapter {
             WriteDispatchFlags {
                 write: write_flags,
                 request_open: 0,
+                host_callback: false,
             },
         )
     }
@@ -6515,7 +6517,7 @@ impl FuseVfsAdapter {
         // Fetch current inode attributes to check flags before admitting the write.
         // POSIX: immutable files reject all writes; append-only files reject
         // writes that do not land at end-of-file.
-        let (effective_offset, pre_write_size) = {
+        let (effective_offset, pre_write_size, write_kind) = {
             let e = self.engine.lock().unwrap();
             let attr = e.getattr(InodeId::new(ino), resolved_efh.as_ref(), ctx)?;
             let raw_flags = attr.flags.to_raw_flags();
@@ -6532,9 +6534,9 @@ impl FuseVfsAdapter {
             let append_position_admitted =
                 (is_writeback_cached && append_requested) || eof_offset == size as i64;
             enforce_append_only_write_guard(raw_flags, append_position_admitted)?;
-            (eof_offset, size)
+            (eof_offset, size, attr.kind)
         };
-        let _requested_size = Self::checked_write_end(effective_offset, data.len())?;
+        let requested_size = Self::checked_write_end(effective_offset, data.len())?;
 
         // ── POSIX O_DIRECT alignment and write path ──────────────────────
         // FOPEN_DIRECT_IO only tells the kernel to bypass its page cache.
@@ -6676,6 +6678,7 @@ impl FuseVfsAdapter {
                                             written,
                                             written_data,
                                             write_flags,
+                                            None,
                                         );
                                     }
                                 }
@@ -6765,6 +6768,24 @@ impl FuseVfsAdapter {
             Ok(written)
         } else {
             let efh = resolved_efh.ok_or(Errno::EBADF)?;
+            // Inspect the optional carrier before taking the engine lock.
+            // A block-volume barrier takes those locks in that order.
+            let bounded_end = (flags.host_callback
+                && self.local_linux_request_flags
+                && !self.guest_transport
+                && !self.force_direct_io
+                && !self.writeback_cache_enabled
+                && !page_cache_write
+                && !posix_direct_io
+                && !saved_append
+                && !append_requested
+                && self.local_read_retention == LocalReadRetention::Daemon
+                && self.dataset_id == Some(ROOT_DATASET_ID)
+                && self.timestamp_policy == TimestampPolicy::NoAtime
+                && write_kind == NodeKind::File
+                && requested_size <= pre_write_size
+                && self.block_volume.lock().is_ok_and(|volume| volume.is_none()))
+                .then_some(requested_size);
             let write_result = {
                 let e = self.engine.lock().unwrap();
                 // Capacity admission and allocation tracking are handled by the
@@ -6825,6 +6846,7 @@ impl FuseVfsAdapter {
                                         written,
                                         data,
                                         write_flags,
+                                        bounded_end.filter(|_| written as usize == data.len()),
                                     );
                                 }
                             }
@@ -6946,6 +6968,7 @@ impl FuseVfsAdapter {
         written: u32,
         data: &[u8],
         write_flags: u32,
+        bounded_overwrite_end: Option<u64>,
     ) {
         // Submit dirty extent to the writeback scheduler for
         // later flush/fsync writeback.
@@ -6970,7 +6993,13 @@ impl FuseVfsAdapter {
         let mut ds = self.dirty_state.lock().unwrap();
         ds.entry(ino).or_default().mark_dirty(offset, written);
         drop(ds);
-        self.invalidate_read_cache_entry(ino);
+        if let Ok(mut cache) = self.page_cache.lock() {
+            if let Some(end) = bounded_overwrite_end {
+                cache.invalidate_overwrite(ino, offset, end);
+            } else {
+                cache.invalidate(ino);
+            }
+        }
         let writeback_cache_aliases_write_page_cache = self
             .writeback_page_cache
             .as_ref()
@@ -10694,6 +10723,7 @@ impl Filesystem for FuseVfsAdapter {
             WriteDispatchFlags {
                 write: write_flags,
                 request_open: flags as u32,
+                host_callback: true,
             },
         );
         if diagnostic {
@@ -43574,6 +43604,7 @@ mod tests {
                 payload.len() as u32,
                 &payload,
                 FUSE_WRITE_CACHE,
+                None,
             );
         }
 
@@ -44291,6 +44322,7 @@ mod tests {
                 WriteDispatchFlags {
                     write: FUSE_WRITE_CACHE,
                     request_open: libc::O_WRONLY as u32 | libc::O_APPEND as u32,
+                    host_callback: false,
                 },
             )
             .expect("writeback cached append through guessed fh");
@@ -44325,6 +44357,7 @@ mod tests {
                 WriteDispatchFlags {
                     write: 0,
                     request_open: libc::O_WRONLY as u32 | libc::O_APPEND as u32,
+                    host_callback: false,
                 },
             )
             .expect("append through unknown fh with request flags");
@@ -44359,6 +44392,7 @@ mod tests {
                 WriteDispatchFlags {
                     write: 0,
                     request_open: libc::O_WRONLY as u32 | libc::O_APPEND as u32,
+                    host_callback: false,
                 },
             )
             .expect("append through guessed fh with request write flags");
@@ -46120,6 +46154,7 @@ mod tests {
                 WriteDispatchFlags {
                     write: FUSE_WRITE_CACHE,
                     request_open: 0,
+                    host_callback: false,
                 },
             )
             .expect("append write through guessed handle");
@@ -46134,6 +46169,7 @@ mod tests {
                 WriteDispatchFlags {
                     write: FUSE_WRITE_CACHE,
                     request_open: 0,
+                    host_callback: false,
                 },
             )
             .expect("second append write through guessed handle");

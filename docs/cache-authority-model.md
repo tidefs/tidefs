@@ -821,6 +821,24 @@ writable owner read path stalls under a full table. Use mutation and
 rollback witnesses, matched owner reads against the previous build and
 OpenZFS, and label any concurrency ceiling observed only in a unit test.
 
+### Keep packed read windows outside a bounded overwrite
+
+On a local Linux FUSE root, an ordinary buffered write can leave a
+packed owner-cache entry in place when it changes none of the entry's
+occupied windows. Require a fully accepted write within the size the
+serialized callback observed. Exclude append, direct I/O, writeback,
+strict mode, guest transport, and attached datasets. Retain only the
+packed cluster layout without a separate header or an EOF claim.
+Intersect the write interval with the occupied bitmap, not the cluster's
+span. A write to any occupied window evicts the whole entry.
+
+Check and retain the entry under the existing cache lock at the existing
+write publication point. Revoke all pending fills and discard the inode's
+demand history even when the resident entry survives. Retention allocates
+nothing and does not change the cache charge or kernel page policy.
+Uncertain writes, size-changing operations, and dataset replacement keep
+their existing invalidation rules.
+
 ### Carry visible EOF with the owner read
 
 At `tidefs/tidefs@e33e1a1de`, a miss at offset zero needs both the

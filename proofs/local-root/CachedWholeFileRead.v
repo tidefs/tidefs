@@ -2092,3 +2092,37 @@ Qed.
 Print Assumptions sibling_probes_are_bounded.
 Print Assumptions requester_is_not_a_sibling_probe.
 Print Assumptions fourth_sibling_after_requester_is_probed.
+
+(* An admitted ordinary overwrite stays below the observed EOF. Only a
+   complete cluster whose occupied ranges all miss the write survives. *)
+Definition slot_disjoint (base width start stop slot : nat) :=
+  (stop <=? base + slot * width) || (base + S slot * width <=? start).
+
+Definition keep_overwrite_cluster (trusted complete : bool)
+    (base width start stop eof : nat) (slots : list nat) :=
+  trusted && complete && (start <? stop) && (stop <=? eof) &&
+  forallb (slot_disjoint base width start stop) slots.
+
+Theorem kept_cluster_never_serves_an_overwritten_byte
+    trusted complete base width start stop eof slots slot byte :
+  keep_overwrite_cluster trusted complete base width start stop eof slots = true ->
+  In slot slots -> base + slot * width <= byte < base + S slot * width ->
+  byte < start \/ stop <= byte.
+Proof.
+  unfold keep_overwrite_cluster. rewrite andb_true_iff.
+  intros [_ Disjoint] Slot Covered.
+  rewrite forallb_forall in Disjoint. specialize (Disjoint slot Slot).
+  unfold slot_disjoint in Disjoint. rewrite orb_true_iff, !Nat.leb_le in Disjoint. lia.
+Qed.
+
+Theorem kept_cluster_stays_within_overwrite_authority
+    trusted complete base width start stop eof slots :
+  keep_overwrite_cluster trusted complete base width start stop eof slots = true ->
+  trusted = true /\ complete = true /\ start < stop /\ stop <= eof.
+Proof.
+  unfold keep_overwrite_cluster. repeat rewrite andb_true_iff.
+  rewrite Nat.ltb_lt, Nat.leb_le. tauto.
+Qed.
+
+Print Assumptions kept_cluster_never_serves_an_overwritten_byte.
+Print Assumptions kept_cluster_stays_within_overwrite_authority.

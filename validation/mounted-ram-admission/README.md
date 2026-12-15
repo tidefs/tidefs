@@ -860,6 +860,34 @@ to assess the cost of invalidation; syscall timing varied widely on
 this guest. The fixture does not change write coherence or establish
 an advantage over another filesystem.
 
+### Check packed window retention after an overwrite
+
+Run `writable-retain.py BASELINE CANDIDATE SCRATCH --rounds 4` in the
+[private Linux runtime](#verify-on-linux-fuse). The test rotates the
+build and case order on the same Pool. It compares a no-write sync,
+a write to a sibling inode, a disjoint or overlapping overwrite on the
+hot inode, sparse growth, append, and truncate. Every warmup and timed
+read checks the exact bytes. The test also checks the changed bytes,
+EOF on size changes, and both files after read-only reimport.
+
+Two runs on Linux 7.0.0-44 compared the candidate with
+`tidefs/tidefs@e3585032cf`. The runs checked 21,504 window reads across
+112 writable imports, including warmup. After a disjoint overwrite,
+the previous build hit 0, 0, and 32 windows over the three passes;
+the candidate hit all 32 on every pass without changing the existing
+131,268-byte charge. Both builds kept the windows in the no-write
+and sibling controls and evicted them in the other four mutation cases.
+
+This table reports medians of first-pass batch latencies in microseconds
+for each run. The Pool counters show the saved work; the guest timings
+vary too much for a general latency claim.
+
+| Operation | Baseline p50, runs 1 / 2 | Candidate p50, runs 1 / 2 | Baseline p95, runs 1 / 2 | Candidate p95, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Sync without a write | 717 / 2,574 | 1,165 / 1,488 | 25,509 / 17,321 | 6,017 / 30,046 |
+| Disjoint overwrite | 4,181 / 7,956 | 779 / 2,509 | 118,809 / 122,219 | 9,772 / 64,227 |
+| Overlapping overwrite | 2,443 / 4,537 | 9,655 / 2,978 | 39,269 / 120,235 | 143,818 / 106,134 |
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same

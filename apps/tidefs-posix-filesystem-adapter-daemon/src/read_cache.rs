@@ -1310,6 +1310,28 @@ impl ReadCacheEntry {
         (mask & (bit - 1)).count_ones() as usize * width
     }
 
+    // Check occupied slots only. A write in a sparse gap does not touch
+    // any bytes in the packed copy. Other layouts keep whole-inode fallback.
+    fn disjoint_cluster_write(&self, start: u64, end: u64) -> bool {
+        if self.layout != CopyLayout::Cluster || start >= end {
+            return false;
+        }
+        let base = u64::from(self.page) * WINDOW_UNIT;
+        if end <= base {
+            return true;
+        }
+        let mask = self.cluster_mask();
+        let width = self.cluster_width(mask) as u64;
+        let first = start.saturating_sub(base) / width;
+        if first >= u64::from(u128::BITS) {
+            return true;
+        }
+        let last = ((end - 1 - base) / width).min(u64::from(u128::BITS - 1));
+        let below_last = u128::MAX >> (u64::from(u128::BITS - 1) - last);
+        let at_or_above_first = u128::MAX << first;
+        mask & below_last & at_or_above_first == 0
+    }
+
     fn cluster_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
         // A naturally aligned larger body cannot touch the first page.
         // The header has no bitmap position or body preference.
@@ -2857,15 +2879,30 @@ impl ReadCache {
         self.evict_inode(ino);
     }
 
-    /// Remove derived data without changing which reads may fill. Ordinary
-    /// close without KEEP_CACHE can evict a copy while another handle reads.
-    pub(super) fn evict_inode(&mut self, ino: u64) {
+    /// At the ordinary write publication point, keep a complete sparse
+    /// cluster only if every resident range lies outside this overwrite.
+    pub(super) fn invalidate_overwrite(&mut self, ino: u64, start: u64, end: u64) {
+        self.revoke_fills(Some(ino));
+        if self.data.get(&ino).is_some_and(|entry| entry.disjoint_cluster_write(start, end)) {
+            self.forget_inode_demand(ino);
+        } else {
+            self.evict_inode(ino);
+        }
+    }
+
+    fn forget_inode_demand(&mut self, ino: u64) {
         self.forget_window_hint(ino);
         self.denied.forget(ino);
         if let Some(history) = &mut self.file_returns {
             history.take(ino);
         }
         self.hot_scan.forget(ino);
+    }
+
+    /// Remove derived data without changing which reads may fill. Ordinary
+    /// close without KEEP_CACHE can evict a copy while another handle reads.
+    pub(super) fn evict_inode(&mut self, ino: u64) {
+        self.forget_inode_demand(ino);
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             let tables = if self.data.is_empty() {
@@ -5131,6 +5168,30 @@ mod tests {
         cache.invalidate(1);
         assert_eq!(cache.get(1), None);
         assert_eq!(cache.used_bytes(), 0);
+    }
+
+    #[test]
+    fn bounded_overwrite_keeps_only_a_disjoint_cluster_and_revokes_its_fills() {
+        let mut cache = ReadCache::new(1);
+        grow_returning_pages(&mut cache);
+        let pos = |p: u64| p * WINDOW_UNIT;
+        let bytes = cache.used_bytes();
+        let slot = cache.reserve_fill(1).unwrap();
+        let other = cache.reserve_fill(2).unwrap();
+        for (start, end) in [(0, pos(64)), (pos(67), pos(68)), (pos(128), u64::MAX)] {
+            cache.invalidate_overwrite(1, start, end);
+            assert_eq!(cache.used_bytes(), bytes);
+            assert_eq!(cache.get_through_eof(1, pos(64), 1, 9), Some(vec![64]));
+        }
+        assert!(cache.pending_fills[slot].as_ref().unwrap().revoked);
+        assert!(!cache.pending_fills[other].as_ref().unwrap().revoked);
+        cache.invalidate_overwrite(1, pos(68) - 1, pos(68) + 1);
+        assert_eq!(cache.used_bytes(), 0);
+        assert!(cache.get_through_eof(1, pos(64), 1, 9).is_none());
+
+        cache.insert(1, b"complete".to_vec(), 9);
+        cache.invalidate_overwrite(1, pos(68), pos(68) + 1);
+        assert!(cache.get(1).is_none());
     }
 
     #[test]
