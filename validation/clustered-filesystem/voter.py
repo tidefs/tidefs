@@ -185,6 +185,8 @@ def main():
                    help='withhold an edit reply and check retained card and quorum custody')
     p.add_argument('--litex-card-lost-return', action='store_true',
                    help='withhold a clean handback receipt and recover the original card history')
+    p.add_argument('--litex-card-resize', action='store_true',
+                   help='resize a file at the quorum payload boundary and verify it after cold handback')
     p.add_argument('--litex-card-unused', action='store_true',
                    help='reject a grant below the required index and let a new holder take over without a guest boot')
     p.add_argument('--litex-card-both', action='store_true',
@@ -388,12 +390,13 @@ def main():
         if (waiter or args.mount_refused or os.geteuid() != 0 or int(os.environ.get('SUDO_UID', '0')) <= 0
                 or args.cli != (args.litex_card / 'bin/tidefsctl').resolve(strict=True)):
             p.error('run the card fixture with sudo and the same CLI from the card profile')
-    card_faults = (args.litex_card_lost_edit, args.litex_card_unused, args.litex_card_lost_return)
-    if any(card_faults) and not args.litex_card:
-        p.error('card fault scenarios require --litex-card')
-    if sum(card_faults) > 1:
-        p.error('select one card fault scenario')
-    if args.litex_card_both and (not args.litex_card or any(card_faults)
+    card_scenarios = (args.litex_card_lost_edit, args.litex_card_unused, args.litex_card_lost_return,
+                      args.litex_card_resize)
+    if any(card_scenarios) and not args.litex_card:
+        p.error('card scenarios require --litex-card')
+    if sum(card_scenarios) > 1:
+        p.error('select one card scenario')
+    if args.litex_card_both and (not args.litex_card or any(card_scenarios)
                                  or args.guest_module):
         p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
@@ -1801,7 +1804,8 @@ def main():
             with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as holder_dir:
                 private = Path(holder_dir)
                 owners = []
-                for holder in ((1, 2) if args.litex_card_both or args.litex_card_lost_return else (1,)):
+                cold_guest = args.litex_card_lost_return or args.litex_card_resize
+                for holder in ((1, 2) if args.litex_card_both or cold_guest else (1,)):
                     flags = holder_options(holder)
                     state = private / f'state{holder}'
                     state.mkdir(mode=0o700)
@@ -1817,7 +1821,8 @@ def main():
                 spec = private / 'selection.json'
                 spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
                                                 lost_edit=args.litex_card_lost_edit,
-                                                successor_args=owners[1] if args.litex_card_lost_return else None,
+                                                resize=args.litex_card_resize,
+                                                successor_args=owners[1] if cold_guest else None,
                                                 holder_args=owners if args.litex_card_both else owners[0])))
                 for entry in private.iterdir():
                     os.chown(entry, uid, gid)
@@ -1871,6 +1876,16 @@ def main():
                 return
             if args.litex_card_lost_return:
                 print('cluster LiteX card: a different holder read the exact voted file after cold boot', flush=True)
+                return
+            if args.litex_card_resize:
+                edits = committed_edits(journal(SLOTS[0]), 5)
+                expected = ((b'TFSSIZE1', 4031, b''), (b'TFSWRIT1', 4031, b'x'),
+                            (b'TFSSIZE1', 64, b''), (b'TFSSIZE1', 0, b''), (b'TFSWRIT1', 4031, b'z'))
+                require(tuple((p[:8], int.from_bytes(p[184:192], 'little'), p[192:]) for _, p in edits) == expected,
+                        'unexpected resize or boundary write reached quorum')
+                require(all(filesystem_decisions(journal(i), committed_only=False) == edits for i in SLOTS),
+                        'voters disagree or logged a rejected edit')
+                print('cluster LiteX card: all voters recorded only the five intended edits', flush=True)
                 return
             target, owner, log = start_mount(2)
             mounted.append((target, owner, log))

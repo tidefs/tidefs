@@ -259,7 +259,52 @@ static void file_sync_loss(int recover) {
     CHECK(open("/mnt/new-after-fence", O_RDONLY) == -1 && errno == EIO);
 }
 
+enum { QUORUM_FILE_MAX = 4032 };
+
+static void check_file_bytes(int fd, const unsigned char *expected, size_t size) {
+    unsigned char got[QUORUM_FILE_MAX + 1];
+    struct stat status;
+    CHECK(fstat(fd, &status) == 0 && status.st_size == (off_t)size);
+    CHECK(pread(fd, got, sizeof got, 0) == (ssize_t)size && memcmp(got, expected, size) == 0);
+    CHECK(pread(fd, got, 1, size) == 0);
+}
+
+static void quorum_file_resize(int cold) {
+    static const char seed[] = "canonical filesystem seed contents";
+    unsigned char expected[QUORUM_FILE_MAX] = {0};
+    int fd = open("/mnt/source", cold ? O_RDONLY : O_RDWR);
+    CHECK(fd >= 0);
+    if (!cold) {
+        for (size_t i = 0; i < 13; i++)
+            memcpy(expected + i * (sizeof seed - 1), seed, sizeof seed - 1);
+        check_file_bytes(fd, expected, 13 * (sizeof seed - 1));
+        CHECK(ftruncate(fd, QUORUM_FILE_MAX - 1) == 0);
+        check_file_bytes(fd, expected, QUORUM_FILE_MAX - 1);
+        CHECK(pwrite(fd, "x", 1, QUORUM_FILE_MAX - 1) == 1);
+        expected[QUORUM_FILE_MAX - 1] = 'x';
+        CHECK(pwrite(fd, "no", 2, QUORUM_FILE_MAX - 1) == -1 && errno == EFBIG);
+        CHECK(ftruncate(fd, QUORUM_FILE_MAX + 1) == -1 && errno == EFBIG);
+        check_file_bytes(fd, expected, QUORUM_FILE_MAX);
+        CHECK(ftruncate(fd, 64) == 0);
+        check_file_bytes(fd, expected, 64);
+        CHECK(close(fd) == 0);
+        fd = open("/mnt/source", O_RDWR | O_TRUNC);
+        CHECK(fd >= 0);
+        check_file_bytes(fd, expected, 0);
+        memset(expected, 0, sizeof expected);
+        CHECK(pwrite(fd, "z", 1, QUORUM_FILE_MAX - 1) == 1);
+        CHECK(fsync(fd) == 0);
+    }
+    expected[QUORUM_FILE_MAX - 1] = 'z';
+    check_file_bytes(fd, expected, QUORUM_FILE_MAX);
+    CHECK(close(fd) == 0);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-resize-read"))) {
+        quorum_file_resize(!strcmp(argv[1], "quorum-resize-read"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "quorum-lost-edit")) {
         static const char patch[] = "persisted by the LiteX card";
         int fd = open("/mnt/source", O_RDWR);

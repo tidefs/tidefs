@@ -726,15 +726,37 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     config = mapping(live)
     # Allow for a quorum operation, not just a local-memory round trip.
     config['file']['timeout'] = 1_000_000_000
+    raw = json.dumps(config).encode()
     lost_edit = selected.get('lost_edit', False)
+    resize = selected.get('resize', False)
     successor = selected.get('successor_args')
     require(not (lost_edit and successor), 'choose one quorum file fault')
     args = selected['holder_args']
-    mode, marker = (('quorum-lost-edit', b'PASSED Linux saw quorum edit EIO and synced local virtio-blk')
-                    if lost_edit else ('quorum-file', b'PASSED Linux synced quorum virtio-fs and local virtio-blk'))
-    reports = run_guest(kernel, initrd, card, peer, live, mode, 1, marker,
-                        board_map=json.dumps(config).encode(), configured=True,
-                        quorum={'file': (cli, args)}, cut_return='file' if successor else None)
+
+    def boot(mode, session, marker, holder, cut=None):
+        return run_guest(kernel, initrd, card, peer, live, mode, session, marker,
+                         board_map=raw, configured=True, quorum={'file': (cli, holder)}, cut_return=cut)
+
+    def check_return(reports, session):
+        returned = reports[2]
+        with live[1][2].open('rb') as state:
+            require(returned['closed'] > returned['opened']
+                    and load_history(state.fileno(), binding(file)) == (session, returned['closed'], False),
+                    'committed quorum return did not clear the exact card session')
+        print(f"PASSED quorum file handback at committed index {returned['closed']}", flush=True)
+
+    if resize:
+        require(successor, 'resize requires a different holder for cold readback')
+        check_return(boot('quorum-resize', 1, b'PASSED Linux synced quorum resize and refused crossing EOF limit', args), 1)
+        check_return(boot('quorum-resize-read', 2,
+                          b'PASSED Linux read exact resized file and block payload after cold handback', successor), 2)
+        return
+
+    if lost_edit:
+        boot('quorum-lost-edit', 1, b'PASSED Linux saw quorum edit EIO and synced local virtio-blk', args)
+    else:
+        reports = boot('quorum-file', 1, b'PASSED Linux synced quorum virtio-fs and local virtio-blk', args,
+                       cut='file' if successor else None)
     if lost_edit or successor:
         with live[1][2].open('rb') as state:
             session, opened, busy = load_history(state.fileno(), binding(file))
@@ -752,19 +774,9 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
         closed = recover(args, session)
         require(closed > opened, 'regressed recovered quorum return')
         print(f'PASSED recovered exact quorum file handback at committed index {closed}', flush=True)
-        reports = run_guest(kernel, initrd, card, peer, live, 'quorum-file-read', 2,
-                            b'PASSED Linux read both ports after quorum file handback',
-                            board_map=json.dumps(config).encode(), configured=True,
-                            quorum={'file': (cli, successor)})
-        session = 2
+        check_return(boot('quorum-file-read', 2, b'PASSED Linux read both ports after quorum file handback', successor), 2)
     else:
-        session = 1
-    returned = reports[2]
-    with live[1][2].open('rb') as state:
-        require(returned['closed'] > returned['opened']
-                and load_history(state.fileno(), binding(file)) == (session, returned['closed'], False),
-                'committed quorum return did not clear the exact card session')
-    print(f"PASSED quorum file handback at committed index {returned['closed']}", flush=True)
+        check_return(reports, 1)
 
 
 def quorum_block(kernel, initrd, card, peer, cli, work, spec):
