@@ -37828,6 +37828,16 @@ mutator. The comparison module has the same source as the landing, but
 this run used the earlier pinned FUSE/CLI package. It does not replace
 integrated package, physical power-loss or performance qualification.
 
+### M3: native symbolic link creation
+
+**Taken — session b851, ordinary native symlink creation.** Publish a
+new symlink through the existing authenticated create transaction,
+including target layout, content and placement. Extend prepared recovery
+with exact replay of that bounded request, not a second publisher. Check
+native readback, cold FUSE handback after an acknowledged VM cut, and a
+cut during publication. Unlink, rename and alias mutation remain
+separate. No clustered custody or FUSE directory change is in scope.
+
 ### M3: native VFS read-only handoff with a neighboring volume
 
 Native VFS now opens the closed canonical FUSE dataset even when the member
