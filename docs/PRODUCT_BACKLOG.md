@@ -56384,6 +56384,10 @@ followed the original directory after rename on both Linux kernels.
 Both descriptor methods still attached over a late mount or local file.
 The final attachment race remains open. No mount or grant behavior changed.
 
+**Taken — session 6952, read Linux FUSE root mode without opening the mount target.**
+Use metadata for the pure Linux mount path, preserve directory and regular-file
+targets, and check that ordinary and rejected clustered mounts still return grants.
+
 The final check also refuses a directory populated during setup. In the
 same Linux fixture, the old CLI mounted over the local file; the fixed
 CLI left it visible and unchanged and returned the unused grant.
