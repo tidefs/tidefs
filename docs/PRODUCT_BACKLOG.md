@@ -54898,6 +54898,10 @@ verified one overwrite after cold restart, and both holders returned
 their grants. The two warm trials opened a new connection before the
 cut, so warm-stream reuse remains unverified on this build.
 
+**Taken — session 6952, distinguish warm clustered FUSE stream expiry from reply spacing.**
+Measure the first edit send and the second connection choice on the VM
+switch. Keep the product reuse policy unchanged.
+
 **Clustered FUSE retry after a second interruption.** An append-only
 voter that skips an abandoned window now seals just the takeover allocator
 and the pending edit. In the [raw VM test](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery),
