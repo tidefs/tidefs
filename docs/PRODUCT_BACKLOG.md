@@ -55752,6 +55752,11 @@ held the range reply across `SIGTERM`. The native reader received `EINTR`
 and the holder returned its grant before the reply arrived. A dispatched
 edit still waits for its result, and pending edits still block return.
 
+**Taken — session 6952, stop a native clustered FUSE directory listing.**
+Hold the quorum reply for a retained directory handle and test whether
+the holder can stop without publishing names or waiting for the reply.
+Keep guest listings, dispatched edits, and grant fencing unchanged.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
