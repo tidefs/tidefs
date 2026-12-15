@@ -1684,6 +1684,71 @@ qualify unforced latency, shared workers across Pool processes, or OpenZFS
 parity. See [the read completion design](../../docs/design/local-fuse-concurrency.md#separate-writable-read-completion-from-the-owner)
 for the boundary a change must preserve.
 
+### Compare synced writes and buffered reopens
+
+In a disposable Linux guest with no imported ZFS pools, run the
+`--writable-reopens` mode of `fixed-ceph-reference.sh`. Use private
+mount and network namespaces and a fresh `/run` tmpfs. For example,
+run this command from the repository root as root:
+
+```sh
+unshare --mount --net --propagation private bash -ec '
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir /run/tidefs
+  exec bash "$@"
+' sh validation/local-read-progress/fixed-ceph-reference.sh \
+  /absolute/path/to/tidefsctl /absolute/path/to/scratch 4 --writable-reopens
+```
+
+The fixture rotates carrier and case order in each run. Each case warms
+32 windows of a 1 MiB file and runs eight cycles. A cycle writes eight
+bytes, calls `fsync`, and verifies two passes of 32 buffered 4 KiB reads.
+The writer stays open. The reader either opens for each pass or stays
+open across all cycles. The fixture requests random access but does not
+force page discard. The read phase includes reader open and close in
+the reopen case. Timing excludes seed, warmup, and status collection.
+
+Two four-round runs verified 32,768 post-write reads and 64 full files
+after export and reimport or a fresh client mount. The guest ran Linux
+`7.0.0-44-generic`. TideFS used the `tidefs/tidefs@836270f710` adapter
+and one cache reservation. The OpenZFS tool was `2.2.2-0ubuntu9.5`
+with kernel module `2.4.1-1ubuntu5.1`, `ashift=12`, 128 KiB records,
+BLAKE3 checksums, compression off, and `sync=standard`. CephFS `19.2.3`
+used one local file-backed OSD with replication size one, and client
+traffic stayed on loopback. All carriers used no-atime mounts. This
+compares the same application calls and exact reopen checks; it does
+not equalize client cache residency, internal I/O, or failure domains.
+
+The following tables report medians of 32 cycles per carrier and case
+in each run, in milliseconds. Phase medians do not sum to the cycle
+median.
+
+**Reader reopens for each pass**
+
+| Carrier | Write, runs 1 / 2 | Sync, runs 1 / 2 | Reads, runs 1 / 2 | Cycle, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS local FUSE | 5.54 / 7.89 | 122.09 / 116.45 | 154.21 / 186.64 | 323.11 / 366.42 |
+| OpenZFS | 0.05 / 0.26 | 12.33 / 22.68 | 1.02 / 6.11 | 14.45 / 37.13 |
+| CephFS FUSE | 4.40 / 4.72 | 66.71 / 83.44 | 211.45 / 277.64 | 328.02 / 436.70 |
+| CephFS kernel | 0.09 / 0.13 | 43.89 / 37.74 | 1.74 / 4.45 | 45.13 / 42.08 |
+
+**Reader stays open**
+
+| Carrier | Write, runs 1 / 2 | Sync, runs 1 / 2 | Reads, runs 1 / 2 | Cycle, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS local FUSE | 6.73 / 5.09 | 105.91 / 129.69 | 0.93 / 1.38 | 115.46 / 138.98 |
+| OpenZFS | 0.10 / 0.20 | 17.57 / 18.55 | 1.81 / 1.46 | 21.84 / 21.21 |
+| CephFS FUSE | 4.40 / 6.26 | 81.38 / 79.83 | 208.26 / 301.63 | 325.57 / 400.84 |
+| CephFS kernel | 0.06 / 0.22 | 29.21 / 44.91 | 1.11 / 4.33 | 32.31 / 63.95 |
+
+TideFS recorded 4,096 owner hits with reader reopens and zero owner
+probes with held readers. Across both modes, TideFS refreshed 128 times
+and copied 1,024 bytes. OpenZFS and kernel CephFS had lower cycle medians
+in both modes and runs. Compared with CephFS FUSE, TideFS had a lower
+held-reader cycle median, while the reopen medians were closer. These
+results do not separate the cost of FUSE requests from other parts of
+the read phase, or show crash recovery or distributed parity.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

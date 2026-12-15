@@ -32383,9 +32383,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, compare synced writable read reopens.**
-Run the same small overwrite, sync, and buffered read workload on local
-TideFS FUSE, stock OpenZFS, and a disposable singleton CephFS reference.
+**Measured — synced writable reopens still trail the kernel references.**
+The [mounted comparison](../validation/local-read-progress/README.md#compare-synced-writes-and-buffered-reopens)
+verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
+TideFS hit on every reopened read but took longer per write–sync–read
+cycle than OpenZFS and kernel CephFS in both runs.
 
 **Pool status counts packed read-window refresh work.**
 The [mounted check](../validation/mounted-ram-admission/README.md#count-packed-window-refresh-work)
