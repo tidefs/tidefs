@@ -15988,7 +15988,12 @@ the cluster checkset was
 With Coq 8.20.1, the focused `4367fd314` check used a scratch-only
 `Stdlib` to `Coq` import adjustment for `OrdinaryIntentBound.v`; both
 models checked with 24 closed obligations. Its checkset was
-`5e90d238f2bee444f1a679654f21ef543abc82f7b78765c4ae49b8fce5dcfe3a`.
+`5e90d238f2bee444f1a679654f21ef543abc82f7b78765c4ae49b8fce5dcfe3a`. Rocq 9.1.1 with Stdlib 9.0.0 then compiled and independently
+checked both unmodified models from `master` at `0d268882d`. All 24
+reported obligations were closed. The exact source and checker log
+manifest SHA-256 is
+`378447a973e759ad00498d4e5600f4f3443b2e543527a3ea886e80a67ed3af22`.
+This verifies those two models, not the full implementation refinement.
 
 The earlier narrow pending-prefix run hit page-table corruption after six
 passes; it did not establish the first corrupt write or blame unlink.
