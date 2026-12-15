@@ -8,6 +8,19 @@ pub const DISCARD: u8 = 6;
 /// Authenticated header-only mapping-preserving zero request.
 pub const WRITE_ZEROES: u8 = 7;
 const DISCARD_ALIGNMENT: u64 = 8;
+const REFUSED: u8 = 8;
+
+/// Only an OUT rejected before staging bytes may use this result. A failed
+/// publication or an unknown outcome is an ordinary error and fences the link.
+#[derive(Debug)]
+pub(crate) struct WriteNotAdmitted;
+
+impl std::fmt::Display for WriteNotAdmitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("named Pool refused the write before staging")
+    }
+}
+impl std::error::Error for WriteNotAdmitted {}
 
 /// Exclusive pin. `write_at` includes publication, even without FLUSH.
 pub trait Volume: StableIo {
@@ -162,7 +175,23 @@ impl Block {
         let terminal = range_edit || part + 1 >= count;
         let mut operation = None;
         if (op == 0 && part == 0) || (op != 0 && terminal) {
-            let data = if op == DISCARD {
+            let data = if op == 1 {
+                // The complete sector range is already validated above.
+                if let Err(error) = disk.write_at(sector * SECTOR as u64, &self.data) {
+                    if !error.get_ref().is_some_and(|cause| cause.is::<WriteNotAdmitted>()) {
+                        return Err(error);
+                    }
+                    if disk.generation() != self.grant.generation {
+                        return Err(io::Error::other("refused write changed the volume generation"));
+                    }
+                    self.data.clear();
+                    self.next = 0;
+                    self.cache.reply(frame, &self.grant, false)[63] |= REFUSED;
+                    self.cache.sign(&self.grant);
+                    return Ok(None);
+                }
+                Vec::new()
+            } else if op == DISCARD {
                 disk.discard(sector / DISCARD_ALIGNMENT, count as u64 / DISCARD_ALIGNMENT)?;
                 Vec::new()
             } else if op == WRITE_ZEROES {

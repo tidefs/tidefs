@@ -429,7 +429,10 @@ throughout the device.
 
 - `link_step` tracks the sector credit, 16-byte transfers and retry.
   Success requires the last sector. An expired reply cannot advance the
-  ordinal. A second expiry, loss during an operation or cancellation of
+  ordinal. An accepted refusal on the final block write produces a failed
+  completion without fencing. An accepted reply with the refusal bit on
+  another sector or operation cannot advance the lane. A second expiry,
+  loss during an operation or cancellation of
   an active exchange fences the session until a new grant or cold reset.
   A stalled packet prevents a new admission. The limit is 256 sectors for
   block data and 264 for file packets.

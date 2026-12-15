@@ -3,7 +3,7 @@
 //! manager supplies identity, persona, session material and descriptors.
 //! It must reserve the link before opening storage and positively confirm
 //! drain. No control request or root selection is accepted over Ethernet.
-use super::{io, link::Link, Block, Filesystem, Grant, Volume};
+use super::{block::WriteNotAdmitted, io, link::Link, Block, Filesystem, Grant, Volume};
 use std::path::{Path, PathBuf};
 use tidefs_guest_volume::{volume_serial, StableIo};
 use tidefs_local_filesystem::{
@@ -15,7 +15,7 @@ use tidefs_pool_import::{
     pool_import_owned_for_filesystem_mount, pool_import_owned_for_named_fixed_roster,
     PoolImportOwner,
 };
-use tidefs_pool_runtime::{PoolRuntime, PoolVolume};
+use tidefs_pool_runtime::{PoolRuntime, PoolRuntimeError, PoolVolume};
 use tidefs_posix_filesystem_adapter_daemon::{
     run_named_guest, run_named_guest_with_owner, MountAuthority, MountConfig, MountRuntimeOptions,
 };
@@ -153,8 +153,7 @@ impl StableIo for Disk<'_> {
     fn write_at(&mut self, at: u64, data: &[u8]) -> io::Result<()> {
         let first = at / BLOCK as u64;
         let skip = at as usize % BLOCK;
-        // mediated_request has checked the whole sector range. The private
-        // export pin excludes another writer between the read and publish.
+        // The export pin protects an unaligned read-modify-write.
         self.stage(|volume, runtime| {
             let mut window;
             let payload = if skip == 0 && data.len() % BLOCK == 0 {
@@ -166,9 +165,11 @@ impl StableIo for Disk<'_> {
                 window[skip..skip + data.len()].copy_from_slice(data);
                 &window
             };
-            volume
-                .write_blocks(runtime, first, payload)
-                .map_err(io::Error::other)
+            volume.write_blocks(runtime, first, payload).map_err(|error| match error {
+                // A failed claim leaves private edits and the shared ledger unchanged.
+                PoolRuntimeError::PhysicalNoSpace { .. } => io::Error::other(WriteNotAdmitted),
+                other => io::Error::other(other),
+            })
         })?;
         self.flush()
     }

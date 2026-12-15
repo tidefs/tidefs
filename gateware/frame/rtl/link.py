@@ -41,6 +41,7 @@ class LinkControl(LiteXModule):
         self.configured, self.online, self.op, self.count = Signal(), Signal(), Signal(3), Signal(9)
         self.put, self.take, self.packet_idle, self.sent = (Signal() for _ in range(4))
         self.accepted, self.expired, self.result_ready = Signal(), Signal(), Signal()
+        self.refused, self.refused_result = Signal(), Signal()
         self.idle, self.admit, self.sink_ready, self.source_valid = (Signal() for _ in range(4))
         self.launch, self.listen, self.result_valid, self.success = (Signal() for _ in range(4))
         self.fenced, self.retry, self.terminal, self.next_sector = (Signal() for _ in range(4))
@@ -57,7 +58,8 @@ class LinkControl(LiteXModule):
                     ((self.op < FLUSH) | range_edit) & (self.count != 0) &
                     (self.count <= Mux(self.file_frame, 264, 256)))
         writing = self.kind == WRITE
-        ack = self.listen & self.accepted & ~self.expired
+        may_refuse = ~self.file_frame & self.terminal & writing
+        ack = self.listen & self.accepted & ~self.expired & (~self.refused | may_refuse)
         finished = self.source_valid & self.take & (self.beat == 31)
         self.comb += [
             self.idle.eq((phase == idle) & self.packet_idle), self.admit.eq(run & self.idle),
@@ -67,14 +69,14 @@ class LinkControl(LiteXModule):
             self.listen.eq(live & (phase == wait)),
             self.next_sector.eq(~self.terminal & (finished | (ack & writing))),
             self.result_valid.eq(run & ((phase == good) | (phase == bad))),
-            self.success.eq(run & (phase == good)),
+            self.success.eq(run & (phase == good) & ~self.refused_result),
             self.abort_packet.eq(self.cancel | ~self.online | (phase == bad)),
         ]
         self.sync += (If(self.cold_reset,
             phase.eq(idle), self.ordinal.eq(0), self.total.eq(0), self.kind.eq(0),
-            self.beat.eq(0), self.retry.eq(0), self.fenced.eq(0)
+            self.beat.eq(0), self.retry.eq(0), self.fenced.eq(0), self.refused_result.eq(0)
         ).Elif(self.cancel,
-            phase.eq(idle), self.beat.eq(0), If(active, self.fenced.eq(1))
+            phase.eq(idle), self.beat.eq(0), self.refused_result.eq(0), If(active, self.fenced.eq(1))
         ).Elif(active & ~self.online,
             phase.eq(bad), self.fenced.eq(1), self.beat.eq(0)
         ).Elif(self.first,
@@ -93,10 +95,10 @@ class LinkControl(LiteXModule):
         .Elif(self.listen & self.expired,
             If(self.retry, phase.eq(bad), self.fenced.eq(1))
             .Else(phase.eq(launch), self.retry.eq(1))
-        ).Elif(ack, phase.eq(Mux(self.kind == READ, data, good)))
+        ).Elif(ack, phase.eq(Mux(self.kind == READ, data, good)), self.refused_result.eq(self.refused))
         .Elif(self.source_valid & self.take,
             self.beat.eq(self.beat + 1), If(self.beat == 31, phase.eq(good))
-        ).Elif(self.result_valid & self.result_ready, phase.eq(idle)))
+        ).Elif(self.result_valid & self.result_ready, phase.eq(idle), self.refused_result.eq(0)))
 
 
 class MacCapture(LiteXModule):
@@ -227,12 +229,15 @@ class StorageLink(LiteXModule):
 
         # Reconstruct the expected reply. The generation and the terminal
         # file response length must be covered by the same tag as the data.
+        refused = Signal()
+
         def header(reply):
             dest, src = self.mac_peer, self.mac_local
             if reply:
                 dest, src = src, dest
-            flags = Cat(C(int(reply), 1), ctrl.terminal & ~reading if reply else C(0, 1),
-                        flush, C(0, 5))
+            refusal = refused if reply and not file_frame else C(0, 1)
+            flags = Cat(C(int(reply), 1), ctrl.terminal & ~reading & ~refusal if reply else C(0, 1),
+                        flush, refusal, C(0, 4))
             return Cat(dest, src, C(0xb588, 16), C(1, 8), C(2 if reply else 1, 8),
                        C(int.from_bytes(domain, 'little'), 64), self.session,
                        self.attachment, command, sector, length, C(0, 14), ctrl.ordinal,
@@ -272,6 +277,17 @@ class StorageLink(LiteXModule):
                           (self.rx_data[:32] == expected[:32]) & (announces | (self.rx_data[32:] == 0)),
                           Mux(rx.position == 12, self.rx_data == self.generation, self.rx_data == expected))
             self.sync += If(rx.store & (rx.position == 15), self.response.eq(self.rx_data[32:]))
+        else:
+            # Byte 63 is the high lane of word 7. A terminal OUT refusal
+            # replaces STABLE with REFUSED; neither bit can be inferred.
+            reject = self.rx_data[56:] == Cat(C(1, 1), C(0, 1), flush, C(1, 1), C(0, 4))
+            normal = self.rx_data[56:] == Cat(C(1, 1), ctrl.terminal & ~reading, flush, C(0, 5))
+            matches = Mux(rx.position == 7,
+                          (self.rx_data[:56] == expected[:56]) & (normal | (writable & ctrl.terminal & reject)),
+                          Mux(rx.position == 12, version_ok & (~refused | (self.rx_data == self.generation)),
+                              self.rx_data == expected))
+            self.sync += If(rx.store & (rx.position == 7), refused.eq(reject))
+        self.comb += ctrl.refused.eq(refused if not file_frame else 0)
         self.comb += [
             # A local handoff must not turn a suffix of an old frame into
             # a new frame. Only the MAC bridge reset restarts framing.

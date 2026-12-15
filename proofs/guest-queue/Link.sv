@@ -5,10 +5,11 @@
 // transmitter must drain independently before the attachment becomes idle.
 module link_step(input clk, cold_reset, cancel, request, configured, online, file_frame,
     input [2:0] op, input [8:0] count,
-    input put, take, packet_idle, sent, accepted, expired, result_ready,
+    input put, take, packet_idle, sent, accepted, refused, expired, result_ready,
     output invariant, transition);
     wire idle, admit, sink_ready, source_valid, launch, listen, result_valid, success;
     wire fenced, retry, terminal, next_sector, first, abort_packet;
+    wire refused_result;
     wire [2:0] phase, kind;
     wire [8:0] ordinal, total;
     wire [4:0] beat;
@@ -18,7 +19,8 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
     wire active = phase!=IDLE && phase!=GOOD && phase!=BAD;
     wire live = run && online && !fenced;
     wire final_word = beat==31;
-    wire ack = listen && accepted && !expired;
+    wire may_refuse = !file_frame && terminal && kind==1;
+    wire ack = listen && accepted && !expired && (!refused || may_refuse);
     wire advance = live && !terminal && ((phase==WAITING && ack && kind==1) ||
                         (phase==DATA && take && final_word));
     wire single = op==2 || (op>=6 && !file_frame);
@@ -32,18 +34,23 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
         sink_ready==(live && phase==FILL) && source_valid==(live && phase==DATA) &&
         launch==(live && phase==LAUNCH && packet_idle) && listen==(live && phase==WAITING) &&
         abort_packet==(cancel || !online || phase==BAD) && next_sector==advance &&
-        result_valid==(run && (phase==GOOD || phase==BAD)) && success==(run && phase==GOOD);
+        (!refused_result || (phase==GOOD && kind==1)) &&
+        result_valid==(run && (phase==GOOD || phase==BAD)) &&
+        success==(run && phase==GOOD && !refused_result);
     reg [2:0] state, operation;
     reg [8:0] index, limit;
     reg [4:0] word_no;
-    reg lock_out, repeated;
+    reg lock_out, repeated, refused_next;
     always @(posedge clk) begin
         state<=phase; operation<=kind; index<=ordinal; limit<=total; word_no<=beat;
         lock_out<=fenced; repeated<=retry;
+        refused_next<=refused_result;
         if (cold_reset) begin
             state<=IDLE; lock_out<=0; word_no<=0; repeated<=0; index<=0; limit<=0; operation<=0;
+            refused_next<=0;
         end else if (cancel) begin
             state<=IDLE; word_no<=0; lock_out<=fenced || active;
+            refused_next<=0;
         end else if (active && !online) begin
             state<=BAD; lock_out<=1; word_no<=0;
         end else if (advance) begin
@@ -60,13 +67,16 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
             WAITING: if (expired) begin
                 if (retry) begin state<=BAD; lock_out<=1; end
                 else begin repeated<=1; state<=LAUNCH; end
-            end else if (accepted) state<=kind==0 ? DATA : GOOD;
+            end else if (ack) begin
+                state<=kind==0 ? DATA : GOOD;
+                refused_next<=refused;
+            end
             DATA: if (take) begin word_no<=beat+1; if (final_word) state<=GOOD; end
-            GOOD, BAD: if (result_ready) state<=IDLE;
+            GOOD, BAD: if (result_ready) begin state<=IDLE; refused_next<=0; end
         endcase
     end
     assign transition = phase==state && kind==operation && ordinal==index && total==limit &&
-        beat==word_no && fenced==lock_out && retry==repeated;
+        beat==word_no && fenced==lock_out && retry==repeated && refused_result==refused_next;
 endmodule
 
 // The bridge may drain a frame while this sector lane is not listening.
