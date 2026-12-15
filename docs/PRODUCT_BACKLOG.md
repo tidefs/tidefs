@@ -32835,10 +32835,12 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, directory page inode projection.**
-Check the directory bit without copying inode xattrs on a mounted page
-read. Compare strict Linux listings with plain and xattr-heavy directories.
-Keep handle validation, page cookies, and reimport behavior unchanged.
+**Directory page reads no longer clone inode records to check their kind.**
+In the [mounted comparison](../validation/local-read-progress/README.md#check-directory-page-inode-projection),
+median listing p95 fell from 5.08 to 4.36 ms for a directory with
+384 KiB of xattrs. The plain directory measured 4.00 versus 4.09 ms,
+with noisy paired results. Cache credit and page-cookie semantics stay
+the same. This measures a TideFS copy reduction, not cross-filesystem parity.
 
 **Measured — warm xattr hits spend little time in the owner.**
 The [mounted trace](../validation/local-read-progress/README.md#split-warm-xattr-latency-at-the-daemon-boundary)

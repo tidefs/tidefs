@@ -106,3 +106,14 @@ Qed.
 
 Print Assumptions listing_cache_cannot_authorize_open.
 Print Assumptions fixed_listing_keeps_exact_rows.
+
+(* The page check uses only the kind of the selected inode. The buffered
+   size projection changes no kind bit and must not affect errors. *)
+Definition page_kind (stored : option (bool * nat)) := option_map fst stored.
+
+Theorem page_kind_ignores_visible_size stored buffered_size :
+  page_kind (option_map (fun row => (fst row, Nat.max (snd row) buffered_size)) stored) =
+  page_kind stored.
+Proof. destruct stored as [[kind size]|]; reflexivity. Qed.
+
+Print Assumptions page_kind_ignores_visible_size.

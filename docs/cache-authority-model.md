@@ -547,6 +547,16 @@ copies according to the existing policy. Linux pages are neither Pool
 resident bytes nor owner hits. Each new snapshot mount starts with a
 separate kernel view.
 
+### Borrow the directory kind before capturing a listing page
+
+The owner checks the opened inode before taking a directory read view.
+Use the kind from the same inode lookup and admission path without
+cloning the record. Buffered writes can change the visible size, but
+the kind check does not need that size or any xattrs. Keep the handle
+and parent checks, the immutable page view, and its cookies. This
+change saves a copy on an owner request; it does not retain extra
+records or give the listing worker another authority.
+
 ### Reuse a completed listing on a fixed Linux import
 
 A successful directory open on a fixed local read-only import can request

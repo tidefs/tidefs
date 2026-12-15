@@ -7299,9 +7299,8 @@ fn checked_directory_read_view(
     inode: InodeId,
 ) -> Result<crate::DirectoryTable, Errno> {
     if !fs
-        .inode(inode)
+        .with_stored_inode(inode, InodeRecord::is_directory)
         .map_err(|error| map_errno(&error))?
-        .is_directory()
     {
         return Err(Errno::ENOTDIR);
     }

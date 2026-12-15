@@ -589,6 +589,33 @@ FUSE exchange. Even eliminating the measured owner interval would leave
 the waits around it. This local trace does not compare the carriers or
 predict scheduling costs on other hosts.
 
+### Check directory page inode projection
+
+Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the
+private Linux mount runtime. The fixture uses one disposable 2 GiB
+file-backed Pool and a strict, read-only mount for timing. Both directories
+have 2,048 children; one has eight 48 KiB xattrs. Each build lists both
+directories from an open descriptor. The fixture checks the exact names,
+seek cookies across handles, and the xattr values. A writable rename and
+read-only reimport exercise the same checks against the changed listing.
+
+Two runs on Linux 7.0.0-44 compared the projection with
+`tidefs/tidefs@435ac7991d`. Each run used eight alternating pairs and
+checked 1,048,576 returned entries. Across the two runs, the medians of
+per-batch statistics were:
+
+| Directory | Listing p95 before | Listing p95 with projection | 16-list syscall time before | 16-list syscall time with projection |
+| --- | ---: | ---: | ---: | ---: |
+| Plain | 4.00 ms | 4.09 ms | 48.81 ms | 50.29 ms |
+| With xattrs | 5.08 ms | 4.36 ms | 60.88 ms | 51.98 ms |
+
+The plain-directory syscall total moved from 50.59 to 54.64 ms in the
+first run and from 48.11 to 47.39 ms in the second. The plain result does
+not show a speedup. Inode hit and miss counts were identical in every
+paired batch. The fixed, non-strict warm-listing regression still sent
+no directory-page requests. This comparison uses two TideFS builds and
+does not measure OpenZFS or CephFS.
+
 ### Check inode-cache adaptation after a scan
 
 A trial on Linux 7.0.0-44 kept the existing four refusal hints and
