@@ -1855,6 +1855,68 @@ a shortage of owner-cache hits. The captured intervals can include
 scheduling and other work. They do not measure scheduling alone or
 qualify retaining writable pages in the kernel across opens.
 
+
+### Price the writable read completion change
+
+Leave the writable completion change experimental. It removes one late
+wait in the held test. The unforced mixed workload still misses the
+foreground service target and trails OpenZFS in throughput and latency.
+
+An instrumented build sampled the same raw gate word at read admission
+and at completion. Receipt authorization was open at admission. It was
+closed at completion during the first and second member sync holds.
+Neither the transition nor the selector bit was set. At the third hold,
+receipt authorization remained open. Both early reads waited, the late
+read replied, and all three reopened byte-exact. These samples identify
+the blocking bit in this fixture, not the call that changed it or a
+reason to ignore it.
+
+The unforced comparison used the stock and uninstrumented experimental
+TideFS builds and OpenZFS on the same disposable Linux guest. Each row
+started with a fresh 1 GiB file-backed member, remounted after seeding.
+One preopened direct handle offered 192 exact 256 KiB reads at 5 ms
+intervals, with one read outstanding. The mixed arm added one writer on
+a different inode, performing sixteen 128 KiB overwrites with `fsync()`
+after each. Timings included every issued `fsync()` and all late reads.
+Both seeded files matched after read-only reopen in all 18 measured
+rows. OpenZFS reported 48 MiB of direct reads in every row. The test did
+not force the backing filesystem cold or simulate power loss.
+
+| Load | Carrier | Combined MiB/s | Durable write MiB/s | Read syscall p95 (ms) | Read offer-to-reply p95 (ms) | Missed 5 ms read deadlines |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Read only | Stock TideFS | 40.69 | — | 17.84 | 334.97 | 168/192 |
+| Read only | Candidate TideFS | 48.54 | — | 5.88 | 122.88 | 130/192 |
+| Read only | OpenZFS | 50.19 | — | 1.22 | 77.47 | 49/192 |
+| Mixed | Stock TideFS | 23.49 | 1.64 | 53.42 | 1478.39 | 192/192 |
+| Mixed | Candidate TideFS | 24.66 | 2.30 | 45.15 | 1239.02 | 192/192 |
+| Mixed | OpenZFS | 50.96 | 7.98 | 5.35 | 126.33 | 69/192 |
+
+Each cell is a median across three rotated runs under that load. Combined
+throughput divides all read and synced write bytes by the time to finish
+both callers. Durable write throughput uses the writer's completion time
+from the shared start. Offer-to-reply delay includes the serial issuer
+falling behind schedule. The candidate's mixed read p95 stayed 8.4 times
+the OpenZFS reference. Its mixed throughput was 48% of the reference.
+Guest CPU steal ranged from 18.73% to 34.28%, and the two TideFS builds
+differed without a sibling writer as well. This comparison does not
+qualify the candidate or isolate the runtime change's unforced cost.
+
+Run `writable-read-timing.py CLI_OR_ZFS SCRATCH read|mixed` from the
+experiment branch. Use `zfs` for OpenZFS, or the path to the exact TideFS
+binary. Give each trial its own private `/run` and disposable storage.
+The fixture checks the OpenZFS module's direct-read byte counter.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS source | `7c76820f131041892922912a70cfe2580b0aa134` |
+| Uninstrumented candidate source | `28dad84e880ec8a5ce29d57da3860870d5c5689d` |
+| Diagnostic source and timing fixture | `bb9da1de915d79ac7a46866dce575ddee0ce42a0` |
+| Held samples and initial reference setup refusal | `ddd7e005140779b996e300ff27a604391922357185a45b8675b311d732c1c630` |
+| Eighteen scored timing rows | `563f1601584ab3459031c861bab7a7778a680162471c5d81bfe8b897e784077c` |
+| Binary and fixture manifest | `9fc360f4337330245869f87e95af8e6f9c7d6bb994e6c47b1d6795ff42c584ee` |
+| Linux | `7.0.0-44-generic` |
+| OpenZFS tools and module | `2.2.2-0ubuntu9.5`; `2.4.1-1ubuntu5.1` |
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

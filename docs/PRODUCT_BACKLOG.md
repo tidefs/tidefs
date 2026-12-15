@@ -32562,18 +32562,15 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
-**Taken — Pavel Snajdr, writable direct READ gate attribution.**
-Identify the live raw gate bit at each held sync and measure the same
-late-read candidate with disjoint foreground read and sync demand,
-without holds or any change to authority rules.
-
-**Measured — writable direct READ can skip the owner at a later sync.**
-The [experimental completion gate](../validation/local-read-progress/README.md#check-the-live-writable-read-completion-gate)
-returned exact bytes before the third member sync was released in all
-three mounted pairs. The candidate still waited at earlier sync holds,
-where the raw authority gate was closed. Failed sync, changed view, and
-released binding controls passed. Keep the candidate off `master`:
-production latency and progress across Pools are unqualified.
+**Keep the writable direct READ completion change experimental.**
+The [held and unforced trials](../validation/local-read-progress/README.md#price-the-writable-read-completion-change)
+confirmed that the candidate can reply in a later sync phase. At the
+first two holds, receipt authorization was closed, with neither the
+selector nor transition bit set. In the unforced mixed test both TideFS
+builds missed all 192 read deadlines at the median, and the candidate
+completed about half the OpenZFS combined throughput. Guest CPU steal
+varied, so do not attribute the timing difference to the narrower check.
+Keep the gate intact. No runtime change on `master`.
 
 **Measured — a writable direct READ still waits after member I/O.**
 In [three mounted pairs](../validation/local-read-progress/README.md#attribute-the-writable-direct-read-reply-wait),

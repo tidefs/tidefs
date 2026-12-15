@@ -624,9 +624,13 @@ not a claim that the current per-Pool worker is host-wide.
 
 The [live-gate experiment](../../validation/local-read-progress/README.md#check-the-live-writable-read-completion-gate)
 passed a later sync hold. It refused earlier holds with the raw gate closed.
-The next redesign should preserve those refusals or change the earlier
-publication protocol with its own proof. A successful later completion
-alone does not qualify the unchanged-read path through a whole sync.
+The [next comparison](../../validation/local-read-progress/README.md#price-the-writable-read-completion-change)
+sampled receipt authorization closed at the two early sync holds, with the
+selector and transition bits clear. It did not qualify the candidate under
+unforced mixed load. Keep the early refusals. Before changing the protocol,
+trace the call that closed receipt authorization and show which authority
+an already-admitted read could retain across that call and its failure
+path. Do not infer this from the late completion alone.
 
 The first mounted gate must return the exact 256 KiB reply before releasing
 the sibling sync in all held pairs. Repeat the overwrite, truncate, rollback,
