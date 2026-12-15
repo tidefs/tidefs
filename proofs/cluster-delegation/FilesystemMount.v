@@ -178,6 +178,21 @@ Proof.
   apply negb_true_iff in E. repeat split; assumption.
 Qed.
 
+(* Ready on the private manager stream is not a BOOT attempt. An attempted
+   serial write counts as exposure even if its acknowledgement is missing. *)
+Definition abandon_prepared_card s (ready : bool) attempted cap hist trace :=
+  if ready then return_unused_card s attempted cap hist trace
+  else RecallWorker.Watching.
+
+Theorem prepared_card_return_requires_no_boot s ready attempted cap hist trace p i :
+  abandon_prepared_card s ready attempted cap hist trace = RecallWorker.Reported p i ->
+  ready = true /\ attempted = false /\ s = Idle /\
+  RecallWorker.round p < i /\ List.In (ReleaseReceipt.Returned (RecallWorker.key p) i) hist.
+Proof.
+  unfold abandon_prepared_card. destruct ready; [|discriminate].
+  intro H. apply unused_card_return_requires_no_exposure in H. tauto.
+Qed.
+
 (* A synced checkpoint represents a permit minted after local drain. Recovery
    loads the exact authenticated grant from the private holder directory. It
    can only replay that return, never recreate the mount or admission gate. *)

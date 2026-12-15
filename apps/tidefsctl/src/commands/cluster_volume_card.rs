@@ -5,7 +5,7 @@ use super::quorum::block_deployment::BlockOwnerArgs;
 use crate::commands::quorum_holder::{acquire, bad, replay_return, return_grant};
 use rustix::net::{send, SendFlags};
 use serde::Deserialize;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use tidefs_card_peer::{link::Link, Block, Volume};
 use tidefs_delegation_rpc::{Access, VOLUME_BLOCK_BYTES as BLOCK};
@@ -118,21 +118,29 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     let mut card = Block::new(grant, serial);
     let link = Link { ethernet: wire.as_fd(), manager: manager.as_fd() };
     let mut counts = [0u64; 5];
-    let mut exposed = false;
+    let mut prepared = false;
     let served = serve_with_recall(&client, &holder, slot, offer, |stop| {
         disk.flush()?;
+        manager.set_read_timeout(None)?;
         let mut ready = card_ready(offer);
         ready[8..16].copy_from_slice(&sectors.to_le_bytes());
         ready[16..36].copy_from_slice(&serial);
         ready[36] = 2; // Single-block quorum geometry, not a local RW grant.
         holder.publish_attachment(offer, || {
-            // A partial send cannot prove the card never saw the grant.
-            exposed = true;
+            // Until the manager explicitly starts this session, ignore the frame port.
+            prepared = true;
             if send(&manager, &ready, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)? != ready.len() {
                 return Err(io::Error::other("short card admission report"));
             }
             Ok(())
         }).map_err(recalled)??;
+        let mut action = [0u8; 1];
+        (&manager).read_exact(&mut action)?;
+        match action[0] {
+            b'A' => return Ok(false), // trusted launcher never attempted BOOT
+            b'S' => (),
+            _ => return Err(bad("unknown quorum block startup action")),
+        }
         link.serve_until(Some(stop.as_fd()), |bytes| {
             if let Some(reply) = card.exchange(&mut disk, bytes)? {
                 if let Some((op, _, _)) = reply.operation {
@@ -141,20 +149,20 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 holder.publish_attachment(offer, || link.send_now(reply.bytes)).map_err(recalled)??;
             }
             Ok(())
-        })
+        })?;
+        Ok(true)
     });
-    if let Err(error) = served {
-        if !exposed {
-            return Err(unused_refusal(error, disk.queue.finish_unused().and_then(|()| return_grant())));
-        }
-        return Err(error);
-    }
     let last = disk.index;
-    // The D command already attests platform fencing. An unfinished frame
-    // sequence or unsettled quorum operation must still keep the grant busy.
-    disk.queue.finish_quiesced(|| {
-        if card.drained() { Ok(()) } else { Err(io::Error::other("incomplete block handback")) }
-    })?;
+    match served {
+        Ok(false) => disk.queue.finish_unused()?,
+        Ok(true) => disk.queue.finish_quiesced(|| {
+            if card.drained() { Ok(()) } else { Err(io::Error::other("incomplete block handback")) }
+        })?,
+        Err(error) if !prepared => return Err(unused_refusal(
+            error, disk.queue.finish_unused().and_then(|()| return_grant()),
+        )),
+        Err(error) => return Err(error),
+    }
     let closed = return_grant()?;
     if closed <= last {
         return Err(io::Error::other("non-advancing quorum return"));

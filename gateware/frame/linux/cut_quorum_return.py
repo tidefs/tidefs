@@ -33,6 +33,9 @@ def main():
             ready = receive(control, 37 + QUORUM_GRANT.size)
             require(ready[36] == geometry, 'wrong quorum grant geometry')
             manager.sendall(ready)
+            if device == 'block':
+                require(receive(manager, 1) == b'S', 'manager did not start the prepared block port')
+                control.sendall(b'S')
             require(receive(manager, 1) == b'D', 'manager did not certify card drain')
             control.sendall(b'D')
             closed, *_ = struct.unpack('<6Q', receive(control, 48))

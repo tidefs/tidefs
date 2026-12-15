@@ -205,27 +205,35 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                 save(fd, identity, session, opened, True, grant)
                 board.sendall(ready + struct.pack('<Q', session) + key)
                 identity_sent = False
+                started = kind != 'QuorumVolume'
                 while True:
                     readable, _, _ = select.select([board, control], [], [])
                     if control in readable:
                         raise OSError('storage owner stopped before drain')
                     action = board.recv(1)
+                    if not started and action == b'S':
+                        control.sendall(action)
+                        started = True
+                        continue
                     if action != b'I':
                         break
                     if identity_sent:
                         raise OSError('duplicate attachment identity request')
                     board.sendall(hashlib.sha256(identity).digest())
                     identity_sent = True
-                if action != b'D' and not (identity_sent and action == b'C'):
+                unused = not started and action == b'A'
+                if not unused and (not started or (action != b'D' and not (identity_sent and action == b'C'))):
                     control.close()
                     if child.wait(timeout=120) == 0:
                         raise OSError('worker accepted missing drain')
                     raise OSError('missing card drain')
-                control.sendall(b'D')
+                control.sendall(b'A' if unused else b'D')
                 result = receive(control, 48)
                 closed, = struct.unpack_from('<Q', result)
                 if child.wait(timeout=120) or control.recv(1) or closed < opened or (quorum and closed == opened):
                     raise OSError('invalid owner return')
+                if unused and result[8:] != bytes(40):
+                    raise OSError('unused owner reported completed I/O')
                 save(fd, identity, session, closed, False, grant)
                 return struct.pack('<QQ', session, opened) + result, action == b'C'
             finally:

@@ -234,18 +234,29 @@ def launch(config, fences, probe=False, replace_pair=False):
         for setup, approval in approvals:
             setup.sendall(approval)
 
-        def handed_back(key, session, opened):
+        def finish(key, session, opened):
             child, setup = reports.pop(key)
             receipt = REPORT.unpack(receive(setup, REPORT.size))
             if child.wait(timeout=120) or setup.recv(1) or receipt[:2] != (session, opened) or receipt[2] < opened:
                 raise ValueError('invalid durable handback')
+            return receipt
+
+        def handed_back(key, session, opened):
+            receipt = finish(key, session, opened)
             block = key == ord('B')
             ranges = dict(discard=receipt[6], write_zeroes=receipt[7]) if block else {}
             emit('handback', device='block' if block else 'file',
                  session=session, opened=opened, closed=receipt[2], **ranges)
 
+        def abandoned_block(session, opened):
+            receipt = finish(ord('B'), session, opened)
+            if receipt[2] <= opened or any(receipt[3:]):
+                raise ValueError('invalid unused block return')
+            emit('unused-return', device='block', session=session, opened=opened, closed=receipt[2])
+
         serve(serial, mapping, owners, fences, admitted=lambda sessions: emit('admitted',
-              block=sessions[0], file=sessions[1]), handed_back=handed_back)
+              block=sessions[0], file=sessions[1]), handed_back=handed_back,
+              prepared_block=abandoned_block if 'QuorumVolume' in ports[0][0]['export'] else None)
         if reports:
             raise ValueError('incomplete owner handback')
 

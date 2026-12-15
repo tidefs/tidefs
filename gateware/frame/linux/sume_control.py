@@ -113,29 +113,40 @@ def supervisor_request(control):
 
 
 def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None,
-          paired_grants=None, paired_prior=None):
+          paired_grants=None, paired_prior=None, prepared_block=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
     # Keep only public identity, session and generation off the board.
     live, retired, pending = {}, {}, []
     boot = []
-    for index, (key, owner) in enumerate(zip(b'BF', owners, strict=True)):
-        if paired_grants is not None:
-            owner.settimeout(120)
-            grant, identity = paired_grants[index], None
-        elif control is None:
-            owner.settimeout(120)
-            grant, identity = receive(owner, GRANT), None
-        else:
-            grant, identity = attachment(owner)
-        live[key] = owner, identity, grant[37:45], grant[:8]
-        boot.append(grant)
+    try:
+        for index, (key, owner) in enumerate(zip(b'BF', owners, strict=True)):
+            if paired_grants is not None:
+                owner.settimeout(120)
+                grant, identity = paired_grants[index], None
+            elif control is None:
+                owner.settimeout(120)
+                grant, identity = receive(owner, GRANT), None
+            else:
+                grant, identity = attachment(owner)
+            live[key] = owner, identity, grant[37:45], grant[:8]
+            boot.append(grant)
+    except (OSError, EOFError, ValueError):
+        if prepared_block is not None and (block := live.get(ord('B'))) is not None:
+            owner, _, session, opened = block
+            owner.sendall(b'A')
+            if owner.recv(1):
+                raise ValueError('unexpected data after unused block return')
+            prepared_block(int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
+        raise
     if paired_prior is None:
         exchange(fd, BOOT, mapping + b''.join(boot))
     else:
         exchange(fd, REBIND_PAIR, b''.join(struct.pack('<Q', prior) + grant
                                            for prior, grant in zip(paired_prior, boot, strict=True)))
     del boot, grant
+    if prepared_block is not None:
+        live[ord('B')][0].sendall(b'S')
     if admitted is not None:
         admitted(tuple(int.from_bytes(entry[2], 'little') for entry in live.values()))
     successors = []
