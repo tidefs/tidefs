@@ -24118,8 +24118,10 @@ full sync. OpenZFS remains ahead; this does not qualify shared execution.
 **Measured — Pool checkpoint preparation leads pre-selector cost.**
 [Mounted `fdatasync` traces](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#inside-the-pre-selector-commit)
 put checkpoint preparation at 22–33 ms per dirty continued call and
-root and reclaim inputs at 16–29 ms. Test whether the singleton can
-avoid a separate reclaim publication without changing recovery.
+root and reclaim inputs at 16–29 ms on the historical hosted carrier.
+The [joint-queue comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#joint-reclaim-on-the-historical-hosted-carrier)
+removed member syscalls but did not lower measured commit time. Current
+`master` already selects paged queues with qualified canonical roots.
 
 **Measured — pre-selector commit dominates continued `fdatasync`.**
 [Joined mounted traces](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#where-data-sync-still-spends-time)

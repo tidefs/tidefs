@@ -401,13 +401,8 @@ not imply that foreground WRITE or other layouts have cheap body drain.
 The root-input code prepares reclaim state and can persist a small legacy
 queue separately before the checkpoint. The existing checkpoint-only
 reclaim path can instead publish pages and their index with the typed
-root. Test that route on a qualified ordinary singleton before changing
-barrier placement. Compare actual queue submissions and member syncs,
-including cold recovery of the previous and new queue and exact live
-file data. Charge encoded bytes, readback and compaction so a cheaper
-foreground path cannot hide higher reclaim cost. This trace does not
-establish how often the legacy queue path ran or what the alternative
-would cost. Keep the existing dependency and selector ordering.
+root. The follow-up below compares both routes on the historical hosted
+carrier. Keep the existing dependency and selector ordering.
 
 To reproduce, use the pre-selector experiment and the same
 `compare.py --datasync --routing --phase-trace TRACE_DIR` procedure.
@@ -419,3 +414,66 @@ The analyzer reports the nested windows under `commit_detail`.
 | Twelve mounted rows and phase summaries | `64fcaaf562fe1c97b912005396122af1da88f2a73181dd0c9ff03419833e93cc` |
 | Raw trace archive | `31367552f95d9d4b11aa37fc5b4f1ddd1b799cce9cd3d9bb74799ac2abf1c422` |
 | Binary and fixture manifest | `55a7da6e98f959d1c578157bd77f21924e4f6a845189f596d983697bb9177f6a` |
+
+
+### Joint reclaim on the historical hosted carrier
+
+The historical hosted carrier used a separate inline reclaim write on
+every measured dirty continued call in the control. Enabling the
+checkpoint-only route sent paged reclaim state with the typed root on
+every dirty continued call instead. This is a comparison on the same
+historical carrier, not a proposal to change `master`. Current `master`
+already uses checkpoint-only reclaim when its canonical reclaim guard
+passes. See [current combined preparation](CURRENT-PREPUBLICATION.md)
+for the ordinary carrier and its separate qualification.
+
+Three diagnostic pairs at one and four clients reused the mounted
+`fdatasync` workload. All 12 rows reopened byte-exact. At one client,
+every control call made three owner `fsync` and eight owner `fdatasync`
+member calls between FUSE ingress and the first worker selector. On the
+joint route, 45 of 48 calls made two and four respectively. The other
+three made no `fsync` and two `fdatasync` calls. These counts describe
+syscalls, not physical flushes. Traces recorded 464–3,614 encoded queue
+bytes per control call and 558–2,818 per joint call. These are queue
+payload sizes, not total append or readback bytes.
+
+| Clients | Route | Dirty calls | Mean pre-selector commit (ms) | Root and reclaim inputs (ms) | Pool checkpoint prepare (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Separate inline | 48 | 109.22 | 34.76 | 42.68 |
+| 1 | Paged with root | 48 | 231.21 | 145.69 | 57.36 |
+| 4 | Separate inline | 28 | 110.73 | 33.95 | 45.88 |
+| 4 | Paged with root | 30 | 269.27 | 167.75 | 67.74 |
+
+The joint route did not lower the measured wall time. These instrumented
+windows include scheduling and storage waits. Guest CPU steal was
+30.6–37.5%. The evidence locates the increase in the root-input window;
+it does not assign that increase to a specific read, encoder, or scheduler
+wait. Do not extrapolate it to current `master` or repeat the historical
+split comparison as a performance gate.
+
+For each route, killing the worker before the first selector returned
+`EIO` on the original data sync and on retry after provider replacement.
+Read-only reopen recovered both empty predecessors and the exact guard.
+After acknowledgement and an owner kill without export, read-only
+reopen recovered both exact bodies and the guard. On each reopen the
+CLI reported matching logical and accounted physical usage: 262,144
+bytes before selection, 327,740 bytes after acknowledgement, and zero
+reservation in both cases. These cuts did not enumerate queue entries,
+measure compaction debt, or simulate physical power loss. Rocq checked
+the existing model of queue selection and exact page admission. No
+runtime change was promoted.
+
+Run the experiment's existing trace procedure with `--defer-datasync`
+on both arms and `TIDEFS_TEST_HOSTED_JOINT_RECLAIM=1` only on the joint
+arm. In the existing mounted selector runner, use the data and data-loss
+rows with `TIDEFS_TEST_HOSTED_RECLAIM_ACCOUNTING=1` for the counter checks.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Historical comparison and accounting fixture | `b4e4e46e1ad69fe2a08fad8a97de855cbdaf9c76` |
+| Existing canonical reclaim guard | `83f6647cb91ade90bcd8f55301b63000254c6ec7` |
+| Twelve diagnostic rows | `bfe38a7e63a9109f30ee237047e765542f3667d360b44c38dfc7580fa66f7801` |
+| Raw trace archive | `6768af06e4f08b4aa94812a052c09d4348a4896165d31999c9a6a6f89624bc41` |
+| Four process-loss and acknowledgement arms | `502de7bb8a929a3c4ba48f934bde5c07525a93dbd3f4b5ded7e3506fe922975e` |
+| Cut binary and fixture manifest | `98bf4c6f2fa964f0bd648161a030b61a0ac50ac71f6f7cf5ea4493a47c2e5882` |
+| Rocq compile and kernel check | `ea52d35b58f6a714c42aadcd64fd4e266673576c50309e644a6c6cccb1a78b53` |
