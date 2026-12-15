@@ -32163,6 +32163,13 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Measured — an overwrite can evict nonoverlapping writable read windows.**
+The [mounted check](../validation/mounted-ram-admission/README.md#measure-writable-read-cache-invalidation)
+found that an eight-byte write outside the hot ranges evicted all 32
+windows on that inode. The next 64 reads missed before hits resumed.
+A write to a different inode left the windows in place. The fixture
+verified the changed bytes after reimport. No runtime policy changed.
+
 **Pool status shows GETATTR reply-cache sample coverage.** Text and JSON
 identify unavailable live tables and incomplete retirement separately.
 In two [mounted checks](../validation/mounted-ram-admission/README.md#check-getattr-reply-cache-sample-coverage),

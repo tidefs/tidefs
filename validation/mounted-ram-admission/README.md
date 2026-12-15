@@ -830,6 +830,36 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Measure writable read-cache invalidation
+
+Run `writable-invalidation.py TIDEFSCTL SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). Each case warms 32
+4 KiB read windows on a file and keeps the reader open. The writer
+syncs without a write or overwrites eight bytes and syncs. The reader
+then makes three passes, dropping the requested kernel page before
+each read. Pool counters confirm that each request reached the owner.
+
+Two runs on Linux 7.0.0-44 with `tidefs/tidefs@61400928bb` checked
+12,288 reads across 64 writable imports, including warmup. Each run
+checked both complete files again after read-only reimport. The table
+reports owner windows after the write or sync, hits out of 32 on each
+pass, and the median of the first-pass batch medians in each run.
+
+| Operation | Windows retained | Hits by pass | First-pass median, runs 1 / 2 (µs) |
+| --- | ---: | --- | ---: |
+| Sync without a write | 32 | 32 / 32 / 32 | 336 / 309 |
+| Overwrite another inode | 32 | 32 / 32 / 32 | 502 / 769 |
+| Overwrite outside the hot ranges on the hot inode | 0 | 0 / 0 / 32 | 1,754 / 1,297 |
+| Overwrite one hot range on the hot inode | 0 | 0 / 0 / 32 | 2,158 / 1,405 |
+
+Both same-inode writes released the 131,268-byte cache charge. The
+first pass missed all 32 reads without filling. The second pass
+missed and filled all 32. The third hit all 32. The two controls
+kept the charge and hit on every pass. Use the hit and charge counts
+to assess the cost of invalidation; syscall timing varied widely on
+this guest. The fixture does not change write coherence or establish
+an advantage over another filesystem.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same
