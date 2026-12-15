@@ -46480,6 +46480,18 @@ or change the layout. Start with one shared named ublk descriptor, then
 repeat across extent reuse. This does not claim mirror pressure, general
 FUSE replacement, or performance parity.
 
+**Current cut:** On VM 104, the `7c6cd81dba` control reached 253,231,104
+FUSE bytes and 60 complete files in both profiles on a 256 MiB singleton.
+The first named ublk overwrite returned `ENOSPC` before any successful
+flush. All cold checks passed. Require the candidate to preserve every
+per-file length on its matched stock build, not just total file bytes.
+Session three owns the Pool/Store placement proof and named overwrite
+acceptance, not new mounted scheduling, compact file records, or timing
+changes to selector I/O. Control artifacts (SHA-256):
+`a7a1e81846eeb8e926365c334f6afa129d034de229510a2d79b7608d734dfb0a`
+(Strict), `688ed00db996f0ce8378a3ba96bb156ef5a60a97a5ef8fcdfc5a524fd035de4a`
+(Writeback).
+
 **The demand-priced retry did not admit the fuller overwrite.** On matched
 `89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
 with 61 complete files on 256 MiB Linux loop members. Stock and the retry
