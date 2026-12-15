@@ -42561,7 +42561,7 @@ capacity, and selector-cut and matched durability-cost checks are not yet
 qualified on this code. Linux run SHA-256:
 `6f192b8c70914e4d4c48f2478c9544ba80cf6da375243d093636d190d89acc2c`.
 
-**Taken — session three, restore whole-sector space at mapped truncate.**
+**Trial complete — whole-sector turnover at mapped truncate.**
 Use the selected Store footprint immediately before and after the
 existing mounted truncate to distinguish exhausted physical capacity
 from conservative dirty admission. Price the whole sectors held by
@@ -42574,6 +42574,28 @@ repeat the full uncapped fill with ongoing named flushes, recover exact
 contents, and do not write on read-only reopen. This covers the private
 Store allocator, not FUSE transport, buffered manifest charging, or
 clustered block handback.
+
+**Measured — a dense placement tree improves refill, but cannot sustain it.**
+On VM 104, the before-and-after sector count matched the Store allocator
+on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
+the tree grew from about 160 to about 290 occupied sectors as replacement
+continued. Small records also held about half a MiB of unused bytes in
+sectors that were not available to the next write.
+
+The [bounded tree repack](design/foreground-storage-redesign.md#repack-the-selected-placement-tree-during-an-existing-truncate-turn)
+selected 10 Strict and 13 Writeback turns without moving file data. The
+first fill stayed at 258,080,768 bytes and 61 complete files. The first
+refill gained 655,360 bytes and four complete files in both profiles
+compared with the census run, but all five refills stayed short. Writeback
+made 1,242 overlapping named flushes without refusal. Strict safely refused
+another named write during the second refill: the exact successor was
+still 217 bytes below the recovery-plus-peer floor. It made no progress
+on the named volume in the final three refill intervals. Both profiles
+recovered exact accepted file and volume data after owner loss. Keep the
+repack private; neither a lower reserve nor more frequent tree scans is
+justified by this result. Linux logs SHA-256, census then repack:
+`3efe4a6e3ad4d9fcfbd8eae84947c89e2200b6a38a7677da3be9386873ef0af1`,
+`2a36207ad39c60f081a8c68b16812088d78702ffca729b578adb12485ba68758`.
 
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
