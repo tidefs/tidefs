@@ -1012,6 +1012,15 @@ retirement receipt is not a clean export. Keep the old card fenced and its
 history intact; inspect the exact reservation with `volume-status`. Do not
 use local root approval on this port.
 
+If the file owner refuses while the launcher is collecting the two grants,
+the launcher can return a prepared quorum block grant without sending
+`BOOT`. An `unused-return` event reports the exact committed return; the
+launcher still exits with an error. If the launcher sent `BOOT` but did not
+receive its acknowledgement, keep both histories intact and fence the card.
+That timeout does not prove that the card remained idle. To test both cases
+with the installed profile, run `voter.py` with `--litex-card-both
+--litex-card-preboot` instead of `--litex-card-packet`.
+
 #### Recover a lost quorum handback receipt
 
 If you lost the receipt after a clean drain, keep the old card fenced.
