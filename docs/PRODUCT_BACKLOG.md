@@ -55793,6 +55793,10 @@ reply arrived. A fresh sync-only directory handle still recovered a
 lost truncate reply. Directory retention accounting and guest behavior
 are unchanged.
 
+**Taken — session 6952, stop native clustered FUSE metadata reads.**
+Hold quorum replies for lookup and inode checks during stop. Keep
+truncation, edits, guest operations, and exact grant return unchanged.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
