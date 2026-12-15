@@ -962,6 +962,25 @@ Keep the old card fenced and inspect the quorum reservation for its exact
 holder and grant. This path does not reconcile a lost return receipt with
 card history or resume the old guest after recall.
 
+For a quorum-backed block port, use `QuorumVolume` under `block.selection.export`.
+Set its `authority` to the 32 bytes of `roster_seal` from a confirmed
+`tidefsctl cluster volume-status --json` response. Use that response's Pool
+and dataset IDs. Set `block.quorum_cli` to the installed `tidefsctl` and
+`block.quorum_args` to `--deployment`, `--holder`, `--private-key`, and
+`--state-dir` with their values. Keep the key and state private to the
+launcher account. The block port uses no local member or consumer socket.
+Enroll a separate history for the port. Its generation floor is a quorum
+applied index, not a local Pool generation.
+
+Linux sees one aligned 4 KiB data segment per request. The port supports
+read, write, and flush. Discard and write-zeroes are not advertised. A
+successful write already has a quorum receipt, whether or not Linux
+negotiated flush. Quiesce Linux, detach the block driver, and fence its DMA
+and MAC before requesting handback. An unconfirmed write or a missed
+retirement receipt is not a clean export. Keep the old card fenced and its
+history intact; inspect the exact reservation with `volume-status`. Do not
+use local root approval on this port.
+
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
 `dma_base`, `dma_limit`, `card_mac`, `owner_mac`, `attachment`, and `timeout`
