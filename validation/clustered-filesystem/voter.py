@@ -1724,8 +1724,7 @@ def main():
             arm, held, resume = (args.work / f'setup-{stage}' for stage in ('arm', 'held', 'resume'))
             env = gate_environment(arm, held, resume)
             env['TIDEFS_TEST_FUSE_SETUP'] = '1'
-            if target_changed:
-                env['TIDEFS_TEST_FUSE_SETUP_SECOND'] = '1'
+            env['TIDEFS_TEST_FUSE_SETUP_SECOND'] = '1'
             target, argv = mount_cmd(1)
             log = args.work / 'holder-1.log'
             encoded = os.fsencode(target)
@@ -1811,8 +1810,18 @@ def main():
                      'voters did not recover after the setup cut')
             if args.mount_election == 'minority':
                 require(client.wait(timeout=25) == 1 and not attached(), 'minority did not fail cleanly')
-                require('Input/output error' in log.read_text() and 'unconfirmed' not in log.read_text(),
-                        f'minority did not return the unused grant: {log.read_text()}')
+                message = log.read_text().strip()
+                match = re.fullmatch(r'cluster filesystem mount: pre-mount quorum view check failed \([A-Za-z]+\); '
+                                     r'first failed route: voter [123] \([A-Za-z]+\); '
+                                     r'writer grant 1 returned at committed index (\d+)', message)
+                require(match is not None, f'missing setup failure or exact unused release: {message}')
+                release = int(match[1])
+                wait_for(lambda: all(boundary(s)['committed']['index'] >= release for s in SLOTS),
+                         'voters did not settle on the unused release')
+                require(all((history := return_history(s, release - 2)) and
+                            [p[5] for _, _, p in history] == [5, 6] and history[-1][1] == release
+                            for s in SLOTS), 'wrong recall or release history for the unused grant')
+                print(message, flush=True)
                 print('minority mount refused and unused grant returned after quorum restored', flush=True)
             successor, owner, log = start_mount(2)
             mounted.append((successor, owner, log))

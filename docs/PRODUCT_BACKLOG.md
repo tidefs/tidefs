@@ -55152,10 +55152,10 @@ The final check also refuses a directory populated during setup. In the
 same Linux fixture, the old CLI mounted over the local file; the fixed
 CLI left it visible and unchanged and returned the unused grant.
 
-**Taken — session 6952, report a failed clustered FUSE mount-view check.**
-Distinguish a refused pre-mount quorum observation from a Linux mount
-error. Report the first failed route when known; leave grant return and
-the observation deadline unchanged.
+The [pre-mount quorum check](../validation/clustered-filesystem/README.md#enrolled-voters)
+now names the failed check and first failed route when available. The
+minority test confirmed exact return of the unused grant. Retry and grant
+rules are unchanged. The intermittent successor setup failure remains unexplained.
 
 **Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
 stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),

@@ -379,9 +379,17 @@ With OpenRaft `0.10.2`, both majority trials passed readback and grant
 return after attaching in 1.818 and 1.859 seconds. The minority,
 kernel-refusal, and gated rename controls also passed.
 
-In a separate minority run, the fixture waited for cleanup to finish
-before restarting any voters. The mount never attached. The command
-reported both the setup `EIO` and that grant return was unconfirmed:
+After the setup diagnostic change, the minority run reported a failed
+pre-mount quorum view check and named voter 1 as the first route that
+refused a connection. It separately confirmed return of the unused grant
+at index 7. The fixture verified the recall and release on all three voters
+and the successor read the exact bytes. The majority run attached without
+the failure diagnostic. The first failed route is a clue, not a diagnosis
+of why quorum confirmation failed.
+
+In a separate minority run before the diagnostic change, the fixture
+waited for cleanup to finish before restarting any voters. The mount
+never attached. The command reported setup `EIO` and unconfirmed grant return:
 preparing the exact recall timed out. Only the two followers restarted.
 They committed a new term without the original leader, refused the next
 writer, and named the original write grant at applied index 4. The
