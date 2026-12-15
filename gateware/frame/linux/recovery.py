@@ -74,8 +74,8 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
             with os.fdopen(write_key, 'wb') as credential:
                 credential.write(root)
             port['root_fd'] = read_key
-        if name == 'file' and quorum is not None:
-            port['quorum_cli'], port['quorum_args'] = quorum
+        if quorum is not None and name in quorum:
+            port['quorum_cli'], port['quorum_args'] = quorum[name]
         spec[name] = port
     launcher = os.environ.get('TIDEFS_TEST_SUME_LAUNCHER')
     args = [launcher] if launcher else [sys.executable, '-EsB', Path(__file__).with_name('sume_launch.py')]

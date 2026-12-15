@@ -706,7 +706,7 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
                     if lost_edit else ('quorum-file', b'PASSED Linux synced quorum virtio-fs and local virtio-blk'))
     reports = run_guest(kernel, initrd, card, peer, live, mode, 1, marker,
                         board_map=json.dumps(config).encode(), configured=True,
-                        quorum=(cli, selected['holder_args']))
+                        quorum={'file': (cli, selected['holder_args'])})
     if lost_edit:
         with live[1][2].open('rb') as state:
             session, opened, busy = load_history(state.fileno(), binding(file))
@@ -721,6 +721,32 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     print(f"PASSED quorum file handback at committed index {returned['closed']}", flush=True)
 
 
+def quorum_block(kernel, initrd, card, peer, cli, work, spec):
+    selected = json.loads(Path(spec).read_bytes())
+    file, root, _ = provision(cli, work, True)
+    block = dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
+                 minimum_generation=1, card=[2, 0, 0, 0, 0, 1], owner=[2, 0, 0, 0, 0, 2], attachment=0x42,
+                 export={'QuorumVolume': dict(authority=list(bytes.fromhex(selected['roster_seal'])))})
+    live = [(block, b'', work / 'block.history', None), (file, root, work / 'file.history', None)]
+    for selection, _, history, _ in live:
+        enroll(history, selection, 0)
+    config = mapping(live)
+    config['block']['timeout'] = 1_000_000_000
+    raw = json.dumps(config).encode()
+    for session, (mode, args) in enumerate(zip(('quorum-block-write', 'quorum-block-read'),
+                                               selected['holder_args'], strict=True), 1):
+        expected = b'PASSED Linux synced quorum virtio-blk and local virtio-fs' if session == 1 else \
+                   b'PASSED Linux read both ports after quorum block handback'
+        reports = run_guest(kernel, initrd, card, peer, live, mode, session, expected,
+                            board_map=raw, configured=True, quorum={'block': (cli, args)})
+        returned = reports[1]
+        with live[0][2].open('rb') as state:
+            require(returned['closed'] > returned['opened']
+                    and load_history(state.fileno(), binding(block)) == (session, returned['closed'], False),
+                    'committed quorum return did not clear the exact block session')
+        print(f"PASSED quorum block handback at committed index {returned['closed']}", flush=True)
+
+
 def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
     packet_fds = None
     if mode == '--provision-packet':
@@ -730,6 +756,9 @@ def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
     with tempfile.TemporaryDirectory() as work:
         if mode == '--quorum-file':
             quorum_file(kernel, initrd, card, peer, cli, Path(work), quorum_spec)
+            return
+        if mode == '--quorum-block':
+            quorum_block(kernel, initrd, card, peer, cli, Path(work), quorum_spec)
             return
         if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair',
                     '--paired-file-sync-loss'):

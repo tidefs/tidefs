@@ -35,6 +35,30 @@ attach() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
+*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *)
+    [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
+    [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]
+    [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 0 ]
+    [ "$( $bb cat /sys/block/vda/queue/write_zeroes_max_bytes )" = 0 ]
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/payload bs=4096 count=1
+    if $bb grep -qw tidefs-quorum-block-write /proc/cmdline; then
+        $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        $bb dd if=/payload of=/mnt/quorum-block-witness bs=4096 count=1 conv=fsync
+        $bb sync /mnt
+        mark='PASSED Linux synced quorum virtio-blk and local virtio-fs'
+    else
+        $bb cmp /payload /mnt/quorum-block-witness
+        mark='PASSED Linux read both ports after quorum block handback'
+    fi
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+    $bb cmp /payload /observed
+    $bb dd if=/dev/vda of=/hole bs=4096 skip=2 count=1 iflag=direct
+    $bb dd if=/dev/zero of=/zero bs=4096 count=1
+    $bb cmp /zero /hole
+    finish_pair
+    echo "$mark"
+    exit 0 ;;
 *\ tidefs-quorum-file\ *|*\ tidefs-quorum-lost-edit\ *)
     $bb mount -t virtiofs "$tag" /mnt
     case " $cmdline " in

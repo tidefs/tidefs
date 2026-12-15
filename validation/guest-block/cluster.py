@@ -100,6 +100,36 @@ def run(opts, base):
                 f'no authoritative grant view: {report}')
         return report
 
+    def card_roundtrip():
+        uid, gid = (int(os.environ[name]) for name in ('SUDO_UID', 'SUDO_GID'))
+        before = grant_status(1)
+        require(not before['grants'], 'volume is not initially available')
+        with tempfile.TemporaryDirectory(prefix='tidefs-volume-card.') as directory:
+            path = Path(directory)
+            shutil.copytree(deployment.parent, path / 'deployment')
+            holder_args = []
+            for n in (1, 2):
+                state, key = path / f'state{n}', path / f'writer{n}.key'
+                state.mkdir(mode=0o700)
+                shutil.copyfile(certs / f'w{n}.key', key)
+                holder_args.append(['--deployment', str(path / 'deployment' / deployment.name),
+                                    '--holder', WRITERS[n-1], '--private-key', str(key), '--state-dir', str(state)])
+            spec = path / 'selection.json'
+            spec.write_text(json.dumps(dict(pool=report['pool_id'], dataset=report['dataset_id'],
+                                            roster_seal=before['roster_seal'], holder_args=holder_args)))
+            for entry in path.rglob('*'):
+                os.chown(entry, uid, gid)
+            os.chown(path, uid, gid)
+            guest = start('litex-card', ['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
+                '--kill-child', '--mount-proc', '--', 'setpriv', f'--reuid={uid}', f'--regid={gid}',
+                '--init-groups', '--no-new-privs', HERE.parents[1] / 'gateware/frame/linux/check.sh',
+                '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card, opts.kernel, 'builtin'])
+            require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
+        after = grant_status(2)
+        require(not after['grants'] and after['applied_index'] > before['applied_index'],
+                f'card did not return the quorum writer: {after}')
+        print('cluster LiteX block: a second holder read the exact synced block after cold boot', flush=True)
+
     try:
         voters = {i: voter(i) for i in peers}
         for i, job in voters.items():
@@ -110,6 +140,9 @@ def run(opts, base):
             elected = [i for i, j in voters.items() if f'cluster voter {i}: confirmed a fresh majority' in lines(j)]
             time.sleep(.025)
         require(len(elected) == 1, 'did not observe exactly one ready leader')
+        if opts.litex_card:
+            card_roundtrip()
+            return
         for n in (1, 2):
             if n == 2 and opts.socket_refusal:
                 before = grant_status(3)
@@ -178,9 +211,18 @@ def main():
     fault = p.add_mutually_exclusive_group()
     fault.add_argument('--no-confirm', action='store_true')
     fault.add_argument('--socket-refusal', action='store_true')
-    for arg in ('cli', 'kernel', 'initrd', 'logs'):
-        p.add_argument(arg, type=lambda s: Path(s).resolve())
+    fault.add_argument('--litex-card', type=lambda s: Path(s).resolve(),
+                       help='test the packaged LiteX card owner instead of vhost-user-blk; kernel has built-in virtio-fs')
+    p.add_argument('cli', type=lambda s: Path(s).resolve())
+    p.add_argument('kernel', type=lambda s: Path(s).resolve())
+    p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
+    p.add_argument('logs', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
+    if bool(opts.litex_card) == bool(opts.initrd):
+        p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
+    if opts.litex_card:
+        require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net') and os.geteuid() == 0,
+                'the LiteX block fixture requires root in an isolated network namespace')
     os.umask(0o077)
     opts.logs.mkdir()
     with tempfile.TemporaryDirectory(prefix='guest-', dir=opts.logs.parent) as tmp:

@@ -6,10 +6,10 @@ boot=boot.py
 mode=
 quorum=
 case ${1:-} in
-    --quorum-file)
+    --quorum-file|--quorum-block)
         [ "$#" -ge 2 ] || exit 2
         boot=check_provision.py
-        mode=--quorum-file
+        mode=$1
         quorum=$(realpath -e -- "$2")
         shift 2 ;;
     --tap) boot=tap.py; shift ;;
@@ -38,7 +38,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--quorum-file SPEC|--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
+    echo "usage: $0 [--quorum-file SPEC|--quorum-block SPEC|--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
     exit 2
 }
 wide=
