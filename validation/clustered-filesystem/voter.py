@@ -2415,7 +2415,17 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         'unexpected resize or boundary write reached quorum')
                 require(all(filesystem_decisions(journal(i), committed_only=False) == edits for i in SLOTS),
                         'voters disagree or logged a rejected edit')
-                print('cluster LiteX card: all voters recorded only the five intended edits', flush=True)
+                first, last = edits[0][0], edits[-1][0]
+                for slot in SLOTS:
+                    grants = [(index, payload[5], payload[48:64]) for _, index, payload in
+                              journal_commands(journal(slot), committed_only=True)
+                              if payload.startswith(b'TDLG\x01') and payload[8:40] == bytes.fromhex(POOL + FS)]
+                    require([(op, holder) for _, op, holder in grants] ==
+                            [(op, bytes.fromhex(holder * 16)) for holder in ('aa', 'bb') for op in (8, 5, 6)]
+                            and grants[0][0] < first <= last < grants[1][0],
+                            f'voter {slot}: edits did not stay on the original grant through remount')
+                print('cluster LiteX card: all voters recorded five edits on the same grant before handback',
+                      flush=True)
                 return
             target, owner, log = start_mount(2)
             mounted.append((target, owner, log))

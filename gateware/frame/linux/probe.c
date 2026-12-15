@@ -347,12 +347,12 @@ static void check_file_bytes(int fd, const unsigned char *expected, size_t size)
     CHECK(pread(fd, got, 1, size) == 0);
 }
 
-static void quorum_file_resize(int cold) {
+static void quorum_file_resize(int remounted, int cold) {
     static const char seed[] = "canonical filesystem seed contents";
     unsigned char expected[QUORUM_FILE_MAX] = {0};
     int fd = open("/mnt/source", cold ? O_RDONLY : O_RDWR);
     CHECK(fd >= 0);
-    if (!cold) {
+    if (!cold && !remounted) {
         for (size_t i = 0; i < 13; i++)
             memcpy(expected + i * (sizeof seed - 1), seed, sizeof seed - 1);
         check_file_bytes(fd, expected, 13 * (sizeof seed - 1));
@@ -364,6 +364,13 @@ static void quorum_file_resize(int cold) {
         CHECK(ftruncate(fd, QUORUM_FILE_MAX + 1) == -1 && errno == EFBIG);
         check_file_bytes(fd, expected, QUORUM_FILE_MAX);
         CHECK(ftruncate(fd, 64) == 0);
+        check_file_bytes(fd, expected, 64);
+        CHECK(fsync(fd) == 0 && close(fd) == 0);
+        return;
+    }
+    if (remounted) {
+        memcpy(expected, seed, sizeof seed - 1);
+        memcpy(expected + sizeof seed - 1, seed, 64 - (sizeof seed - 1));
         check_file_bytes(fd, expected, 64);
         CHECK(close(fd) == 0);
         fd = open("/mnt/source", O_RDWR | O_TRUNC);
@@ -387,8 +394,9 @@ int main(int argc, char **argv) {
         publish_tmpfile(!strcmp(argv[1], "tmpfile-seed"));
         return 0;
     }
-    if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-resize-read"))) {
-        quorum_file_resize(!strcmp(argv[1], "quorum-resize-read"));
+    if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-remount") ||
+                      !strcmp(argv[1], "quorum-resize-read"))) {
+        quorum_file_resize(!strcmp(argv[1], "quorum-remount"), !strcmp(argv[1], "quorum-resize-read"));
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "quorum-lost-edit")) {

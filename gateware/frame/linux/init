@@ -153,6 +153,15 @@ case " $cmdline " in
     esac
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /payload /observed
+    case " $cmdline " in
+    *\ tidefs-quorum-resize\ *)
+        $bb umount /mnt
+        echo 'Linux unmounted quorum virtio-fs without detaching either function'
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+        $bb cmp /payload /observed
+        $bb mount -t virtiofs "$tag" /mnt
+        /bin/probe quorum-remount ;;
+    esac
     finish_pair
     case " $cmdline " in
         *\ tidefs-quorum-lost-edit\ *) echo 'PASSED Linux saw quorum edit EIO and synced local virtio-blk' ;;
