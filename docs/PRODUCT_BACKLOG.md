@@ -42539,6 +42539,22 @@ rule, a wider FUSE claim, a format change or stock enablement. Reject it
 on any lost cold bytes, failed reserve check or first-fill regression;
 the mixed refill and matched OpenZFS gates still apply.
 
+**Measured — exact mapped volume selection helps the named writer, not refill.**
+On VM 104, the private path kept the first fill at 258,080,768 bytes
+(61 complete files) in both profiles. It selected 17 Strict and 27
+Writeback replacements that had failed ordinary dirty admission. These
+replacements preserved peer claims and verified the successor reserve.
+Writeback completed 1,239 overlapping named flushes across all five
+refills with no refusal. Strict reached its fifth refill, where the next
+selection was refused before writing: 8,372,224 free bytes versus
+8,371,200 for recovery plus a 1,241-byte peer claim. The check must stay.
+Both profiles recovered exact bytes after owner loss, but every refill
+left short files. The last refill had only 49 complete files in each
+profile. Do not enable this on `master`: it does not restore filesystem
+capacity, and selector-cut and matched durability-cost checks are not yet
+qualified on this code. Linux run SHA-256:
+`6f192b8c70914e4d4c48f2478c9544ba80cf6da375243d093636d190d89acc2c`.
+
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
 plan returning `ENOSPC` from `open(O_TRUNC)` before the first replacement
