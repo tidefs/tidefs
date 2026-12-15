@@ -6914,10 +6914,10 @@ left the victim absent and reported that destruction had committed. Both
 failures released the import claim, left the labels active, and preserved
 the sibling's exact root and bytes. This does not verify physical reuse.
 
-**Taken — snajpagent a013, identify the removed filesystem after export failure.**
-In offline `tidefsctl filesystem destroy`, report the exact removed dataset
-only when deletion is confirmed. Use the existing Linux mirrored selector
-and export faults to check both outcomes. Leave live routing unchanged.
+**Offline filesystem destroy identifies the removed dataset after export failure.**
+On Linux, an injected mirror export failure reported the exact removed
+dataset ID and still exited with an error. A selector failure did not claim
+deletion and left the predecessor selected. Live routing is unchanged.
 
 **Offline filesystem destroy preserves the outcome when stdout fails.**
 On Linux, undeliverable JSON and text receipts exited 1 and identified the

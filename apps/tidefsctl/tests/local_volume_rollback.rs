@@ -1695,13 +1695,13 @@ fn check_faulted_filesystem_destroy(fail_export: bool) {
         destroy.env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1]);
         (
             "injected mirrored export label EIO",
-            "destroy committed but Pool export failed",
+            format!("filesystem '{target}' ({victim}) logically destroyed but Pool export failed"),
         )
     } else {
         destroy.env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[0]);
         (
             "injected mirrored rollback selector EIO",
-            "Pool not cleanly exported; reopen",
+            "Pool not cleanly exported; reopen".to_owned(),
         )
     };
     let failure = destroy.output().unwrap();
@@ -1714,10 +1714,12 @@ fn check_faulted_filesystem_destroy(fail_export: bool) {
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["command"], "filesystem destroy", "{report}");
     assert!(report.get("destroyed_entries").is_none(), "{report}");
-    assert!(
-        report["error"].as_str().unwrap().contains(diagnostic),
-        "{report}"
-    );
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&diagnostic), "{report}");
+    if !fail_export {
+        assert!(!error.contains(&victim.to_string()), "{report}");
+        assert!(!error.contains("logically destroyed"), "{report}");
+    }
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
     assert!(
