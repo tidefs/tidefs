@@ -31868,10 +31868,11 @@ avoided READ callbacks but returned `EIO` when switching between ordinary
 and passthrough opens of the same inode while another handle was live.
 A mapping held custody after descriptor close. No TideFS carrier changed.
 
-**Taken — session 1550, fixed buffered EOF progress.**
-Use the existing hot-page worker lane for a final aligned request with
-at least half a page left. Check exact short replies and warm progress
-while holding a real member read; keep EOF and tiny tails inline.
+**Warm reads can finish beside a cold fixed buffered EOF page.**
+The [mounted check](../validation/local-read-progress/README.md#check-progress-beside-a-short-final-page)
+returned a warm hit while the 2 KiB tail waited for storage. The old build
+and the no-credit control waited for release. The cached repeat and EOF
+returned exact bytes. A 2,047-byte tail still takes the inline path.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

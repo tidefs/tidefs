@@ -141,6 +141,12 @@ and `page` and `no-credit` with the candidate. Verify the short reply,
 the cached repeat, EOF, and a fresh reopen. A separate 2,047-byte tail
 must stay inline even after a warm hit.
 
+On Linux 7.0.0-44 the warm hit took 0.20 ms while the member
+read was held. The baseline and the no-credit control waited for the
+one-second release. The original full-page check passed on the same
+build. This measures progress during a held read, not ordinary
+stream throughput or a filesystem comparison.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
