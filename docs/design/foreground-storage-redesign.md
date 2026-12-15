@@ -7203,6 +7203,74 @@ M3 result; if per-operation work still grows with untouched file count
 or equal-guarantee mounted performance still misses the required gate,
 reopen the design rather than extending it to richer mutation paths.
 
+#### Bound the foreground work of a native name edit
+
+The exact-frame recheck left native throughput at 0.209 of OpenZFS. It
+retained the second walk, reread all the frames it visited and had to
+authenticate changed frames as before. Do not retain larger byte caches
+or increase hash throughput as the proposed fix for the foreground path.
+Separate the work of authorizing a small namespace change from the work
+of verifying all bytes reachable from a root. Neither is optional.
+
+A candidate is an authenticated bounded directory path in the existing
+root publication and allocator. Start with one vacant-name move under the
+same parent, no change to links or data versions, no pending writes, and
+no open transaction. The selected predecessor identifies the current exact
+parent inode, source binding and destination absence. The plan charges
+both paths, including a split sibling or a merge sibling per level, before
+reserving space. Check the child and unchanged inode incarnation. An
+unchanged edge inherits its authenticated identity and fences; it never
+inherits authority to free, relocate or serve unread bytes. Verify all new
+path pages, both leaf edits, parent metadata and the new root against the
+staged bytes at exact locations. Publish once using the existing witness
+and normal-copy barriers. On an uncertain receipt, stop the owner and retain
+both closures. Do not replay a rename against the newest visible name.
+Same-parent scope avoids a second parent, replacement, subtree ancestry
+checks, and link changes; a deployment does not qualify those by analogy.
+
+Choose the bounded representation by counting the two paths and the two
+barriers in the same workload. Full table rewrite is simpler for very small
+directories but scales with all entries. A selected prefix of rename edits
+would bound bytes per ordinary edit, but makes every lookup/reopen consume
+an ordered dependent tail until folding; its weakest point is recovery at a
+full tail or an old pinned root. A copy-on-write authenticated path needs
+space for both branches and relocation state but bounds unrelated lookups
+and future append debt. Reuse page identities and allocator accounting from
+the authenticated page work above; do not introduce a second allocator,
+opaque side log, or a marker that old readers can misinterpret. Reject
+mixed support: native and FUSE must both understand the same selected
+state before this representation can replace the existing one. Keep
+rotation, discard and reuse disabled for this candidate until old selected
+choices and detached views cannot name any page to be reused.
+
+The current mounted check detects some off-path media damage even on a
+namespace mutation. An authenticated path does not prove that unchanged
+physical bytes are still readable. Decide the observation boundary before
+implementing the fast acknowledgment: if the contract requires fresh
+verification of the entire selected closure before every rename, bounded
+unrelated work is impossible without a lower storage mechanism that
+actually supplies that verification. The live lock, a root digest, a
+scrub result or unchanged bytes in page cache is not that mechanism. Keep
+the current refusal until the exact equivalent observation is justified.
+Other operations must check any body before exposing it, and cold reopen
+must reject a damaged winning closure rather than prefer an older root.
+Never reinterpret a successful scrub as proof about a later read.
+
+Before accepting a candidate, bracket verification and both barriers at
+1, 32 and 128 live names, including nonempty untouched files. Repeat with
+identical offered work, unrelated-damage cases, damaged path separators
+and leaves, same offsets under fresh births, and cuts before witness,
+after the witness barrier, after the first normal copy and after the
+acknowledgment. Cold native and FUSE must agree on exact names, live handle
+identity, links, contents and vacancy, or on fail-closed admission.
+Measure maintenance and retirement under continuous requests, not only
+when idle. The current two-barrier path averaged two lower flushes per
+rename; even an ideal bounded path cannot remove the associated delay.
+If the measured barrier floor already misses the target, revisit how to
+publish the entire transaction atomically without weakening the
+acknowledgment or torn-write contract. Do not co-submit the two phases
+under the existing witness recovery rule or defer a promised sync.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,

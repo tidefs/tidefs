@@ -16518,6 +16518,24 @@ ratios still miss the gate; another small hash change does not address
 the work repeated over all live rows. Keep this trial separate from the
 next test of fresh, exact frame equality within one transaction.
 
+**Transaction-local frame recheck (private; performance gate failed).**
+The small-move trial `0cf2cf9916699c11b63687e57f27f3f06e1c59cb` reread
+complete raw frames. It reused a prior verdict only for the same member,
+checked coordinates, decoded record and exact frame bytes. A bounded memo
+held at most 128 entries, never across transactions or rotations. Placement
+and the expected logical digest remained independently checked. All six
+matched abrupt cuts passed exact cold verification. Native reached 283.959
+ops/s and 3.621 ms p95 against OpenZFS 1,355.912 ops/s and 0.797 ms p95.
+Both arms were within 5% spread. The 0.209 throughput and 4.543 latency
+ratios fail. This was not an alternating native/native comparison, so the
+change in native medians is not the measured effect of the memo alone.
+Pinned build `c33030f6d729c61d6a5bb1b3e58885112494ece35075078866fb49b4b1a4d927`;
+paired workload and cut evidence
+`1da7dd64a104be020c91c6bdde9f148b1091cec669d20578d76d8caee1cd5e4f`.
+Do not ship the memo as the redesign. The next design must bound work in
+untouched files without using a cached verdict as evidence of live media
+and must account for the two ordered publication barriers separately.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
