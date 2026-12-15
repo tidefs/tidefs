@@ -59017,10 +59017,13 @@ Different holders booted a fresh guest and card model, read both exact
 blocks, the untouched hole and the file, and returned both grants. This
 used raw Ethernet links and the wide-DDR LiteX model, not physical I/O.
 
-**Taken — FPGA gateware maintainer: return an unused quorum block grant
-when file startup refuses.** Check the installed launcher before its
-first board command. Return the prepared block grant by exact receipt,
-without admitting the guest or treating an uncertain boot as a drain.
+**Fixed: file startup refusal no longer strands a prepared quorum block
+grant.** The installed launcher issued no `BOOT` and confirmed the block
+return at committed index 4 when the file owner refused. With fresh
+holders, withholding the acknowledgement after a complete `BOOT` left
+both histories busy. Linux also synced and cold-read both quorum devices
+over raw Ethernet in the wide-DDR LiteX model, and recovered a separate
+lost block handback receipt. See the [startup and handback instructions](../gateware/frame/README.md#attach-virtio-fs-to-a-quorum-filesystem).
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
