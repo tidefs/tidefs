@@ -31889,6 +31889,11 @@ completed a warm hit while a cold third-file read waited for its member.
 The worker released the temporary view charge and left the retained
 manifests alone. Worker and retained-view limits are unchanged.
 
+**Taken — session 1550, ordinary fixed overflow comparison.**
+Compare shipped and prior TideFS builds and OpenZFS on matching read-only
+files, with both TideFS retained views occupied. Measure warm tail latency
+and scan throughput without a held member read.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
