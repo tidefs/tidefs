@@ -32311,6 +32311,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, verify writable refresh under Pool cache pressure.**
+Check mounted reclaim of refreshed bytes, per-Pool charge and activity,
+and the isolation of a second writable Pool with its own reservation.
+
 **Refresh resident packed windows after a small bounded overwrite.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-in-place-refresh-on-writable-reopens)
 replaced 1,536 owner misses with hits per run after overlapping writes
