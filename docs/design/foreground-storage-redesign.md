@@ -7451,6 +7451,59 @@ or a kernel-device short read.
 | Matched breadth manifest | `5a24216e7b462f6a6decbd81b176d34b3854a50af54d223c94d0c9e56f39408c` |
 | Damage and native/FUSE reopen manifest | `b9aa90c7515bf30b305065956b75ba38297669e0db42c9d2b8a4a46eabcf72fc` |
 
+##### Separate metadata reuse from the publication floor
+
+A before/after inventory of a single acknowledged rename counted retained
+metadata by key and by both object and receipt sequence. All four cold
+reopens verified the result. At every breadth the same two inodes and one
+directory changed. The 128-file case also replaced one 3,745-byte directory
+page. No layout, chunk or extent map changed, including the sparse arm.
+
+| Setup | Retained eligible pairs | Replaced eligible pairs | Manifest bytes rewritten | Raw bytes appended before selectors |
+| --- | ---: | ---: | ---: | ---: |
+| One file | 1 | 3 | 344 | 6,370 |
+| 32 files | 63 | 3 | 5,800 | 12,725 |
+| 128 files | 255 | 4 | 22,740 | 33,247 |
+| 32 files and off-path sparse file | 67 | 3 | 6,108 | 13,285 |
+
+Raw append includes each new placement plus filesystem and Pool roots;
+these byte counts are not lower-device write counters. Keeping changed
+rows separate would leave an idealized 13 role-local pages of at most
+4 KiB (56,537 framed bytes) for 255 retained rows at 128 files, and
+6,969 framed bytes for the four changed metadata pairs. This deliberately
+classifies the rows with hindsight, not an algorithm for placing them.
+The existing `VLFSMPG1` round trip requires a logical manifest above
+512 KiB, uses 64–256 KiB segments, rewrites the first segment with its
+transaction header, and still authenticates concatenated `VLFSPLAN`
+bytes. It does not pack inode/layout payloads and cannot represent
+small shared pages at these breadths without a coordinated format change.
+Do not force the marker or relax only the native reader. A packed
+metadata candidate must replace the selected per-row framing and receipt
+work, including during cold decode, and must price splits and churn.
+Inventory manifest: `a8f7bc9ae9f0ffcce9033ce1c05d19e404634fe4cee0f2071d588028b69e5a89`.
+
+The existing timing-only module (`152908140e5ced9e9ed2d9296680f421929864cb`)
+ran 544 same-parent moves at each breadth in three rotated rounds.
+All nine process cuts recovered the exact names, links and data. Its
+per-call medians, from sums divided by completed calls in each run, were:
+
+| Files | Whole workload (ms/op) | Admission | Plan | Publish | Verify installed state |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.288 | 0.030 | 0.183 | 0.954 | 0.118 |
+| 32 | 4.094 | 0.031 | 1.531 | 1.107 | 1.420 |
+| 128 | 13.752 | 0.035 | 5.992 | 2.133 | 5.569 |
+
+These are instrumented diagnostic means per run, not p95 sums. The
+broader plan and verify checks cost most of the time at 128 files;
+publication is already slower than the prior matched one-file OpenZFS
+mean even if graph checks took no time. That is a limit of retaining
+the measured publisher, not a physical lower bound. Keep both efforts
+separate. Price the whole publication protocol at one file, including
+its lower ordering, exact readback and compaction debt, before treating
+metadata packing as a parity plan. Do not remove a witness or equate
+conditional atomic hardware writes with a virtual disk flush.
+Attribution manifest: `dc6087efdf9a688c8bc783fbaf679fa392d02f1a1b0bd9c7ab9d7b3c1b1cf24e`.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
