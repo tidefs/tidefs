@@ -7220,8 +7220,13 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     assert_eq!(created["state"], "EXPORTED");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let target = |name| format!("{}/{name}", pool.name);
-    for name in ["victim", "sibling", "parent", "parent/child"] {
-        json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(member));
+    let create = |name| {
+        json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(member))
+    };
+    let victim = create("victim");
+    let victim_id = victim["id"].as_str().expect("created filesystem identity");
+    for name in ["sibling", "parent", "parent/child"] {
+        create(name);
     }
     let destroy = |name| {
         let mut command = ctl();
@@ -7249,6 +7254,7 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     assert_eq!(state(), before_refusal);
     assert_eq!(list(), before);
     let reply = json(&mut destroy("victim"));
+    assert_eq!(reply["id"], victim_id, "{reply}");
     assert_eq!(reply["destroyed_entries"], 1, "{reply}");
     assert_eq!(reply["admission"]["live_mount"], false, "{reply}");
     let after = list();
@@ -7292,6 +7298,12 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
         },
     ).unwrap();
     assert_eq!(state(), unchanged);
+    assert_eq!(list(), after);
+    let replacement = create("victim");
+    let replacement_id = replacement["id"].as_str().expect("replacement filesystem identity");
+    assert_ne!(replacement_id, victim_id);
+    let reply = json(&mut destroy("victim"));
+    assert_eq!(reply["id"], replacement_id, "{reply}");
     assert_eq!(list(), after);
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(member))["state"],
         "EXPORTED");
