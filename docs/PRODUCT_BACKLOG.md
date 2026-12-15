@@ -58828,6 +58828,11 @@ In a separate run, losing the edit reply returned `EIO` without stopping
 virtio-blk. Recovery left the file history unchanged, and the restarted
 voters refused a new writer. These tests do not qualify physical I/O.
 
+**Taken — FPGA gateware maintainer: verify quorum file resize on the
+LiteX card.** Exercise Linux truncate, zero-fill growth, and the 4,032-byte
+write boundary. Verify exact bytes through a different holder after cold
+handback. This covers the card carrier, not the quorum file format.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
