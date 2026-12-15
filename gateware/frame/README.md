@@ -932,6 +932,11 @@ to supply the file port. The block port still uses an independent named
 volume. Use a dedicated frame socket for each port; the quorum file port
 does not support TAP or `shared_pool`.
 
+This port uses the same flat filesystem as the canonical quorum FUSE
+mount. It can overwrite and resize existing files up to 4,032 bytes and
+rename a file to a vacant name. It does not create, unlink, or hard-link
+files. These are storage limits, not limits on the card's FUSE transfers.
+
 Keep `/run/tidefs` owned by root and not writable by the service account.
 Grant the account write access to the `import` and `pools` subdirectories,
 not the parent. The quorum filesystem uses the trusted runtime policy to
