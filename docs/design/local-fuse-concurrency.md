@@ -533,13 +533,52 @@ Zstd, and LZ4 chunk frames on disposable FUSE mounts. In each direction,
 the other build recovered the exact inode and bytes after `fsync` and
 owner `SIGKILL`. The candidate also passed ten focused Linux checks,
 including the streaming window boundary, damaged trailers and allocation
-receipt validation. These checks do not size the concurrent workspace or
-measure throughput. Measure both before budgeting a shared lane.
+receipt validation.
+
+### Separate decoder workspace from mounted read throughput
+
+A Linux probe held four Zstd 1.5.7 contexts live after decoding exact
+output. With stable output, the four contexts retained 908,192 bytes at
+both encoder levels. The original buffered stream retained 10,345,632
+bytes at level 3 and 538,827,936 bytes at level 22. These counts exclude
+input, output, transport and allocator overhead. The probe used 512-byte,
+64 KiB and 1 MiB decoded chunks and reported the same context sizes at
+all three widths. It did not establish a maximum across all valid input.
+
+The mounted trial measured a separate question. On a six-vCPU Linux
+guest, both optimized CLIs read the same member for each codec, through a
+fresh read-only mount for each sample. Each client opened its own 2 MiB
+file with `O_DIRECT` and reread it 128 times in 64 KiB requests. The
+fixture checked the stored codec and compared all bytes on the first and
+last pass. Six paired trials per cell balanced which binary ran first.
+These are repeated reads on file-backed media, not cold-device results.
+
+| Stored codec | Clients | Baseline median MiB/s | Candidate median MiB/s | Paired change (median; range) |
+| --- | ---: | ---: | ---: | --- |
+| Off | 1 | 130.01 | 119.38 | −4.9%; −18.1% to +1.6% |
+| Off | 4 | 171.69 | 171.05 | −0.9%; −20.0% to +7.2% |
+| Zstd level 3 | 1 | 262.23 | 270.08 | +1.0%; −6.8% to +18.3% |
+| Zstd level 3 | 4 | 412.29 | 421.42 | +3.7%; −0.6% to +33.5% |
+
+Four-client Zstd runs increased sampled anonymous resident memory by
+248–256 KiB for the baseline and 188–196 KiB for the candidate, relative
+to the same owner just before reads. The sample includes other owner
+work and can miss brief peaks. Neither the single-Pool trial nor four
+outstanding readers proves four concurrent decodes or qualifies a shared
+codec lane. The throughput results do not establish a repeatable gain;
+the single-client plain control also needs an explanation. Keep the
+runtime on the experiment branch. Before assigning shared credits, debit
+workspace together with the carried buffers and verify actual overlap,
+terminal release and the cap across Pool processes.
 
 | Decoder evidence | SHA-256 |
 | --- | --- |
 | Native Linux build log | `a5402e512dd6a1abced3df5b084bdb6b8f4f5a22432b010e7fe21e3cd5a01107` |
 | Cross-build FUSE log | `70d8c16755cbe59a50fe67449edeba488fcac1f9bd8faa163cb185fa05947adb` |
+| Optimized Linux build log | `c157d74cceec92905ddc1fba389972e94f26eac497416c138bdac35a80862b02` |
+| Four-context workspace log | `fd29409475a54698ed258f7bc1b20d7f596c7f2dbc4a774b080d8496037919ea` |
+| Mounted paired reads, baseline first | `d1c9ce39ab6f3a0df68ab0ea82044a0a7f133eac9b2cb978968255acfa8a48cb` |
+| Mounted paired reads, candidate first | `0915f056a42bb79ef0e856640de64fcf18143e38f41d400e998a66060b93bf0b` |
 
 Hold a transform from one Pool on disposable Linux. Show that an
 already-admitted request on the same lane that needs no transform can

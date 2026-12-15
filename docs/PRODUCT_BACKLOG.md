@@ -24190,8 +24190,11 @@ Use the same exact length in allocation receipt checks that already have a
 chunk reference. Leave replacement-key checks without a reference
 unchanged. The [Linux cross-build trial](design/local-fuse-concurrency.md#return-from-a-shared-transform-without-new-ingress-credit)
 recovered identical plain, Zstd and LZ4 chunks after owner loss in both
-directions. Concurrent memory and throughput remain unqualified. This
-does not add a worker or change the wire format.
+directions. The [Linux workspace and read measurements](design/local-fuse-concurrency.md#separate-decoder-workspace-from-mounted-read-throughput)
+showed lower decoder-owned allocation in the library probe but no
+repeatable mounted throughput gain. Keep the candidate experimental.
+Shared-node workspace admission and concurrent decode remain unqualified;
+this slice adds no worker and does not change the wire format.
 
 **The private hosted checkpoint did not select a later unsynced write.**
 The shared write worker completed the later file's body during the hold.
