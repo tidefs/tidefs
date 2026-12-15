@@ -5286,6 +5286,26 @@ installation and visibility on the current raw format, not a practical
 per-file commit. The test funds its placements directly and rewrites a full
 member inventory. It is not a mounted writer or an allocator.
 
+An [exact reuse test](../../crates/tidefs-local-object-store/src/store.rs)
+combines a late read pin with a scattered retirement plan. The plan frees
+an old pair and moves four live records to fund a new append window. A
+reader pins the old body after planning. Installation returns without
+changing the member or unlocking Data credit, and the reader returns the
+old bytes. After the reader releases its pin, a new checkpoint permits a
+write at the old body's exact offset with a later birth. The old read
+source cannot acquire a pin on that new window. Read-only reopen recovers
+the replacement, relocated records, and prior replay write, with the old
+pair absent. Three file-backed and three loop-device runs passed on Linux;
+all 50 focused raw checkpoint tests passed. This exercises the current raw
+Store, not mounted allocation, provider loss, or physical power failure.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Extended `raw_checkpoint_stages_descriptor_in_a_smaller_gap` test | `daa3551194423d5d773cd39adcd992a45ed2b08a` |
+| Six file-backed and loop-device runs | `c07b5b6b74a5f7fdce028860a1e43e11aac789a9b74f91c245c2c269086108f3` |
+| Linux raw checkpoint suite | `436433f8151f621858e47ce12e09756a1bdc3f14107b5e8327c091a0a8d79690` |
+| Release test binary | `1be1eea13b6b38613def64e4624cfed2b3d1f6fe584657d553f4f01ef9c23ff7` |
+
 For the mounted path, put the bounded changed mapping and allocation pages
 behind the **existing canonical Pool root and its receipt**. The Pool
 publisher selects both roots in the same commit, so recovery cannot see a

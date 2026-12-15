@@ -51230,6 +51230,14 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
+**Tested — a late read pin blocks reuse of its exact retired offset.**
+The [scattered raw checkpoint test](design/foreground-storage-redesign.md#select-a-bounded-mapping-update-not-a-new-member-inventory)
+pins the old record after planning the replacement window. The member
+stays unchanged until the pin drains. The next write uses that same offset
+with a later record birth, and read-only reopen recovers the replacement
+and the retained records. This is a raw Store test, not a mounted allocator
+or provider-custody result.
+
 **A short raw relocation staging write allows retry at the same frontier.**
 On a 32 MiB Linux loop device, the test wrote only the copy header. The
 old path left the writer open but suppressed another checkpoint at that
