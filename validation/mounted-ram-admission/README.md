@@ -978,6 +978,30 @@ timings do not isolate cache refresh cost.
 | Eight-byte overwrite | 10,206 / 8,843 | 24,488 / 12,927 | 289,663 / 279,862 | 237,884 / 211,869 |
 | Four-window overwrite | 4,248 / 45,992 | 8,285 / 13,477 | 240,198 / 324,308 | 192,629 / 269,981 |
 
+### Check pressure on refreshed writable windows
+
+Run `writable-refresh-pressure.py TIDEFSCTL SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). The test reserves two
+slots and mounts two writable Pools. In each Pool it warms 32 windows,
+overwrites eight bytes, and verifies all 32 windows on a reader reopen.
+It then holds the descriptors open while filling one dataset with exact
+96 KiB reads. It compares the Pool and root dataset samples and checks
+that text status agrees with JSON on retained residency.
+
+Four checks across two runs on Linux 7.0.0-44 used the adapter from
+`tidefs/tidefs@4b73db8572`. On the 170th file, the pressured Pool trimmed
+its cluster from 32 windows to two. The trim released 122,888 bytes: 30
+4 KiB windows and the eight-byte bitmap. Total retention remained below
+the 16 MiB dataset limit. The held reader returned exact bytes without
+probing the owner cache. A new reader hit the two retained windows,
+including the refreshed bytes, and missed on the other 30.
+
+The second Pool's charge and activity did not change during pressure.
+Its reader reopened and hit all 32 windows. Exporting the pressured Pool
+released only its reservation. Both files matched after read-only
+reimport. This tests each Pool's own reservation and replacement policy;
+it does not exercise host-wide kernel memory pressure.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same

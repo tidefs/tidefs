@@ -32347,9 +32347,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, verify writable refresh under Pool cache pressure.**
-Check mounted reclaim of refreshed bytes, per-Pool charge and activity,
-and the isolation of a second writable Pool with its own reservation.
+**Measured — Pool pressure trims refreshed writable read windows.**
+In four [mounted checks](../validation/mounted-ram-admission/README.md#check-pressure-on-refreshed-writable-windows),
+one Pool released 122,888 bytes from the refreshed entry and kept two
+windows, including the changed bytes. The other Pool's reservation,
+cache charge, and activity stayed unchanged during pressure.
 
 **Refresh resident packed windows after a small bounded overwrite.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-in-place-refresh-on-writable-reopens)
