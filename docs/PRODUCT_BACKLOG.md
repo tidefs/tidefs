@@ -24059,6 +24059,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — Pavel Snajdr, paired hosted data-only sync cost.** Compare
+same-binary synchronous and continued `fdatasync` at one and four
+clients, bracketed by OpenZFS. Count actual selector submissions apart
+from timing, then verify every file on read-only reopen.
+
 **Verified on the private branch — hosted `fdatasync` continuation.**
 The [mounted comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#queued-data-only-sync)
 kept dispatch live during a dirty data sync's selector hold. The clean
