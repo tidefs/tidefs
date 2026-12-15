@@ -7151,6 +7151,58 @@ checks that an incomplete selector read cannot authorize descriptor access
 or cause fencing without mismatch evidence. It does not model the kernel or
 media.
 
+#### Reuse exact verification within a native namespace transaction
+
+The native same-directory durable rename pays for an authenticated
+predecessor and successor, not only a directory edit. In the 32-file
+matched workload, the two full walks take roughly 1.5 s of 2.25 s for
+544 operations even with the member mostly in cache. Roughly 200,000
+record digest pairs are evaluated per run. A faster digest can help
+bound this cost but cannot bring a roughly fivefold deficit to parity.
+Instead, make the unit of repeated work the verified dependency, not
+an entire independently rebuilt namespace. Do not change the durable
+operation, the acknowledgment point, or cold reader requirements.
+
+First candidate: for a non-rotating same-directory rename without
+replacement, pending content or manifest paging, retain the exact
+predecessor verification under the existing exclusive member and I/O
+lock. Build an indexed account of all verified dependencies, including
+placement receipts, checked raw address and extent, record identity and
+both exact digests. Plan the successor from the checked state. Verify
+changed dependencies against the exact selected on-media successor;
+for unchanged ones, require the same authenticated reference and exact
+placement/custody. First retain the on-media verification of unchanged
+bodies and reuse only their decoded data and proven local invariants.
+A cached parse cannot excuse a bad footer, changed placement, changed
+payload, or failure of a lower read. Sharing across the two walks or
+across transactions must not promise a stable medium that the reader
+does not own. Keep the existing verifier for unsupported shapes and at
+cold admission. No optional cache failure can create a fast success.
+
+Measure the dependency inventory and the residual number of raw digests.
+If unchanged raw verification still dominates, do not remove it based
+on the live lock alone. A later proposal would need a scoped storage
+contract for verified unchanged extents and an explicit result for
+corruption between check and acknowledgment. An epoch, unchanged index,
+or matching checksum in memory is not such a contract. Root discovery,
+selection, raw synchronization, exact append readback and barriers must
+remain independent evidence. Rotation, cleanup, growth and depot stalls
+must revoke evidence rather than let it grow with transaction count.
+Charge retained state to the mount, including stale-state invalidation
+and double buffering; at scale a large namespace or many active mounts
+must fall back before an unchecked memory or lock hold.
+
+Reject a candidate on a newly accepted damaged changed or unchanged
+record, stale placement after rotation, corruption surfaced only by a
+cold reader, native/FUSE state disagreement, or any missing clean and
+unclean transition. Test the current complete warm path with matched
+OpenZFS, exact reads across cuts and the same mutation while off-path
+records or selected receipt copies are damaged. Report throughput, p95,
+residency, and lower-device work. A faster in-kernel phase is not the
+M3 result; if per-operation work still grows with untouched file count
+or equal-guarantee mounted performance still misses the required gate,
+reopen the design rather than extending it to richer mutation paths.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,

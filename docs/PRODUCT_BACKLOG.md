@@ -15621,6 +15621,20 @@ quorum-checked service boundary. Start with one native block volume and
 include warm reads, uncertain completion and exact grant return. Do not
 change block election, voter transport, or existing ublk provider admission.
 
+The private kernel candidate `f909a2013ed69def12de67855f3ac26aeeb21198`
+ran one ordered native WRITE, FLUSH and READ with exact completion checks.
+Wrong local lifetime, sequence, offset, kind and length were refused.
+A separate run staged a successful READ reply, held it before copy, then
+stopped the gate. The original direct descriptor received `EIO` and its
+4 KiB buffer remained unchanged. Closing the control descriptor also
+stopped pending and subsequent commands. Native drain refused with an
+open disk descriptor, then joined and removed the stopped disk after
+close. These are native Linux observations with a test responder, no
+storage member and no quorum. They do not establish grant or handback.
+Pinned build `3c44788c2d8176605ef12f19237dc678101511145ba0316b425cc0ef95f44131`;
+real disk tests `71b0d3cf2a3169f1d933899097ca7f46ef587a5a9048baadfe3df0cf5fb41abe`;
+Rocq mailbox and digest models `f2655d18a1730ec83b3c6c3687ac5f11f97bca03dea75c69195ea5ac6ef057fb`.
+
 The [native clustered block design](design/locking-audit-recommendation.md#native-block-on-clustered-backing)
 uses the existing quorum block queue and a native completion gate, with
 no raw-member access by the holder and no lower ublk device. Linux
@@ -16429,6 +16443,22 @@ passed. No new on-disk framing or authenticity claim.
 | Three native/OpenZFS pairs | `68851c4b1cf81fe60a616a6984da015825c3c2d4e789860d44d7c6ab99eec9d7` |
 | Small frame and live-read damage checks | `aa85f6b971f6bdb75d1b4146b48b6411df2d4d2b57cc1cdbe0f6b6dbd9577883` |
 | Closed theorem checked with Rocq 9.1.1 and Stdlib 9.0.0 | `100e4d203c45052ac36438c40fe28009135c6486e7b738b546a94f65507f7e05` |
+
+**Where the two verification walks spend time.** On the private
+instrumented `152908140e5ced9e9ed2d9296680f421929864cb`, three more
+matched 544-rename pairs reopened exactly after every cut. Median sums
+across each native run: 1.507 s verifying the two filesystem envelopes,
+1.333 s inside namespace loading (0.495 s inode and 0.804 s file content),
+0.892 s locating and checking objects and placement receipts, 0.702 s
+computing production digests, and 0.070 s inside member reads. These
+spans nest; do not add them. Per native run: 197,474 production digest
+pairs and 429,219 member reads, including page-cache hits. The instrumented
+module ran at 242.239 ops/s versus 255.557 in the prior uninstrumented
+native-only comparison; do not use the attribution as an exact estimate
+of an uninstrumented speedup. It identifies repeated validation across
+the entire graph as the next design problem, not disk reads alone.
+Pinned build manifest `31f4d3794dd5f7df93ceaa0125ca4e3875d70d8904e974432bb030e6dec2992b`;
+carrier manifest `e5a2ce00b5e560a38beb5f5003956554a9e6c76f634e866615abfb42f0e037ed`.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
