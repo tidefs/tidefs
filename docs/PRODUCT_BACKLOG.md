@@ -42508,15 +42508,19 @@ reserve.
 Uniform-copy log SHA-256:
 `06e98d3d990cecd8f69fb7d69a8a03806c3f4560f8518f23ead5bc6fee857116`.
 
-**Taken — session three, bounded run lists for mapped detached bodies.**
-Exercise the [existing placement proposal](design/foreground-storage-redesign.md#mapped-singleton-turnover-at-saturation)
-through the ordinary FUSE and named ublk carriers. Store owns the exact
-physical ranges; native and userspace readers share descriptor checks.
-Keep contiguous bodies and framed controls on their existing paths. A
-candidate must recover both selector cuts, refuse corrupted or overlapping
-runs, and keep the mixed refill's capacity, named flushes and cold bytes.
-This does not claim changes to mounted admission or the signed filesystem
-closure, and does not enable mapped placement on newly created pools.
+**Measured — bounded run lists did not restore mixed refill.**
+On VM 104, a private Store trial allowed up to eight runs only after a
+contiguous detached-body reservation failed. The 256 MiB Strict and
+Writeback FUSE-plus-ublk runs each filled 258,080,768 bytes and recovered
+exact bytes after the sixth copy, but every refill left short files.
+The named writer hit `ENOSPC` on the first refill, after 27 and 75
+acknowledged writes and flushes respectively. The captured owner logs
+did not report a contiguous reservation miss, so this run does not
+establish that a fragmented body was selected. Do not carry the new
+layout into `master`. Trace the first refusal at the shared pending
+claim and the selecting quote separately before changing either floor.
+Mixed log SHA-256:
+`df0f09f2a045ba68e2ee966141b25ea90a5c72e090471cddfe46e31742b9882b`.
 
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
