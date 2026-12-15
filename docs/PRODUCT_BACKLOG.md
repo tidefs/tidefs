@@ -15833,6 +15833,15 @@ build manifest `729d63cc31b57f177da528375d6e63903d4420dcc9a5e026b20fc9c7365b3db2
 This covers the small dense, inline, singleton path only. The full native
 VFS matrix and a newly installed integrated package remain to be tested.
 
+The follow-up full run reached the partial-fold selector cut. The kernel's
+lower-I/O message split the CLI's actual `EUCLEAN` diagnostic on the serial
+console. The fixture now checks `EIO` and `EUCLEAN` in captured guest stderr
+before the cut; the separate serial-port record still requires a genuine
+lower write failure. On the rebuilt module, both partial-fold arms passed
+including exact selector state, repair and native/FUSE reopen. Guest
+`m3-b851-partial-console-cut.CeqMM1` manifest SHA-256:
+`c8b2f6101cd6cf299dd2c61ce39d054cbcad14c5d168794f40701865f2816b74`.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and

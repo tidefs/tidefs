@@ -974,8 +974,12 @@ partfault|partnext)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     if [ "$phase" = partfault ]; then
-        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 31; fi
-        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 32; fi
+        # Kernel fault text can interrupt the serial copy of CLI stderr.
+        # Check both errors before sending the separate cut signal.
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes 2>/fault; then exit 31; fi
+        $bb grep -F 'Input/output error (os error 5)' /fault
+        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only 2>/refusal; then exit 32; fi
+        $bb grep -F 'Structure needs cleaning (os error 117)' /refusal
     else
         tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
         /bin/check-write partnext /native/subdir/ordinary

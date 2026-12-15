@@ -950,8 +950,9 @@ def native_partial_fold(full):
         sp.run(['cp', '--sparse=always', full, image], check=True)
         suffix = 'prepared' if armed else 'clean'
         if armed:
-            output = boot(image, 'inline', 'partfault', fault=f'blkdebug:{config}:{image}')
-            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            # init checks the exact CLI errors before its cut marker; boot
+            # requires the independent lower-I/O record on the signal port.
+            boot(image, 'inline', 'partfault', fault=f'blkdebug:{config}:{image}')
             staged = selected(image)
             folded = assert_prepared_intent_fold(original[0], staged, 0)
             assert staged[:2] == original[:2]
