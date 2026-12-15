@@ -55455,6 +55455,10 @@ now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
 rules are unchanged. The intermittent successor setup failure remains unexplained.
 
+**Taken — session 6952, verify the last clustered FUSE setup recheck.**
+Isolate a late recovery of the holder's observation routes from voter
+election timing. Check whether setup refuses before the retry budget ends.
+
 The [kernel-refusal fixture](../validation/clustered-filesystem/README.md#enrolled-voters)
 now checks a real `ENOENT` from `mount(2)` after grant acquisition. All
 three voters recorded the unused grant's release at index 6, and a
