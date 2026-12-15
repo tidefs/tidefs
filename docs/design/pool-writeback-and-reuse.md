@@ -2404,6 +2404,21 @@ or tail-damage qualification. Keep the existing layout. A fitter quote
 is not enough: changing the amount of live space or the largest
 replacement that must coexist with its predecessor is a separate design.
 
+**Trial: lend only the unused part of the selected control lane.** This
+extends the private mapped trial, not the stock serial overwrite retry.
+Once the receipt has selected a reusable layout, fit separate filesystem
+and named-volume continuation shapes against the same whole-sector view.
+Keep the union of the addresses used by either fit out of the loan. The
+alternatives may overlap each other; neither may overlap the loan or spend
+another writer’s claim. Body staging uses the ordinary data ranges first.
+Any borrowed space must come from the remaining addresses, not from a
+retirement in the same quote. Rebuild the successor's actual free sectors
+and check the recovery floor and continuation before changing selection.
+A fit is a staging bound, not a reservation or an acknowledgment for the
+next operation; its actual prepared records and retirements still have to
+pass the selecting write's checks. No change to the wire, FUSE dispatch,
+ublk scheduling, or opaque capacity returned to non-mapped callers.
+
 **Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
 selection. Durable but unselected staging still recovers the predecessor.
 Once activation is attempted, a failed or uncertain write fences further

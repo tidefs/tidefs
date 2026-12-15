@@ -46760,7 +46760,11 @@ progress in every pass and both profiles recovered all acknowledged bytes.
 Do not ship the packing change or claim the product gate from the idle
 result. Test whether the selected mapped view can fund the next file and
 named publications independently as serialized alternatives, as in the
-archived refill pass. Do not combine independent live claims or reuse
+archived refill pass. Under the existing placement claim, session three
+will test lending control-lane sectors that neither alternative uses. This
+is a bounded private mapped trial, not satisfaction of the stock-only
+retry above. Other owners keep mounted scheduling, file records, and intent
+publication. Do not combine independent live claims or reuse
 retired sectors before selection. The Rocq check covers range containment
 and disjointness for the packing experiment, not Rust, I/O, or progress.
 These runs do not qualify native handoff, physical power loss or the
