@@ -586,6 +586,12 @@ majority after any pending edit resolves. A captured directory still
 needs fresh authority for each page. Allocator marks, takeover and
 publication keep their own checks.
 
+An opt-in voter diagnostic distinguishes failure of the fresh quorum
+check from rejection of the local view after that check. Report the
+operation kind, voter slot, round number, and error kind, without file
+operands or peer error text. Keep the existing wire result and retry
+rules. The absence of a diagnostic does not establish success.
+
 Reject this change if damage to a current or preceding frame permits
 success, if a minority serves a page or completes sync, or if an open
 directory changes after rename. Count reads per mounted call and time

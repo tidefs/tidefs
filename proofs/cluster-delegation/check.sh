@@ -31,6 +31,7 @@ set -- "$@" stopped_write_inode_check_cannot_admit_overwrite
 set -- "$@" stopped_resize_inode_check_cannot_admit_resize stopped_name_check_cannot_admit_rename
 set -- "$@" stopped_sync_does_not_replace_exact_confirmation stopped_sync_barrier_is_not_a_sync_receipt
 set -- "$@" canceled_native_receive_polls_for_stop
+set -- "$@" voter_observation_trace_preserves_result voter_observation_local_view_follows_quorum
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return

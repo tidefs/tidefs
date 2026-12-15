@@ -682,6 +682,23 @@ Theorem sync_failure_labels pending confirmed majority :
    (pending = false \/ confirmed = true) /\ majority = false).
 Proof. destruct pending, confirmed, majority; simpl; intuition discriminate. Qed.
 
+Inductive observation_failure := ObservationQuorum | ObservationLocalView.
+
+Definition voter_observation (trace quorum view : bool) :=
+  (quorum && view,
+   if negb trace then None
+   else if negb quorum then Some ObservationQuorum
+   else if negb view then Some ObservationLocalView else None).
+
+Theorem voter_observation_trace_preserves_result trace quorum view :
+  fst (voter_observation trace quorum view) = (quorum && view).
+Proof. reflexivity. Qed.
+
+Theorem voter_observation_local_view_follows_quorum trace quorum view :
+  snd (voter_observation trace quorum view) = Some ObservationLocalView <->
+  trace = true /\ quorum = true /\ view = false.
+Proof. destruct trace, quorum, view; simpl; intuition discriminate. Qed.
+
 Theorem pending_sync_bounded live exact receipt barrier :
   pending_sync live exact receipt barrier = true ->
   live = true /\ exact = true /\ final_answer receipt = true /\

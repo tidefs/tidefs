@@ -594,9 +594,11 @@ impl Voter {
         read: impl FnOnce(
             &tidefs_local_member::FilesystemVoterMember,
         ) -> Result<T, tidefs_local_member::Error>,
-    ) -> io::Result<T> {
-        self.data_barrier().await?;
-        self.applied.filesystem_read(scope, grant, leaf, root, read)
+    ) -> Result<T, (&'static str, io::Error)> {
+        self.data_barrier().await.map_err(|error| ("quorum", error))?;
+        self.applied
+            .filesystem_read(scope, grant, leaf, root, read)
+            .map_err(|error| ("local view", error))
     }
 
     pub(crate) async fn edit_filesystem(

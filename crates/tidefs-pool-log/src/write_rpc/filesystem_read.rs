@@ -115,6 +115,16 @@ fn decode_directory(mut data: &[u8]) -> io::Result<DirectoryEntries> {
 }
 
 impl<'a> FilesystemObservation<'a> {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Barrier => "barrier",
+            Self::Directory => "directory",
+            Self::Lookup(_) => "lookup",
+            Self::RenameCheck { .. } => "rename check",
+            Self::Inode { .. } => "inode",
+        }
+    }
+
     fn decode(op: u8, bytes: &'a [u8]) -> io::Result<Self> {
         match op {
             0 if bytes.is_empty() => Ok(Self::Barrier),
@@ -307,7 +317,16 @@ impl Server {
                     }),
                 },
             )
-            .await?;
+            .await
+            .map_err(|(phase, error)| {
+                if std::env::var_os("TIDEFS_TRACE_FILESYSTEM_OBSERVATION").is_some() {
+                    tidefs_diagnostic_output::message(format_args!(
+                        "cluster filesystem observation: {} failed at {phase}; voter {} round {round} ({:?})",
+                        request.kind(), self.id, error.kind(),
+                    ));
+                }
+                error
+            })?;
         let mut out = digest(&h, &b).to_vec();
         match selected {
             FilesystemResult::File(file, data) => {
