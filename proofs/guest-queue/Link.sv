@@ -19,7 +19,8 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
     wire active = phase!=IDLE && phase!=GOOD && phase!=BAD;
     wire live = run && online && !fenced;
     wire final_word = beat==31;
-    wire may_refuse = !file_frame && terminal && kind==1;
+    wire block_edit = kind==1 || kind==6 || kind==7;
+    wire may_refuse = !file_frame && terminal && block_edit;
     wire ack = listen && accepted && !expired && (!refused || may_refuse);
     wire advance = live && !terminal && ((phase==WAITING && ack && kind==1) ||
                         (phase==DATA && take && final_word));
@@ -34,7 +35,7 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
         sink_ready==(live && phase==FILL) && source_valid==(live && phase==DATA) &&
         launch==(live && phase==LAUNCH && packet_idle) && listen==(live && phase==WAITING) &&
         abort_packet==(cancel || !online || phase==BAD) && next_sector==advance &&
-        (!refused_result || (phase==GOOD && kind==1)) &&
+        (!refused_result || (phase==GOOD && block_edit)) &&
         result_valid==(run && (phase==GOOD || phase==BAD)) &&
         success==(run && phase==GOOD && !refused_result);
     reg [2:0] state, operation;
