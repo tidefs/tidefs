@@ -32697,6 +32697,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, inode probe trace for mounted xattrs.**
+Check which FUSE requests fill and promote a new inode under pressure.
+Compare the pathname sequence with a warm descriptor read.
+
 **Measured — a scan displaces the warm inode set.**
 In the [mounted xattr comparison](../validation/local-read-progress/README.md#measure-inode-cache-pressure-with-extended-attributes),
 all 32 warm TideFS records missed after the scan in each of eight rounds.
