@@ -32519,6 +32519,10 @@ verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
 TideFS hit on every reopened read but took longer per write–sync–read
 cycle than OpenZFS and kernel CephFS in both runs.
 
+**Taken — session 1550, fence the extent for cached overwrite refresh.**
+Recheck file size under the same owner lock as the write and refresh.
+Keep eviction when the current extent does not contain the accepted range.
+
 **Refresh complete cached files after bounded overwrites.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-complete-file-refresh-after-an-overwrite)
 turned the first reopen after each small overwrite from a miss into a
