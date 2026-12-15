@@ -37781,6 +37781,20 @@ damage checks still passed. The four Rocq 9.1.1 obligations in
 This is scoped mounted evidence, not an exact integrated master-package
 run, physical power-loss acceptance, or performance qualification.
 
+### M3: preserve existing symbolic links across native writes
+
+**Taken — session b851, ordinary writable symlink carry-through.** Allow
+an ordinary native mount to carry FUSE-created links through a stable
+regular-file update and cold handback. Reuse the signed inode, layout and
+content checks in mount and publication; build no independent link map or
+new format. The live graph can be replaced while Linux resolves a path,
+so copy the checked target under the I/O mutex and give lookup ownership
+of the copy until the VFS releases it. A fenced view must not return a
+cached target. Keep symlink creation, link, unlink, rename and replacement
+unsupported in this slice. Check unchanged target bytes and nofollow
+metadata in both carriers, a cut after acknowledged update, and refusal
+on damage. This does not cover clustered custody or FUSE directory work.
+
 ### M3: native VFS read-only handoff with a neighboring volume
 
 Native VFS now opens the closed canonical FUSE dataset even when the member
