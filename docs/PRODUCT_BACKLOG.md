@@ -31547,6 +31547,11 @@ cut worker read syscalls from six to three per 128 KiB request. The
 existing Pool and dataset report includes the charge and reuse; closing
 the file releases the entry. This does not establish a throughput gain.
 
+**Taken — session 1550, two cold misses on a fixed buffered mount.**
+Keep the dispatcher available while two fixed local read-only buffered
+misses hold member I/O. Use the existing worker credits and two workers,
+bound completion custody, and preserve the direct and writable paths.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
