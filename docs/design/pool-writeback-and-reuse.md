@@ -1597,17 +1597,16 @@ the pending index. Preserve a same-named replacement in both cases. Reject
 the mechanism if a receipt becomes durable without custody, a retry can
 settle the wrong birth, or the mounted refill and latency gate below fails.
 
-The full-file overwrite trial now keeps exact payload receipts on either
-side of selection, but an active filesystem cannot yet clear covered rows.
-First test settlement with the existing owned metadata checkpoint, without
-a new selector or a separate progress record. Read a bounded set of pending
-payload receipts against the signed successor. Require its exact descriptor
-and each chunk's receipt generation; a matching key or checksum alone must
-not settle a different birth. Advance the existing per-dataset frontier only
-if the checkpoint accounts for every pending row it would cover. If an old
-attempt is missing from the successor, keep the previous frontier. This
-deliberately leaves active recovery of an abandoned attempt open; a frontier
-jump is not a substitute for that recovery.
+The opt-in checkpoint settles covered full-file overwrite receipts with the
+existing selector, without a separate progress record (`85a5fd1909`,
+`29e64dcb62`). It checks one page of at most 16 pending payload pairs, each
+with a 256 KiB payload bound, against the signed successor and requires each
+chunk's receipt generation to match its descriptor. If any pending row is
+unaccounted for, the frontier does not advance. On Linux, a later checkpoint
+successfully published an unrelated file but left a failed overwrite's three
+exact receipts pending. This leaves an active filesystem's abandoned attempts
+unresolved: they can block frontier progress until exact retirement. The
+bounded reads also need a mounted latency check before any enablement.
 
 #### Measure detached reclaim before moving it into writer admission
 

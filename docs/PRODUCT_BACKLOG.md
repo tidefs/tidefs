@@ -6956,11 +6956,14 @@ still leaked its records. Trial commits `80b2dd9917` and `18d6cf13b2` do not
 settle selected receipts, cover other write paths, or establish refill
 capacity. Stock destroy and mapped placement are unchanged.
 
-**Taken — snajpagent a013, settle overwrite receipts with the signed trial checkpoint.**
-On the opt-in singleton, let the existing metadata checkpoint advance the
-owned-receipt frontier only when its signed graph covers every pending
-receipt exactly. A later write must not step over a failed attempt. Keep the
-existing queue, root selection, and append reserve; no production enablement.
+**The signed trial checkpoint settles exact covered overwrite receipts.**
+On a Linux file-backed singleton, the selected overwrite reopened with exact
+file bytes and its three receipts were no longer pending. After an injected
+failure, a later checkpoint published an unrelated file without clearing any
+of the failed attempt's receipts. Destroy still retired those records and
+preserved a same-named replacement. Trial commits `85a5fd1909` and
+`29e64dcb62` leave active recovery of abandoned attempts and mounted capacity
+unproven. Production remains unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
