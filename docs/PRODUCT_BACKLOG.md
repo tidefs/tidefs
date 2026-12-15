@@ -32864,6 +32864,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, post-retention directory reference.**
+Repeat the mounted directory comparison with the shipped plus lifetimes.
+Keep first and warm listings separate and check both TideFS modes.
+
 **Fixed buffered directory-plus replies retain child names and attributes.**
 The [mounted comparison](../validation/local-read-progress/README.md#verify-fixed-directory-plus-reuse)
 cut the first attribute listing from 183.48 to 16.10 ms at the median.
