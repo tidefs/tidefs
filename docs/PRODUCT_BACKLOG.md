@@ -55082,9 +55082,10 @@ The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
 
-**Taken — session 6952, verify a lost release reply after clustered FUSE SIGTERM.**
-Stop an attached holder with already synced bytes, lose the committed
-release reply, and verify exact handback on the surviving voters.
+The [SIGTERM release-reply cut](../validation/clustered-filesystem/README.md#lose-the-release-reply-after-sigterm)
+confirmed the original release after leader loss, both with the holder
+still running and by replaying its saved checkpoint after it was killed.
+Neither run duplicated the release, and both successors read exact bytes.
 
 **Open — clustered FUSE stop after a parent directory moves.** The
 [Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)

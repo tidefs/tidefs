@@ -2359,6 +2359,22 @@ fix in `tidefs/tidefs@e6b82cce6`, both cases passed twice on a single Linux
 VM. Each successor read the synced bytes while the old leader was down.
 The original holder stayed alive to finish the return.
 
+#### Lose the release reply after SIGTERM
+
+On Linux 6.8.0-147, a disposable fixture ran the same release cut but
+sent `SIGTERM` instead of calling `umount` after the two synced writes.
+In both runs the mount was gone before the relay reported withholding
+the release reply. After leader loss, the live holder confirmed the
+original release at index 8 without another recall or release.
+
+In the second run, the fixture killed the holder before it received the
+reply. `filesystem-recover-return` reported the return as unconfirmed
+with all voters down. After the two followers restarted, two recovery
+calls confirmed the original release at index 8 without modifying the
+saved checkpoint or submitting another release. In both runs a successor
+read the exact synced bytes and returned its own grant. The two edit
+records and all three member files stayed unchanged.
+
 #### Stop the holder before the return reply
 
 Add `--stop-holder` to `--return-cut recall` or `--return-cut release`.
