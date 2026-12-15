@@ -29606,6 +29606,13 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
+**Taken — foreground redesign, physical trim import custody on a loop member.**
+Use a disposable singleton and the existing retained import descriptor to
+check that a fresh writer refuses after requester death while the separate
+worker is poised to issue real physical discard. Verify exact terminal
+release and range readback. This is a carrier experiment, not a change to
+mounted trim, the raw allocator or cluster admission.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
