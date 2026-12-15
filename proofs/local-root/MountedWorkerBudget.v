@@ -282,3 +282,18 @@ Proof.
 Qed.
 
 Print Assumptions manifest_retention_reasons_disjoint.
+
+(* Rows dropped by a lower-bound seek cannot contribute to this window. *)
+Definition manifest_window lo hi rows := filter (fun row => (lo <=? row) && (row <=? hi)) rows.
+
+Theorem seek_manifest_window_preserves_projection lo hi skipped remaining :
+  Forall (fun row => row < lo) skipped ->
+  manifest_window lo hi (skipped ++ remaining) = manifest_window lo hi remaining.
+Proof.
+  intro Below. induction Below as [| row tail Lt All IH]; [reflexivity|].
+  simpl. unfold manifest_window in *. simpl.
+  assert (lo <=? row = false) as Before by now apply Nat.leb_gt.
+  now rewrite Before, IH.
+Qed.
+
+Print Assumptions seek_manifest_window_preserves_projection.

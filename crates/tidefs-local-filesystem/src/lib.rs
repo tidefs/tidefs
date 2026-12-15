@@ -2751,6 +2751,8 @@ struct OpenFileRead {
 
 struct CachedDirectManifest {
     stamp: tidefs_local_object_store::pool::DetachedMetadataStamp,
+    // Installed only after checking every row and the ending of this buffer
+    // against the open view. It is not a cache of member chunk authority.
     bytes: Vec<u8>,
     _charge: OpenFileReadCharge,
     stats: Arc<Mutex<DirectManifestCacheReport>>,
@@ -2770,11 +2772,10 @@ impl Drop for CachedDirectManifest {
 impl OpenFileRead {
     const MAX_CACHED_MANIFEST_BYTES: usize = 32 * 1024;
 
-    fn with_pinned_manifest<T>(
+    fn with_pinned_manifest(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
-        stats: &Arc<Mutex<DirectManifestCacheReport>>,
-        use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
-    ) -> Result<Option<T>> {
+        stats: &Arc<Mutex<DirectManifestCacheReport>>, offset: u64, len: usize,
+    ) -> Result<Option<ContentManifestObject>> {
         let credit = &self.charge.credit;
         let dataset = credit.partition.expect("open read credit is dataset-scoped");
         {
@@ -2783,7 +2784,7 @@ impl OpenFileRead {
                 stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
                     stats.hits = stats.hits.saturating_add(1);
                 });
-                return use_bytes(&entry.bytes);
+                return seek_validated_manifest_window(&entry.bytes, offset, len);
             }
             *slot = None;
         }
@@ -2793,7 +2794,7 @@ impl OpenFileRead {
         let Some((bytes, stamp)) = reader.observe_metadata(key, Self::MAX_CACHED_MANIFEST_BYTES)? else {
             return Ok(None);
         };
-        let projected = use_bytes(&bytes)?;
+        let projected = decode_detached_manifest_window(self.file, &bytes, offset, len)?;
         if projected.is_some() && bytes.capacity() > Self::MAX_CACHED_MANIFEST_BYTES {
             stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
                 stats.size_bypasses = stats.size_bypasses.saturating_add(1);

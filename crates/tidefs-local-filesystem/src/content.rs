@@ -30,6 +30,7 @@ use crate::encoding::{
     decode_dedup_redirect,
     decode_manifest_header, decode_manifest_row, encode_content, encode_content_chunk,
     encode_content_manifest, encode_content_manifest_sparse, is_dedup_redirect, split_inline_checksum,
+    MANIFEST_ENTRY_WIRE_BYTES,
 };
 use crate::error::FileSystemError;
 use crate::object_keys::{
@@ -2045,7 +2046,7 @@ impl MemberReadPlan {
         let plan = Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, small_page, |reader, key, clipped| {
             let decode = |bytes: &[u8]| decode_detached_manifest_window(view.file, bytes, offset, clipped);
             if let Some(stats) = retained_stats {
-                view.with_pinned_manifest(reader, key, stats, decode)
+                view.with_pinned_manifest(reader, key, stats, offset, clipped)
             } else {
                 let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
                 decode(&bytes)
@@ -2483,7 +2484,7 @@ fn validate_manifest_row(
     Ok(())
 }
 
-fn decode_detached_manifest_window(
+pub(super) fn decode_detached_manifest_window(
     file: FileContentIdentity,
     bytes: &[u8],
     offset: u64,
@@ -2514,6 +2515,44 @@ fn decode_detached_manifest_window(
     }
     decoder.finish()?;
     Ok(bounded.then_some(manifest))
+}
+
+/// Project only the requested rows from the exact immutable buffer that
+/// passed `decode_detached_manifest_window` on insertion. The caller must
+/// match both stamped member locations while holding the current raw pin.
+pub(super) fn seek_validated_manifest_window(
+    bytes: &[u8], offset: u64, len: usize,
+) -> Result<Option<ContentManifestObject>> {
+    let (mut decoder, mut manifest, count) = decode_manifest_header(bytes)?;
+    let grain = u64::from(manifest.chunk_size);
+    let first = offset / grain;
+    let last = (offset + len as u64 - 1) / grain;
+    if last - first >= 8 {
+        return Ok(None);
+    }
+    let width = MANIFEST_ENTRY_WIRE_BYTES as usize;
+    let rows = decoder.offset;
+    let mut lo = 0;
+    let mut hi = count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        decoder.offset = rows + mid * width;
+        if decoder.read_u64()? < first {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    decoder.offset = rows + lo * width;
+    manifest.chunks.reserve_exact((last - first + 1) as usize);
+    for _ in lo..count {
+        let chunk = decode_manifest_row(&mut decoder)?;
+        if chunk.chunk_index > last {
+            break;
+        }
+        manifest.chunks.push(chunk);
+    }
+    Ok(Some(manifest))
 }
 
 /// Validate raw chunk bytes: resolve dedup redirect, verify checksum,
@@ -6243,6 +6282,20 @@ mod tests {
         assert_eq!(projected.chunks, expected.chunks[2..5]);
         assert_eq!(projected.chunks.capacity(), 4);
         assert!(read(&bytes, 9 * chunk_size as usize).unwrap().is_none());
+        for (start, width) in [(0, 1), (2, 4), (3, 1), (127, 8), (565, 1), (1000, 9), (1024, 1)] {
+            let at = start * u64::from(chunk_size);
+            let len = (width * u64::from(chunk_size)).min(size - at) as usize;
+            for wire in [&bytes, &encode_content_manifest(&manifest)] {
+                let full = decode_detached_manifest_window((&record).into(), wire, at, len).unwrap();
+                let sought = seek_validated_manifest_window(wire, at, len).unwrap();
+                assert_eq!(full.as_ref().map(|m| &m.chunks), sought.as_ref().map(|m| &m.chunks));
+                if let (Some(full), Some(sought)) = (full, sought) {
+                    assert_eq!((full.inode_id, full.data_version, full.file_size, full.chunk_size),
+                               (sought.inode_id, sought.data_version, sought.file_size, sought.chunk_size));
+                    assert_eq!(full.chunks.capacity(), sought.chunks.capacity());
+                }
+            }
+        }
 
         // A complete last row is required even if the request never reads it.
         for missing in 1..=8 {
