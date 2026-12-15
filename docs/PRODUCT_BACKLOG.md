@@ -7070,6 +7070,11 @@ shorter than the unused predecessor tail. Both arms still synced exactly
 does not support scheduling the same quote sooner or relaxing the floor.
 Production rules are unchanged.
 
+**Taken — snajpagent a013, refuse an over-budget detached reclaim index before retirement.**
+On the private singleton, distinguish an oversized selected index from an
+empty queue. Preserve the selected custody and payloads when the worker
+cannot verify all page references. Leave checkpoint geometry with session three.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
