@@ -39976,19 +39976,34 @@ valid boundary over absent records. The prototype correctly fences in
 both cases, but cannot always reopen the voter after an ordinary kernel
 interruption. The installed cuts did not exercise that storage ordering.
 
-**Taken — FPGA gateware maintainer: qualify clustered canonical apply batching.**
-The diagnostic below did not land. This change tests reduced per-object persistence on
-the installed 4 KiB voter apply path by preparing
-the changed immutable volume graph, its root and the exact Raft apply receipt
-together before selecting the new root and receipt head. Preserve Data
-admission, content and receipt formats, and the final acknowledgement barrier.
-The scope is the replicated volume caller in `tidefs-pool-runtime` and its
-clustered tests. Reuse the shared Pool prepare API without changing raw
-member checkpoints or selectors, ordinary named-volume publication, or the
-voter journal. Compare against the exact installed parent.
+**Canonical apply prepares one complete 4 KiB write before selection.**
+The voter prepares the changed volume graph, its root and the exact Raft
+apply receipt together before selecting the root and receipt head. Data
+admission, on-disk formats, the voter journal and the final acknowledgement
+barrier are unchanged. The focused regression verifies that a conflicting
+receipt leaves even the new dependencies absent after reopening. The parent
+left those objects behind. The existing final-selector fault test passed.
 
-The installed diagnostic pin `cac737faa9ad` changes only that caller and its
-regression test on `5cb39a769`. The package verified all six matched trials.
+On Linux 7.3.8, the installed `d7abf03e77` candidate and `bb45a80b30` parent
+alternated three runs each with 192 MiB voter members. For 64 direct 4 KiB
+writes and one final sync, the parent took 6.314, 6.151 and 6.435 s; the
+candidate took 5.012, 5.415 and 5.271 s. Median elapsed time fell 16.5%,
+from 6.314 to 5.271 s (0.0396 to 0.0474 MiB/s). All six runs recovered
+the exact bytes after all three voter kernels restarted and refused an
+attachment with only one voter. This is batch elapsed time, not p95.
+
+The same candidate recovered a dropped native write reply with two
+submissions and one receipt lookup. In the dual-device LiteX model with
+raw virtual Ethernet, Linux synced both block writes after losing the
+leader and the second reply. A surviving voter answered the receipt query.
+New holders then read the exact two blocks and file after cold handback.
+The card log SHA-256 is
+`0197376de705a1cc013761d2feeccd1d4477523fbdf234ac19ffd8a6a5854cec`.
+This fixes repeated persistence work without qualifying the OpenZFS gate,
+additional guest operations, or physical PCIe and SFP+.
+
+The earlier, unmerged diagnostic `cac737faa9ad` changes only that caller
+and its regression test on `5cb39a769`. It verified six matched trials.
 Median TideFS throughput improved from 0.044815 to 0.110731 MiB/s and
 median trial p95 from 130.022 to 50.795 ms. OpenZFS in the candidate run
 reached 1.115433 MiB/s and 6.306 ms; the gap remains about 10× in throughput
