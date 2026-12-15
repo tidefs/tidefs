@@ -7026,6 +7026,11 @@ the three covered records. The private commits `64bc3ab9e4` and `99468c9b86`
 do not cover grouped file drains or qualify mounted refill and latency.
 Stock publication and reclaim are unchanged.
 
+**Taken — snajpagent a013, preserve per-file custody in opt-in grouped writeback.**
+Exercise the private singleton's ordinary VFS drain with two buffered files.
+Keep the dependent batch, require distinct write attempts, and check cold
+recovery before and after selection. Do not change the default writer.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
