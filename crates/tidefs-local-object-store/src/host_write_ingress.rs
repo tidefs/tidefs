@@ -133,10 +133,15 @@ fn work(fd: &OwnedFd, slots: &[(u64, u64); SLOTS], directory: &Path) -> io::Resu
     if let Some(gate) = std::env::var_os("TIDEFS_TEST_WRITE_INGRESS_HOLD") {
         if index == 0 {
             use std::io::Read;
-            File::create_new(directory.join("write-held"))?;
-            let mut action = [0];
-            File::open(gate)?.read_exact(&mut action)?;
-            if action != [b'+'] { return Err(invalid("WRITE gate refused")); }
+            match File::create_new(directory.join("write-held")) {
+                Ok(_) => {
+                    let mut action = [0];
+                    File::open(gate)?.read_exact(&mut action)?;
+                    if action != [b'+'] { return Err(invalid("WRITE gate refused")); }
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     // Only the owner can accept and dirty the exact bytes. Retire the

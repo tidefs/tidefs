@@ -10122,6 +10122,11 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    fn interrupt_deferred_write(&mut self, unique: u64) -> bool {
+        self.hosted_ingress.as_mut().is_some_and(|lane| lane.interrupt(unique))
+    }
+
+    #[cfg(target_os = "linux")]
     fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         self.hosted_ingress.as_ref()?.completion_fd()
     }

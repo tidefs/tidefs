@@ -607,6 +607,10 @@ impl<'a> Request<'a> {
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
                 let _signalled = se.signal_abort(target);
+                #[cfg(target_os = "linux")]
+                if se.guest.is_none() && _signalled && se.filesystem.interrupt_deferred_write(target) {
+                    return Ok(None);
+                }
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
                 if se.test_interrupt_fsync && _signalled {
                     return Ok(None);

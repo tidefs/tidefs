@@ -448,6 +448,12 @@ pub trait Filesystem {
         false
     }
 
+    /// Consume an interrupt for a retained native WRITE reply.
+    #[cfg(target_os = "linux")]
+    fn interrupt_deferred_write(&mut self, _unique: u64) -> bool {
+        false
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object

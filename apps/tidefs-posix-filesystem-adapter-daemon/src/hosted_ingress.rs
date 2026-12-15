@@ -23,7 +23,7 @@ struct HostedWrite {
     flags: WriteDispatchFlags,
     bytes: Box<[u8]>,
     abort: AbortHandle,
-    reply: ReplyWrite,
+    reply: Option<ReplyWrite>,
     started: Instant,
 }
 
@@ -32,10 +32,21 @@ impl HostedIngress {
         Some(self.pending.as_ref()?.ticket.fd())
     }
 
+    pub(super) fn interrupt(&mut self, unique: u64) -> bool {
+        if let Some(row) = self.pending.as_mut().filter(|row| row.unique == unique) {
+            if let Some(reply) = row.reply.take() {
+                reply.reply_errno(Errno::EINTR);
+            }
+            // The packet and slot are still owned by the outstanding operation.
+            return true;
+        }
+        false
+    }
+
     pub(super) fn stop(&mut self) {
         if let Some(row) = self.pending.take() {
             self.poisoned = true;
-            row.reply.reply_errno(Errno::EIO);
+            if let Some(reply) = row.reply { reply.reply_errno(Errno::EIO); }
         }
     }
 }
@@ -80,7 +91,7 @@ impl FuseVfsAdapter {
             Ok((ticket, handle, abort)) => {
                 self.hosted_ingress.as_mut().unwrap().pending = Some(HostedWrite {
                     ticket, unique: req.unique(), inode, fh, handle, offset, ctx, flags,
-                    bytes: data.into(), abort, reply, started,
+                    bytes: data.into(), abort, reply: Some(reply), started,
                 });
             }
             Err(error) => reply.reply_errno(error),
@@ -99,15 +110,18 @@ impl FuseVfsAdapter {
                 lane.poisoned = true;
                 Err(Errno::EIO)
             }
+            Ok(()) if row.reply.is_none() => return,
             Ok(()) if row.abort.is_aborted() => Err(Errno::EINTR),
             Ok(()) if self.resolve_file_handle(row.inode, row.fh, 0) != Ok(row.handle) => Err(Errno::EBADF),
             Ok(()) => self.dispatch_write_with_request_flags(&row.ctx, row.inode, row.fh,
                 row.offset, &row.bytes, row.flags),
         };
         crate::observability::HIST_WRITE.record(row.started.elapsed());
-        match result {
-            Ok(written) => row.reply.written(written),
-            Err(error) => row.reply.reply_errno(error),
+        if let Some(reply) = row.reply {
+            match result {
+                Ok(written) => reply.written(written),
+                Err(error) => reply.reply_errno(error),
+            }
         }
     }
 }
