@@ -37475,6 +37475,37 @@ intent-bound model (29 closed obligations). Manifest SHA-256:
 This does not implement a codec, carrier or format upgrade, or qualify
 performance or physical power loss.
 
+**Private ordinary prefix trial: recovery passed; no performance landing.**
+The typed read-only trial at `71e741a4c6796b1ee589faef7c33cf94ea0cacff`
+read all 2,048 blocks through native block and named ublk on the original
+format control and a version-3 predecessor, with and without a selected
+prefix. Both carriers refused a corrupted older selected write (even
+though it was overwritten), the wrong predecessor, and a typed selector
+on a version-2 member. A valid unselected tail reused the physical keys
+without replacing any selected byte. All read-only media stayed unchanged.
+Carrier manifests: `bcd168fbdb602f11bdd259ad355a40cc17fcc5f0c39b914fef3a220163695ebe`
+and `3483b64ffb50aa3b67fc14b6baed8f491bd56ea068e78ba2fd4d28f36cf64705`.
+
+The native writer at `cf56e07a6a31b42f8190fb2d05e67545d9ab2aab`
+passed the native module and workspace builds. It selected 4 KiB
+allocated overwrites, batched the immutable map fold and rejected a hole
+write without fencing. In one wider-address run, QEMU was killed after
+97 and 12,288 acknowledged writes. On each cold boot, native block and
+read-only named ublk read every block correctly without altering the raw
+member. This did not cut publication mid-fold or exercise physical power
+loss. Manifest: `1ed75256fb6b7b17b05fad13c738f9a1e9356acf15463fbbcef8fafe2a0fcef8`.
+
+The same private build also ran the earlier 12,288-operation hot LBA 770
+workload on stock Linux 7.3.8 and `cache=none`. It took 15.427 s (3.111 MiB/s)
+with p95 1.132 ms, before clean drain. Both cold readers again passed.
+Compared with the preceding native attribution median above, it wrote
+557,728 sectors instead of 605,088, but issued 66,086 writes instead of
+61,511 and 26,687 flushes instead of 24,609. This was one diagnostic arm,
+not a matched simultaneous parity rerun, and its kernel lacked the two
+comparison-only ZFS crypto options. It does not show a gain near the
+required one. Do not enable this writer or format on that evidence.
+Manifest: `2b20b63b3d02184b6ace86a15843c2b29b3619797f5bfec9831fee2f332e0269`.
+
 Native block missed the OpenZFS target on a same-kernel QD1 direct,
 flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
 Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
