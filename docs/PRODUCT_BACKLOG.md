@@ -16356,6 +16356,37 @@ verification passes. Preserve cold skipping, both publication barriers
 and exact readback. Attribution manifest:
 `8dd4a82d3283c2a6dbd6e8a86c9f36df9d217dfb8b0cd3443498234cae848dd4`.
 
+**Retain native VFS receipt credit within one verified claim.** In the
+same workload, all six abrupt cuts recovered exact names, links and
+payload bytes. Native lower flushes fell from 1,632 to 1,089 and writes
+from 3,808 to 2,722 per 544 operations. The native median went from
+230.223 to 250.745 ops/s and p95 from 4.483 to 4.099 ms. This is a
+measured cost reduction, not parity: the matched OpenZFS median was
+1,339.206 ops/s and 0.810 ms p95, and its throughput spread was 5.15%,
+above the acceptance limit. The compared kernel was byte-identical.
+
+A separate writable restart test sampled all three settled selectors
+after each acknowledged rename. The selecting receipt advanced from
+8,222 to 8,229 under the same writer, with the durable ceiling fixed at
+12,302. After a QEMU kill, the cold writer published at 12,309 with a
+new ceiling of 16,404. A second kill left exact names and contents on
+native read-only and named FUSE mounts; neither changed the member hash.
+Native growth, full sync, and same- and cross-directory alias unlink
+and final unlink regressions passed. The pinned Rocq 9.1.1/Stdlib 9.0.0
+checker accepted all 13 closed theorems in
+`NativeReceiptReservationReuse.v`, including exact re-entry and cold
+skip. No format, selector settlement or barrier was removed. A span
+change or lost live state still drops the unused range. These are VM
+cuts, not physical power-cut acceptance.
+
+| Evidence for tested candidate `d09311af8788895fa36210eaf2ec550080d2cf5d` | Manifest SHA-256 |
+| --- | --- |
+| Matched kernel and native build | `dd3ce4060a6f8cb4353a545b98aabea62ce032e2e3718371b95cfb7bf3f1a5ee` |
+| Three paired runs and exact cold checks | `e511f1b43c63d702886e7dfa2a62bb9f354b039d6b839ada68419a407ad76a16` |
+| Live reservation, abrupt writer restart, and read-only handoff | `0710fa844fafac765fcf397800a9d720b10fc86d7b729800b20e672c9e0aafe1` |
+| Growth, full sync and unlink | `61aac38387f0b36abbc468fc4c3d6c96be7d8efe69caaeb04b26aded143ec029` |
+| Rocq compile and check | `b3fb7f735607ab3d95b08d4294b78df5fb5320019a4e9dc5ce36bc701ee01f22` |
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
