@@ -470,6 +470,34 @@ that changes these outcomes or fails to improve the matched Linux latency.
 Keep the remaining decision interval visible; cheaper local boundary
 updates alone are not a path to the full target.
 
+#### Prepare one committed block's complete Pool graph
+
+Keep the two journal publications: the one-file prototype could fence an
+otherwise recoverable voter if the boundary persisted before the records.
+Instead, prepare the changed volume objects, typed root and exact apply
+receipt together under the existing Pool owner. The voter still selects
+the root and receipt head in the same canonical root update, with the same
+final sync and exact replay rules. This is batching dependencies of one
+committed write, not batching guest writes or acknowledging them early.
+
+The batch borrows the graph already prepared for the write. It uses
+ordinary Data admission and creates no queue, credit pool or persistent
+format. A conflicting immutable receipt must fail before staging the graph;
+an uncertain selector write must recover the old pair or the exact new pair.
+Older software must still read the result. The change removes repeated
+publication of individual dependencies, not the remaining serialization
+at the writer, quorum, member, or Pool selector. A slower or saturated
+member can still dominate latency.
+
+Compare against the installed parent through the same depth-one Linux
+block workload. Require exact readback after all voters restart, exact
+receipt recovery after losing the leader's reply, and refusal in a
+minority. Reject this change if it loses any of those results, changes
+the selected bytes, or does not show a measurable latency improvement over
+the parent. The earlier diagnostic improved the parent but did not meet
+the matched zvol gate. A VM comparison without zvol can validate the change
+against its parent, not qualify new guest operations or a physical card.
+
 ### Parallelism to evaluate without changing guarantees
 
 - First remove false dependencies: keep bounded request buffers and exact

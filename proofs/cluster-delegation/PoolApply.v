@@ -73,6 +73,26 @@ Proof.
     [now rewrite <- app_assoc|reflexivity].
 Qed.
 
+(* Preparing the graph, typed root and receipt can leave unreachable bytes
+   on media. Only selection makes the next receipt part of history. *)
+Definition batch_history (stored : list stamp) (write : stamp)
+    (sealed selected : bool) :=
+  if sealed && selected then stored ++ [write] else stored.
+
+Theorem unsealed_volume_batch_replays_write base stored write tail selected :
+  recover base (root_of base stored) (batch_history stored write false selected)
+    (stored ++ write :: tail) = Some (write :: tail).
+Proof. apply replay_suffix_only. auto. Qed.
+
+Theorem sealed_volume_batch_replays_only_unselected_suffix base stored write tail selected :
+  let visible := batch_history stored write true selected in
+  recover base (root_of base visible) visible (stored ++ write :: tail) =
+    Some (if selected then tail else write :: tail).
+Proof. unfold batch_history. apply publication_cut. Qed.
+
+Print Assumptions unsealed_volume_batch_replays_write.
+Print Assumptions sealed_volume_batch_replays_only_unselected_suffix.
+
 (* Bootstrap inspection reports the authenticated, selected volume in an
    offline unbound Pool. The report is not a voter, binding or grant. Pool
    import supplies topology and custody; closure verification supplies the
