@@ -31874,6 +31874,11 @@ returned a warm hit while the 2 KiB tail waited for storage. The old build
 and the no-credit control waited for release. The cached repeat and EOF
 returned exact bytes. A 2,047-byte tail still takes the inline path.
 
+**Taken — session 1550, fixed read view overflow.**
+A fixed buffered read can use its existing worker credit when idle open files
+fill both retained view slots. Bind a charged view for that request only.
+Check warm progress through a held third-file read and release its charge.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
