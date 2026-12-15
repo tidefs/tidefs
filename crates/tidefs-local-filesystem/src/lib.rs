@@ -3522,7 +3522,7 @@ impl SharedPoolDatasetOwner {
             pin()
         }).ok_or(FixedReadRefusal::Unavailable)?;
         if MemberReadPlan::fixed_buffered_page(offset, len, buffered)
-            && view.file.size.saturating_sub(offset) < len as u64
+            && view.file.size.saturating_sub(offset) < MemberReadPlan::MIN_FIXED_PAGE_REPLY as u64
         {
             return Err(FixedReadRefusal::Unavailable);
         }

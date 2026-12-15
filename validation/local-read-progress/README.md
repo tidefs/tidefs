@@ -133,6 +133,14 @@ from 3.64–5.21 MiB/s before and 4.51–5.40 MiB/s after with zero worker
 handoffs on both builds. These ranges overlap. The mixed result
 measures overlap on one guest, not filesystem parity.
 
+### Check progress beside a short final page
+
+Add `--tail` to `fixed-buffered-page.py` to hold a 4 KiB read with
+exactly 2 KiB remaining. Use `baseline` with `tidefs/tidefs@1583c52035`
+and `page` and `no-credit` with the candidate. Verify the short reply,
+the cached repeat, EOF, and a fresh reopen. A separate 2,047-byte tail
+must stay inline even after a warm hit.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

@@ -62,23 +62,25 @@ Print Assumptions fixed_replies_remain_bounded.
 Print Assumptions fixed_direct_reply_is_exclusive.
 Print Assumptions closing_joins_only_own_fixed_replies.
 
-(* Reuse the fixed carrier's existing reply and worker bounds. The small
-   request may only project a complete page from its pinned view. A wider
-   verified frame is still read whole; narrow requests cannot widen that work. *)
-Definition fixed_buffered_page fixed buffered aligned full_page :=
-  fixed && buffered && aligned && full_page.
+(* Keep the aligned 4 KiB request and validate at most one bounded frame.
+   The reply is clipped to pinned EOF, with a minimum useful payload. *)
+Definition fixed_page_reply_length size offset := Nat.min (size - offset) 4096.
 
-Definition fixed_page_plan fixed buffered aligned full_page chunk :=
-  fixed_buffered_page fixed buffered aligned full_page &&
+Definition fixed_page_plan fixed buffered aligned size offset chunk :=
+  fixed && buffered && aligned && (2048 <=? fixed_page_reply_length size offset) &&
   (4096 <=? chunk) && (chunk <=? 131072).
 
-Theorem small_fixed_reply_requires_full_buffered_page fixed buffered aligned full_page chunk :
-  fixed_page_plan fixed buffered aligned full_page chunk = true ->
-  fixed = true /\ buffered = true /\ aligned = true /\ full_page = true /\
-  4096 <= chunk /\ chunk <= 131072.
+Theorem small_fixed_reply_is_bounded_by_pinned_eof fixed buffered aligned size offset chunk :
+  fixed_page_plan fixed buffered aligned size offset chunk = true ->
+  fixed = true /\ buffered = true /\ aligned = true /\
+  2048 <= fixed_page_reply_length size offset /\ fixed_page_reply_length size offset <= 4096 /\
+  offset + fixed_page_reply_length size offset <= size /\ 4096 <= chunk /\ chunk <= 131072.
 Proof.
-  unfold fixed_page_plan, fixed_buffered_page.
-  repeat rewrite andb_true_iff. repeat rewrite Nat.leb_le. tauto.
+  unfold fixed_page_plan, fixed_page_reply_length.
+  repeat rewrite andb_true_iff. repeat rewrite Nat.leb_le.
+  pose proof (Nat.le_min_l (size - offset) 4096).
+  pose proof (Nat.le_min_r (size - offset) 4096).
+  intuition lia.
 Qed.
 
 Theorem small_fixed_reply_cannot_spend_third_slot pending :
@@ -88,7 +90,7 @@ Proof.
   apply Nat.ltb_ge in Full. now rewrite Full.
 Qed.
 
-Print Assumptions small_fixed_reply_requires_full_buffered_page.
+Print Assumptions small_fixed_reply_is_bounded_by_pinned_eof.
 Print Assumptions small_fixed_reply_cannot_spend_third_slot.
 
 (* This signal is only a worker scheduling hint, not a byte or view proof.

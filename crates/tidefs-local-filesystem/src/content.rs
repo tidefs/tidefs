@@ -1986,6 +1986,7 @@ pub(crate) struct MemberReadPlan {
 
 impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
+    pub(crate) const MIN_FIXED_PAGE_REPLY: usize = 2048;
 
     pub(crate) fn fixed_buffered_page(offset: u64, len: usize, buffered: bool) -> bool {
         buffered && len == 4096 && offset % 4096 == 0
@@ -2062,8 +2063,14 @@ impl MemberReadPlan {
         let short = len == Self::MIN_DETACHED_BYTES;
         // A shorter reply can still require two full payload reads. Keep
         // at least half the request useful on the short path.
-        let min_reply = if short { Self::MIN_DETACHED_BYTES / 2 } else { 256 * 1024 };
-        if if small_page { clipped != len } else { !Self::detached_request_size(len) || clipped < min_reply } {
+        let min_reply = if small_page {
+            Self::MIN_FIXED_PAGE_REPLY
+        } else if short {
+            Self::MIN_DETACHED_BYTES / 2
+        } else {
+            256 * 1024
+        };
+        if clipped < min_reply || !(small_page || Self::detached_request_size(len)) {
             return Ok(None);
         }
         let key = keyspace.scope(content_object_key_for_version(file.inode, file.data_version));

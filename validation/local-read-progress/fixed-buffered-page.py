@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold a full 4 KiB fixed buffered miss while another file hits the owner cache."""
+"""Hold an aligned fixed buffered miss while another file hits the owner cache."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -22,7 +22,7 @@ CHUNK = 128 << 10
 OFFSET = 43 * PAGE
 
 
-def main(cli, scratch, mode):
+def main(cli, scratch, mode, tail):
     require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
     configure('one')
@@ -38,12 +38,20 @@ def main(cli, scratch, mode):
         pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(CHUNK)
         pool.payload = b'The same Pool serves this warm file.' * 100
         cold = pool.mnt / 'cold'
-        data = random.Random(42).randbytes(4 * CHUNK + 97)
+        data = random.Random(42).randbytes(4 * CHUNK + (2048 if tail else 97))
+        offset = 4 * CHUNK if tail else OFFSET
+        expected_bytes = data[offset:offset + PAGE]
+        if tail:
+            with_tiny_tail = pool.mnt / 'tiny'
         pool.seed()
         pool.mount('seed-cold')
         with cold.open('xb', buffering=0) as writer:
             assert writer.write(data) == len(data)
             os.fsync(writer.fileno())
+        if tail:
+            with with_tiny_tail.open('xb', buffering=0) as writer:
+                assert writer.write(data[:4 * CHUNK + 2047]) == 4 * CHUNK + 2047
+                os.fsync(writer.fileno())
         pool.export()
         probe = work / 'stall.so'
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
@@ -51,7 +59,7 @@ def main(cli, scratch, mode):
         arm, ready, release = (work / name for name in ('arm', 'ready', 'release'))
         os.mkfifo(release, 0o600)
         pool.env.update(LD_PRELOAD=str(probe), TIDEFS_TEST_STALL_MEMBER=str(pool.member),
-                        TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(CHUNK),
+                        TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(2048 if tail else CHUNK),
                         TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                         TIDEFS_TEST_STALL_RELEASE=str(release))
         pool.mount('fixed', '--read-only', '--active-worker-limit', '1' if mode == 'no-credit' else '3')
@@ -76,7 +84,7 @@ def main(cli, scratch, mode):
             # Refresh the page-hit signal before starting the slow read.
             warm()
             os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
-            miss = clients.submit(os.pread, fd, PAGE, OFFSET)
+            miss = clients.submit(os.pread, fd, PAGE, offset)
             try:
                 until = time.monotonic() + 8
                 while not ready.exists():
@@ -95,7 +103,7 @@ def main(cli, scratch, mode):
                 assert not miss.done()
             finally:
                 assert os.write(gate, b'g') == 1
-            assert miss.result(timeout=10) == data[OFFSET:OFFSET + PAGE]
+            assert miss.result(timeout=10) == expected_bytes
             elapsed = hit.result(timeout=10)
             assert hit_during_stall == (mode == 'page'), (mode, elapsed)
             # The negative controls held the read long enough to expire
@@ -103,8 +111,8 @@ def main(cli, scratch, mode):
             os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
             warm()
             for _ in range(2):
-                os.posix_fadvise(fd, OFFSET, PAGE, os.POSIX_FADV_DONTNEED)
-                assert os.pread(fd, PAGE, OFFSET) == data[OFFSET:OFFSET + PAGE]
+                os.posix_fadvise(fd, offset, PAGE, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, PAGE, offset) == expected_bytes
             after = pool.activity()
             expected = {'hits': 4, 'misses': 2, 'window_fills': 1, 'window_hits': 1,
                         'fixed_reads_deferred': 2 if mode == 'page' else 0}
@@ -113,7 +121,14 @@ def main(cli, scratch, mode):
             assert all(after[k] - before[k] == v for k, v in expected.items()), (before, after, expected)
             history = pool.status()['mounted_read_cache']['history']
             assert history['fixed_reads_pending'] == history['pending_fills'] == 0, history
-            assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
+            if tail:
+                with with_tiny_tail.open('rb', buffering=0) as tiny:
+                    os.posix_fadvise(tiny.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                    os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+                    warm()
+                    assert os.pread(tiny.fileno(), PAGE, offset) == expected_bytes[:-1]
+            else:
+                assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
             assert os.pread(fd, PAGE, len(data)) == b''
             final = pool.activity()
             assert final['fixed_reads_deferred'] == after['fixed_reads_deferred'], (after, final)
@@ -122,7 +137,7 @@ def main(cli, scratch, mode):
         pool.mount('fresh', '--read-only')
         assert cold.read_bytes() == data
         pool.export()
-    print(json.dumps(dict(mode=mode, hit_during_stall=hit_during_stall, hit_ns=elapsed)), flush=True)
+    print(json.dumps(dict(mode=mode, tail=tail, hit_during_stall=hit_during_stall, hit_ns=elapsed)), flush=True)
 
 
 if __name__ == '__main__':
@@ -130,5 +145,6 @@ if __name__ == '__main__':
     p.add_argument('cli', type=Path)
     p.add_argument('scratch', type=Path)
     p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
+    p.add_argument('--tail', action='store_true', help='read exactly 2 KiB at EOF from a 4 KiB request')
     a = p.parse_args()
-    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode)
+    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail)
