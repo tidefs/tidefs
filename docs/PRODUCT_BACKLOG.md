@@ -43848,6 +43848,16 @@ or qualify the stock serial path. Recovery captures: Strict
 `593a1c7a29f16976245be8e0f0f271a06de1be50afbd35eb6784fcaa3de731f2`,
 Writeback `7e5ec2f57aa3a96e88c0347cbb8602e5586ad2ce777e4a7027221abfc82d3e0e`.
 
+The shared stack change landed on the stock serial path in `8f8a9421eb`.
+The focused VM 104 checks passed 54 guest boots: receipt-prefix cuts,
+symlink handback and damage refusal, native block publication, and exact
+prepared-root recovery and refusal. The stock port does not enable the
+mapped allocator or change selection, repair order, or the wire format.
+Capture SHA-256: prefix
+`89fa53b874259b0da503338f5874d19d2ee933bc8ae6388c6ec0543c2284560a`,
+symlink `966965a259598cab687333829e3bd8a75ce50ac9f6e68a0051678347ee9bba02`,
+block and prepared root `49c21d9fe5030e3731234d054b0e3e98cf61ec364312a7fc4ab72baa9a13c5f1`.
+
 VM archives (SHA-256): 512 KiB cohort
 `47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
 default cohort
