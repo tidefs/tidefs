@@ -104,19 +104,31 @@ case " $cmdline " in
         $bb cmp /second /observed
         $bb cmp /expected-file /mnt/source ;;
     *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
+        $bb mkdir /disk
         if $bb grep -qw tidefs-quorum-both-write /proc/cmdline; then
             printf 'persisted by the LiteX card' >/patch
-            $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 oflag=direct conv=notrunc,fsync &
-            writing=$!
             $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
             $bb mv /mnt/source /mnt/renamed
             $bb sync /mnt
-            wait "$writing"
-            mark='PASSED Linux synced both quorum-backed devices'
+            echo 'Linux formatting the first 2 MiB of the disposable quorum virtio-blk device'
+            $bb mke2fs -F -b 4096 -i 32768 -I 256 /dev/vda 2048
+            $bb mount -t ext2 -o rw /dev/vda /disk
+            $bb cp /mnt/renamed /disk/tmp
+            $bb sync /disk/tmp
+            $bb mv /disk/tmp /disk/copy
+            $bb sync /disk
+            mark='PASSED Linux synced an ext2 copy on quorum virtio-blk from quorum virtio-fs'
         else
-            mark='PASSED Linux read both quorum-backed devices after cold handback'
+            $bb mount -t ext2 -o ro /dev/vda /disk
+            mark='PASSED Linux verified the exact quorum virtio-fs and ext2 copies after cold handback'
         fi
-        check_quorum_file ;;
+        check_quorum_file
+        [ ! -e /disk/tmp ]
+        $bb cmp /expected-file /disk/copy
+        $bb umount /disk
+        finish_pair
+        echo "$mark"
+        exit 0 ;;
     *\ tidefs-quorum-block-write\ *)
         $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
         $bb dd if=/payload of=/mnt/quorum-block-witness bs=4096 count=1 conv=fsync

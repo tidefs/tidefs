@@ -954,8 +954,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
                    b'PASSED Linux cold-read both writes and the exact file after the leader cut')
     else:
         prefix = 'quorum-both'
-        markers = (b'PASSED Linux synced both quorum-backed devices',
-                   b'PASSED Linux read both quorum-backed devices after cold handback')
+        markers = (b'PASSED Linux synced an ext2 copy on quorum virtio-blk from quorum virtio-fs',
+                   b'PASSED Linux verified the exact quorum virtio-fs and ext2 copies after cold handback')
     for session, (phase, args, expected) in enumerate(zip(('write', 'read'), selected['holder_args'],
                                                           markers, strict=True), 1):
         quorum = {'block': (cli, args)}
