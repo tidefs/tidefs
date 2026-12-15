@@ -56407,10 +56407,10 @@ The [native clustered FUSE operations guide](CLUSTERED_FILESYSTEM_OPERATIONS.md)
 describes ordinary unmount, the pathname reuse hazard, reservation status,
 and exact checkpoint replay. No mount or grant behavior changed.
 
-**Taken — session 6952, verify clustered FUSE return when receipt output fails.**
-Replay the original holder's saved return with stdout refusing the receipt,
-then retry with working output. Check the original release, unchanged state
-and journals, and successor readback.
+The [saved-return test](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return)
+confirmed the original release despite failed stdout. Working-output retries
+reported the same release without changing the checkpoint or appending a
+command. The successor read the exact bytes. No runtime behavior changed.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or

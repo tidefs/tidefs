@@ -1381,9 +1381,17 @@ Run the mounted fixture with `--mounted --overwrite --return-cut release
 --stop-holder --check-recovered-return` to check recovery after a committed
 release loses its reply. The fixture kills the original holder before it
 receives the reply. With no voters running, recovery exits `2` and keeps
-the checkpoint. After the two followers restart, both retries report the
-original release index without appending a command. The successor reads
-the exact synced bytes and returns its own grant.
+the checkpoint. After the two followers restart, the fixture first directs
+stdout to `/dev/full`. Recovery exits `1` and reports the confirmed holder,
+grant, and release index on stderr, along with the output error. Both retries
+with working stdout report the same release index. The checkpoint, committed
+journal commands, and uncommitted command tails stay unchanged. The successor
+reads the exact synced bytes and returns its own grant.
+
+Both Linux `6.8.0-147-generic` runs confirmed the original release at index 8.
+Their log SHA-256 digests were
+`76d5885469ef7c7e2c3f27b51aeef44966b8e4328b2274627897b9b3c0f0a9a4` and
+`5c4ab04e99bdc7a76541ee99c393fceb1042131ad1d1a08e39b42d2484a64688`.
 
 ## Separate Linux VM recovery
 

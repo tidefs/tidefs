@@ -885,12 +885,17 @@ def main():
                  'replacement proposed something besides the Busy attempt')
         print(diagnostic, flush=True)
 
-    def recover_saved_return(release_index=None):
+    def recover_saved_return(release_index=None, *, fail_stdout=False):
         state = args.work / 'holder-1'
         files = tuple(state.iterdir())
         require(sum(p.suffix == '.returned' for p in files) == 1, 'holder did not save its drain')
         before = {p: fingerprint(p) for p in files}
-        result = lab.run('cluster', 'filesystem-recover-return', '--grant', '1', *holder_options(1), check=False)
+        argv = ['cluster', 'filesystem-recover-return', '--grant', '1', *holder_options(1)]
+        if fail_stdout:
+            with open('/dev/full', 'wb') as full:
+                result = sp.run([args.cli, *argv], stdout=full, stderr=sp.PIPE, timeout=15)
+        else:
+            result = lab.run(*argv, check=False)
         if release_index is None:
             require(result.returncode == 2 and not result.stdout
                     and b'return unconfirmed:' in result.stderr,
@@ -898,10 +903,18 @@ def main():
             print('saved return stayed unconfirmed without voters', flush=True)
         else:
             prefix = f'return confirmed: holder {"aa" * 16} incarnation 1 grant 1 committed at index {release_index}'
-            require(result.returncode == 0 and not result.stderr
-                    and re.fullmatch(re.escape(prefix) + r' \(voter [123]\)\n', result.stdout.decode()),
-                    f'recovery did not report the original release: {result.stdout!r} {result.stderr!r}')
-            print(result.stdout.decode().strip(), flush=True)
+            receipt = re.escape(prefix) + r' \(voter [123]\)'
+            if fail_stdout:
+                require(result.returncode == 1 and re.fullmatch(
+                    'cluster filesystem-recover-return: ' + receipt
+                    + r'; could not deliver return receipt to stdout: [^\n]+; retry with the same saved checkpoint\n',
+                    result.stderr.decode()), f'failed stdout hid the confirmed return: {result.stderr!r}')
+                print(result.stderr.decode().strip(), flush=True)
+            else:
+                require(result.returncode == 0 and not result.stderr
+                        and re.fullmatch(receipt + '\n', result.stdout.decode()),
+                        f'recovery did not report the original release: {result.stdout!r} {result.stderr!r}')
+                print(result.stdout.decode().strip(), flush=True)
         require({p: fingerprint(p) for p in state.iterdir()} == before, 'recovery changed saved holder state')
 
     def cut_return(leader, term):
@@ -1076,6 +1089,9 @@ def main():
         print(f'lost {args.return_cut} reply: recall {index} term {t}, one release at {slot}', flush=True)
         if args.check_recovered_return:
             prefix = tuple(journal_commands(journal(leader), committed_only=True))
+            recover_saved_return(slot, fail_stdout=True)
+            for s in SLOTS:
+                check_retry_commands(journal(s), prefix)
             recover_saved_return(slot)
             recover_saved_return(slot)
             for s in SLOTS:
