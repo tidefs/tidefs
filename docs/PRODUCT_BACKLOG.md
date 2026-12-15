@@ -7017,11 +7017,14 @@ chunks retained their exact receipts, but no selected manifest, intent, or
 reclaim-queue row covered them. The file-data batch itself made those
 receipts durable; the fixture added no Store sync. Production is unchanged.
 
-**Taken — snajpagent a013, bind the trial's buffered writeback batch to its dataset.**
-On the private ordinary singleton trial, bind fresh descriptor and chunk
-receipts in the existing dependent data batch. Check cold byte recovery
-and exact pending ownership on both sides of selection. Do not change
-stock publication, mapped formats, or native intent admission.
+**The private trial accounts for a buffered overwrite at its data barrier.**
+On Linux, ordinary VFS write and `fsync` put the dataset and write attempt
+in the descriptor and both chunk receipts without a new sync. Cold reopen
+after a refused selection kept the predecessor bytes and all three exact
+pending records. Successful selection reopened the new bytes and settled
+the three covered records. The private commits `64bc3ab9e4` and `99468c9b86`
+do not cover grouped file drains or qualify mounted refill and latency.
+Stock publication and reclaim are unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
