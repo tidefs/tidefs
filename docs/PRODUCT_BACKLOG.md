@@ -58651,10 +58651,20 @@ writer still held the grant and a new holder could not attach. This proves
 neither automatic recovery nor physical board behavior. The tests used
 the wide-DDR model and did not measure throughput against a zvol.
 
-**Taken — FPGA gateware maintainer: boot both quorum-backed card ports in
-one Linux guest.** Use independent block and filesystem rosters and the
-installed launcher. Check that each port can sync and return its own grant,
-and that separate successors see the exact data.
+Linux 7.3.8 used both quorum-backed ports of one wide-DDR LiteX card model
+through the installed launcher. The block and filesystem ports used
+independent rosters of three voters each. Linux synced a 4 KiB block write
+and synced and renamed a file. The block and file grants returned at
+indexes 5 and 8, respectively. A cold boot with two different holders read
+the exact block, untouched hole and renamed file. Those grants returned
+at indexes 8 and 11. Run the same case with `--litex-card-both` in
+`validation/clustered-filesystem/voter.py`.
+
+The card RTL also mapped to XC7 with 99 RAMB36E1 cells and an estimated
+44,920 logic cells. The mapped netlist passed checks for both MACs, all
+three DDR return banks, both file overflow pages and all 28 two-stage
+synchronizers. The Linux tests ran against generated RTL, not that
+netlist. Neither result checks placement, timing or physical I/O.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
