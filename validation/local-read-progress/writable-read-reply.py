@@ -41,6 +41,7 @@ def read_exact(fd):
 def trial(cli, scratch, mode):
     hold_sync = mode != 'free'
     fail_sync = mode == 'failed'
+    prime_receipts = os.environ.get('TIDEFS_TEST_PRIME_READ_RECEIPTS') == '1'
     require_private_runtime()
     configure('one')
     workers = Path('/run/tidefs/worker-slots')
@@ -89,6 +90,11 @@ def trial(cli, scratch, mode):
         if fail_sync:
             pool.env.update(TIDEFS_TEST_STALL_FAIL_SYNC='1')
         pool.mount('writable', '--options', 'noatime', '--active-worker-limit', '3')
+        if prime_receipts:
+            with (pool.mnt / 'primer').open('xb', buffering=0) as primer:
+                assert primer.write(b'prior durable mutation') == 22
+                os.fsync(primer.fileno())
+
         def close_checked(handle):
             try:
                 os.close(handle)
@@ -171,6 +177,22 @@ def trial(cli, scratch, mode):
                 read.result(timeout=10)
                 if sync is not None:
                     sync.result(timeout=10)
+                if fail_sync:
+                    try:
+                        os.fsync(writer)
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('failed receipt barrier must refuse retry on the live owner')
+                if os.environ.get('TIDEFS_TEST_TRACE_READ_GATE'):
+                    before, after = (pool.row / 'writable.log').read_text().split('read completion gate:', 1)
+                    if prime_receipts:
+                        assert before.count('ReservationPending') == 1, before
+                        assert 'ReservationPending' not in after, after
+                    else:
+                        assert before.count('ReservationPending') == 0, before
+                        assert after.count('ReservationPending') == 1, after
+                    print(before + 'read completion gate:' + after, flush=True)
         cache = pool.status()['mounted_read_cache']
         assert cache['activity']['fixed_reads_deferred'] == 1, cache
         assert cache['history']['fixed_reads_pending'] == 0, cache
@@ -178,8 +200,10 @@ def trial(cli, scratch, mode):
         pool.mount('reopen', '--read-only')
         assert cold.read_bytes() == DATA
         assert sibling.read_bytes() == (b'sync' if hold_sync and not fail_sync else b'seed')
+        if prime_receipts:
+            assert (pool.mnt / 'primer').read_bytes() == b'prior durable mutation'
         pool.export()
-        print(json.dumps({'mode': mode, 'payload_reads': completed, 'post_read_wait': wait_channel,
+        print(json.dumps({'mode': mode, 'primed_receipts': prime_receipts, 'sync_retry_eio': fail_sync, 'payload_reads': completed, 'post_read_wait': wait_channel,
                           'read_before_sync_release': mode in ('free', 'independent'), 'exact_reopen': True}), flush=True)
 
 
