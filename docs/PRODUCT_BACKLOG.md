@@ -24057,11 +24057,12 @@ and trailed OpenZFS at both sizes. Keep the runtime experimental. Any
 wider trial must fund pressure and cross-Pool overlay limits; this result
 does not qualify ordinary raw mounts or a new replay format.
 
-**Taken — Pavel Snajdr, compact checkpoint readback span.** Compare one
-bounded exact readback of the prepared compact bank against one read per
-page, on the disposable mounted overwrite branch. Preserve both durability
-barriers and reject damage in any selected page, retained view or body.
-This does not change ordinary raw mount publication or replay.
+**Not shipped — compact checkpoint readback span.** One bounded bank
+read [preserved the prepared-page checks](design/foreground-storage-redesign.md#compare-exact-page-readback-with-repeated-metadata-replay)
+in 21 mounted cases. The 36 comparison samples did not establish a
+repeatable speedup or remove a durability wait. The regular-file member
+also rejected atomic synchronous writes at all tested widths. Keep both
+barriers and the existing per-page readback.
 
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload

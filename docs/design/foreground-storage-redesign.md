@@ -818,6 +818,24 @@ considering an interface that needs a different backing or format.
 | Guest disk capabilities; Proxmox disk configuration | `2da2dabda588798d9a368373c859145ffd89c3d46919c537cd23331e9cb08609`; `fa69c1e310e71821900148b7a4e9ef89ab90add47494da7698ea8028c1951e95` |
 | Linux v7.0 source | [`generic_write_sync`](https://github.com/torvalds/linux/blob/v7.0/include/linux/fs.h#L2472-L2477), [`ext4_sync_file`](https://github.com/torvalds/linux/blob/v7.0/fs/ext4/fsync.c#L133-L171), [write-back cache control](https://github.com/torvalds/linux/blob/v7.0/Documentation/block/writeback_cache_control.rst) |
 
+**The file-member capability probe ruled out an atomic write here.**
+On a disposable guest with the same ext4 and virtio-SCSI backing,
+`statx` advertised zero atomic-write width and no atomic-write file
+attribute. The block queue also reported zero atomic-write limits.
+Aligned single-vector `O_DIRECT` writes of 4, 8, 128 and 256 KiB with
+`RWF_ATOMIC | RWF_DSYNC` each returned `EOPNOTSUPP`. Direct readback
+found the exact original bytes at every range. The device reported FUA
+support, which did not change this result. This checks availability on
+this backing. It does not test power loss or exclude a different carrier.
+The [ext4 atomic-write contract](https://docs.kernel.org/filesystems/ext4/atomic_writes.html)
+applies to the written range, so even an atomic selector would not make
+separate body and metadata writes durable with it.
+
+| Capability evidence | SHA-256 |
+| --- | --- |
+| Linux probe output | `e609e778530f3ae78f563013fee7e2912428f0e100cd9c3701ae5c817adc4905` |
+
+
 #### Keep an acknowledged redo generation from rolling back
 
 Do not replace the two-barrier arena publisher with a scan for the newest
@@ -3388,6 +3406,49 @@ throughput. The filled OpenZFS control varied by capacity, so do not
 substitute it for the same-size comparison. Keep this runtime on the
 experiment branch. These process cuts and injected faults do not qualify
 power-loss durability.
+
+**A single bank read retained exact verification but did not earn promotion.**
+The experiment replaces the per-page reads with one exact read of the
+selected checkpoint and delta prefix. The publisher compares each 4 KiB
+frame with the same prepared bytes as the control. It still reads the
+retained view separately and verifies each newly placed body after the
+witness wait. Neither barrier nor cold recovery changes. The bank read
+needs up to 44 KiB of scratch instead of a single page.
+
+[CompactBankReadback.v](../../proofs/local-root/CompactBankReadback.v)
+checks the equivalence of complete page coverage, including refusal of
+short data, changed pages and a different retained view. It assumes the
+read addresses the authorized member and range. The mounted fault tests
+checked new and prior deltas, checkpoint pages, retained metadata and
+fold leaves, as well as both sync errors and process cuts. All 21 cases
+passed on disposable Linux.
+
+Two rotated batches supplied 36 complete samples. Each arm ran 384
+writes with a sync after each write. Both compact arms used application
+`O_DIRECT`; OpenZFS used `sync=standard` and ordinary opens. Both
+compact arms kept 384 publications and counted about 768 guest flushes.
+The test matched backing and member length, not usable occupancy.
+
+| Batch | Grains | Compact per-page MiB/s | Compact bank MiB/s | OpenZFS MiB/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 64 | 23.06 | 21.47 | 19.07 |
+| 1 | 256 | 15.20 | 18.94 | 16.45 |
+| 2 | 64 | 15.89 | 23.18 | 16.95 |
+| 2 | 256 | 19.12 | 21.44 | 21.81 |
+
+Against the per-page control, individual paired throughput differences
+ranged from −35% to +57% at 64 grains and from −9% to +99% at 256.
+The bank path did not remove a wait or reduce member writes. The timing
+spread does not justify spending more scratch or promoting the runtime.
+Do not infer parity from the OpenZFS positions in individual batches.
+
+| Bank readback evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and matched fixture on `experiment/compact-bank-readback` | `db7ced294794739931f5e7f4e14762006b9de657` |
+| Rocq compile and kernel check | `007d093a78180af79ac7a49436df1576b2c1b9e1f16d2e35125342b866b9be79` |
+| Mounted fault and recovery cases | `0c196f599481f074e5027d61d535b6f3d93978f169263b0ed8c65d19edd9acc9` |
+| First complete comparison | `27b27df06a288fc4ee83a6126522429eca21bdfb19570e9b0c007a402951145e` |
+| Repeat complete comparison | `f23e0ec02ed781589291b58d204c37967bcdcd6ea6eedc72a86ab5511c4bb25b` |
 
 **One fold validation did not show a repeatable saving.** The combined
 edit and encoder produced byte-identical checkpoints. It still checks
