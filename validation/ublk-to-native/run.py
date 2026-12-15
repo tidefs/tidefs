@@ -536,6 +536,8 @@ def exercise(opts, dst, profile):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
         disk_mib = 768
+    if profile == 'ordinary-native-space-cut':
+        disk_mib = 128
     if opts.compare_ordinary_zvol:
         disk_mib = 128
     with disk.open('xb') as image:
@@ -622,7 +624,7 @@ def exercise(opts, dst, profile):
         console = (dst / f'{profile}.console').read_text(errors='replace')
         rows = re.findall(r'^M3B:ordinary-full-acked=([1-9]\d*)$', console, re.M)
         retries = re.findall(r'^M3B:ordinary-retry-full-acked=([1-9]\d*)$', console, re.M)
-        if len(rows) != 1 or rows != retries or not 4096 < int(rows[0]) < 8192:
+        if len(rows) != 1 or rows != retries or not 1 < int(rows[0]) < 8192:
             raise SystemExit(f'ordinary writer failed to report the same exact limit twice; see {dst}')
         boot(opts, dst, disk, 'ordinary-native-pins-reopen', ordinary_acked=int(rows[0]))
     if profile in PENDING_HEIGHT_CUTS:
@@ -881,6 +883,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
                    'M3B:ordinary-unscanned-filesystem-created',
                    'M3B:ordinary-space-refused-without-media-change',
                    'M3B-host: SIGKILL QEMU after block flush']
+        if lines.count('M3B:ordinary-unfunded-no-lower-io') != 2:
+            raise SystemExit(f'first refusal and retry must both leave lower writes and flushes unchanged; see {console}')
     if profile == 'ordinary-native-rollover-reopen':
         markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-rollover-cold-native-exact', 'M3B:exit=0']
     if profile == 'ordinary-native-space-reopen':

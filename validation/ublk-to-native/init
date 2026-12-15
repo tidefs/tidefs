@@ -359,7 +359,11 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         echo M3B:ordinary-snapshot-and-clone-created
     fi
     if [ "$mode" = ordinary-native-space-cut ]; then
-        tidefsctl filesystem create ordinary/fs --no-mount --devices /dev/vda
+        # Exceed the reclaim projection's bounded catalog without changing
+        # the kernel, raw row limit, or the real write request's cost.
+        for i in $($bb seq 1 32); do
+            tidefsctl filesystem create "ordinary/fs$i" --no-mount --devices /dev/vda >/dev/null
+        done
         echo M3B:ordinary-unscanned-filesystem-created
     fi
     if [ "$mode" = ordinary-native-mixed-cut ] || [ "$mode" = ordinary-native-mixed-cycle-cut ] || [ "$mode" = ordinary-native-mixed-changed-cut ] || [ "$mode" = ordinary-native-mixed-seed ]; then
@@ -471,6 +475,9 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
             while :; do $bb sleep 60; done
         fi
         if [ "$mode" = ordinary-native-space-cut ]; then
+            # Keep asynchronous kernel ENOSPC messages from splitting the
+            # serial acknowledgement lines. Preserve diagnostics in dmesg.
+            $bb dmesg -n 1
             indexed-cost ordinary-fill /dev/tidefs >/full
             $bb cat /full
             acknowledged=$($bb sed -n 's/^M3B:ordinary-full-acked=//p' /full)
@@ -478,6 +485,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
             indexed-cost ordinary-retry-full /dev/tidefs "$acknowledged"
             [ "$("$bb" sha256sum /dev/vda)" = "$before" ]
             indexed-cost ordinary-verify-full /dev/tidefs "$acknowledged"
+            $bb dmesg | $bb tail -40
             echo M3B:ordinary-space-refused-without-media-change
             while :; do $bb sleep 60; done
         fi

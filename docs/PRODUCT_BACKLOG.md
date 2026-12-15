@@ -63258,15 +63258,26 @@ VM evidence SHA-256:
 (mixed selector faults). This does not qualify continual sibling updates
 or the OpenZFS performance target.
 
-**Taken — session three, fund the ordinary native blocking write before rollover.**
-The append path detects that the exact update exceeds the record or
-physical limit, then drops its quote before attempting a rollover. Carry
-that update's exact quote into rollover, including its receipt marker,
-stop and next record budget. With no suitable successor, return `ENOSPC`
-without writing a descriptor or selectors. Verify that boundary and the
-funded retry on the native block device. This is the write-triggered span
-transition, not session b851's durability-cost work, explicit checkpoint
-policy, or the mounted refill caller.
+**Landed — fund the ordinary native blocking write before rollover.**
+The shared publisher passes the exact edit's bytes and record count to the
+rollover planner. The block writer retries the same prepared edit under
+exclusive custody. A retaining or retiring plan that cannot fit it does
+not stage a descriptor or selectors. Idle and explicit checkpoint policy
+are unchanged; the native POSIX caller uses the same quote as before.
+
+VM 104, Linux 7.3.8, real `/dev/tidefs` on a 128 MiB virtio member:
+the stock module performed lower-device writes before returning the
+first `ENOSPC` in the 32-sibling-filesystem fixture. The fixed module
+acknowledged 6,486 synced 4 KiB overwrites; the next write and its retry
+both returned `ENOSPC` without a lower write or flush. The retry left the
+whole member unchanged. Cold ublk after QEMU SIGKILL recovered all 2,048
+blocks exactly in the live volume and in the retained clone. The 4,096
+write rollover, 12,288 write changing-sibling handoffs, and both selector
+fault arms also passed. Console archive SHA-256: stock
+`414817d325278039ce8260acbf0dd53471018674017d208f43b1144c9b52885e`,
+fixed `f538c5dc4213c1900660cf3cfd088e14bb46106b2ca3be9666cba5ef5df266d4`.
+`NativeFundedRollover.v` checks the abstract admission rule, not kernel
+I/O. The carrier tests do not qualify physical power loss or performance.
 
 **Landed — explicit native checkpoint before repeated FUSE handoffs.**
 Quiesce I/O and run `tidefsctl block checkpoint-native` before unloading the

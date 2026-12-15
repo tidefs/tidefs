@@ -290,9 +290,17 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
         unsigned start = retry ? acknowledged : 0;
         unsigned stop = retry ? acknowledged + 1 : ORDINARY_FILL_LIMIT;
         for (unsigned i = start; i < stop; i++) {
+            uint64_t before[17], after[17];
+            diskstats(before);
             memset(expected, ordinary_fill_value(i + 1), BLOCK);
             ssize_t n = pwrite(fd, expected, BLOCK, (off_t)ORDINARY_FILL_BLOCK * BLOCK);
             if (i && n == -1 && errno == ENOSPC) {
+                diskstats(after);
+                for (unsigned field = 4; field <= 7; field++)
+                    if (after[field] != before[field]) fail("unfunded ordinary write changed lower write statistics");
+                for (unsigned field = 15; field <= 16; field++)
+                    if (after[field] != before[field]) fail("unfunded ordinary write changed lower flush statistics");
+                puts("M3B:ordinary-unfunded-no-lower-io");
                 if (fdatasync(fd)) fail("ordinary full device flush");
                 printf("M3B:ordinary-%s-acked=%u\n", retry ? "retry-full" : "full", i);
                 return close(fd) ? 1 : 0;

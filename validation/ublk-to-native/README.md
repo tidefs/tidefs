@@ -141,10 +141,14 @@ retained views and the sibling FUSE file must still be exact. The ordinary
 raw path takes no extra checkpoint on normal block flush or unload. This
 is not an OpenZFS comparison or a physical power-loss test.
 
-`--profile ordinary-native-space-cut` is the old mixed-catalog control.
-On the previous module it requires two `ENOSPC` returns with the same
-full-member digest, then checks the acknowledged volume and retained
-clone after the cut. Do not expect this refusal with reuse enabled.
+`--profile ordinary-native-space-cut` seeds an 8 MiB volume and retained
+clone on a 128 MiB member, with enough sibling filesystems to exceed the
+bounded native retirement catalog. It stops at the first 4 KiB `pwrite`
+that returns `ENOSPC` and retries it. Both calls must leave lower write
+and flush counters unchanged, and the retry must preserve the whole
+member digest. A fresh ublk boot must recover the exact acknowledged
+volume and retained clone after QEMU SIGKILL. This is not a physical
+power-loss test.
 
 ## Mounted ext4 on native block
 
