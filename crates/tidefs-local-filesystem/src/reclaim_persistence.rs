@@ -16,6 +16,11 @@ fn corrupt(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
 
+fn decode_entry(bytes: &[u8]) -> Result<ReclaimQueueEntry> {
+    ReclaimQueueEntry::decode(bytes.try_into().expect("validated page width"))
+        .map_err(|_| corrupt("selected mounted reclaim entry is invalid"))
+}
+
 fn read_page(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
@@ -53,14 +58,9 @@ pub(crate) fn load(
             };
             offset = 0;
         }
-        let bytes = page[offset..offset + ENTRY_BYTES]
-            .try_into()
-            .expect("validated page width");
+        let entry = decode_entry(&page[offset..offset + ENTRY_BYTES]);
         offset += ENTRY_BYTES;
-        Some(
-            ReclaimQueueEntry::decode(bytes)
-                .map_err(|_| corrupt("selected mounted reclaim entry is invalid")),
-        )
+        Some(entry)
     });
     let queue = BPlusTreeReclaimQueue::from_ordered_stream(entries, |_| {
         corrupt("selected mounted reclaim pages failed ordered decode")
@@ -84,13 +84,25 @@ fn visit_indexed_pages(
     Ok(())
 }
 
-/// Verify the selected paged queue without materializing its entries.
+/// Verify that recovery could decode the selected paged queue. Keep only one
+/// page and the last key, including at the boundary between two pages.
 pub(crate) fn check_selected_pages(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
-    if let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? {
-        visit_indexed_pages(runtime, keyspace, &index, |_| {})?;
+    let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? else {
+        return Ok(());
+    };
+    let mut previous = None;
+    for (count, digest) in index_rows(&index)? {
+        let page = read_page(runtime, keyspace, count, digest)?;
+        for bytes in page.chunks_exact(ENTRY_BYTES) {
+            let key = decode_entry(bytes)?.object_key;
+            if previous.is_some_and(|last| last >= key) {
+                return Err(corrupt("selected mounted reclaim keys are not strictly ordered"));
+            }
+            previous = Some(key);
+        }
     }
     Ok(())
 }

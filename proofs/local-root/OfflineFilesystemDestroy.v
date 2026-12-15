@@ -85,6 +85,18 @@ Proof.
   - exact (proj1 (forallb_forall _ _) W _ Found).
 Qed.
 
+(* Readable pages can still fail row decoding or the ordering required by
+   recovery. The order check carries the preceding row across page edges. *)
+Definition admits_reclaim_queue inspected writer decoded ordered :=
+  admits_reclaim_pages inspected writer && decoded && ordered.
+
+Theorem invalid_reclaim_rows_refuse_destroy inspected writer decoded ordered :
+  decoded = false \/ ordered = false ->
+  admits_reclaim_queue inspected writer decoded ordered = false.
+Proof.
+  unfold admits_reclaim_queue. intros [-> | ->]; now rewrite !andb_false_r.
+Qed.
+
 Definition remove_selected {Root : Type} (previous : nat -> option Root)
     (admitted recovered : nat) (selectable : bool) :=
   fun id => if selectable && Nat.eqb admitted recovered && Nat.eqb id recovered
