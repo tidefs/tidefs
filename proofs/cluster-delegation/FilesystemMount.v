@@ -136,6 +136,23 @@ Theorem native_mount_needs_empty_post_view_directory_and_clear_stop ready same e
   ready = true /\ same = true /\ empty = true /\ stopped = false.
 Proof. destruct ready, same, empty, stopped; simpl; intuition discriminate. Qed.
 
+(* This is one metadata observation, not a pin for the later mount syscall.
+   A missing observation or a special file cannot supply a root mode. *)
+Inductive mount_target_kind := TargetDirectory | TargetRegular | TargetSpecial.
+
+Definition pure_linux_root_mode (target : option (mount_target_kind * nat)) :=
+  match target with
+  | Some (TargetDirectory, mode) | Some (TargetRegular, mode) => Some mode
+  | _ => None
+  end.
+
+Theorem pure_linux_mount_uses_only_supported_target_metadata mode :
+  pure_linux_root_mode (Some (TargetDirectory, mode)) = Some mode /\
+  pure_linux_root_mode (Some (TargetRegular, mode)) = Some mode /\
+  pure_linux_root_mode (Some (TargetSpecial, mode)) = None /\
+  pure_linux_root_mode None = None /\ may_return Idle true = true.
+Proof. repeat split. Qed.
+
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 

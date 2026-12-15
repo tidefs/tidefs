@@ -431,6 +431,20 @@ fn apply_fuse_atime_remount(
 fn fuse_mount_sys(mountpoint: &OsStr, options: &[MountOption]) -> Result<Option<File>, Error> {
     let fuse_device_name = "/dev/fuse";
 
+    #[cfg(target_os = "linux")]
+    let mountpoint_mode = {
+        // Only the mode is needed. Opening the target can block or invoke a
+        // device handler if the pathname no longer names the original target.
+        let target = std::fs::metadata(mountpoint)?;
+        if !target.is_dir() && !target.is_file() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "FUSE mount target must be a directory or a regular file",
+            ));
+        }
+        target.permissions().mode()
+    };
+    #[cfg(not(target_os = "linux"))]
     let mountpoint_mode = File::open(mountpoint)?.metadata()?.permissions().mode();
 
     // Auto unmount requests must be sent to fusermount binary
@@ -591,6 +605,47 @@ fn fuse_mount_sys(mountpoint: &OsStr, options: &[MountOption]) -> Result<Option<
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_mount_refuses_a_socket_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("socket");
+        let _socket = std::os::unix::net::UnixListener::bind(&target).unwrap();
+        let error = fuse_mount_sys(target.as_os_str(), &[]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn direct_mount_accepts_a_regular_file_target() {
+        if !Path::new("/dev/fuse").exists() {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let target = tmp.path().join("file");
+        std::fs::write(&target, b"original bytes").unwrap();
+        let Some(file) = fuse_mount_sys(target.as_os_str(), &[]).unwrap() else {
+            eprintln!("direct /dev/fuse mount not permitted");
+            return;
+        };
+        let mount = Mount {
+            mountpoint: CString::new(target.as_os_str().as_bytes()).unwrap(),
+            auto_unmount_socket: None,
+            fuse_device: Arc::new(file),
+        };
+        let mounted = || {
+            std::fs::read("/proc/self/mountinfo")
+                .unwrap()
+                .split(|&b| b == b'\n')
+                .any(|line| {
+                    line.split(|&b| b == b' ').nth(4) == Some(target.as_os_str().as_bytes())
+                })
+        };
+        let attached = mounted();
+        drop(mount);
+        assert!(attached);
+        assert!(!mounted());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original bytes");
+    }
 
     #[test]
     fn atime_policy_options_set_linux_mount_flags() {

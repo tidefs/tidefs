@@ -488,6 +488,20 @@ A distinct holder must then mount, read the unchanged file, and return
 its grant. The old `/dev/null` fixture passed without reaching the mount
 syscall: device preflight rejected it before grant acquisition.
 
+### Verify mount target metadata without libfuse
+
+The pure Linux carrier reads the target's mode without opening the target.
+It rejects special files before opening `/dev/fuse`. On Linux
+`6.8.0-147-generic`, the socket test failed with the old open-based code and
+passed with the metadata lookup. Real directory and regular-file mounts
+also passed, and the original file was unchanged after unmount.
+
+A test-only CLI build with `fuser`'s `libfuse` feature disabled passed
+`--mounted --mount-refused`, `--mounted --unprivileged-holder UID`, and
+`--mounted --stop-before-init`. The standard libfuse3 build passed the
+mount-refusal and unprivileged controls. These tests do not close the
+race between the last target check and attachment or change teardown.
+
 Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
 descriptor, minority refusal, cold readback and committed grant return.
 A directory kept open across rename retains its captured name order and
