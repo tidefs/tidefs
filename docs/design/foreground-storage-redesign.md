@@ -7504,6 +7504,53 @@ metadata packing as a parity plan. Do not remove a witness or equate
 conditional atomic hardware writes with a virtual disk flush.
 Attribution manifest: `dc6087efdf9a688c8bc783fbaf679fa392d02f1a1b0bd9c7ab9d7b3c1b1cf24e`.
 
+##### Keep the ordering boundary for the existing selector protocol
+
+A final flush does not order intermediate crash images. With append,
+prepare witness and normal selectors issued without a prior durable
+prepare, a whole new normal selector may reach the member while the
+append and witness are still old. The current reader must not use an
+older normal selector to cover a missing selected birth. Individually
+untorn sector writes do not preclude this cut. Making the dependency
+bytes durable without the witness is also insufficient if both normal
+writes tear. Keep the existing prepare and activation boundaries on
+ordinary members; no publisher or reader changes are enabled here.
+
+[CoSubmittedPublication.v](../../proofs/local-root/CoSubmittedPublication.v)
+checks these cuts against the existing abstract selector decision. It
+also checks that a group committing the exact successor dependencies and
+all three choices together would be sufficient in that model. This is a
+conditional contract, not a claim that the device provides atomic groups
+or that two flush commands are necessary for all possible protocols.
+Rocq 9.1.1 and Stdlib 9.0.0 checked six new and 24 existing closed
+obligations. Inputs: `54aa5ba33b248c5a3ec59030b3b1107e8c576c61d8308869f7abd75426010aaa`.
+
+The native rename fixture provided settled generation 7/birth 107 and
+acknowledged generation 8/birth 122 on a disposable whole member.
+Constructing cut images from these exact bytes gave the following
+results. Every cold read-only attempt preserved the whole member hash.
+
+| Image | Kernel native | FUSE |
+| --- | --- | --- |
+| Unmodified predecessor | Exact predecessor | Exact predecessor |
+| Unmodified acknowledged successor | Exact successor | Exact successor |
+| One intact new normal selector, with no successor append | Refused | Not run |
+| Successor append and witness, both normals still old | Exact predecessor | Exact predecessor |
+| Successor append and witness, both normals invalid | Exact successor | Exact successor |
+
+Only the original seed and rename were run to acknowledgment and cut
+in the VM. The other images were constructed offline; they show recovery
+behavior on those images, not that any particular device produces them
+or satisfies M2 physical power-loss acceptance. Carrier manifest:
+`9be9f7dd744b74f44e40c55b49b4b73fa88a1e5ee19c03fa47c3237185b2b0c4`.
+
+The next protocol design must justify the dependency order and evidence
+that distinguishes an acknowledged successor from an unselected or
+unwritten tail. A shorter write path that makes a complete acknowledged
+tail indistinguishable from an empty tail after an allowed media failure
+is not equivalent. Price recovery and reclamation before implementing a
+new selection rule.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
