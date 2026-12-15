@@ -315,6 +315,54 @@ both reported three first hits and kept that total after the repeat.
 The one-page fallback stayed at zero. Each fresh import started at zero.
 The frame-boundary and eight-page fill checks still passed.
 
+### Measure forward page reuse under pressure
+
+On a disposable Linux QA guest, build the TideFS local read path from
+`tidefs/tidefs@39f607c2e1` and save the release binary. Build a second
+binary from the same source with `let repeated_page_fill = false;` in
+`FuseVfsAdapter` in `fuse_vfs_adapter.rs`. This leaves the worker path
+and requested-page admission in place. It disables only the wider fill.
+Use `fixed-forward-workload.py FORWARD ONE_PAGE SCRATCH --rounds 4` in a
+private runtime.
+
+Each batch makes a fresh read-only import of the same Pool. For each of
+64 files, read one 4 KiB page twice, then read seven different pages.
+Those seven pages are all inside or all outside the forward window for
+a given file. The half-nearby workload alternates between the two.
+Read the warm file before each of the two triggering reads. The test
+asks Linux to discard the target page-cache range before each timed
+read. It checks bytes, EOF, and live Pool and dataset activity. In the
+pressure batches, retain 160 files of 96 KiB before the timed reads.
+This leaves 1,032,416 bytes of the 16 MiB dataset budget unused, enough
+for the demanded pages but too little for all 64 wider fills.
+
+On Linux 7.0.0-44, four rounds rotated workload and build order. Times
+below sum the 576 timed target `pread` calls per batch. They exclude
+warm-file reads, seeding, cache advice, and status sampling.
+
+| Initial cache space | Following reads | One-page time, median (range), ms | Forward time, median (range), ms | Extra pages first hit / retained | Forward evictions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Spare | All nearby | 355 (339–377) | 125 (121–144) | 448 / 448 | 0 |
+| Spare | Half nearby | 364 (351–369) | 256 (244–263) | 224 / 448 | 0 |
+| Spare | None nearby | 401 (371–415) | 378 (367–402) | 0 / 448 | 0 |
+| Pressured | All nearby | 350 (338–368) | 158 (153–160) | 380 / 380 | 8 |
+| Pressured | Half nearby | 370 (357–389) | 281 (277–298) | 168 / 380 | 8 |
+| Pressured | None nearby | 369 (366–391) | 382 (369–390) | 0 / 380 | 8 |
+
+The one-page control retained 256 KiB of windows and evicted no files.
+The forward policy retained 2 MiB of windows with spare space and about
+1.73 MiB under pressure. The wider fills did not evict files at admission.
+Once they consumed the spare budget, eight later one-page fills evicted
+768 KiB of whole files. The test did not read those files again. Both
+builds stayed within the budget and used no sibling credit. Warm-read
+p95 ranges overlapped in all six configurations.
+
+This test isolates locality in a single reader. It does not measure
+physical I/O, concurrent throughput, or other filesystems. The outside
+reads touched none of the extra pages and showed overlapping times.
+Use that case and the nearby case to test whether reclaiming untouched
+forward pages can preserve whole files without giving back nearby hits.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

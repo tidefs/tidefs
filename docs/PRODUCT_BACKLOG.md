@@ -31954,10 +31954,13 @@ one-page fallback. Both builds returned exact bytes and held the same
 cache charges. The count excludes kernel-only hits and stops when the
 original window changes layout.
 
-**Taken — session 1550, forward fill workload.**
-Pair the mounted forward policy with a one-page control on many files.
-Vary nearby reuse and occupied cache space, then measure first touches,
-resident bytes, evictions, and read time. No runtime change planned.
+**Measured — forward reads trade cache space for nearby hits.**
+The [64-file comparison](../validation/local-read-progress/README.md#measure-forward-page-reuse-under-pressure)
+showed a lower sum of read times with nearby reuse and no clear gain
+without it. Under pressure, later one-page fallbacks evicted eight
+resident files even in the workload that used none of the extra pages.
+Test reclaiming untouched forward pages before evicting whole files.
+This comparison changed no runtime code.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
