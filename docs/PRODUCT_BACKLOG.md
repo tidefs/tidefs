@@ -32437,6 +32437,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, compare contiguous reads across writable mounts.**
+Run the synced overwrite loop with the same buffered 128 KiB reads on
+TideFS, OpenZFS, and both CephFS clients. Repeat the page-read control.
+
 **Measured — contiguous reads reduce warm writable reopen requests.**
 The [mounted batching comparison](../validation/local-read-progress/README.md#batch-contiguous-reads-after-a-synced-overwrite)
 reduced 64 FUSE reads to two without increasing the reply bytes. Default
