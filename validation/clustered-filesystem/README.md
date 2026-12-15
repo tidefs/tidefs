@@ -2294,6 +2294,17 @@ throughout service made ordinary `umount` fail with `EBUSY`. A fix must
 preserve ordinary unmount and never fall back to detaching a pathname
 whose mount identity it cannot verify. No teardown behavior changed.
 
+On Linux 6.8.0-147, saving the mount ID without keeping a descriptor
+open preserved ordinary `umount`. At stop time, the saved ID found a
+moved FUSE mount and rejected a different mount already at the candidate
+path. It did not cover a mount inserted **after** the ID check: with
+either an `O_PATH` or an `open_tree` descriptor, lazy unmount through
+`/proc/self/fd` removed the covering tmpfs and left FUSE attached. In a
+separate tmpfs test, moving the verified mount by descriptor also moved
+its cover. Do not use either approach to retire an exact mount on this
+profile. The late-cover trace has SHA-256
+`ae8ef12834b963e32b3428c5c58992630a5249d0cc3e46d48254ac3d6e875c9f`.
+
 ### Unmount during a leader election
 
 ```sh

@@ -55082,9 +55082,10 @@ pathname. Retire the exact mount without preventing ordinary `umount`.
 Check native shutdown with a moved mount, a replacement at the old
 path, and a pending edit. Keep the existing grant fencing rules.
 
-**Taken — session 6952, verify mount-ID teardown without a live mount pin.**
-Check on the Linux FUSE profile that an exact mount ID rejects a stale
-path at stop time and that ordinary `umount` works without a live pin.
+Recording a mount ID without keeping a descriptor open preserved ordinary
+`umount`, but did not make shutdown safe: a cover inserted after the ID
+check was detached instead of the verified mount. Moving the verified
+mount by descriptor moved its cover too. No product change landed.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
