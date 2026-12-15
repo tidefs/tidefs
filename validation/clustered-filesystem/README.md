@@ -2384,6 +2384,18 @@ returns the grant. The test verifies the exact return in all three
 journals and reads the unchanged file through a successor mount. The
 old CLI exited on the signal and left the grant outstanding.
 
+Run `--mounted --stop-before-init` in a private mount and network
+namespace to pause after `mount(2)` succeeds but before the holder reads
+`/dev/fuse`. On Linux `6.8.0-147-generic`, the first poll reported both
+the stop descriptor and the FUSE device readable. The holder stopped
+without reading `FUSE_INIT`, detached the mount at its unchanged path,
+and returned grant 1 at index 6. All three journals agreed, with no edit.
+A successor read the exact bytes and returned its own grant. The test
+does not cover a moved mount or a reused pathname.
+
+The trial log SHA-256 was
+`28ff1005715945562244471bb55547ddccd734285bdb4367f5e292b31d57093c`.
+
 Add `--stop-after-canceled-receive` to pause the holder after the kernel
 reports a queued attribute request but before the holder reads it. Kill
 the caller and verify that the kernel queue is empty before letting the

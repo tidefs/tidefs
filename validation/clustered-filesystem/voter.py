@@ -294,6 +294,8 @@ def main():
                    help='send SIGTERM while a committed overwrite reply is held')
     p.add_argument('--stop-during-setup', action='store_true',
                    help='send SIGTERM while the pre-mount quorum view reply is held')
+    p.add_argument('--stop-before-init', action='store_true',
+                   help='send SIGTERM after kernel attachment and before reading FUSE_INIT')
     p.add_argument('--stop-during-read', action='store_true',
                    help='send SIGTERM while a mounted range reply is held')
     p.add_argument('--stop-during-listing', action='store_true',
@@ -548,6 +550,11 @@ def main():
             or args.stop_during_edit or args.stop_during_setup or args.mount_election or cut_leader or waiter):
         p.error('--stop-after-refusal-confirmation needs its own --mounted --exhaust-overwrite --exhaust-reply-cut run')
     canceled_receive = args.stop_after_canceled_receive
+    if args.stop_before_init and (not args.mounted or args.signal_stop or args.stop_during_edit
+            or args.stop_during_setup or stop_observation or waiter or cut_leader or args.mount_election
+            or args.mount_refused or args.fuse_device_preflight or args.observation_phase
+            or args.exhaust_overwrite or args.reply_cut or args.observe_stream or args.virtiofs):
+        p.error('--stop-before-init requires a separate --mounted run')
     if canceled_receive and (not args.signal_stop or stop_observation or args.reply_cut
                              or args.stop_during_edit or args.stop_during_setup):
         p.error('--stop-after-canceled-receive requires a separate --mounted --signal-stop run')
@@ -1624,14 +1631,21 @@ def main():
                   flush=True)
             return
         if ((args.signal_stop and not args.reply_cut) or args.stop_during_edit
-                or args.stop_during_setup or stop_observation):
-            if args.stop_during_setup:
+                or args.stop_during_setup or args.stop_before_init or stop_observation):
+            if args.stop_during_setup or args.stop_before_init:
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 target, argv = mount_cmd(1)
                 log = args.work / 'holder-1.log'
                 marker = args.work / 'mount-syscall-result'
-                env = gate_environment(args.work / 'unused-arm', marker, args.work / 'unused-resume')
-                env['TIDEFS_TEST_FUSE_REFUSE_TARGET'] = str(target.resolve(strict=True))
+                resume = args.work / 'mount-syscall-resume'
+                env = gate_environment(args.work / 'unused-arm', marker, resume)
+                target = target.resolve(strict=True)
+                if args.stop_before_init:
+                    require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                            'stop before init needs a private mount namespace')
+                    env['TIDEFS_TEST_FUSE_BEFORE_INIT'] = str(target)
+                else:
+                    env['TIDEFS_TEST_FUSE_REFUSE_TARGET'] = str(target)
                 with log.open('wb') as out:
                     proc = sp.Popen([args.cli, *argv], env=env, stdout=out, stderr=out)
                 mounted.append((target, proc, log))
@@ -1876,6 +1890,22 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 finally:
                     os.close(fd)
                 print('SIGTERM stopped the holder after the kernel canceled the queued request', flush=True)
+            elif args.stop_before_init:
+                try:
+                    wait_for(lambda: marker.is_file() and marker.stat().st_size != 0,
+                             'kernel attachment did not reach the pre-init gate', seconds=8)
+                    identity = mount_identity(target)
+                    require(identity is not None and identity[2].startswith(b'fuse')
+                            and identity[3] == b'tidefs-cluster' and proc.poll() is None,
+                            'pre-init gate did not hold the expected live mount')
+                    proc.terminate()
+                finally:
+                    resume.touch(exist_ok=True)
+                require(proc.wait(timeout=15) == 0 and mount_identity(target) is None,
+                        f'holder did not detach and return before FUSE_INIT: {log.read_text()}')
+                require('FUSE device and stop descriptor both readable before first receive' in log.read_text(),
+                        'missing simultaneous FUSE and stop readiness')
+                print('SIGTERM took priority over queued FUSE_INIT at the attached mount', flush=True)
             elif args.stop_during_setup:
                 try:
                     _, size = dropped.get(timeout=5)

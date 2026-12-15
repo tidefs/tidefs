@@ -37,6 +37,13 @@ int poll(struct pollfd *fds, nfds_t n, int timeout)
     if (!real_poll)
         _exit(80);
     int result = real_poll(fds, n, timeout);
+    if (getenv("TIDEFS_TEST_FUSE_BEFORE_INIT") && n == 2 && timeout == -1 &&
+        !fstat(fds[1].fd, &stream) && S_ISCHR(stream.st_mode) &&
+        !stat("/dev/fuse", &device) && stream.st_rdev == device.st_rdev) {
+        if (result != 2 || !(fds[0].revents & POLLIN) || !(fds[1].revents & POLLIN))
+            _exit(85);
+        fputs("FUSE device and stop descriptor both readable before first receive\n", stderr);
+    }
     if (result != 1 || n != 2 || timeout != -1 || fds[0].revents ||
         fds[1].revents != POLLIN || !getenv("TIDEFS_TEST_FUSE_EMPTY_RECEIVE") ||
         !arm || access(arm, F_OK) || fstat(fds[1].fd, &stream) || stat("/dev/fuse", &device) ||
@@ -61,6 +68,10 @@ ssize_t read(int fd, void *buf, size_t count)
     if (!real_read)
         _exit(80);
     ssize_t n = real_read(fd, buf, count);
+    if (n > 0 && getenv("TIDEFS_TEST_FUSE_BEFORE_INIT") &&
+        !fstat(fd, &stream) && S_ISCHR(stream.st_mode) &&
+        !stat("/dev/fuse", &device) && stream.st_rdev == device.st_rdev)
+        _exit(86);
     if (n < (ssize_t)sizeof(header) || !arm || access(arm, F_OK) != 0 ||
         getenv("TIDEFS_TEST_FUSE_EMPTY_RECEIVE"))
         return n;
@@ -137,8 +148,16 @@ int mount(const char *source, const char *target, const char *type,
     if (!real_mount)
         _exit(80);
     const char *refuse = getenv("TIDEFS_TEST_FUSE_REFUSE_TARGET");
-    if (!refuse || !type || (strcmp(type, "fuse") && strncmp(type, "fuse.", 5)) ||
-        strcmp(target, refuse))
+    const char *before_init = getenv("TIDEFS_TEST_FUSE_BEFORE_INIT");
+    if (!type || (strcmp(type, "fuse") && strncmp(type, "fuse.", 5)))
+        return real_mount(source, target, type, flags, data);
+    if (before_init && !strcmp(target, before_init)) {
+        int result = real_mount(source, target, type, flags, data);
+        if (result == 0)
+            hold_request(0);
+        return result;
+    }
+    if (!refuse || strcmp(target, refuse))
         return real_mount(source, target, type, flags, data);
     const char *held = getenv("TIDEFS_TEST_FUSE_OPEN_HELD");
     if (!held || rmdir(target))
