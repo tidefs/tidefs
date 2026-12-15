@@ -32184,6 +32184,11 @@ read, the warm request completed before release in all three worker
 runs and in none of the inline controls. Keep the existing dispatch
 policy pending evidence for a better admission signal.
 
+**Taken — session 1550, resident warm page and metadata progress.**
+Hold a sparse member read and check independent metadata progress with
+a resident warm page. Use a single owner hit to prime the existing
+worker signal in the control. Change no runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
