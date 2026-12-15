@@ -70,6 +70,7 @@ struct Mac {
     bool reading = false, full_write = false, full_read = false;
     bool saw_sparse_copy = false;
     bool saw_block_refusal = false;
+    bool saw_zeroout_refusal = false;
     void check_file(const vector<uint8_t> &request, const vector<uint8_t> &reply) {
         if (request[20] != 'F' || request[60] || request[61]) return;
         constexpr unsigned payload = 128 * 1024;
@@ -140,11 +141,15 @@ struct Mac {
             uint16_t ordinal;
             memcpy(&length, request.data()+56, sizeof length);
             memcpy(&ordinal, request.data()+60, sizeof ordinal);
-            require(n == 160 && request[62] == 1 && (reply[63] & 3) == 1 &&
-                    length == (uint32_t(ordinal) + 1) * 512 &&
-                    !memcmp(reply.data()+96, request.data()+96, 8), "invalid OUT refusal");
-            saw_block_refusal = true;
-            cerr << "Observed terminal OUT refusal at unchanged generation" << endl;
+            const auto op = request[62];
+            const bool terminal = op == 1 ? length == (uint32_t(ordinal) + 1) * 512 :
+                                  (op == 6 || op == 7) && ordinal == 0;
+            require(n == 160 && terminal && (reply[63] & 3) == 1 &&
+                    !memcmp(reply.data()+96, request.data()+96, 8), "invalid block edit refusal");
+            saw_block_refusal |= op == 1;
+            saw_zeroout_refusal |= op == 7;
+            cerr << "Observed terminal " << (op == 7 ? "write-zeroes" : op == 6 ? "discard" : "OUT")
+                 << " refusal at unchanged generation" << endl;
         }
         if (files && request.size() == 672 && request[20] == 'F' && request[62] == 1 &&
                 !request[60] && !request[61]) {
@@ -683,7 +688,8 @@ struct Board {
             if (expect_sparse_copy)
                 require(file.saw_sparse_copy, "no 384 KiB FUSE_COPY_FILE_RANGE crossed the file link");
             if (expect_block_refusal)
-                require(net.saw_block_refusal, "no terminal OUT refusal crossed the block link");
+                require(net.saw_block_refusal && net.saw_zeroout_refusal,
+                        "missing terminal OUT or write-zeroes refusal on the block link");
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.

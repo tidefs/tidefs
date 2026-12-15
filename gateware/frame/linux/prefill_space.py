@@ -41,10 +41,14 @@ def prefill(cli, work):
             time.sleep(.05)
         run('filesystem', 'mount', 'cardfs/parent/home', view)
         with (view / 'space-reservation').open('xb', buffering=0) as f:
-            os.posix_fallocate(f.fileno(), 0, 2 << 20)
+            os.posix_fallocate(f.fileno(), 0, 1 << 20)
             os.fsync(f.fileno())
+        # statvfs subtracts the unwritten extent's append cost, but block
+        # edits also preserve its conversion workspace. Leave room for both
+        # that workspace and the initial writes to the zeroout target.
+        target = 2 << 20
         for i in range(32):
-            size = min(512 << 10, available() - (1536 << 10)) & ~4095
+            size = min(512 << 10, available() - target) & ~4095
             if size <= 0:
                 break
             data = hashlib.shake_256(f'fpga prefill {i}'.encode()).digest(size)
@@ -52,7 +56,7 @@ def prefill(cli, work):
                 require(f.write(data) == size, 'short prefill write')
                 os.fsync(f.fileno())
         free = available()
-        require(768 << 10 <= free <= 1540 << 10, 'wrong prefill pressure')
+        require(target - (64 << 10) <= free <= target + 4096, 'wrong prefill pressure')
         run('filesystem', 'umount', 'cardfs/parent/home')
         run('pool', 'export', 'cardfs')
         require(owner.wait(timeout=20) == 0 and not mount.is_mount() and not view.is_mount(),

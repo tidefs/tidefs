@@ -247,50 +247,52 @@ static unsigned char block_space_byte(unsigned block, unsigned offset) {
 }
 
 static void block_space(int seed) {
-    enum { PAGE = 4096, REQUEST = 64 << 10, REQUESTS = (4 << 20) / REQUEST,
-           RESERVE = 2 << 20 };
+    enum { PAGE = 4096, REQUEST = PAGE, TARGET = 2,
+           RESERVE = 1 << 20, GROWTH = 512 << 10 };
     static unsigned char data[REQUEST] __attribute__((aligned(PAGE)));
     static const char reserve[] = "/mnt/space-reservation";
-    static const char marker[] = "/mnt/space-refused-at";
     int disk = open("/dev/vda", (seed ? O_RDWR : O_RDONLY) | O_DIRECT);
     CHECK(disk >= 0);
-    unsigned refused = 0;
     if (seed) {
-        int file = open(reserve, O_RDONLY);
+        int file = open(reserve, O_RDWR);
         CHECK(file >= 0);
         struct stat st;
         CHECK(fstat(file, &st) == 0 && st.st_blocks == RESERVE / 512);
-        for (; refused < REQUESTS; ++refused) {
+        for (unsigned p = 0; p < TARGET; ++p) {
             for (unsigned i = 0; i < REQUEST; ++i)
-                data[i] = block_space_byte(refused, i);
-            ssize_t n = pwrite(disk, data, REQUEST, refused * REQUEST);
-            if (n == -1 && errno == EIO) break;
-            CHECK(n == REQUEST);
-            if ((refused + 1) % 8 == 0)
-                printf("Linux: wrote %u requests under space pressure\n", refused + 1);
+                data[i] = block_space_byte(p, i);
+            CHECK(pwrite(disk, data, REQUEST, p * REQUEST) == REQUEST);
         }
-        CHECK(refused < REQUESTS);
-        printf("Linux: block write refused at request %u\n", refused);
-        CHECK(pread(disk, data, REQUEST, refused * REQUEST) == REQUEST);
+        CHECK(fsync(disk) == 0);
+        // Establish pressure through virtio-fs after mapping the block target.
+        CHECK(fallocate(file, 0, RESERVE, GROWTH) == 0 && fsync(file) == 0);
+        CHECK(fstat(file, &st) == 0 && st.st_blocks == (RESERVE + GROWTH) / 512);
+        memset(data, 0x5c, REQUEST);
+        CHECK(pwrite(disk, data, REQUEST, TARGET * REQUEST) == -1 && errno == EIO);
+        puts("Linux: refused the new block write after growing the file reservation");
+        CHECK(pread(disk, data, REQUEST, TARGET * REQUEST) == REQUEST);
         for (unsigned i = 0; i < REQUEST; ++i) CHECK(data[i] == 0);
+        uint64_t span[2] = {0, TARGET * REQUEST};
+        fputs("Linux: request write-zeroes over two mapped blocks under pressure\n", stderr);
+        CHECK(ioctl(disk, BLKZEROOUT, span) == -1 && errno == EIO);
+        fputs("Linux: verify the device still reads and syncs after the zeroout refusal\n", stderr);
+        for (unsigned p = 0; p < TARGET; ++p) {
+            CHECK(pread(disk, data, REQUEST, p * REQUEST) == REQUEST);
+            for (unsigned i = 0; i < REQUEST; ++i) CHECK(data[i] == block_space_byte(p, i));
+        }
+        CHECK(fsync(disk) == 0);
         CHECK(close(file) == 0 && unlink(reserve) == 0);
-        int out = open(marker, O_CREAT | O_EXCL | O_RDWR, 0600);
-        CHECK(out >= 0 && write(out, &refused, sizeof refused) == sizeof refused);
-        CHECK(fsync(out) == 0 && close(out) == 0);
         int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
         CHECK(dir >= 0 && fsync(dir) == 0 && close(dir) == 0);
         memset(data, 0x5c, REQUEST);
-        CHECK(pwrite(disk, data, REQUEST, refused * REQUEST) == REQUEST && fsync(disk) == 0);
+        CHECK(pwrite(disk, data, REQUEST, TARGET * REQUEST) == REQUEST && fsync(disk) == 0);
     } else {
-        int in = open(marker, O_RDONLY);
-        CHECK(in >= 0 && read(in, &refused, sizeof refused) == sizeof refused && close(in) == 0);
-        CHECK(refused < REQUESTS);
         CHECK(access(reserve, F_OK) == -1 && errno == ENOENT);
     }
-    for (unsigned p = 0; p <= refused; ++p) {
+    for (unsigned p = 0; p <= TARGET; ++p) {
         CHECK(pread(disk, data, REQUEST, p * REQUEST) == REQUEST);
         for (unsigned i = 0; i < REQUEST; ++i)
-            CHECK(data[i] == (p == refused ? 0x5c : block_space_byte(p, i)));
+            CHECK(data[i] == (p == TARGET ? 0x5c : block_space_byte(p, i)));
     }
     CHECK(close(disk) == 0);
 }
