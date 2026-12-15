@@ -44390,6 +44390,23 @@ reserve can be reduced. Census and archived comparison SHA-256:
 `6a785af45e5080fdb183f1af9481217a09c324a9be0b27bd4d5e5af40f00119a` /
 `de8de1743fecd16ad4548c951da2a875502e1bab0173777f5832654f19571831`.
 
+**Charging sealed metadata preserves the idle named turn, not refill.**
+On VM 104, the same private Writeback binary ran with the file checkpoint
+charge on and off. Charging the remaining extent maps, inodes and manifest
+rows as files sealed kept the recovery floor unchanged. First fill accepted
+257,818,624 bytes and the same 61 full files; all 192 named overwrites and
+flushes then passed. Without the charge, first fill reached 258,211,840
+bytes and the first named write refused. Both recovered the accepted image
+exactly. In the mixed run, the charge still left 10–12 previously full
+files short on each refill. Named flushes overlapped all five refills and
+cold recovery was exact. Keep the candidate private; a funded idle turn
+is not a fix for mixed refill. VM archives (idle control / charged, mixed
+control / charged):
+`423380e406a99d94e74bb938b8bf31f37129666a860d83c1aacfd083617336ef` /
+`27862ba7788ef441a17c141bb24a1aeaf16e39888e24ea36f3fb361db284d708` /
+`8ac16bc89908d9bd9bae43647ba13631da16631c8d75887a871fd55e3e589704` /
+`64c2003095320eab1fed5076e3d27b2130565935da628417a3bfc8e5f0608749`.
+
 **The mapped prototype misses the equal-durability write baseline.** On
 the same CLI, the four alternating Linux loop trials per profile each ran
 192 direct 4 KiB overwrites with an `fsync` after every write. Both arms
