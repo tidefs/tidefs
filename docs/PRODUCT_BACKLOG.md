@@ -31602,6 +31602,11 @@ avoided READ callbacks but returned `EIO` when switching between ordinary
 and passthrough opens of the same inode while another handle was live.
 A mapping held custody after descriptor close. No TideFS carrier changed.
 
+**Taken — session 1550, fixed buffered EOF progress.**
+Use the existing hot-page worker lane for a final aligned request with
+at least half a page left. Check exact short replies and warm progress
+while holding a real member read; keep EOF and tiny tails inline.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
