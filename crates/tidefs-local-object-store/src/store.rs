@@ -20121,13 +20121,13 @@ mod block_device_open_tests {
         // fit in the two-sector gap, too small for any of the four copies.
         let target = at(0)..at(11);
         let required = (target.end - target.start) - (capacity / 32).min(raw_span::TARGET) - RECORD_HEADER_LEN_U64;
-        let plan = |held: &[ObjectLocation]| owner.plan_raw_checkpoint_with_omissions(
+        let plan = |owner: &LocalObjectStore, held: &[ObjectLocation]| owner.plan_raw_checkpoint_with_omissions(
             held, true, &[], &retiring, None, false, BTreeMap::new(), &BTreeMap::new(), Some(required),
         ).unwrap();
         let mut pins = fixed.to_vec();
         pins.push(bridges[0].0);
-        assert!(plan(&pins).is_none(), "a pinned bridge is not a copy source");
-        let selected = plan(&fixed).expect("the narrower descriptor gap leaves all four copy lanes whole");
+        assert!(plan(&owner, &pins).is_none(), "a pinned bridge is not a copy source");
+        let selected = plan(&owner, &fixed).expect("the narrower descriptor gap leaves all four copy lanes whole");
         assert_eq!((selected.transition.next.start, selected.transition.next.end), (target.start, target.end));
         let selector = selected.transition.next.selector_bytes();
         assert_eq!(u64::from_le_bytes(selector[16..24].try_into().unwrap()), at(21));
@@ -20139,14 +20139,38 @@ mod block_device_open_tests {
         for (src, _) in bridges { assert_eq!(before.location_of(src.key), Some(src)); }
         drop(before);
         let mut released = Vec::new();
+        // Unlike the pinned bridge test, this lease enters after the plan
+        // has already nominated the reader's exact address for reuse.
+        let source = owner.raw_read_source().unwrap().unwrap();
+        let record = source.record(old_body.key).unwrap();
+        assert_eq!(record.location, old_body);
+        let lease = source.pin_shared().unwrap();
+        let checksum_member = || {
+            let mut reader = File::open(&member).unwrap().take(64 << 20);
+            let mut hash = blake3::Hasher::new();
+            io::copy(&mut reader, &mut hash).unwrap();
+            hash.finalize()
+        };
+        let before = checksum_member();
+        assert_eq!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap(), (0, 0));
+        assert!(released.is_empty());
+        assert_eq!(owner.raw_span.unwrap().epoch(), predecessor.epoch());
+        assert_eq!(data_append_credit(capacity, owner.pool_member_append_capacity().unwrap().1), 0);
+        assert_eq!(checksum_member(), before);
+        assert_eq!(lease.read(&record).unwrap().unwrap(), vec![0x11; old_body.payload_len as usize]);
+        drop(lease);
+        let selected = plan(&owner, &fixed).expect("the same plan can run when custody ends");
         assert!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap().0 > 0);
         assert_eq!(released, [old_body.key]);
+        assert!(source.pin_shared().is_none());
         let (_, remaining) = owner.pool_member_append_capacity().unwrap();
         assert!(data_append_credit(capacity, remaining) >= required);
         let replacement = ObjectKey::from_name(b"admitted in the newly selected window");
         let bytes = vec![0x99; (required - RECORD_OVERHEAD_BYTES) as usize];
         owner.put(replacement, &bytes).unwrap();
-        assert_eq!(owner.location_of(replacement).unwrap().record_offset, target.start);
+        let new_body = owner.location_of(replacement).unwrap();
+        assert_eq!(new_body.record_offset, old_body.record_offset);
+        assert!(new_body.sequence > old_body.sequence);
         assert_eq!(data_append_credit(capacity, owner.pool_member_append_capacity().unwrap().1), 0);
         owner.sync_strict_pool_authority().unwrap();
         drop(owner);
