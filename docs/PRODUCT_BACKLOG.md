@@ -6856,11 +6856,13 @@ refusal was observed. A follow-up trace found that neither the idle nor
 loaded destroy arm crossed the half-capacity trigger before refill.
 After crossing it, 44 and 50 plans respectively returned no plan before
 the first install. The loaded run refilled 87/91 MiB and missed the 8 MiB
-gate. Identify why planning refuses at the first eligible frontier before
-changing when it runs. Do not extend the stock singleton admission hook
-in this slice. Reclaim latency, remaining abandoned objects, larger
-manifests, and native admission remain open. No production reclaim
-behavior has changed.
+gate. The repeat traced 86 idle and 100 loaded Store quotes that failed
+the append-window floor before the first install. The first accepted
+quotes preserved the current tail after relocating 226,560 and 958,964
+record bytes. See the [quote measurements](../validation/local-dataset-identity/README.md#space-after-destroy)
+for the raw append geometry work below. Keep the floor and stock
+admission unchanged. Reclaim latency, remaining abandoned objects,
+larger manifests, and native admission remain open.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
@@ -43002,7 +43004,13 @@ cold readback passed. The post-unlink selected inventory contained no file
 chunks, but its append window was only 17,043,456 bytes. Improve actual
 member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
-their reachability and queue policy.
+their reachability and queue policy. The detached destroy fixture also
+hits the [append-window floor before reuse](../validation/local-dataset-identity/README.md#space-after-destroy):
+its inventory descriptor fit, but the first proposed window was shorter
+than the current tail in both idle and loaded runs. The first accepted
+quotes needed bounded relocation. This is a separate 128 MiB owner-loss
+fixture; use it to check destroy-to-refill progress without relaxing the
+floor or changing retirement ownership.
 
 With the companion using `pool import --foreground`, the Linux 256 MiB loop
 baseline `216fb93b6` wrote 257,687,552 bytes and 61 full files on copy one

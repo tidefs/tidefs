@@ -549,3 +549,21 @@ made those plans return no candidate. It establishes a second delay
 after the trigger, distinct from waiting for the worker or the pressure
 threshold. Lowering the threshold alone would not explain or resolve
 those declines.
+
+A repeat on the same worker traced the Store quotes themselves. All 86
+idle and 100 loaded quotes declined before the first install failed the
+append-window floor: the successor was shorter than the predecessor's
+unused append tail. The first quote could stage the descriptor, but the
+resulting window was too short. These are Store quotes, not Pool attempts;
+a Pool attempt can try both the original and fallback projection.
+
+| Pair | First quote: tail floor / proposed window (bytes) | First accepted quote: tail floor / proposed window (bytes) | Relocated record bytes in accepted quote | First install into refill |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 66,324,457 / 66,224,128 | 16,314,097 / 17,403,904 | 226,560 | 6.431 s |
+| Loaded, destroy first | 66,565,787 / 66,347,008 | 6,180,802 / 9,015,296 | 958,964 | 12.020 s |
+
+The idle keep/destroy refill was 98/109 MiB. The loaded pair again
+refilled 87/91 MiB and missed the 8 MiB gate; all witnesses were exact.
+Keep the floor intact. This trace isolates the refusal in this fixture;
+it does not establish that an earlier layout can preserve the append
+window or that changing the trigger would help.
