@@ -139,6 +139,8 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
+    handoff_checkpoint=
+    if $bb grep -qw 'tidefs_m3b_ordinary_handoff=1' /proc/cmdline; then handoff_checkpoint=1; fi
     status_exported() {
         tidefsctl pool status ordinary --devices /dev/vda --json >/status
         $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status
@@ -192,6 +194,12 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         line='filesystem data predates native block ownership'
         if [ "$1" = replace ] || [ "$mode" = ordinary-native-mixed-changed-reopen ]; then
             line='filesystem data changed between native attachments'
+        fi
+        if [ -n "$handoff_checkpoint" ]; then
+            case "$1:$mode" in
+                replace:*) line="filesystem data changed after native write $ack";;
+                reopen:ordinary-native-mixed-changed-reopen) line='filesystem data changed after native write 11776';;
+            esac
         fi
         tidefsctl pool import ordinary $access --foreground --mountpoint /mnt --devices /dev/vda >/filesystem-owner 2>&1 &
         fs_owner=$!
@@ -291,7 +299,15 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1
         exec 9<&-
         indexed-cost ordinary-verify /dev/tidefs
-        indexed-cost ordinary-rollover-fault /dev/tidefs
+        if [ -n "$handoff_checkpoint" ]; then
+            indexed-cost ordinary-cycle /dev/tidefs 512
+            if tidefsctl block checkpoint-native >/checkpoint-error 2>&1; then exit 1; fi
+            $bb cat /checkpoint-error
+            $bb grep -Fq 'Input/output error' /checkpoint-error
+            echo M3B:ordinary-rollover-fault-acked=512
+        else
+            indexed-cost ordinary-rollover-fault /dev/tidefs
+        fi
         indexed-cost reject-read /dev/tidefs
         indexed-cost reject-flush /dev/tidefs
         indexed-cost reject-write /dev/tidefs
@@ -401,9 +417,21 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
                 indexed-cost ordinary-cycle /dev/tidefs "$ack"
                 indexed-cost ordinary-verify-full /dev/tidefs "$ack"
                 if [ "$ack" -eq 12288 ]; then break; fi
+                if [ -n "$handoff_checkpoint" ]; then
+                    tidefsctl block checkpoint-native
+                    echo M3B:ordinary-handoff-inventory-exact
+                    if [ "$ack" -eq 512 ]; then
+                        before=$($bb sha256sum /dev/vda)
+                        if tidefsctl block checkpoint-native >/checkpoint-refusal 2>&1; then exit 1; fi
+                        $bb grep -Fq 'No space left on device' /checkpoint-refusal
+                        [ "$($bb sha256sum /dev/vda)" = "$before" ]
+                        echo M3B:ordinary-handoff-empty-unchanged
+                    fi
+                fi
                 $bb rmmod tidefs_block_kmod
                 [ ! -e /sys/class/block/tidefs ]
-                if [ "$mode" = ordinary-native-mixed-changed-cut ] && [ "$ack" -eq 2048 ]; then
+                if [ "$mode" = ordinary-native-mixed-changed-cut ] &&
+                    { [ -n "$handoff_checkpoint" ] || [ "$ack" -eq 2048 ]; }; then
                     check_filesystem replace
                 fi
                 exec 9</dev/vda

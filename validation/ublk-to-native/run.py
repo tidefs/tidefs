@@ -112,6 +112,8 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
     mode.add_argument('--compare-ordinary-zvol', action='store_true', help='alternate sustained ordinary native and raw zvol VM cuts')
+    p.add_argument('--ordinary-handoff-checkpoint', action='store_true',
+                   help='checkpoint before every mixed handoff or fault that explicit checkpoint')
     p.add_argument('--ordinary-attribution', action='store_true', help='profile ordinary raw-member writes and lower I/O')
     p.add_argument('--replayable', action='store_true',
                    help='use a replayable member in the native arm (requires --compare-zvol)')
@@ -145,6 +147,9 @@ def main():
         p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
     if (opts.compare_zvol or opts.compare_ordinary_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('zvol comparisons need KVM, --spl, --zfs and --zfs-userspace')
+    if opts.ordinary_handoff_checkpoint and (not opts.profile or set(opts.profile) - {
+            'ordinary-native-mixed-changed-cut', 'ordinary-native-mixed-fault'}):
+        p.error('--ordinary-handoff-checkpoint requires mixed changed-cut or mixed-fault profiles')
     if opts.ordinary_attribution and opts.profile != ['ordinary-native-reuse-cut']:
         p.error('--ordinary-attribution requires --profile ordinary-native-reuse-cut')
     if opts.replayable and not opts.compare_zvol:
@@ -503,7 +508,9 @@ def ordinary_rollover_fault(opts, dst, disk, variant):
                           console.read_text(errors='replace'), re.M)
         with arm.open('rb') as raw:
             actual = [os.pread(raw.fileno(), 88, at) for at in span]
-        if (len(rows) != 1 or int(rows[0]) >= 4096 or actual[i] != seed[i]
+        expected = 512 if opts.ordinary_handoff_checkpoint else None
+        if (len(rows) != 1 or int(rows[0]) >= 4096 or (expected is not None and int(rows[0]) != expected)
+                or actual[i] != seed[i]
                 or (actual[1 - i] == seed[1 - i]) != (i == 0)
                 or (i == 1 and int.from_bytes(actual[0][8:16], 'little') != 2)):
             raise SystemExit(f'failed span selector unexpectedly changed authority; see {console}')
@@ -668,6 +675,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_ordinary_attribution=1' if opts.ordinary_attribution and
                profile == 'ordinary-native-reuse-cut' else '')
+            + (' tidefs_m3b_ordinary_handoff=1' if opts.ordinary_handoff_checkpoint else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
             + (' tidefs_m3b_without_tail=1' if opts.without_index_seeding and profile == 'native-ext4-cut' else '')
@@ -856,7 +864,14 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile in ('ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut'):
         markers.insert(1, 'M3B:ordinary-mixed-filesystem-seed-exact')
     if profile == 'ordinary-native-mixed-changed-cut':
-        markers.insert(2, 'M3B:ordinary-mixed-filesystem-replace-exact')
+        changed = 'M3B:ordinary-mixed-filesystem-replace-exact'
+        if opts.ordinary_handoff_checkpoint:
+            markers.append('M3B:ordinary-handoff-empty-unchanged')
+            for marker in (changed, 'M3B:ordinary-handoff-inventory-exact'):
+                if lines.count(marker) != 23:
+                    raise SystemExit(f'expected 23 {marker}; see {console}')
+        else:
+            markers.insert(2, changed)
     if profile == 'ordinary-native-mixed-seed':
         markers = ['M3B:ordinary-snapshot-and-clone-created', 'M3B:ordinary-mixed-filesystem-seed-exact',
                    'M3B:ordinary-write-predecessor-exported', 'M3B:exit=0']

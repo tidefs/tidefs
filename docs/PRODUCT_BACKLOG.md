@@ -62770,20 +62770,33 @@ VM evidence SHA-256:
 (mixed selector faults). This does not qualify continual sibling updates
 or the OpenZFS performance target.
 
-**Taken — session three, sustained native block reuse across repeated FUSE handoffs.**
-On VM 104, rewriting and syncing the 128 KiB FUSE sibling between every
-512 native overwrites on the 64 MiB mixed Pool reached `ENOSPC` after
-6,500 acknowledged overwrites. After a QEMU cut at that refusal, cold
-native and ublk verified all 2,048 volume blocks; read-only FUSE verified
-the last synced file, and ublk verified both retained views. Console and
-input hashes: `631af508b408fc18942990fac68e80e63f2456ba77ce2210b92bb7e2456bdfd0`.
+**Landed — explicit native checkpoint before repeated FUSE handoffs.**
+Quiesce I/O and run `tidefsctl block checkpoint-native` before unloading the
+ordinary raw singleton writer. The command retires only verified obsolete
+records in the unchanged suffix and requires a usable new append window;
+it does not force a retaining rollover. Normal flush and unload do not do
+this maintenance. A selector I/O failure fences the writer.
 
-Restore progress without treating a changed sibling as unchanged. Scope:
-ordinary raw singleton retirement at the clean FUSE/native block handoff,
-not mounted data-sync performance, general native VFS, or mirrors. Require
-12,288 acknowledged overwrites across 24 attachments, exact changing
-sibling bytes at every handoff, the same independent cold views, and both
-span-selector failure controls.
+VM 104 completed 12,288 synced 4 KiB overwrites on the 64 MiB mixed Pool
+across 24 native attachments and 23 distinct synced 128 KiB FUSE rewrites.
+Cold native and ublk matched all 2,048 live blocks after QEMU SIGKILL;
+read-only FUSE, the retained clone and the snapshot also matched exactly.
+An empty repeat checkpoint returned `ENOSPC` without changing the member.
+Each selector fault returned `EIO`, then fenced read, write and flush;
+all four views recovered at the 512-write frontier. The unchanged-sibling
+cycle and volume-only fault controls still passed. Without the explicit
+checkpoints the changing-sibling control refused after 6,500 acknowledged
+writes, with the last acknowledged state intact.
+
+`NativeHandoffRetirement.v` checks abstract birth preservation, clean
+refusal and the verified-selection boundary. Actual kernel fencing,
+recovery and exact media contents were tested, not proved by the model.
+VM console archives (SHA-256):
+`f41a63912822aa8f13c411f17bd05f5bc97be8e93745345820fe6ad717aca906`
+(repeated handoff), `20d89fd7e473b582c2cf7e79a38a95530065019093539be94eaa22b3cad8e878`
+(explicit selector faults), `631af508b408fc18942990fac68e80e63f2456ba77ce2210b92bb7e2456bdfd0`
+(no checkpoint). This does not qualify implicit unload, physical power
+loss or OpenZFS parity.
 
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard

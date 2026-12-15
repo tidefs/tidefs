@@ -124,6 +124,23 @@ in turn and verify the same views at the acknowledged frontier. Use
 that test with a synced FUSE rewrite between the fourth and fifth
 attachments, and requires the new bytes after the cut.
 
+Add `--ordinary-handoff-checkpoint` to the changed-cut profile to rewrite and
+sync distinct FUSE bytes between every attachment. Before each unload the
+fixture quiesces I/O and runs `tidefsctl block checkpoint-native`. On the
+64 MiB raw singleton, the command selects an inventory that omits verified
+obsolete volume records. It does not flush user data or force an inventory
+when nothing can be retired. A repeat with no work returns `ENOSPC` and
+must leave the whole member unchanged. The fixture checks all 12,288
+acknowledgments and cold native, ublk, FUSE, clone and snapshot reads.
+
+Pass the same flag with `--profile ordinary-native-mixed-fault` to fail
+both selector writes in separate runs of the explicit checkpoint. The
+checkpoint must return `EIO` and fence further native reads, writes and
+flushes. After QEMU SIGKILL, the previous 512 acknowledged writes, both
+retained views and the sibling FUSE file must still be exact. The ordinary
+raw path takes no extra checkpoint on normal block flush or unload. This
+is not an OpenZFS comparison or a physical power-loss test.
+
 `--profile ordinary-native-space-cut` is the old mixed-catalog control.
 On the previous module it requires two `ENOSPC` returns with the same
 full-member digest, then checks the acknowledged volume and retained
