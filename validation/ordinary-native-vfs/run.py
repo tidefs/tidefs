@@ -282,13 +282,36 @@ def staged(after, start, entry_id, offset, expected):
 
 
 def fault_arms(disk):
+    slots = (282624, 286720, 290816)
     before = disk.read_bytes()
+
+    def choices(data):
+        return [data[at:at + RAW_CHOICE_BYTES] for at in slots]
+
+    def checked_triple(data, start, row, offset, expected):
+        head = staged(data, start, row, offset, expected)
+        assert data[head:head + 8] == b'VLOSREC1'
+        assert u64(data, head + 24) == 8 and u64(data, head + 96) == row + 1
+        assert u64(data, head + 16) == u64(data, start + 16) + 2
+        return head, head + 224 + 8
+
+    def outside_choices(data):
+        return data[:slots[0]] + b''.join(
+            data[start + RAW_CHOICE_BYTES:end] for start, end in zip(slots, slots[1:])
+        ) + data[slots[2] + RAW_CHOICE_BYTES:stop]
+
+    original = choices(before)
+    assert original == [original[0]] * 3 and not any(original[0][48:184])
+    stop = 294912
+    while before[stop:stop + 8] == b'VLOSREC1':
+        stop += 224 + u64(before, stop + 24)
+    start = stop
+    assert before[start:start + 96] == bytes(96)
     for phase, flushes in (('prefix', 0), ('head', 1), ('partial', 3)):
         arm = work / f'fault-{phase}.raw'
         sp.run(['cp', '--sparse=always', disk, arm], check=True)
-        # Fail every lower write once the required number of flushes have
-        # reached the backing disk. Compare the raw prefix to prove which
-        # head the fault interrupted rather than inferring it from errno.
+        # One flush prepares the complete triple and its witness. The
+        # next settles the normals. A witness alone does not select data.
         rules = evidence / f'fault-{phase}.conf'
         states = ''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
                          f'new_state = "{i + 1}"\n\n' for i in range(1, flushes + 1))
@@ -297,46 +320,83 @@ def fault_arms(disk):
         boot(arm, 'inline', 'partial' if phase == 'partial' else 'fault',
              f'fault-{phase}', fault=f'blkdebug:{rules}:{arm}')
         after = arm.read_bytes()
+        selected = choices(after)
         if phase == 'prefix':
             assert before == after, 'prefix rejection changed the member'
         else:
-            differs = (i for i in range(0, len(before), 4096)
-                       if before[i:i + 4096] != after[i:i + 4096])
-            page = next(differs)
-            pos = next(i for i in range(page, page + 4096) if before[i] != after[i])
-            assert before[pos:pos + 96] == bytes(96)
-            end = staged(after, pos, 0, 9, b'fresh')
-            if phase == 'partial':
-                assert after[end:end + 8] == b'VLOSREC1'
-                assert u64(after, end + 24) == 8 and u64(after, end + 96) == 1
-                end = staged(after, end + 96 + 8 + 16 + 112, 1, 11, b'ZY')
-            assert after[end:end + 96] == bytes(96)
-            assert before[:pos] == after[:pos] and before[end + 96:] == after[end + 96:]
+            assert outside_choices(after) == outside_choices(before)
+            head, end = checked_triple(after, start, 0, 9, b'fresh')
+            count = int(phase == 'partial')
+            a, b, witness = selected
+            assert a == b and a[8:48] == witness[8:48] == original[0][8:48]
+            assert u64(a, 0) == u64(original[0], 0) + count
+            assert u64(witness, 0) == u64(a, 0) + 1
+            if count:
+                assert struct.unpack_from('<QQ', a, 136) == (end, u64(after, head + 16))
+                head, end = checked_triple(after, end, 1, 11, b'ZY')
+                assert a[48:136] == witness[48:136] and a[152:184] != witness[152:184]
+            else:
+                assert a == original[0]
+            assert struct.unpack_from('<QQ', witness, 136) == (end, u64(after, head + 16))
+            assert after[end:end + 96] == bytes(96) and before[end + 96:] == after[end + 96:]
             (evidence / f'fault-{phase}-prefix.txt').write_text(
-                f'first-data={pos} unpublished-head={end}\n')
+                f'first-data={start} witness-head={head} witness-end={end} selected-rows={count}\n')
+            boot(arm, 'inline', 'subset' if count else 'pendingold', f'fault-{phase}-native')
+            assert arm.read_bytes() == after
+            resumed = work / f'resume-{phase}.raw'
+            sp.run(['cp', '--sparse=always', arm, resumed], check=True)
+            label, offset, value = ('one', 11, b'UV') if count else ('zero', 9, b'other')
+            boot(resumed, 'inline', f'resume{label}')
+            written = resumed.read_bytes()
+            assert outside_choices(written) == outside_choices(after)
+            assert written[start:end] == after[start:end]
+            settled = choices(written)
+            assert settled == [settled[0]] * 3 and settled[0] != witness
+            pos = end
+            sequence = u64(after, head + 16)
+            if count:
+                # Writable reentry folds the acknowledged first row before
+                # selecting the replacement. The abandoned row is not folded.
+                assert u64(settled[0], 0) == u64(a, 0) + 3
+                birth = u64(settled[0], 8)
+                assert birth > u64(a, 8)
+                chunk_seen = False
+                while sequence < birth:
+                    assert written[pos:pos + 8] == b'VLOSREC1'
+                    sequence += 1
+                    assert u64(written, pos + 16) == sequence
+                    size = u64(written, pos + 24)
+                    body = written[pos + 96:pos + 96 + size]
+                    if body.startswith(b'VFSCHNK1'):
+                        assert body[44:] == b'ordinary fresh filesystem\n'
+                        chunk_seen = True
+                    pos += 224 + size
+                assert chunk_seen and body.startswith(b'TFSPRC3\0')
+            else:
+                assert settled[0][8:48] == a[8:48]
+                assert u64(settled[0], 0) == u64(witness, 0)
+            # Cleanup retires the prior head, entry and data keys. In the
+            # partial case these cover the folded first row; the unselected
+            # suffix is excluded by the newly authenticated prefix window.
+            first_entry = start + 224 + u64(after, start + 24)
+            first_head = first_entry + 224 + u64(after, first_entry + 24)
+            for i, record in enumerate((first_head, first_entry, start), 1):
+                assert written[pos:pos + 8] == b'VLOSREC1'
+                assert written[pos + 10:pos + 12] == b'\x02\x00' and u64(written, pos + 24) == 0
+                assert u64(written, pos + 16) == sequence + i
+                assert written[pos + 56:pos + 88] == after[record + 56:record + 88]
+                pos += 224
+            head, new_end = checked_triple(written, pos, 0, offset, value)
+            assert struct.unpack_from('<QQ', settled[0], 136) == (new_end, u64(written, head + 16))
+            assert written[new_end:new_end + 96] == bytes(96)
+            assert written[new_end + 96:] == after[new_end + 96:]
+            (evidence / f'resume-{phase}-head.txt').write_text(
+                f'previous-head={count} appended-data={pos} head-record={head} new-head=1\n')
+            boot(resumed, 'inline', f'check{label}')
+            resumed.unlink()
         (evidence / f'fault-{phase}-member.sha256').write_text(
             f'{hashlib.sha256(before).hexdigest()} before\n'
             f'{hashlib.sha256(after).hexdigest()} after\n')
-        if phase == 'partial':
-            boot(arm, 'inline', 'subset', 'fault-partial-native-subset')
-        if phase != 'prefix':
-            resumed = work / f'resume-{phase}.raw'
-            sp.run(['cp', '--sparse=always', arm, resumed], check=True)
-            head, label, offset, value = ((1, 'one', 11, b'UV') if phase == 'partial'
-                                           else (0, 'zero', 9, b'other'))
-            boot(resumed, 'inline', f'resume{label}')
-            with resumed.open('rb') as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                assert media[:end] == after[:end], 'writable reopen modified the prior raw prefix'
-                advanced = staged(media, end, head, offset, value)
-                assert media[advanced:advanced + 8] == b'VLOSREC1'
-                assert u64(media, advanced + 24) == 8
-                assert u64(media, advanced + 96) == head + 1
-                stop = advanced + 96 + 8 + 16 + 112
-                assert media[stop:stop + 96] == bytes(96) and media[stop + 96:] == after[stop + 96:]
-            (evidence / f'resume-{phase}-head.txt').write_text(
-                f'previous-head={head} appended-data={end} head-record={advanced} new-head={head + 1}\n')
-            boot(resumed, 'inline', f'check{label}')
-            resumed.unlink()
         boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
 
 

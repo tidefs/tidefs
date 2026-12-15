@@ -15778,11 +15778,21 @@ as the complete data, entry and head. `m3-b851-current-host-full.XdsmiI`
 retains the compressed media and console; stop log SHA-256:
 `4ca0a093ed59ff5c7146daa79f5f3cc1f0347e06d9952ed1fd359b88bc717e6d`.
 
-**Taken — session b851, installed native range selector fault and reopen.**
-Check the zero-write arm and the exact witness-only cut before either
-normal selector changes, with and without an acknowledged predecessor
-overwrite. Keep the mounted fencing, non-mutating reader and successful
-writable continuation checks; rerun the full native VFS matrix.
+The focused range-selector fault row now passes. Refusal before the
+first lower write left every byte unchanged. Two witness-only cuts
+left both normals at the predecessor: no overwrite in one case and one
+acknowledged overwrite in the other. The mounted writer fenced, the
+read-only reader left the member unchanged, and writable reentry
+preserved the acknowledged bytes, retired the old keys, and selected a
+replacement visible through both native VFS and FUSE. The row checks
+selector generations, raw frame positions and exact tombstone keys.
+`m3-b851-overwrite-cut.nRbd74` manifest SHA-256:
+`8fff2ab8ba7248faff7ecc3008ab4e10a932846f26ca4b13f9c10f18ea648bdc`.
+
+**Taken — session b851, finish the installed native VFS matrix.**
+The full run from fresh media is underway with the tested fold, rollover
+and range-selector fixtures against the unchanged `87b283948` binaries.
+Do not treat the focused passes as the full M3 result.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
