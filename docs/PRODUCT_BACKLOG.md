@@ -32908,6 +32908,10 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
+**Taken — session 1550, overlapping fixed reads.**
+Hold one member read and observe a second buffered or direct caller
+for the same file. Use a disjoint range as the concurrent control.
+
 **Measured — strict descriptor-relative stat spends more time on request delivery than in the owner.**
 The [mounted stage trace](../validation/local-read-progress/README.md#time-strict-descriptor-relative-stat-stages)
 matched 6,144 requests across two runs. For each of the three requests
