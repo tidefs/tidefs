@@ -924,6 +924,41 @@ The fixture also verified payloads and the attribute after export and
 reimport. This isolates progress across a deliberately held transfer;
 it does not measure storage latency, throughput, or physical disk I/O.
 
+### Compare a second fixed direct reply slot
+
+The trial changed the completion-slot compatibility check in
+`prepare_host_pinned_read`. It let a second direct job use an available
+slot only on a fixed host reader with a direct job pending. It did not
+mix direct with buffered jobs, change worker credits, or add data cache
+admission. The control was `tidefs/tidefs@5a497ae4c4`.
+
+On Linux 7.0.0-44, six rounds per build checked 48 held-read cases. With
+both 128 KiB member transfers held, the owner-cache read and xattr
+lookup finished before release in all 12 same-range and disjoint-range
+trial cases, versus none of 12 baseline cases. A third direct read still
+ran inline with both slots occupied. With only one worker permit, the
+second read stayed inline and the same owner requests waited. Existing
+Pool and host credit, buffered dispatch, close, and reimport checks
+passed. These held cases measure progress, not production throughput.
+
+Run `direct-second-unheld.py BASELINE CANDIDATE SCRATCH` in the private
+Linux mount namespace to measure direct reads without a hold. Each run
+used 12 paired rounds, 48 fresh mounts, and 6,912 checked 128 KiB reads.
+Both builds read the same file-backed Pool. The table reports medians of
+batch p95 and throughput, and sums of busy inline reads.
+
+| Run | Readers | Baseline p95 (ms) | Baseline MiB/s | Baseline inline busy | Trial p95 (ms) | Trial MiB/s | Trial inline busy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 20.99 | 20.41 | 0 | 18.42 | 23.49 | 0 |
+| 1 | 2 | 4.85 | 78.83 | 963 | 12.61 | 57.77 | 3 |
+| 2 | 1 | 42.93 | 15.61 | 3 | 19.96 | 23.49 | 0 |
+| 2 | 2 | 13.96 | 42.59 | 1,115 | 20.84 | 36.36 | 1 |
+
+Timing varied across rounds, but the two-reader tail and throughput
+both regressed in each run. Keep the single direct slot. The result
+compares two TideFS builds and does not qualify performance against
+OpenZFS or CephFS.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

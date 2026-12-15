@@ -882,6 +882,17 @@ direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
 or filesystem only where the direct/no-cache and hold boundaries match;
 report this stall witness as progress, not parity or throughput.
 
+### Keep one outstanding direct reply per FUSE mount
+
+Using the existing second slot let two fixed host direct reads wait on
+member transfers without blocking unrelated owner-cache hits and xattr
+lookups. It also sent nearly every request from two unheld direct
+readers through workers, rather than letting one run inline. Both
+[matched runs](../validation/local-read-progress/README.md#compare-a-second-fixed-direct-reply-slot)
+measured lower throughput and higher p95 with two readers. The tests
+do not isolate the cause of the timing difference. Keep the single
+direct slot and leave the two buffered slots unchanged.
+
 ### Keep fixed buffered misses off the FUSE dispatcher
 
 Probe the daemon cache first. An eligible large buffered miss on a
