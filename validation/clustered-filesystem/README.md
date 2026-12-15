@@ -2376,6 +2376,32 @@ does not explain the earlier `EIO` after write 61.
 | 2 | `bea716b17dcd9a7c076c75adac5dc83b6d237b8d1cf99b101e51c7453eedbed6` |
 | 3 | `2461cb82287ee162e64c4fd7d6c616e30f484536958f3c81b4e22871ab21be73` |
 
+### Attach and stop an unprivileged holder
+
+In a disposable Linux guest with a root-owned, setuid `fusermount3`, run
+the fixture in private mount and network namespaces:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --unprivileged-holder UID
+```
+
+Use an existing non-root UID that can execute the CLI and traverse the
+parent of `NEW_WORK_DIR`. The harness and voters run as root. The
+three holder processes and their file I/O clients run as that UID.
+
+On Linux `6.8.0-147-generic`, the holders mounted through `fusermount3`
+without permitted, effective, or ambient capabilities in the holder
+process. Each mount retained `rw,noatime,nodev,nosuid,noexec`. The first
+holder stopped after ordinary `fusermount3 -u`; the second stopped on
+`SIGTERM` without an operator unmount. The third mounted as a successor.
+All three read the exact bytes, passed file and directory `fsync`, and
+returned their grants at indexes 6, 9, and 12. The voter journals agreed,
+and the member bytes stayed unchanged. The privileged `SIGTERM` control
+also passed. These tests kept the mountpoints stable.
+
+Trial log SHA-256: `4d0d531722af0c0b431498f280ffbb194659c238257f3321cc652a623bfd25ec`.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.

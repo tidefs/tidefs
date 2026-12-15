@@ -9,6 +9,7 @@ import errno
 import fcntl
 import json
 import os
+import pwd
 import re
 from pathlib import Path
 from queue import Empty, Queue
@@ -223,6 +224,8 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
+    p.add_argument('--unprivileged-holder', type=int, metavar='UID',
+                   help='test native mount and handback as an existing non-root Linux user')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
@@ -357,6 +360,11 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.unprivileged_holder is not None:
+        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted',
+                                   '--unprivileged-holder', str(args.unprivileged_holder)])
+        if args.unprivileged_holder <= 0 or args != standalone:
+            p.error('--unprivileged-holder UID requires its own --mounted run and a non-root UID')
     if args.voter_stderr and not (args.mounted and args.overwrite):
         p.error('--voter-stderr requires --mounted --overwrite')
     if args.waiter_pipe and (args.waiter_log_full or (args.waiter_pipe == 'timeout' and args.interrupt_waiter)):
@@ -612,6 +620,15 @@ def main():
         p.error('--lost-grant needs a separate direct writer run')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
             'run only in an isolated network namespace')
+    if args.unprivileged_holder is not None:
+        uid = args.unprivileged_holder
+        gid = pwd.getpwuid(uid).pw_gid
+        require(os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                'unprivileged holder test needs root and a private mount namespace')
+        helper = Path(shutil.which('fusermount3') or '/usr/bin/fusermount3')
+        require(helper.stat().st_uid == 0 and helper.stat().st_mode & 0o4000,
+                'unprivileged holder test needs a root-owned setuid fusermount3')
+        persona = dict(user=uid, group=gid, extra_groups=())
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
     os.umask(0o077)
     args.work.mkdir()
@@ -711,7 +728,7 @@ def main():
                         '--holder-service-key', certificate(f's{slot}.key'),
                         '--writer-id', 'aa' * 16, 'bb' * 16, '--writer-incarnation', '1', '1',
                         '--writer-certificate', certificate('w1.der'), certificate('w2.der')])
-            if waiter:
+            if waiter or args.unprivileged_holder is not None:
                 for flag, value in (('--writer-id', 'cc' * 16),
                                     ('--writer-incarnation', '1'),
                                     ('--writer-certificate', certificate('w3.der'))):
@@ -1538,6 +1555,78 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.unprivileged_holder is not None:
+            # Only the three test holders' own inputs need to be accessible.
+            # Voter private keys, state and members remain root-only.
+            args.work.chmod(0o711)
+            fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            leader, _ = current_leader()
+            baseline = tuple(journal_commands(journal(leader), committed_only=True))
+            for number, action in enumerate(('ordinary', 'signal', 'successor'), 1):
+                target, argv = mount_cmd(number)
+                target = target.resolve(strict=True)
+                mount_log = args.work / f'holder-{number}.log'
+                state = args.work / f'holder-{number}'
+                for path in (state, target):
+                    os.chown(path, uid, gid)
+                for index, value in enumerate(argv):
+                    if not isinstance(value, Path) or value.parent != certs:
+                        continue
+                    copy = state / value.name
+                    shutil.copyfile(value, copy)
+                    os.chown(copy, uid, gid)
+                    argv[index] = copy
+                with mount_log.open('wb') as out:
+                    holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, **persona)
+                mounted.append((target, holder, mount_log))
+
+                def mount_ready():
+                    require(holder.poll() is None, f'unprivileged mount exited: {mount_log.read_text()}')
+                    return mount_identity(target) is not None
+
+                wait_for(mount_ready, 'unprivileged mount did not attach', seconds=8)
+                status = dict(line.split(':', 1) for line in Path(f'/proc/{holder.pid}/status').read_text().splitlines())
+                require(all(int(value) == uid for value in status['Uid'].split())
+                        and all(int(status[name], 16) == 0 for name in ('CapPrm', 'CapEff', 'CapAmb')),
+                        'holder did not drop its identity and capabilities')
+                options = sp.check_output(['findmnt', '-rnf', '-M', target, '-o', 'OPTIONS'], text=True)
+                require({'rw', 'noatime', 'nodev', 'nosuid', 'noexec'} <= set(options.strip().split(',')),
+                        f'unprivileged mount lost required options: {options}')
+                read_sync = '''
+import os, sys
+with open(sys.argv[1] + '/source', 'rb') as file:
+    assert file.read() == bytes.fromhex(sys.argv[2])
+    os.fsync(file.fileno())
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+'''
+                sp.run([sys.executable, '-B', '-c', read_sync, target, DATA.hex()],
+                       check=True, timeout=10, **persona)
+                if action == 'signal':
+                    holder.terminate()
+                else:
+                    sp.run([helper, '-u', '--', target], check=True, timeout=5, **persona)
+                require(holder.wait(timeout=15) == 0 and mount_identity(target) is None,
+                        f'unprivileged mount did not detach and return: {mount_log.read_text()}')
+                leader, _ = current_leader()
+                rows = tuple(journal_commands(journal(leader), committed_only=True))
+                require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
+                        [b'TDLG\x01\x08', b'TDLG\x01\x05', b'TDLG\x01\x06'],
+                        'unprivileged mount changed the prior history or failed its return')
+                expected = bytes.fromhex(('aa', 'bb', 'cc')[number - 1] * 16) + struct.pack('<QQ', 1, number)
+                require(rows[-1][2][48:80] == expected, 'unprivileged mount returned the wrong grant')
+                wait_for(lambda: all(boundary(i)['committed']['index'] >= rows[-1][1] for i in SLOTS),
+                         'voters did not settle on the unprivileged return')
+                for i in SLOTS:
+                    check_retry_commands(journal(i), rows)
+                    require(fingerprint(seeded[i][1][0]) == fingerprints[i], 'unprivileged mount changed a member')
+                baseline = rows
+                print(f'unprivileged {action}: exact bytes, file and directory fsync, '
+                      f'grant {number} returned at {rows[-1][1]}', flush=True)
+            return
         if args.observation_phase:
             target, holder, log = first = start_mount(1)
             mounted.append(first)
