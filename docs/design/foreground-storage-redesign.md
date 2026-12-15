@@ -880,6 +880,12 @@ instead establish dependency ordering on the actual backing chain. Reject
 a proposal that cannot explain how it preserves exact recovery or how its
 extra I/O could beat the existing publisher at matched durability.
 
+Use the [ordinary FUSE choice-loss control](../../validation/power-cut/README.md#ordinary-fuse-lose-authenticated-receipt-choices)
+as a baseline. With the current publisher, the cold owner recovers the
+acknowledged bytes from any one surviving choice. Losing all three
+refuses import rather than selecting stale data. This does not show that
+a different format can derive the same durable floor.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Redo copy, floor and bank model on `work/selected-overwrite-arena` | `288e09299e54714fe075b4a4edd8b150d6feaf50` |

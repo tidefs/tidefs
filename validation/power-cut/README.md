@@ -1421,6 +1421,47 @@ refused fresh import at the recorded receipt offset after damage to the
 acknowledged receipt. This is a guest cut and an injected body error, not a
 physical-sector tear or power cut.
 
+## Ordinary FUSE: lose authenticated receipt choices
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-fuse-choice-loss
+```
+
+The fixture starts two ordinary mounted overwrites from one exported
+singleton seed. It kills the nested guest before the first normal
+selector write in one run, and after `fsync` and client readback in the
+other. The host checks both normal selectors and the witness against the
+receipt observed before the cut. For each recovery run, it copies the
+capture and zeros only the specified 216-byte choice records.
+
+| Capture and remaining choices | Cold read-only outcome |
+| --- | --- |
+| Before activation, either normal selector and the newer witness | Exact predecessor and guard |
+| After acknowledgment, all choices intact | Exact successor and guard |
+| After acknowledgment, either normal selector alone | Exact successor and guard |
+| After acknowledgment, witness alone | Exact successor and guard |
+| After acknowledgment, no authenticated choice | Import refuses without mounting |
+
+All seven arms left the member unchanged during read-only recovery or
+refusal. The adjacent receipt-body damage test also passed: a damaged
+unselected receipt left the predecessor readable, and a damaged
+acknowledged receipt caused refusal. These nested Linux 7.0.0-44
+QEMU cuts and offline erasures exercise the current two-barrier
+publisher. They do not model physical power loss, benchmark the
+publisher, or qualify a replacement protocol. The existing
+[receipt witness model](../../proofs/local-root/PreparedReceiptWitness.v)
+was checked again without changes.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Default TideFS runtime | `f33af3c099df76c84ce43cf92bc371f127473760` |
+| Fixture | `69e467d3513a98e4225fd19fab4602f91d8fd3a2` |
+| Linux `tidefsctl` | `28469aafc256fc8adf804f8b42e19de305605ef6bd5597a3b13352dc8c6c944d` |
+| Choice loss and receipt damage transcript | `29f2fe6543b62c1da632edb2b6adba4edd66f17e2b26ce98b73cecca1c3d8b40` |
+| Media, initramfs and console manifest | `9d05058d2f934fdb8201777a84cdc144dbbcb49e46467e39310d247d174a7631` |
+| Rocq compile and kernel check | `503c7616d75acfdbd8edd6350755606bfa2620e622786c2917a5e9e636e14214` |
+
+
 ## First ordinary Pool catalog publication
 
 ```sh
