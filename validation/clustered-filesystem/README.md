@@ -322,6 +322,35 @@ during setup and returned its unused grant. The repeat passed end to end.
 The final check does not make the subsequent path-based mount atomic.
 Keep the mount path stable during attachment.
 
+#### Check descriptor-targeted attachment after the final check
+
+In private mount namespaces on Linux `6.8.0-147-generic` and
+`7.4.0-070400rc6-generic`, a tmpfs probe opened an empty directory before
+changing it. It then compared a pathname `mount`, a `mount` through
+`/proc/self/fd`, and `move_mount` from a detached tmpfs to the open
+directory descriptor. The probe checked the new mount's parent and
+location in `/proc/self/mountinfo`.
+
+| Change before attachment | Pathname `mount` | Both descriptor methods |
+| --- | --- | --- |
+| None | Attached at the original path | Attached at the original path |
+| Rename directory and replace its old name | Attached to the replacement | Attached to the renamed directory |
+| Mount a tmpfs cover | Attached on top of the cover | Attached on top of the cover |
+| Add a file to the directory | Attached over the file | Attached over the file |
+| Remove the directory | `ENOENT` | `ENOENT` |
+
+Both kernels produced the same results. Closing the target descriptor
+before ordinary unmount let the probe remove the new mount. The cover
+and local files were still present after removing it. A descriptor
+keeps the identity across rename, but neither tested method enforces
+the empty, uncovered target checked by the caller. This probe did not
+run a FUSE session or exercise grant return.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Probe | `3f11323734cbbd3e895a1c7fb42d3bf7f24874d68761c709a12065d9d6cb2a9a` |
+| Results, identical on both kernels | `d4088475e1137b654cf04a17475f19db8b9d0893c600e101d693c02032b08590` |
+
 <a id="withdraw-during-election"></a>
 **Withdraw during election.** Stop the leader just before sending
 `SIGTERM` to the queued writer. Run each case in a fresh work directory:

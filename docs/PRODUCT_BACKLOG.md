@@ -56086,9 +56086,10 @@ The same fixture now checks replacement after grant acquisition, before
 the quorum-view check. The mount refuses the new directory and returns
 the unused grant after the wait. The final path-based attach is not atomic.
 
-**Taken — session 6952, verify descriptor-targeted clustered FUSE attachment.**
-Check whether Linux attaches to the pinned directory or follows a late cover.
-Keep ordinary unmount and the existing grant contract unchanged.
+The [descriptor attachment probe](../validation/clustered-filesystem/README.md#check-descriptor-targeted-attachment-after-the-final-check)
+followed the original directory after rename on both Linux kernels.
+Both descriptor methods still attached over a late mount or local file.
+The final attachment race remains open. No mount or grant behavior changed.
 
 The final check also refuses a directory populated during setup. In the
 same Linux fixture, the old CLI mounted over the local file; the fixed
