@@ -23670,6 +23670,12 @@ candidate. Both cold reopens matched. The candidate stays off `master`:
 ordinary same-mount dispatch remains serial, and the matched file-write
 row reached 33.69 MiB/s against OpenZFS at 160.49 MiB/s.
 
+**Taken — Pavel Snajdr, hosted `fsync` manifest custody.** Exercise loss
+of a worker's status connection while its exact manifest read still
+holds the raw range. A failed reply must not free that range or start
+the next queued `fsync` until physical custody returns. Keep the scope
+on the opt-in carrier; do not change ordinary write publication.
+
 The [host manifest read trial](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md)
 held the first cold manifest read of an ordinary `fsync`. With the host
 worker enabled, an unrelated read on the same mount completed during the
