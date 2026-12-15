@@ -363,6 +363,46 @@ reads touched none of the extra pages and showed overlapping times.
 Use that case and the nearby case to test whether reclaiming untouched
 forward pages can preserve whole files without giving back nearby hits.
 
+### Test trimming untouched forward pages
+
+The rejected prototype checked the 16 newest entries before a new 4 KiB
+window would evict data to stay within the mount byte cap. It tried to
+fund the entire refill and any table growth from the untouched suffix of
+one intact forward window. It kept the requested page, pages that had
+served owner-cache hits, and clock order.
+
+To compare a suffix-trim build, pass `--trim TRIM` to
+`fixed-forward-workload.py FORWARD ONE_PAGE SCRATCH`. The fixture then
+rereads all 160 preloaded files in the original order after each
+pressured batch. It checks bytes again and records owner-cache misses
+separately. A miss can admit a new copy and displace the next file in
+that order; the reread count is not a snapshot of how many files the
+target phase displaced.
+
+Four rounds on Linux 7.0.0-44 covered 72 fresh read-only imports. The
+following table shows pressured batches. Hits, evictions, and reread
+misses were the same in all four rounds. The target time sums 576
+`pread` calls per batch and excludes the reread phase.
+
+| Following reads | Forward build | First hits on extra pages | File evictions | Reread misses / 160 | Target time, median (range), ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| All nearby | One-page control | 0 | 0 | 0 | 367 (342–404) |
+| All nearby | Current | 380 | 8 | 160 | 157 (152–165) |
+| All nearby | Suffix trim | 380 | 8 | 160 | 169 (157–181) |
+| Half nearby | One-page control | 0 | 0 | 0 | 365 (351–378) |
+| Half nearby | Current | 168 | 8 | 160 | 288 (268–298) |
+| Half nearby | Suffix trim | 126 | 2 | 160 | 312 (297–325) |
+| None nearby | One-page control | 0 | 0 | 0 | 383 (365–408) |
+| None nearby | Current | 0 | 8 | 160 | 403 (397–433) |
+| None nearby | Suffix trim | 0 | 1 | 160 | 382 (367–393) |
+
+Trimming recovered up to 124 KiB but did not preserve the reread working
+set. In the half-nearby case it also gave back 42 first hits, even though
+it removed only pages that had not been used at the time. The prototype
+also failed the unit check that expected a one-page trim to preserve the
+existing files when the refill extended the cache tables. No runtime
+change landed.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

@@ -31962,10 +31962,13 @@ resident files even in the workload that used none of the extra pages.
 Test reclaiming untouched forward pages before evicting whole files.
 This comparison changed no runtime code.
 
-**Taken — session 1550, reclaim untouched forward suffixes.**
-Before a new 4 KiB window evicts resident data for local byte pressure,
-try reclaiming untouched forward pages from one recent intact window.
-Check previously cached files and nearby hits on the mounted owner.
+**Rejected — trim one recent forward window on each pressured refill.**
+The [mounted trial](../validation/local-read-progress/README.md#test-trimming-untouched-forward-pages)
+reduced evictions from eight files to one when none of the next reads
+were nearby. Rereading the 160 resident files in the original order
+still missed on all 160. The half-nearby run lost 42 hits. No runtime
+change landed. Test keeping enough room for demanded fills before
+spending it on more speculative pages.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
