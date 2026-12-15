@@ -204,25 +204,30 @@ struct MutationPlan {
     head: u64,
 }
 
-// Release the predecessor admission frame before the mutation rotates an
-// append span or verifies the selected successor. The caller still holds
-// the same member, exclusive owner and I/O lock throughout.
+// Only the cached path needs to move a WriteBase by value. Keep that move
+// off the call stack for cold receipt admission.
+#[inline(never)]
+fn recycle_mutation_base<'a>(
+    member: &'a Member,
+    pool: &str,
+    frontier: &mut Option<WriteBase>,
+    started: &mut bool,
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
+    let base = frontier.take().ok_or_else(ordinary::dirty)?;
+    base.recycle(member, pool).inspect_err(|_| *started = true)
+}
+
+// This frame returns before the mutation publishes or verifies its successor.
+// The caller still holds the same member, exclusive owner and I/O lock.
 #[inline(never)]
 fn plan_mutation(
     member: &Member,
-    target: &str,
+    name: &str,
+    held: KBox<VerifiedPoolRoot<'_>>,
     key: &[u8; 32],
     request: Mutation<'_>,
-    started: &mut bool,
-    frontier: Option<WriteBase>,
     resident: &namespace::Namespace,
 ) -> Result<KBox<MutationPlan>> {
-    let (pool, name) = split_target(target)?;
-    let held = if let Some(base) = frontier {
-        base.recycle(member, pool).inspect_err(|_| *started = true)?
-    } else {
-        admit_filesystem_writer(member, pool)?
-    };
     if held.prepared.is_some() {
         return Err(ordinary::unsupported());
     }
@@ -295,7 +300,15 @@ fn mutate(
     frontier: &mut Option<WriteBase>,
     resident: &namespace::Namespace,
 ) -> Result<(namespace::Namespace, write::Writer)> {
-    let mut plan = plan_mutation(member, target, key, request, started, frontier.take(), resident)?;
+    let (pool, name) = split_target(target).inspect_err(|_| *frontier = None)?;
+    // Admission returns before entering the graph planning frame. Both
+    // phases still check the same authority under the same exclusive owner.
+    let held = if frontier.is_some() {
+        recycle_mutation_base(member, pool, frontier, started)?
+    } else {
+        admit_filesystem_writer(member, pool)?
+    };
+    let mut plan = plan_mutation(member, name, held, key, request, resident)?;
     let MutationPlan { base, graph, head } = &mut *plan;
     let head = *head;
     let previous_span = base.span;
