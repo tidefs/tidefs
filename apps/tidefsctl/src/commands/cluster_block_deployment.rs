@@ -1188,6 +1188,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
             })).collect();
             let mut report = serde_json::json!({"pool_id": pool, "dataset_id": dataset,
                 "status": "confirmed", "source": "quorum", "voter_slot": slot,
+                "roster_seal": blake3::Hash::from_bytes(roster).to_hex().to_string(),
                 "applied_index": view.applied_index, "grants": grants});
             if writer.is_some() {
                 report["own_pending_writer_ticket"] = serde_json::json!(ticket);
