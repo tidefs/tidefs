@@ -6945,6 +6945,13 @@ records. A second cold reopen confirmed the distinction. The fixture is on
 the trial branch at `a90675676d`. Keep detached custody selected; a complete
 scan does not establish that all writes were accounted for.
 
+**Taken — snajpagent a013, bind exact overwrite receipts to the detached trial owner.**
+On the opt-in ordinary singleton, record ownership during the existing
+full-file overwrite payload writes. Replay must keep exact candidates from a
+failed selection and must not retire the predecessor or a same-named successor.
+Keep selected writes pending until a later slice proves exact settlement.
+No change to mounted admission, mapped placement, or stock destroy.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
