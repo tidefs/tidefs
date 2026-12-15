@@ -20,6 +20,7 @@ set -- "$@" full_pipe_preserves_stopped_mount_return
 set -- "$@" unusable_fuse_device_sends_no_writer_request mounted_device_requires_second_check
 set -- "$@" fuse_open_failure_sends_no_writer_request
 set -- "$@" replaced_mountpoint_refuses_attachment_and_permits_idle_return
+set -- "$@" stop_preempts_new_request
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return

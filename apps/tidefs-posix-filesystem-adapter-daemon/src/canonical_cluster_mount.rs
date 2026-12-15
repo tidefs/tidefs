@@ -9,6 +9,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     num::NonZeroU64 as Nz,
+    os::fd::BorrowedFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -789,6 +790,7 @@ pub fn run_quorum_mount(
     queue: &mut FilesystemQueue<'_>,
     runtime: &tokio::runtime::Runtime,
     report: &mut QuorumMountReport,
+    stop: BorrowedFd<'_>,
 ) -> io::Result<()> {
     *report = QuorumMountReport::default();
     let path = path.canonicalize()?;
@@ -809,9 +811,9 @@ pub fn run_quorum_mount(
             rustix::process::getegid().as_raw(),
         ),
     );
-    fuser::mount2(
+    fuser::Session::new(
         adapter,
-        path,
+        &path,
         &[
             MountOption::RW,
             MountOption::NoDev,
@@ -821,7 +823,8 @@ pub fn run_quorum_mount(
             MountOption::DefaultPermissions,
             MountOption::FSName("tidefs-cluster".into()),
         ],
-    )
+    )?
+    .run_until_readable(stop)
 }
 
 /// Dispatch the same canonical filesystem operations over guest FUSE frames.

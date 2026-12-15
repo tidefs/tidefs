@@ -8,6 +8,7 @@
 use libc::{EAGAIN, EINTR, ENODEV, ENOENT};
 use log::{info, warn};
 use std::fmt;
+use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -272,7 +273,19 @@ impl<FS: Filesystem> Session<FS> {
     /// having multiple buffers (which take up much memory), but the filesystem methods
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
+        self.run_inner(None)
+    }
+
+    /// Finish the session loop when `stop` is readable. Finish any request
+    /// already dispatched, but do not receive another once stop is observed.
+    /// The caller still owns this session and must drop it to unmount.
+    pub fn run_until_readable(&mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
+        self.run_inner(Some(stop))
+    }
+
+    fn run_inner(&mut self, stop: Option<BorrowedFd<'_>>) -> io::Result<()> {
         let run = self.run_loop(
+            stop,
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             None,
         );
@@ -312,13 +325,14 @@ impl<FS: Filesystem> Session<FS> {
     #[doc(hidden)]
     pub fn run_with_test_receive_gate(&mut self, gate: TestReceiveGate<FS>) -> io::Result<()> {
         self.dispatch.test_interrupt_fsync = true;
-        let result = self.run_loop(Some(gate));
+        let result = self.run_loop(None, Some(gate));
         self.dispatch.test_interrupt_fsync = false;
         result
     }
 
     fn run_loop(
         &mut self,
+        stop: Option<BorrowedFd<'_>>,
         #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
@@ -331,6 +345,11 @@ impl<FS: Filesystem> Session<FS> {
             std::mem::align_of::<abi::fuse_in_header>(),
         );
         loop {
+            if let Some(fd) = stop {
+                if !self.ch.request_ready(fd)? {
+                    break;
+                }
+            }
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;

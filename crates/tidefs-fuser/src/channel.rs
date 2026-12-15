@@ -1,4 +1,4 @@
-use std::{fs::File, io, os::unix::prelude::AsRawFd, sync::Arc};
+use std::{fs::File, io, os::fd::BorrowedFd, os::unix::prelude::AsRawFd, sync::Arc};
 
 use libc::{c_int, c_void, size_t};
 
@@ -14,6 +14,35 @@ impl Channel {
     /// the given path to the channel.
     pub(crate) fn new(device: Arc<File>) -> Self {
         Self(device)
+    }
+
+    /// Wait for input, giving the stop descriptor priority over a new request.
+    pub(crate) fn request_ready(&self, stop: BorrowedFd<'_>) -> io::Result<bool> {
+        let mut fds = [stop.as_raw_fd(), self.0.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        loop {
+            // SAFETY: poll writes only the two pollfd records in this array.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if fds[0].revents & libc::POLLIN != 0 {
+                return Ok(false);
+            }
+            if fds[0].revents != 0 {
+                return Err(io::Error::other("FUSE stop descriptor failed"));
+            }
+            if fds[1].revents != 0 {
+                // Let the normal receive path interpret disconnect or abort.
+                return Ok(true);
+            }
+        }
     }
 
     #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]

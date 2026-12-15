@@ -39,6 +39,15 @@ Proof. repeat split. Qed.
 Theorem unused_unmounted_queue_may_return : may_return Idle true = true.
 Proof. reflexivity. Qed.
 
+(* A stop request wins before receiving more work. It does not complete
+   teardown or resolve an already submitted edit. *)
+Definition receive_after_stop (stop_ready request_ready : bool) :=
+  negb stop_ready && request_ready.
+
+Theorem stop_preempts_new_request request_ready :
+  receive_after_stop true request_ready = false.
+Proof. reflexivity. Qed.
+
 (* A pipe diagnostic is one nonblocking attempt. After it returns, the
    stopped loop enters teardown regardless of whether the line was sent.
    Teardown must still complete before the holder can return the grant. *)

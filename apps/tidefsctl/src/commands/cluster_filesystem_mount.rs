@@ -11,12 +11,14 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     num::NonZeroU64 as Nz,
+    os::fd::AsFd,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tidefs_delegation_rpc::{authority::WriterWait, Access, GrantOffer, Holder, ReturnPermit, Scope};
+use tidefs_posix_filesystem_adapter_daemon::HandoffSignals;
 use tidefs_pool_log::{
     transport::Peer,
     write_rpc::{Client, TryGrant},
@@ -118,14 +120,23 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         ));
     }
     tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_device()?;
+    // Keep signal delivery blocked across acquisition, the request loop, and
+    // the authenticated return. Do not lose a stop between those phases.
+    let signals = HandoffSignals::new()?;
     with_writer(
         args.cluster,
-        args.handoff_timeout,
+        args.handoff_timeout.map(|seconds| (seconds, &signals)),
         |c, h, rt, slot, grant| {
             let serial = grant.serial;
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
             let mut report = tidefs_posix_filesystem_adapter_daemon::QuorumMountReport::default();
             let served = (|| {
+                if signals.take_pending()? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "mount interrupted before attachment",
+                    ));
+                }
                 let expected = target.metadata()?;
                 let current = std::fs::symlink_metadata(&path)?;
                 if !current.is_dir()
@@ -138,6 +149,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     &mut queue,
                     rt,
                     &mut report,
+                    signals.fd().as_fd(),
                 )
             })();
             // The blocking session has either stopped or failed before it attached.
@@ -342,21 +354,16 @@ pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
 
 pub(super) fn with_writer<T>(
     cfg: ClusterFilesystem,
-    handoff_timeout: Option<u64>,
+    handoff: Option<(u64, &HandoffSignals)>,
     serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
 ) -> io::Result<T> {
     check_state_dir(&cfg.state_dir)?;
     let FilesystemClient { client: c, scope, roots, chain, key } = load_client(cfg.service)?;
     let h = Holder::start(&cfg.state_dir, scope, roots, chain, key)?;
-    // Block the signals before starting the handoff reactor. No FUSE
-    // kernel session or blocking runtime task has been started at this point.
-    let signals = handoff_timeout
-        .map(|_| tidefs_posix_filesystem_adapter_daemon::HandoffSignals::new())
-        .transpose()?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (slot, grant) = if let Some((seconds, signals)) = handoff_timeout.zip(signals) {
+    let (slot, grant) = if let Some((seconds, signals)) = handoff {
         let stop = AtomicBool::new(false);
         let granted = rt.block_on(async {
             let fd = tokio::io::unix::AsyncFd::new(signals.fd().try_clone()?)?;
@@ -401,7 +408,6 @@ pub(super) fn with_writer<T>(
                 }
             }
         });
-        drop(signals);
         granted?
     } else {
         rt.block_on(acquire_writer(&c, &h, scope))?

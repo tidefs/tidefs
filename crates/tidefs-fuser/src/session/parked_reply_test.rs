@@ -159,7 +159,7 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
     let readiness = Arc::clone(&session.dispatch.readiness);
     let owner =
-        thread::spawn(move || session.run_loop(Some(MountedReplyFixture::wait_for_request)));
+        thread::spawn(move || session.run_loop(None, Some(MountedReplyFixture::wait_for_request)));
     assert!(readiness.wait_until_initialized(TIMEOUT).unwrap());
 
     let sync_path = mount.path().join("sync");

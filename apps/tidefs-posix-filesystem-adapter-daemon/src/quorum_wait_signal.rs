@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-/// Linux interrupt source for a foreground handoff wait. Install before
+/// Linux interrupt source for a foreground handoff or mount. Install before
 /// starting workers; `Drop` restores this thread's original signal mask.
 pub struct HandoffSignals {
     ready: std::fs::File,
