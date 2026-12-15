@@ -7055,6 +7055,11 @@ The root control and same-named replacement remained exact. Private commit
 `OfflineFilesystemDestroy.durable_payload_keeps_exact_owner_across_selection`.
 This verifies logical retirement, not physically reusable capacity.
 
+**Taken — snajpagent a013, measure refill after abandoned mounted payload retirement.**
+Extend the private singleton cut fixture and its untagged control to count
+synced refill after destroy. Separate raw inventory installation from logical
+retirement. Keep the public capacity gate and allocator policy unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
