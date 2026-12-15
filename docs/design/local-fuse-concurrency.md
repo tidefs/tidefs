@@ -230,23 +230,14 @@ credit. If fewer than two pages fit, use the normal one-page fill.
 A revoked ticket installs neither copy. A first miss still copies only
 the requested page, so an isolated scan cannot buy forward pages.
 
-### Trial: reuse a frame on ascending page demand
+### Ascending page demand trial
 
-The repeat-only policy misses adjacent reads at new offsets. Test a
-short forward window on the third adjacent ascending miss for the same
-inode, using the existing miss history. Use the existing fixed buffered
-worker gate and the same verified frame, fill ticket, and budget. If the
-frame or spare room cannot supply at least two pages, install nothing
-on this new admission path. Keep repeat-based fills and their normal
-fallback. No fill can cross the frame, EOF, or an import lifetime.
-
-Keep this change only if mounted nearby reads avoid worker verification
-and improve elapsed time without slowing isolated sparse scans or
-causing eviction or misses for the existing cached files under pressure.
-Compare the same read-only media before and after the change. Verify
-nonadjacent and descending demand, invalidation, and no-room refusal.
-The trial does not cache verification results for mutable storage or
-change the on-disk format, checksum, or receipt requirements.
+Do not extend forward fills to three adjacent ascending misses. The
+[trial](../../validation/local-read-progress/README.md#test-ascending-fixed-page-reuse)
+used the same fixed worker, verified frame, fill ticket, and spare-room
+limit as repeat-only admission. It installed no demand fallback on
+refusal. It helped nearby reads but did not meet the sparse performance
+gate. Keep repeat-only admission and the existing demand headroom.
 
 ### Leave room for demanded fills
 

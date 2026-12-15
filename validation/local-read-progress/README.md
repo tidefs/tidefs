@@ -440,6 +440,50 @@ ranges overlapped, and the 128 KiB median moved in opposite directions
 when the other build wrote the media. The trial did not establish a
 repeatable mixed-read gain. No runtime change landed.
 
+### Test ascending fixed-page reuse
+
+In the disposable Linux guest, run `fixed-forward-workload.py ORIGINAL -
+SCRATCH --ascending CANDIDATE --rounds 4` in the same private mount
+runtime. Both readers import media from `ORIGINAL`. A batch reads eight
+distinct pages from each of 64 files and reads a warm file before every
+request. The pressure case primes 160 additional files and rereads them
+after the target requests. Measure the sum of target reads and, under
+pressure, the 160 rereads. Check exact data, the file tail, and EOF.
+
+The candidate offered a forward fill on a third adjacent ascending
+miss, without waiting to see the same offset twice. It kept the
+verification checks, used spare room, and installed nothing if the
+optional fill could not fit. The 64 batches ran on Linux 7.0.0-44 with
+128 KiB chunks. The table shows medians across four rounds.
+
+| Access pattern | Pressure | Original (ms) | Candidate (ms) | Candidate extra-page first hits |
+| --- | --- | ---: | ---: | ---: |
+| Nearby | No | 319.7 | 163.0 | 320 |
+| Nearby | Yes | 418.4 | 327.7 | 110 |
+| Half | No | 337.3 | 268.1 | 160 |
+| Half | Yes | 416.4 | 352.2 | 110 |
+| Far | No | 346.0 | 383.6 | 0 |
+| Far | Yes | 402.5 | 479.5 | 0 |
+| Descending | No | 343.2 | 314.2 | 0 |
+| Descending | Yes | 365.0 | 391.5 | 0 |
+
+The nearby case sent 192 of 512 reads to workers instead of 512 with
+spare room, and 402 under pressure. No prefunded reread missed. The far
+and descending cases recorded no extra fills. They did not show a
+consistent timing advantage.
+
+Eight additional untraced pairs at each width used the sparse workload
+from `mixed-read-stages.py --compare`. The timing ranges overlapped.
+
+| Chunk width | Original, median (range), ms | Candidate, median (range), ms |
+| --- | ---: | ---: |
+| 32 KiB | 50.4 (44.2–61.4) | 54.8 (44.8–65.4) |
+| 128 KiB | 111.7 (96.7–126.4) | 124.3 (93.2–162.0) |
+
+The sparse runs did not establish the flat cost required to adopt the
+candidate. Keep the existing repeat-only policy; no runtime change
+landed.
+
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
