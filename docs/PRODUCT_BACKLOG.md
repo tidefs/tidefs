@@ -56488,6 +56488,10 @@ stream and `UnexpectedEof` on a reused one. A later failure did not
 replace the first. A confirmed space refusal alone produced no report.
 A killed holder can lose the report. Sustained `EIO` remains open.
 
+**Taken — session 6952, distinguish clustered filesystem observation failures at the voter.**
+Check whether an observation failed during the quorum check or local view
+verification. Keep wire results, retry rules, and grant fencing unchanged.
+
 In one run the new majority recovered write 37, then `fsync` returned
 `EIO` after write 61. All three voters had applied 61 edits through
 index 67, and their vote terms exceeded the last committed term. The
