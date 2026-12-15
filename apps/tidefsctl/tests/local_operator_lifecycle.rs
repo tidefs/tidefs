@@ -7157,35 +7157,43 @@ fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
             && members.iter().any(|member| row.contains(&format!("<{}>", member.display())))
     };
     let trace = work.path().join("destroy.trace");
-    let run = |leaf, key: &str| {
-        let output = Command::new("strace")
+    let run = |leaf, key: &str, force: bool| {
+        let mut command = Command::new("strace");
+        command
             .args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
             .arg(&trace)
             .arg(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args(["filesystem", "destroy", &target(leaf), "--force", "--json", "--devices"])
+            .args(["filesystem", "destroy", &target(leaf), "--json"]);
+        if force {
+            command.arg("--force");
+        }
+        let output = command.arg("--devices")
             .args(&members)
             .env(KEY, key)
             .output().unwrap();
         (output, fs::read_to_string(&trace).unwrap())
     };
     let before = digest();
-    for (leaf, key, reason) in [
-        ("missing", "42", "does not exist"),
-        ("parent", "42", "recursive or live filesystem destruction"),
-        ("parent/child", "42", "recursive or live filesystem destruction"),
-        ("victim", "43", "root authentication"),
+    for (leaf, key, reason, force) in [
+        ("missing", "42", "does not exist", true),
+        ("parent", "42", "2 child object(s)", false),
+        ("parent", "42", "2 child object(s)", true),
+        ("parent/child", "42", "1 snapshot(s)", false),
+        ("parent/child", "42", "1 snapshot(s)", true),
+        ("victim", "43", "root authentication", true),
     ] {
-        let (output, trace) = run(leaf, &key.repeat(32));
+        let (output, trace) = run(leaf, &key.repeat(32), force);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["ok"], false, "{report}");
-        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(reason) && !error.contains("retry with --force"), "{report}");
         assert!(!trace.lines().any(member_write), "refusal wrote a member: {leaf}");
         assert!(!claim.exists());
         assert_eq!(digest(), before);
     }
 
-    let (output, trace) = run("victim", &"42".repeat(32));
+    let (output, trace) = run("victim", &"42".repeat(32), true);
     let report: Value = serde_json::from_slice(&success(output)).unwrap();
     assert_eq!(report["destroyed_entries"], 1, "{report}");
     let mut under_claim = false;
@@ -7282,7 +7290,7 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     assert!(stderr.contains(&format!("tidefsctl filesystem destroy: {reason}")), "{stderr}");
     assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
     assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
-    refuse(destroy("parent").arg("--json").output().unwrap(), "recursive or live filesystem destruction");
+    refuse(destroy("parent").arg("--json").output().unwrap(), "1 child object(s)");
     refuse(destroy("sibling").arg("--json").env(KEY, "43".repeat(32)).output().unwrap(), "root authentication");
     let members = std::slice::from_ref(member);
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
@@ -15733,7 +15741,11 @@ fn live_dataset_destroy_preserves_outcomes_when_json_stdout_fails() {
     assert_eq!(ordinary_refusal.status.code(), Some(1), "{ordinary_refusal:?}");
     let refusal: Value = serde_json::from_slice(&ordinary_refusal.stdout).unwrap();
     let reason = refusal["error"].as_str().unwrap();
-    assert!(reason.contains("mount"), "{refusal}");
+    assert!(reason.contains("a live mount") && reason.contains("unmount") && !reason.contains("--force"), "{refusal}");
+    let forced = ctl().args(["filesystem", "destroy", &filesystem, "--force", "--json"]).output().unwrap();
+    assert_eq!(forced.status.code(), Some(1), "{forced:?}");
+    let forced_refusal: Value = serde_json::from_slice(&forced.stdout).unwrap();
+    assert_eq!(forced_refusal["error"], reason, "{forced_refusal}");
     let refused = destroy("filesystem", &filesystem);
     assert_eq!(fs::read(path).unwrap(), b"mounted filesystem must survive refusal");
     json(ctl().args(["filesystem", "umount", &filesystem]));
