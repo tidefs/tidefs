@@ -32163,6 +32163,11 @@ The [same-media trial](../validation/local-read-progress/README.md#test-seeking-
 kept the cache charge and verification checks. Mixed-read timing ranges
 overlapped at both widths. Keep the existing manifest lookup.
 
+**Taken — session 1550, warm page residency comparison.**
+Compare a resident warm page with per-read discard advice on the same
+mounted carriers. Check owner activity and sparse-worker dispatch.
+Change no runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
