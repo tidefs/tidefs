@@ -448,6 +448,20 @@ and verifies all foreground files again after the refill. Use
 `--destroy-first` to reverse the arm order. The capacity gate still applies
 only to the subsequent refill, not to the paced writes.
 
+The unmodified `c0d611e012` CLI on Linux `6.8.0-147-generic` synced
+87 MiB in every arm in two `--owner-loss --idle-seconds 30
+--foreground-syncs 120` pairs, one in each order. All 120 foreground
+syncs completed in each arm, and the control, replacement, and foreground
+files matched after refill.
+
+| First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) |
+| --- | ---: | ---: |
+| Keep | 87 / 87 | 406.467 / 367.758 |
+| Destroy | 87 / 87 | 490.725 / 576.529 |
+
+The stock path still misses the 8 MiB gate. The large timing variation
+does not establish a latency baseline for the opt-in worker below.
+
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
 `6.8.0-147-generic`, with `--owner-loss`. Each arm completed the paced writes
 in 30.02–30.05 seconds. All three loaded pairs synced 87 MiB in the keep arm

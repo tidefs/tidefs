@@ -6844,6 +6844,10 @@ the victim. This changes neither intent selection nor reclaim capacity.
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
+Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
+owner-loss pairs, one in each order. Destroy gained no refill bytes and
+the replacement, control, and foreground files remained exact. See the
+[stock result](../validation/local-dataset-identity/README.md#space-after-destroy).
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
