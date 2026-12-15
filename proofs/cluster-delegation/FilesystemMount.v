@@ -194,6 +194,14 @@ Theorem fusermount_receive_sets_close_on_exec_at_install incoming :
   channel_after_exec (receive_fusermount_channel incoming false) = incoming.
 Proof. destruct incoming; repeat split. Qed.
 
+(* The helper receives the original Unix pathname bytes. This preserves
+   the lookup key, but does not constrain changes to the mount table. *)
+Definition fusermount_unmount_arg (path : list nat) := path.
+
+Theorem fusermount_unmount_uses_original_path (resolve : list nat -> option nat) path :
+  resolve (fusermount_unmount_arg path) = resolve path.
+Proof. reflexivity. Qed.
+
 (* The parent keeps close-on-exec set. Only the helper's pre-exec step
    clears the bit in that child's descriptor table. *)
 Definition fusermount_socket_for_child (socket : nat) (helper prepared : bool) :=

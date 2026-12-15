@@ -2478,6 +2478,20 @@ socket and the unrelated child did not. The pure FUSE unit suite and the
 no-libfuse CLI tests for unprivileged handback and kernel mount refusal
 passed. This test does not change or qualify mountpoint selection on teardown.
 
+### Preserve non-UTF-8 mount paths on stop
+
+With a pure Linux CLI built without libfuse, add `--byte-mount-path` to
+`--mounted --unprivileged-holder UID` in a private Linux namespace. The
+fixture uses a pathname ending in byte `0xff` for the holder it stops
+with `SIGTERM`. On Linux `6.8.0-147-generic`, the old holder exited with
+status 0, but its original FUSE mount stayed attached. The fixed carrier
+passes the original bytes to the unmount helper. The fixture verifies
+that the mount is gone and that grant 2 returned at index 9. The successor
+reads the exact bytes, syncs the file and directory, and returns grant 3
+at index 12. Voter journals agree and member bytes stay unchanged.
+
+This fixes pathname encoding, not mount identity after a move or replacement.
+
 ### Check a mount helper that sends no descriptor
 
 With a pure Linux CLI built without libfuse, add `--silent-mount-helper`

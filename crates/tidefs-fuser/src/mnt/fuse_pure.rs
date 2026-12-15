@@ -126,7 +126,7 @@ fn fuse_unmount_pure(mountpoint: &CStr) {
         .arg("-q")
         .arg("-z")
         .arg("--")
-        .arg(OsStr::new(&mountpoint.to_string_lossy().into_owned()));
+        .arg(OsStr::from_bytes(mountpoint.to_bytes()));
 
     if let Ok(output) = builder.output() {
         debug!("fusermount: {}", String::from_utf8_lossy(&output.stdout));

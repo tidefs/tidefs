@@ -226,6 +226,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--unprivileged-holder', type=int, metavar='UID',
                    help='test native mount and handback as an existing non-root Linux user')
+    p.add_argument('--byte-mount-path', action='store_true',
+                   help='use a non-UTF-8 pathname for the unprivileged SIGTERM holder')
     p.add_argument('--silent-mount-helper', action='store_true',
                    help='fail the first unprivileged mount with a silent helper (pure FUSE CLI only)')
     p.add_argument('--lose-mount-channel', action='store_true',
@@ -374,10 +376,14 @@ def main():
         p.error('choose one mount helper failure')
     if (args.silent_mount_helper or args.lose_mount_channel) and args.unprivileged_holder is None:
         p.error('mount helper failures require --unprivileged-holder')
+    if args.byte_mount_path and args.unprivileged_holder is None:
+        p.error('--byte-mount-path requires --unprivileged-holder')
     if args.unprivileged_holder is not None:
         flags = ['--silent-mount-helper'] if args.silent_mount_helper else []
         if args.lose_mount_channel:
             flags.append('--lose-mount-channel')
+        if args.byte_mount_path:
+            flags.append('--byte-mount-path')
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted',
                                    '--unprivileged-holder', str(args.unprivileged_holder), *flags])
         if args.unprivileged_holder <= 0 or args != standalone:
@@ -1491,6 +1497,8 @@ def main():
             parent = args.work / 'original-parent'
             parent.mkdir(exist_ok=True)
         target = parent / f'cluster-mount-{number}'
+        if args.byte_mount_path and number == 2:
+            target = parent / os.fsdecode(b'cluster-mount-2-\xff')
         target.mkdir(exist_ok=True)
         return target, ['cluster', 'filesystem-mount', target, *holder_options(number)]
 
@@ -1691,8 +1699,11 @@ finally:
                         holder.terminate()
                     else:
                         sp.run([helper, '-u', '--', target], check=True, timeout=5, **persona)
-                    require(holder.wait(timeout=15) == 0 and mount_identity(target) is None,
-                            f'unprivileged mount did not detach and return: {mount_log.read_text()}')
+                    status = holder.wait(timeout=15)
+                    remaining = mount_identity(target)
+                    require(status == 0 and remaining is None,
+                            f'unprivileged mount exit {status}, remaining mount {remaining!r}: '
+                            f'{mount_log.read_text()}')
                 leader, _ = current_leader()
                 rows = tuple(journal_commands(journal(leader), committed_only=True))
                 require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
@@ -1715,7 +1726,8 @@ finally:
                     outcome = 'disconnected mount still attached' if stranded else 'no attachment'
                     print(f'silent helper exit 42: {outcome}, grant {number} returned at {rows[-1][1]}', flush=True)
                 else:
-                    print(f'unprivileged {action}: exact bytes, file and directory fsync, '
+                    description = 'signal at a non-UTF-8 path' if args.byte_mount_path and number == 2 else action
+                    print(f'unprivileged {description}: exact bytes, file and directory fsync, '
                           f'grant {number} returned at {rows[-1][1]}', flush=True)
             if stranded:
                 target, identity = stranded
