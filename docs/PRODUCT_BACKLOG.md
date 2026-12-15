@@ -56468,6 +56468,9 @@ The [pure Linux FUSE carrier](../validation/clustered-filesystem/README.md#check
 sets close-on-exec when it receives the device from `fusermount3`, not later
 in mount setup. Unprivileged attachment and exact grant return still pass.
 
+**Taken — session 6952, restrict inheritance of the pure FUSE helper socket.**
+Pass the socket to the mount helper without exposing it to unrelated children.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
