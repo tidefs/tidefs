@@ -6825,10 +6825,15 @@ custody before growing the tree, not during a large checkpoint. The trial
 also reclaims abandoned directory pages absent from the complete selected
 manifest. After reopen it retired the exact page and receipt in the old
 identity, but preserved a second page whose receipt named the old identity
-and whose key belonged to another. The same check now reclaims abandoned
-inline extent maps. After cold reopen, the fixture retired the inline map
-and its receipt but retained the paged descriptor and every leaf. It did
-not retire allocator entries or mapped data. A file-backed Pool test
+and whose key belonged to another. The opt-in worker also retires
+abandoned inline extent maps, paged descriptors, and individual leaves.
+Each record must have its own exact owned receipt and scoped key absent
+from the complete signed manifest; the worker does not follow descriptor
+fields or retire any mapped data on their authority. After cold reopen,
+the fixture retired the abandoned records and preserved the exact bytes
+and receipt of a malformed descriptor and a foreign-scope leaf. The
+replacement filesystem still read its payload. This measures exact
+retirement, not earlier reusable capacity. A file-backed Pool test
 stopped owned-metadata retirement after each verified handoff phase.
 Read-only reopen kept the exact object visible after Prepared and hid it
 after Committed, retaining the nomination at both cuts. Writable reopen
