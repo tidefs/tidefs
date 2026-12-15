@@ -6828,7 +6828,12 @@ identity, but preserved a second page whose receipt named the old identity
 and whose key belonged to another. The same check now reclaims abandoned
 inline extent maps. After cold reopen, the fixture retired the inline map
 and its receipt but retained the paged descriptor and every leaf. It did
-not retire allocator entries or mapped data. Other abandoned objects,
+not retire allocator entries or mapped data. A file-backed Pool test
+stopped owned-metadata retirement after each verified handoff phase.
+Read-only reopen kept the exact object visible after Prepared and hid it
+after Committed, retaining the nomination at both cuts. Writable reopen
+left Prepared work retryable or finished Committed retirement. The other
+dataset's receipt and selected root stayed exact. Other abandoned objects,
 larger manifests, deletion contention, and native admission remain open.
 No production reclaim behavior has changed.
 
