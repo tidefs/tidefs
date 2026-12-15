@@ -55073,6 +55073,10 @@ attachment.
 and returns the unused grant. The Linux test confirmed the release on
 all three voters and a third writer read the unchanged file.
 
+**Taken — session 6952, recheck the clustered FUSE target after the mount quorum check.**
+Refuse a directory replaced during the verified-view check and return
+the unused grant. Keep the existing mount and teardown contracts.
+
 **Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
 stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),
 an idle mount returned its grant and a successor read the unchanged
