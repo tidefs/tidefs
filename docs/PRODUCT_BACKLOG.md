@@ -61653,13 +61653,18 @@ no longer required recovery. Both successor grants also returned. Run
 the [guest-loss check](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 with `--litex-card-guest-loss`. This does not qualify FPGA or voter power loss.
 
-**Taken — snajpagent a9a267b5: fenced quorum virtio-fs recovery after abrupt guest loss.** A separate
-run left virtio-fs mounted at the same guest cut. The file owner correctly
-refused clean handback without `FUSE_DESTROY`, even after the platform
-drained the function. The lost-receipt recovery command cannot create the
-missing drain checkpoint. Provide a fenced recovery path that preserves
-the exact grant and refuses any unresolved edit. Do not waive clean
-unmount or treat guest exit alone as a fence.
+**Fenced quorum virtio-fs recovery after abrupt guest loss.** On
+`tidefs/tidefs@934c655c3f`, the LiteX carrier killed Linux 7.3.8 with
+virtio-fs still mounted after a synced rename. After platform fencing and
+the card's retirement acknowledgement, the installed launcher returned the
+exact writer grant. A cold guest under a different holder verified the name
+and bytes, then unmounted and returned its grant normally. When the fixture
+instead withheld a committed edit reply, Linux received `EIO` and the same
+fenced recovery request left the old grant reserved. The restarted voters
+refused a new writer. Ordinary clean handback still requires `FUSE_DESTROY`
+for a used mount. See [the supervisor procedure](../gateware/frame/README.md#recover-quorum-virtio-fs-after-a-guest-stops-abruptly).
+This covers guest loss with a live owner, not physical fencing or owner loss
+without a drain checkpoint.
 
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
