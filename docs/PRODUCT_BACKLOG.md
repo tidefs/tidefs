@@ -55892,10 +55892,12 @@ and exact grant return are unchanged.
 successor read the unchanged file. A write that had already committed
 still completed before the holder returned its grant.
 
-**Taken — session 6952, stop native clustered FUSE resize and rename preflight.**
-Interrupt the read-only checks before a size or name edit. Verify that
-the original grant returns without submitting the edit and that pending
-requests keep their existing recovery path.
+**Stop native clustered FUSE resize and rename before submission.** In
+the [held-reply tests](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),
+resize, truncating open, and rename returned `EINTR` on `SIGTERM` without
+submitting an edit. The holder returned its grant, and successors saw
+the original name and bytes. Lost-reply recovery still confirmed edits
+that had already committed.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called

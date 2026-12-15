@@ -2346,6 +2346,14 @@ The fixed holder returned `EINTR` and released grant 1 at index 6 while the
 reply was still held. The voter journals contained no edit, and a
 successor read the unchanged file.
 
+Run `--mounted --stop-before-edit` with `resize`, `truncate-open`, or
+`rename` to hold the reply to the read-only check before the edit. The
+baseline left each call blocked after `SIGTERM`. The fixed holder returned
+`EINTR` and released grant 1 at index 6 while the reply was still held.
+The voters recorded no edit. A successor saw the original name and bytes.
+The lost-reply controls still recovered a committed rename or truncate
+without submitting the edit again.
+
 Run `--mounted --stop-during-edit` to pause a committed overwrite reply
 and send `SIGTERM` before delivering it. The signal stays pending while
 the reply is held. After delivery, the original `pwrite` succeeds and

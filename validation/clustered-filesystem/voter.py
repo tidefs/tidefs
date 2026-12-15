@@ -298,6 +298,8 @@ def main():
                    help='send SIGTERM while a mounted metadata observation waits for quorum')
     p.add_argument('--stop-before-write', action='store_true',
                    help='send SIGTERM while WRITE waits for the read-only inode check')
+    p.add_argument('--stop-before-edit', choices=('resize', 'truncate-open', 'rename'),
+                   help='send SIGTERM while a size or name edit waits for its read-only check')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -509,8 +511,11 @@ def main():
         gate_opcode = 'OPENDIR'
     if args.stop_before_write:
         gate_opcode = 'WRITE'
+    preflight = args.stop_before_edit
+    if preflight:
+        gate_opcode = {'resize': 'SETATTR', 'truncate-open': 'OPEN', 'rename': 'RENAME'}[preflight]
     observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir,
-                         metadata is not None, args.stop_before_write)
+                         metadata is not None, args.stop_before_write, preflight is not None)
     stop_observation = any(observation_stops)
     if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
@@ -1519,7 +1524,8 @@ def main():
                     open_file.restype = ctypes.c_int
                     path, flags = {
                         'LOOKUP': (target / 'missing-during-stop', os.O_PATH),
-                        'OPEN': (target / 'source', os.O_RDONLY),
+                        'OPEN': (target / 'source', os.O_WRONLY | os.O_TRUNC
+                                 if preflight == 'truncate-open' else os.O_RDONLY),
                         'OPENDIR': (target, os.O_RDONLY | os.O_DIRECTORY),
                     }[gate_opcode]
                     fd = open_file(os.fsencode(path), flags)
@@ -1545,10 +1551,24 @@ def main():
                     count = pwrite(fd, patch, len(patch), 7)
                     return count, ctypes.get_errno() if count < 0 else None
 
+                def resize_once(fd):
+                    truncate = libc.ftruncate
+                    truncate.argtypes = [ctypes.c_int, ctypes.c_int64]
+                    truncate.restype = ctypes.c_int
+                    status = truncate(fd, 0)
+                    return status, ctypes.get_errno() if status < 0 else None
+
+                def rename_once():
+                    rename = libc.rename
+                    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+                    rename.restype = ctypes.c_int
+                    status = rename(os.fsencode(target / 'source'), os.fsencode(target / 'stop-destination'))
+                    return status, ctypes.get_errno() if status < 0 else None
+
                 fd = None
                 if gate_opcode == 'GETATTR':
                     fd = os.open(target if metadata == 'root' else target / 'source', os.O_PATH)
-                elif gate_opcode == 'WRITE':
+                elif gate_opcode in ('WRITE', 'SETATTR'):
                     fd = os.open(target / 'source', os.O_RDWR)
                 elif not gate_opcode:
                     fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
@@ -1561,6 +1581,10 @@ def main():
                                 calling = pool.submit(stat_once, fd)
                             elif gate_opcode == 'WRITE':
                                 calling = pool.submit(write_once, fd)
+                            elif gate_opcode == 'SETATTR':
+                                calling = pool.submit(resize_once, fd)
+                            elif gate_opcode == 'RENAME':
+                                calling = pool.submit(rename_once)
                             else:
                                 calling = pool.submit(open_once)
                         else:
@@ -1637,7 +1661,7 @@ def main():
                         'SIGTERM changed the committed edit history')
             successor = start_mount(2)
             mounted.append(successor)
-            if args.stop_during_listing or args.stop_during_opendir:
+            if args.stop_during_listing or args.stop_during_opendir or preflight == 'rename':
                 require(os.listdir(successor[0]) == ['source'], 'successor listed different names')
             require((successor[0] / 'source').read_bytes() == expected, 'successor read different bytes')
             sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
