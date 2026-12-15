@@ -152,6 +152,21 @@ receipt write did not remove the need for the old and new placement trees
 to coexist until selection. Do not carry the new leaf layout into the
 replacement design or claim native recovery from the successful build.
 
+#### Try another layout before refusing an exact mapped overwrite
+
+Free bytes are not interchangeable with free sectors. New rows can occupy a
+sector that contains no other surviving data, while an old row may release
+nothing because it shares a sector with a retained row. Keep the existing
+placement first. On a clean physical no-fit for a fully funded replacement,
+the Store may quote once from the other ends of its existing free gaps, with
+the same complete dependency set and unchanged claims. Reuse the same staging
+and exact successor checks. Neither quote can stage over predecessor data or
+inherit a partial write from the other; once the first write starts, never
+try another layout. Recovery still elects the existing selector and needs no
+knowledge of placement order. Bound this work to the existing small exact
+named fallback. Measure the selected alternative and the refusal at both
+layouts separately from file progress and ordinary write latency.
+
 #### Repack the selected placement tree during an existing truncate turn
 
 A whole-sector census of the private mapped singleton on VM 104 verified

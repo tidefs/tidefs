@@ -42575,6 +42575,16 @@ contents, and do not write on read-only reopen. This covers the private
 Store allocator, not FUSE transport, buffered manifest charging, or
 clustered block handback.
 
+**Taken — session three, try a second physical layout for an exact mapped volume replacement.**
+The private VM 104 Strict run found a named overwrite whose exact successor
+missed the unchanged recovery-plus-peer floor by 217 bytes. Test one bounded
+alternative over the same free sectors before reporting a clean refusal.
+Keep the exact predecessor names, grants, retirement set, and selecting
+barriers. This is the Store quote for an already assembled replacement, not
+new file credit, a cold sibling victim search, or an extra publication.
+Exercise repeated actual ublk writes with FUSE refill and compare exact cold
+recovery. Do not claim that a passing named arm fixes short file lengths.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
