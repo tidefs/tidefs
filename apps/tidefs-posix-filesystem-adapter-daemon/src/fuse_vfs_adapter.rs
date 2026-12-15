@@ -3933,7 +3933,7 @@ impl FuseVfsAdapter {
         fh: u64,
         buffered: bool,
         reply: ReplyData,
-        fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>)>,
+        fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>, Option<u32>)>,
         timer: crate::observability::LatencyTimer<'static>,
     ) {
         let (done, completion) = std::sync::mpsc::channel::<()>();
@@ -3948,10 +3948,11 @@ impl FuseVfsAdapter {
             match result {
                 Ok(data) => {
                     let reply_bytes = &data.bytes[..data.reply_len];
-                    if let Some((ticket, plan, window)) = fill {
-                        match window.filter(|_| data.bytes.len() > data.reply_len) {
-                            Some(page) => ticket.install_forward(page, &data.bytes),
-                            None => Self::install_read_fill(ticket, plan, window, data.visible_size, reply_bytes),
+                    if let Some((ticket, plan, window, ascending)) = fill {
+                        if let Some(page) = window.or(ascending).filter(|_| data.bytes.len() > data.reply_len) {
+                            ticket.install_forward(page, &data.bytes, ascending.is_none());
+                        } else if ascending.is_none() {
+                            Self::install_read_fill(ticket, plan, window, data.visible_size, reply_bytes);
                         }
                     }
                     reply.data(reply_bytes);
@@ -6153,12 +6154,12 @@ impl FuseVfsAdapter {
         let probe = if retain {
             ReadCache::probe(
                 &self.page_cache, ino, plan.offset, plan.size, through_eof, copy_hit,
-                || (timer.elapsed(), fixed_page.then(|| timer.started())),
+                fixed_page.then(|| timer.started()), || timer.elapsed(),
             )
         } else {
             None
         };
-        let (fill_ticket, repeated_window, recent_page_hit) = match probe {
+        let (mut fill_ticket, repeated_window, ascending, recent_page_hit) = match probe {
             Some(ReadProbe::Hit(data, elapsed)) => {
                 if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
@@ -6167,8 +6168,10 @@ impl FuseVfsAdapter {
                 }
                 return Ok(Some(data));
             }
-            Some(ReadProbe::Miss { ticket, window, recent_page_hit }) => (ticket, window, recent_page_hit),
-            None => (None, None, false),
+            Some(ReadProbe::Miss { ticket, window, ascending, recent_page_hit }) => {
+                (ticket, window, ascending, recent_page_hit)
+            }
+            None => (None, None, None, false),
         };
 
         if let Some(reply) = reply.filter(|_| {
@@ -6178,16 +6181,20 @@ impl FuseVfsAdapter {
                 && self.fixed_host_reader()
                 && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
         }) {
-            let repeated_page_fill = fixed_page && repeated_window.is_some() && fill_ticket.is_some();
+            let forward = fixed_page && repeated_window.or(ascending).is_some() && fill_ticket.is_some();
             if let Some(start) = self.prepare_host_pinned_read(
-                &resolved_engine_fh, plan.offset, plan.size, true, repeated_page_fill,
+                &resolved_engine_fh, plan.offset, plan.size, true, forward,
             ) {
-                let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
+                let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window, ascending));
                 self.start_host_pinned_read(start, fh, true, reply.take().expect("FUSE read reply"), fill, timer);
                 return Ok(None);
             }
         }
 
+        if ascending.is_some() {
+            // Only the pinned worker can supply verified extra pages.
+            drop(fill_ticket.take());
+        }
         let caller = caller();
         let ctx = caller.borrow();
         let mut has_block_volume = false;

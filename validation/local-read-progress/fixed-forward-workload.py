@@ -33,15 +33,15 @@ def write(path, data):
         os.fsync(f.fileno())
 
 
-def measure(pool, phase, layout, pressure, order, files, fillers, build, reread):
+def measure(pool, phase, layout, pressure, order, files, fillers, build, reread, ascending):
     pool.mount(phase, '--read-only', '--active-worker-limit', '3')
     try:
-        return on_mount(pool, layout, pressure, order, files, fillers, build, reread)
+        return on_mount(pool, layout, pressure, order, files, fillers, build, reread, ascending)
     finally:
         pool.export()
 
 
-def on_mount(pool, layout, pressure, order, files, fillers, build, reread):
+def on_mount(pool, layout, pressure, order, files, fillers, build, reread, ascending):
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     assert order and len(order) % 2 == 0
 
@@ -87,12 +87,20 @@ def on_mount(pool, layout, pressure, order, files, fillers, build, reread):
         hot_ns, search_ns, follow_ns = [], [], []
         for step, index in enumerate(order):
             fd, data = fds[index], files[index][1]
-            for _ in range(2):
-                hot_ns.append(read(hot, 0, PAGE, pool.payload))
-                search_ns.append(read(fd, START, PAGE, data[START:START + PAGE]))
-            offsets = NEAR if layout == 'nearby' or (layout == 'half' and step % 2 == 0) else FAR
-            for at in offsets:
-                follow_ns.append(read(fd, at, PAGE, data[at:at + PAGE]))
+            nearby = layout == 'nearby' or (layout == 'half' and step % 2 == 0)
+            if ascending:
+                offsets = (START, *NEAR) if nearby else (START, *FAR)
+                if layout == 'descending':
+                    offsets = tuple(reversed((START, *NEAR)))
+                for at in offsets:
+                    hot_ns.append(read(hot, 0, PAGE, pool.payload))
+                    follow_ns.append(read(fd, at, PAGE, data[at:at + PAGE]))
+            else:
+                for _ in range(2):
+                    hot_ns.append(read(hot, 0, PAGE, pool.payload))
+                    search_ns.append(read(fd, START, PAGE, data[START:START + PAGE]))
+                for at in (NEAR if nearby else FAR):
+                    follow_ns.append(read(fd, at, PAGE, data[at:at + PAGE]))
         after = snapshot()
         reread_ns = 0
         reread_misses = 0
@@ -113,7 +121,14 @@ def on_mount(pool, layout, pressure, order, files, fillers, build, reread):
     assert all(delta[key] == 0 for key in ('sibling_grants', 'sibling_evictions')), delta
     if build != 'trim' or not pressure:
         assert delta['window_trims'] == 0, delta
-    if build != 'one-page':
+    if ascending:
+        assert not any(delta[k] for k in ('evictions', 'window_trims', 'sibling_grants', 'sibling_evictions')), delta
+        assert reread_misses == 0, (reread_misses, delta)
+        if build == 'ascending' and layout in ('nearby', 'half'):
+            assert touched > 0 and installed > 0, delta
+        else:
+            assert installed == touched == delta['forward_fill_attempts'] == 0, delta
+    elif build != 'one-page':
         assert delta['forward_fill_attempts'] > 0 and installed > 0, delta
         assert 0 <= delta['forward_fill_fallbacks'] <= delta['forward_fill_attempts'], delta
         assert (touched == 0) == (layout == 'far'), delta
@@ -147,7 +162,9 @@ def main(args):
         arms.append(('trim', args.trim))
     if args.headroom:
         arms.append(('headroom', args.headroom))
-    layouts = ('nearby', 'half', 'far')
+    if args.ascending:
+        arms = [('forward', args.forward), ('ascending', args.ascending)]
+    layouts = ('nearby', 'half', 'far', 'descending') if args.ascending else ('nearby', 'half', 'far')
     with tempfile.TemporaryDirectory(prefix='fixed-forward-workload-', dir=args.scratch) as root, ExitStack() as stack:
         pool = Pool(args.forward, Path(root) / 'pool', b's')
         stack.callback(pool.close)
@@ -178,7 +195,8 @@ def main(args):
                             continue
                         pool.cli = cli
                         phase = f'{trial}-{layout}-{pressure}-{label}'
-                        result = measure(pool, phase, layout, pressure, order, files, fillers, label, bool(args.trim or args.headroom))
+                        result = measure(pool, phase, layout, pressure, order, files, fillers, label,
+                                         bool(args.trim or args.headroom or args.ascending), bool(args.ascending))
                         print(json.dumps(dict(build=label, round=trial, layout=layout, pressure=pressure, **result)), flush=True)
 
 
@@ -190,6 +208,7 @@ if __name__ == '__main__':
     variant = p.add_mutually_exclusive_group()
     variant.add_argument('--trim', type=Path, help='add a suffix-trim build and reread the cached files')
     variant.add_argument('--headroom', type=Path, help='add a demand-headroom build and reread the cached files')
+    variant.add_argument('--ascending', type=Path, help='compare unique nearby reads with their pressure controls')
     args = p.parse_args()
     args.forward = args.forward.resolve(strict=True)
     args.one_page = None if args.one_page == Path('-') else args.one_page.resolve(strict=True)
@@ -197,5 +216,7 @@ if __name__ == '__main__':
         args.trim = args.trim.resolve(strict=True)
     if args.headroom:
         args.headroom = args.headroom.resolve(strict=True)
+    if args.ascending:
+        args.ascending = args.ascending.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)
     main(args)

@@ -401,6 +401,7 @@ pub(super) enum ReadProbe<'a, T> {
     Miss {
         ticket: Option<FillTicket<&'a Mutex<ReadCache>>>,
         window: Option<u32>,
+        ascending: Option<u32>,
         recent_page_hit: bool,
     },
 }
@@ -446,7 +447,7 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
 
     // Take the wider fill only with spare local credit. On refusal, the
     // demanded page still follows the ordinary replacement policy.
-    pub(super) fn install_forward(mut self, page: u32, data: &[u8]) {
+    pub(super) fn install_forward(mut self, page: u32, data: &[u8], allow_demand_fallback: bool) {
         let Some(slot) = self.slot.take() else { return };
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
@@ -462,7 +463,9 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
                 cache.record_fill(pending.inode, shape, len, FillFunding::Local);
             } else {
                 stats.forward_fill_fallbacks = stats.forward_fill_fallbacks.saturating_add(1);
-                cache.fill_shape(pending.inode, shape, &data[..PAGE_BYTES], LIVE_HISTORY_TAG);
+                if allow_demand_fallback {
+                    cache.fill_shape(pending.inode, shape, &data[..PAGE_BYTES], LIVE_HISTORY_TAG);
+                }
             }
         }
     }
@@ -2079,13 +2082,14 @@ impl ReadCache {
     }
 
     /// Check demand while the probe lock is held. A scan changes only these hints.
-    pub(crate) fn repeated_window(
-        &mut self,
-        ino: u64,
-        offset: u64,
-        size: u32,
-        generation: u64,
-    ) -> Option<u32> {
+    #[cfg(test)]
+    fn repeated_window(&mut self, ino: u64, offset: u64, size: u32, generation: u64) -> Option<u32> {
+        self.observe_window_miss(ino, offset, size, generation, false)?.0
+    }
+
+    fn observe_window_miss(
+        &mut self, ino: u64, offset: u64, size: u32, generation: u64, fixed_page: bool,
+    ) -> Option<(Option<u32>, Option<u32>)> {
         let page = u32::try_from(offset / WINDOW_UNIT).ok()?;
         if u64::from(page) * WINDOW_UNIT != offset {
             return None;
@@ -2115,6 +2119,10 @@ impl ReadCache {
                 older_delta: 0, cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
                 displaced: [0; DISPLACED_PAGES], displaced_len: 0,
             });
+        // A summary can restore repeat evidence, not an active ascending run.
+        let ascending = fixed_page && size.get() as u64 == WINDOW_UNIT && !restored
+            && miss.previous_body != 0 && miss.previous_body.checked_add(1) == Some(miss.body)
+            && miss.body.checked_add(1) == Some(page);
         miss.cycle = false;
         let history = miss.size == size && miss.displaced_index(page).is_some();
         if history {
@@ -2150,7 +2158,7 @@ impl ReadCache {
         if restored && repeat {
             self.stats.window_summary_repeats = self.stats.window_summary_repeats.saturating_add(1);
         }
-        repeat.then_some(page)
+        Some((repeat.then_some(page), (ascending && !repeat).then_some(page)))
     }
 
     pub(crate) fn fill(
@@ -2769,39 +2777,41 @@ impl ReadCache {
         size: u32,
         through_eof: bool,
         copy_hit: impl FnOnce(&[u8]) -> T,
-        sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
+        started: Option<std::time::Instant>,
+        elapsed: impl FnOnce() -> std::time::Duration,
     ) -> Option<ReadProbe<'_, T>> {
-        let (slot, window, recent_page_hit) = {
+        let (slot, window, ascending, recent_page_hit) = {
             let mut state = cache.lock().ok()?;
             if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
-                let (spent, page_start) = sample();
-                if let Some(start) = page_start.filter(|_| !data.as_ref().is_empty()) {
+                let spent = elapsed();
+                if let Some(start) = started.filter(|_| !data.as_ref().is_empty()) {
                     state.fixed_page_hit = Some(start);
                 }
                 state.record_probe_time(true, spent);
                 return Some(ReadProbe::Hit(data, spent));
             }
-            let window = if through_eof && size != 0 {
-                state.repeated_window(ino, offset, size, LIVE_HISTORY_TAG)
+            let recent_page_hit = started.zip(state.fixed_page_hit).is_some_and(|(start, hit)| {
+                start.checked_duration_since(hit).is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL)
+            });
+            let (window, ascending) = if through_eof && size != 0 {
+                state.observe_window_miss(ino, offset, size, LIVE_HISTORY_TAG, recent_page_hit)
+                    .unwrap_or_default()
             } else {
-                None
+                (None, None)
             };
-            // No other miss can become a whole-file or repeated-window fill.
-            let slot = if size != 0 && (offset == 0 || window.is_some()) {
+            // Only these misses can retain a copy. The ascending fill is optional.
+            let slot = if size != 0 && (offset == 0 || window.is_some() || ascending.is_some()) {
                 state.reserve_fill(ino)
             } else {
                 None
             };
-            let (spent, page_start) = sample();
-            state.record_probe_time(false, spent);
-            let recent_page_hit = page_start.zip(state.fixed_page_hit).is_some_and(|(start, hit)| {
-                start.checked_duration_since(hit).is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL)
-            });
-            (slot, window, recent_page_hit)
+            state.record_probe_time(false, elapsed());
+            (slot, window, ascending, recent_page_hit)
         };
         Some(ReadProbe::Miss {
             ticket: slot.map(|slot| FillTicket { cache, slot: Some(slot) }),
             window,
+            ascending,
             recent_page_hit,
         })
     }
@@ -3027,6 +3037,42 @@ mod tests {
     }
 
     #[test]
+    fn ascending_forward_requires_fresh_adjacent_body_misses() {
+        for (pages, expected) in [(vec![3, 4, 5], Some(5)), (vec![5, 4, 3], None),
+                                  (vec![1, 3, 4], None), (vec![0, 1, 2], None)] {
+            let mut state = ReadCache::new(4);
+            let hints: Vec<_> = pages.into_iter().map(|page| {
+                state.observe_window_miss(7, page * WINDOW_UNIT, PAGE_BYTES as u32, 1, true)
+                    .unwrap().1
+            }).collect();
+            assert_eq!(hints, [None, None, expected]);
+        }
+        let mut state = ReadCache::new(4);
+        for (page, generation, fixed, invalidated) in [
+            (2, 1, true, false), (3, 1, true, false), (4, 2, true, false),
+            (5, 2, true, false), (6, 2, false, false), (7, 2, true, true),
+        ] {
+            if invalidated { state.invalidate(7); }
+            assert_eq!(state.observe_window_miss(7, page * WINDOW_UNIT, PAGE_BYTES as u32,
+                                                 generation, fixed).unwrap().1, None);
+        }
+    }
+
+    #[test]
+    fn ascending_forward_refusal_leaves_no_demand_fill_or_charge() {
+        let governor = Governor::mounted_read_cache();
+        let mut state = ReadCache::with_byte_limit(1, 2 * PAGE_BYTES);
+        assert!(state.set_budget(governor.clone(), [1; 16].into()));
+        let cache = Mutex::new(state);
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &[13; 8 * PAGE_BYTES], false);
+        let state = cache.into_inner().unwrap();
+        assert_eq!(state.used_bytes(), 0);
+        assert_eq!(state.stats.forward_fill_fallbacks, 1);
+        assert_eq!(state.stats.window_fills, 0);
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
     fn forward_fill_needs_local_room_and_a_live_ticket() {
         let data = [13; 8 * PAGE_BYTES];
         let page = 5;
@@ -3042,10 +3088,10 @@ mod tests {
             let cache = Mutex::new(state);
             let old = FillTicket::reserve(&cache, 7).unwrap();
             cache.lock().unwrap().invalidate(7);
-            old.install_forward(page, &data);
+            old.install_forward(page, &data, true);
             assert_eq!(governor.total_used(), 0);
             assert_eq!(cache.lock().unwrap().stats.forward_fill_attempts, 0);
-            FillTicket::reserve(&cache, 7).unwrap().install_forward(page, &data);
+            FillTicket::reserve(&cache, 7).unwrap().install_forward(page, &data, true);
             let mut state = cache.into_inner().unwrap();
             assert_eq!(state.used_bytes(), expected);
             assert_eq!(state.stats.window_fill_bytes, expected as u64);
@@ -3075,7 +3121,7 @@ mod tests {
         assert!(state.set_budget(governor.clone(), home));
         state.insert(1, [1; PAGE_BYTES], LIVE_HISTORY_TAG);
         let cache = Mutex::new(state);
-        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &[13; 8 * PAGE_BYTES]);
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &[13; 8 * PAGE_BYTES], true);
         let mut state = cache.into_inner().unwrap();
         assert_eq!(state.stats.forward_extra_retained_bytes, 3 * WINDOW_UNIT);
         for ino in 8..11 {
@@ -3094,7 +3140,7 @@ mod tests {
         assert!(state.set_budget(budget, [1; 16].into()));
         let cache = Mutex::new(state);
         let data = [13; 4 * PAGE_BYTES];
-        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &data);
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &data, true);
         let mut state = cache.into_inner().unwrap();
         let demand = 4 * WINDOW_UNIT;
         assert_eq!(size_of::<ReadCacheEntry>(), 32);

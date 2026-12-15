@@ -264,3 +264,29 @@ Proof.
 Qed.
 
 Print Assumptions complete_vectored_frame_stays_within_index.
+
+(* A speculative fill has no demand replacement or authority of its own. *)
+Definition ascending_window (left middle now : nat) : bool :=
+  (0 <? left) && (S left =? middle) && (S middle =? now).
+
+Definition admit_ascending (adjacent fixed live : bool) (verified room : nat) : nat :=
+  if adjacent && fixed && live && (2 <=? Nat.min verified room)
+  then Nat.min verified room else 0.
+
+Theorem admitted_ascending_fits_verified_spare_room a b c fixed live verified room :
+  let kept := admit_ascending (ascending_window a b c) fixed live verified room in
+  kept <> 0 -> 0 < a /\ b = S a /\ c = S b /\ fixed = true /\ live = true /\
+  2 <= kept /\ kept <= verified /\ kept <= room.
+Proof.
+  simpl. unfold admit_ascending, ascending_window.
+  destruct (((0 <? a) && (S a =? b) && (S b =? c)) && fixed && live &&
+            (2 <=? Nat.min verified room)) eqn:H; [|congruence].
+  rewrite !Bool.andb_true_iff in H.
+  destruct H as [[[[[A B] C] F] L] Rooms].
+  apply Nat.ltb_lt in A. apply Nat.eqb_eq in B, C. apply Nat.leb_le in Rooms.
+  repeat split; try congruence; try assumption.
+  - apply Nat.le_min_l.
+  - apply Nat.le_min_r.
+Qed.
+
+Print Assumptions admitted_ascending_fits_verified_spare_room.
