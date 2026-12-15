@@ -15,6 +15,7 @@ from pathlib import Path
 RAW_CHOICE_BYTES = 216
 FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
+symlink_only = sys.argv[-1] == '--symlink-only'
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
@@ -25,10 +26,10 @@ full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
+if symlink_only or live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -42,7 +43,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross'):
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-symlink'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -186,7 +187,7 @@ def fixture_targets(image, shape):
     # The fixture has a unique inode count for each shape. Use its last
     # signed root and selected manifest to target actual dependency bytes.
     # This is intentionally not an alternate admission reader.
-    num_inodes = {'inline': 3, 'indexed': 163, 'sparse': 4}[shape]
+    num_inodes = {'inline': 3, 'indexed': 163, 'sparse': 4, 'symlink': 6}[shape]
     candidates = []
     at = image.find(b'VLOSREC1')
     while at >= 0:
@@ -210,7 +211,20 @@ def fixture_targets(image, shape):
     manifest_at, manifest = current_dep(b'VLFSPLAN', u64(image, root + 60))
     end = manifest + u64(image, manifest_at + 24)
     rows = range(manifest + 36, end, 44)
-    if shape == 'indexed':
+    if shape == 'symlink':
+        targets = []
+        for row in rows:
+            if image[row:row+2] != b'\x05\0':
+                continue
+            frame, payload = current_dep(b'VFSCHNK1', u64(image, row + 36), image[row + 4:row + 36])
+            end = payload + u64(image, frame + 24)
+            if image[payload + 44:end] == b'../target':
+                targets.append(payload + 44)
+        target, = targets
+        # Like the other damage fixtures, target only the signed manifest's
+        # object. The mounted reader, not this locator, verifies its receipt.
+        yield 'symlink-target', target
+    elif shape == 'indexed':
         directory_pages = [current_dep(b'VFSDPAGE', u64(image, row + 36), image[row + 4:row + 36])[1]
                            for row in rows if image[row:row + 2] == b'\x08\x00']
         # Force tests to cover a real branch, not merely an indexed leaf.
@@ -1698,6 +1712,41 @@ if read_only_covered_only:
         donors.append((label, slot, donor))
     boot(disk, 'inline', 'cut')
     selected_before_retirement(disk, read_only=True, donors=donors)
+    raise SystemExit(0)
+
+
+def symbolic_link_handoff():
+    disk = work / 'same-member-symlink.raw'
+    with disk.open('xb') as f:
+        f.truncate(128 << 20)
+    boot(disk, 'inline', 'linkseed')
+    with disk.open('r+b', buffering=0) as f, mmap.mmap(f.fileno(), 0) as image:
+        before = hashlib.sha256(image).digest()
+        for phase in ('linknative', 'linkfuse', 'linkwrite'):
+            boot(disk, 'inline', phase)
+            assert hashlib.sha256(image).digest() == before, phase
+        at = dict(fixture_targets(image, 'symlink'))['symlink-target']
+        saved = image[at]
+        assert saved == ord('.')
+        try:
+            image[at] ^= 0x80
+            image.flush()
+            os.fsync(f.fileno())
+            damaged = hashlib.sha256(image).digest()
+            boot(disk, 'inline', 'linkdamaged')
+            assert hashlib.sha256(image).digest() == damaged
+        finally:
+            image[at] = saved
+            image.flush()
+            os.fsync(f.fileno())
+        boot(disk, 'inline', 'linknative', 'linkrestored')
+        assert hashlib.sha256(image).digest() == before
+    disk.unlink()
+    print('PASS ordinary native read-only symbolic link handoff and damaged-target refusal')
+
+
+if symlink_only:
+    symbolic_link_handoff()
     raise SystemExit(0)
 
 

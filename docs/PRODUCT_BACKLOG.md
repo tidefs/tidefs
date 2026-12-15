@@ -37752,15 +37752,34 @@ exact-package release pass is claimed by this Ubuntu handoff.
 
 ### M3: reopen FUSE-created symbolic links in the ordinary native VFS
 
-**Taken — session b851, ordinary read-only symlink handoff.** Reopen the
-same FUSE-created singleton dataset through a native read-only mount,
-with exact `readlink`, nofollow inode and link attributes, relative path
-resolution and a dangling target. Bind the bytes to the selected inode
-and receipted content; damage must not become a shorter target or a
-regular file. Cold read-only attempts leave the whole member unchanged.
-This covers shared-format read admission and Linux `get_link`, not
-writable symlink creation or editing, FUSE directory performance, or
-clustered VFS custody.
+The ordinary native read-only mount now admits the selected symlink inode
+and its exact authenticated target, without a format change. The reader
+requires dense target bytes with no embedded NUL and pins a terminated
+copy for Linux path resolution. Writable mounts containing symlinks are
+still refused before serving the dataset. Writable symlink creation and
+editing and cross-carrier coverage beyond this singleton remain open.
+
+The baseline refused the FUSE-created dataset without changing the member;
+FUSE cold-reopened the same bytes. With the candidate module built from
+`ff207006687cdc93bb94d4a424c2a7b7eca33a4d` on pinned Linux 7.3.8, both
+carriers read the exact relative, dangling and non-UTF-8 targets. Native
+also reported `DT_LNK`, followed the relative target, and refused the
+selected target corruption without changing the member. Restoring the
+byte restored the read. The focused run checked mode, owner, size, blocks,
+link count, and `O_PATH | O_NOFOLLOW`. The existing live regular-file
+damage checks still passed. The four Rocq 9.1.1 obligations in
+`NativeReadlink.v` model byte projection and refusal after authentication.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Baseline manifest | `677b3ef8945a1f7d89e507869c372069eaecdc6cf13ea999ecfe1c71f634c1c3` |
+| Candidate package inputs and module manifest | `b29fce7279dbb673ac88e56ac8a2254262c076e2a08d7c7d7058c76fabb72056` |
+| Same baseline member rerun | `a5c708da70f1377378fd5e149473c8f34e29b5e0586679b9fb4b796a165374f9` |
+| Repository fixture and regular-file regression | `3df8be3ffad6f667a651953891de06f98d15545e73e4fe5d37c12ac0725855af` |
+| Closed proof inputs | `a1268506fb631b4680ae66d7a5619d0bcc1e48da976ca4a99ffea251224496d2` |
+
+This is scoped mounted evidence, not an exact integrated master-package
+run, physical power-loss acceptance, or performance qualification.
 
 ### M3: native VFS read-only handoff with a neighboring volume
 

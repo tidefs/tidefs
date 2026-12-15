@@ -46,6 +46,15 @@ must refuse the mount without changing the member. The fixture restores
 the bytes between boots. A final boot for each layout reopens that member
 through FUSE and checks the names, file bytes and modes.
 
+Pass `--symlink-only` to run the ordinary read-only symbolic link handoff.
+The fixture seeds a 128 MiB disposable member with host FUSE, then cold
+reopens it through native VFS and FUSE. It checks full and short `readlink`,
+nofollow metadata, native `DT_LNK`, relative resolution, and a dangling
+target. It separately corrupts the selected link body, requires native
+mount refusal, and verifies that the restored image opens again. It also
+requires writable native admission to refuse this dataset. Every attempt
+after the seed must leave the entire member unchanged.
+
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
 absent names on the live named inline mount. It checks the applied umask,
 parent link count and timestamps, duplicate and non-UTF-8 name refusal, and

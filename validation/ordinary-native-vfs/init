@@ -81,6 +81,49 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
+linkseed|linkfuse|linknative|linkdamaged|linkwrite)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    [ "$($bb cat /sys/block/vda/size)" = 262144 ]
+    $bb insmod /vfs.ko
+    case "$phase" in
+    linkseed)
+        tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+        tidefsctl filesystem create "$target" --no-mount --devices "$f"
+        import
+        /bin/check-symlink seed
+        export_pool;;
+    linkfuse)
+        tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+        pid=$!
+        i=0
+        until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+            i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 93; fi
+            $bb sleep 0.05
+        done
+        tidefsctl filesystem mount "$target" /child --read-only
+        /bin/check-symlink fuse
+        export_pool;;
+    linknative|linkdamaged|linkwrite)
+        access=read-only
+        [ "$phase" != linkwrite ] || access=range-writes
+        tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+        if [ "$phase" = linknative ]; then
+            tidefsctl filesystem mount "$target" /child --owner kernel --read-only
+            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            /bin/check-symlink native
+            $bb umount /child
+        else
+            if tidefsctl filesystem mount "$target" /child --owner kernel "--$access" >/refusal 2>&1; then exit 90; fi
+            if [ "$phase" = linkdamaged ]; then
+                $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
+            else
+                $bb grep -Fi 'Operation not supported' /refusal
+            fi
+            ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+        fi
+        tidefsctl pool export "$p" --owner kernel;;
+    esac
+    echo "M3:ordinary-named-$phase-verified";;
 crossseed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"
     tidefsctl filesystem create "$target" --no-mount --devices "$f"
