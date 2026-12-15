@@ -1634,6 +1634,56 @@ not unforced throughput or a comparison with OpenZFS or Ceph. The four
 focused filesystem and 156 adapter tests, Clippy, and the Rocq check of
 `CachedWholeFileRead.v` passed.
 
+
+### Attribute the writable direct READ reply wait
+
+Pinned member I/O does not make the entire writable read independent.
+`prepare_fixed_open_read` dispatches the qualified read to a per-Pool
+member worker. After the worker drops its raw read lease, the writable
+arm calls `complete_mutable_open_read`. That function borrows the Pool
+owner to check the publication fence and the current dataset, view,
+and handle binding. On a stale view or an unavailable detached result,
+it reads the inode under that guard. The mount's worker credit and the
+FUSE reply are outstanding while the worker waits.
+
+Run `writable-read-reply.py TIDEFSCTL SCRATCH free|held` as root in a
+private Linux mount namespace with a fresh `/run` tmpfs. The fixture
+opens a direct handle on a writable, no-atime singleton. It holds the
+read worker before its first member payload transfer. In the held arm,
+a sibling write and `fsync()` reach a separate member-sync gate before
+the fixture releases the read. The hook records each successful payload
+transfer after the member syscall returns, with the worker's thread ID.
+
+| Observation | No sibling sync | Sibling sync held |
+| --- | ---: | ---: |
+| Two payload transfers returned on the read worker | 3/3 | 3/3 |
+| Read replied without releasing a sibling sync | 3/3 | 0/3 |
+| Worker waited in `futex_do_wait` after both transfers | Not sampled | 3/3 |
+| Exact 256 KiB result and byte-exact cold reopen after owner kill | 3/3 | 3/3 |
+
+All held reads stayed pending through a 500 ms observation window after
+the worker had reached the futex. Both member calls returned 131,340
+bytes per read before that wait. Reads and syncs finished after release.
+The futex channel alone does not identify a lock. The stock source puts
+an owner acquisition between these transfers and the writable reply,
+and the independent sync gate changes whether the result can pass it.
+Companion `fixed-read.py progress --check-activity --writable` cases for
+`overwrite`, `truncate`, and `rollback` returned the newly selected bytes
+or EOF, not the captured predecessor. They also verified reopen.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS source | `7c76820f131041892922912a70cfe2580b0aa134` |
+| First mounted pair | `7de1b24ae56b2ad3649a4c209e295aabf309d95c68510248781d19277736d19c` |
+| Two further pairs and three change controls | `f11aad506d0ecb828bfcd5c563cb8df5cfd06790470da69029e11d5511e9e16e` |
+| Binary and fixture manifest | `157487db6de2e8c2aed6aacf521a7b39412264c3c9264a32c19acd510ab7f4d1` |
+| Linux | `7.0.0-44-generic` |
+
+The forced holds locate one dependency on the ordinary path. They do not
+qualify unforced latency, shared workers across Pool processes, or OpenZFS
+parity. See [the read completion design](../../docs/design/local-fuse-concurrency.md#separate-writable-read-completion-from-the-owner)
+for the boundary a change must preserve.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

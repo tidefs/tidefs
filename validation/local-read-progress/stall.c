@@ -37,6 +37,7 @@ static int stall_member_path(int fd, int second_gate, const char *member) {
         : second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
     if (!member || !arm || !ready || !release || access(arm, F_OK)) return 0;
     const char *worker = getenv("TIDEFS_TEST_STALL_WORKER");
+    if (!worker && second_gate == 0) worker = getenv("TIDEFS_TEST_STALL_FIRST_WORKER");
     if (worker) {
         char name[16];
         if (prctl(PR_GET_NAME, name) || strncmp(worker, name, strlen(worker))) return 0;
@@ -412,6 +413,15 @@ ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset) {
         }
     }
     ssize_t result = real(fd, iov, count, offset);
+    const char *trace = getenv("TIDEFS_TEST_FIXED_REPLY_TRANSFERS");
+    const char *worker = getenv("TIDEFS_TEST_STALL_FIRST_WORKER");
+    if (trace && worker && arm && member && !access(arm, F_OK) && exact_member(fd, member)) {
+        char name[16];
+        if (!prctl(PR_GET_NAME, name) && !strncmp(worker, name, strlen(worker))) {
+            int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+            if (log < 0 || dprintf(log, "%d %zd\n", gettid(), result) < 0 || close(log)) _exit(197);
+        }
+    }
     if (manifest && !strcmp(manifest, "shrink-tail") && result > (ssize_t)iov[0].iov_len)
         stall_shrink_tail(fd, iov[1].iov_base, (size_t)result - iov[0].iov_len);
     return result;

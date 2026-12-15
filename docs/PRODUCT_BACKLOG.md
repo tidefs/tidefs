@@ -32492,11 +32492,13 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
-**Taken — Pavel Snajdr, writable direct READ completion wait.** Hold
-an already-admitted member read and an unrelated file's sync on the
-stock FUSE carrier. Release the read first and test whether its verified
-result can reply before the sync releases the Pool owner. Keep view
-withdrawal, cache refresh, and publication unchanged during attribution.
+**Measured — a writable direct READ still waits after member I/O.**
+In [three mounted pairs](../validation/local-read-progress/README.md#attribute-the-writable-direct-read-reply-wait),
+a scrub-free, preopened direct READ finished both payload transfers and
+still waited for a sibling's held member sync. The current Pool owner
+check protects view and fence semantics. Keep it until a replacement
+pass on the real mount can reject stale bytes without reacquiring the
+owner on a successful, unchanged read. No runtime change.
 
 **Writable Linux FUSE can revalidate a pinned direct read at completion.**
 With `noatime`, a clean singleton open view, and optional worker credit,

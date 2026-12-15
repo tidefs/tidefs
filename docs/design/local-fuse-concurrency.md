@@ -590,6 +590,45 @@ codec direction and the Pool roles. Reject a design that needs a fresh
 ingress entry on completion, grows retained bytes beyond the configured
 bounds, or occupies a foreground worker while waiting on compute.
 
+
+## Separate writable read completion from the owner
+
+An ordinary writable direct read can finish both member transfers and
+still wait for a disjoint `fsync()` on the Pool owner. The
+[mounted attribution](../../validation/local-read-progress/README.md#attribute-the-writable-direct-read-reply-wait)
+locates the wait after payload I/O. Raising the number of optional
+workers does not remove this dependency. The current guard also enforces
+real authority: the existing read reselects bytes or EOF if an overwrite,
+truncate, or rollback withdrew the view while the read was in flight.
+
+For a successful exact result, test a narrow completion check against the
+retained view and an owner-published fence. Use the existing dataset, view,
+and handle generation together. A local change must withdraw its affected
+views before their new bytes or EOF become visible. A Pool-wide invalidation
+must close that check before an uncertain publication can authorize another
+reply. An implementation needs an explicit order between withdrawal,
+fencing, and acceptance of a result. Today the fence is read under the
+owner, and a registry match by itself does not prove that the Pool can
+complete a read. Audit every caller that can change the fence, including
+volume flush and lifecycle paths, before testing a split. Keep raw pin
+custody separate: it protects addresses until the worker has finished
+reading, not the authority of the resulting bytes.
+
+Keep the current authoritative read when a result cannot pass the narrow
+check. Do not retry on the shared payload worker while holding the raw pin
+or charging new data ingress. When the check is eventually off-owner, make
+sure a stale result that needs the owner cannot take all host read worker
+threads out of service. Keep the existing reply and its charged storage
+until the completion is delivered or discarded. This is a proposed seam,
+not a claim that the current per-Pool worker is host-wide.
+
+The first mounted gate must return the exact 256 KiB reply before releasing
+the sibling sync in all held pairs. Repeat the overwrite, truncate, rollback,
+and exact reopen controls. Add a publication-fence cut, a stale handle
+control, and a two-Pool capacity test before expanding the route. An injected
+hold establishes progress only; qualify production timing with the matched
+foreground workload and OpenZFS at the same persistence boundary.
+
 ## Host executor completion custody
 
 Start with positioned reads of exact immutable member ranges. The Pool
