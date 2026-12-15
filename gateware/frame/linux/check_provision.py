@@ -831,6 +831,19 @@ def quorum_preboot(spec, profile):
             with path.open('rb') as state:
                 return load_history(state.fileno(), binding(selection))
 
+        def inspect(args, port, expected=None):
+            inspected = sp.run([*args[:-1], '--inspect-history', port, args[-1]],
+                               stdin=sp.DEVNULL, capture_output=True, timeout=5)
+            if expected is None:
+                require(inspected.returncode == 1 and not inspected.stdout,
+                        'inspection reported a locked or damaged history')
+                return
+            session, generation, unresolved = expected
+            require(inspected.returncode == 0 and json.loads(inspected.stdout) == {
+                'event': 'attachment-history', 'device': port, 'session': session,
+                'generation': generation, 'unresolved': unresolved,
+            }, 'inspection did not report the exact attachment history')
+
         def receive_serial_boot(fd):
             frame = bytearray()
             size = 13 + 128 + 2 * GRANT + 4
@@ -848,6 +861,7 @@ def quorum_preboot(spec, profile):
         damaged = file_before[:-1]
         live[1][2].write_bytes(damaged)
         try:
+            inspect(args, 'file')
             refused = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
             require(not select.select([serial], [], [], 0)[0], 'damaged history attempted BOOT')
             require(live[0][2].read_bytes() == block_before and live[1][2].read_bytes() == damaged,
@@ -878,9 +892,11 @@ def quorum_preboot(spec, profile):
 
         # A fresh pair reaches serial BOOT, but gets no acknowledgement.
         serial, args, fds = launch_inputs(1, 1)
+        inspect(args, 'block', (1, closed, False))
         with sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, pass_fds=fds) as child:
             try:
                 require(receive_serial_boot(serial), 'fresh holders did not send a valid BOOT')
+                inspect(args, 'block')
                 out, err = child.communicate(timeout=18)
                 require(child.returncode == 1 and not out and b'TimeoutError' in err,
                         'uncertain BOOT produced a positive receipt')
@@ -890,10 +906,15 @@ def quorum_preboot(spec, profile):
         session, opened, busy = history(0)
         require(session == 2 and opened >= closed and busy,
                 'uncertain BOOT cleared or changed the block attachment history')
-        file_session, _, file_busy = history(1)
+        file_session, file_opened, file_busy = history(1)
         require(file_session == 1 and file_busy,
                 'uncertain BOOT cleared or changed the file attachment history')
         print('PASSED uncertain BOOT retained both grants without unused-return', flush=True)
+        before = [path.read_bytes() for _, _, path, _ in live]
+        inspect(args, 'block', (session, opened, True))
+        inspect(args, 'file', (file_session, file_opened, True))
+        require(before == [path.read_bytes() for _, _, path, _ in live], 'inspection changed a history')
+        print('PASSED inspection found both exact sessions after lost BOOT without modifying histories', flush=True)
 
 
 def quorum_block(kernel, initrd, card, peer, cli, work, spec):
