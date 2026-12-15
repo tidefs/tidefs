@@ -32496,6 +32496,12 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
+**Taken — Pavel Snajdr, writable direct READ completion authority.**
+Try a narrow off-owner completion for an unchanged mounted direct read.
+Use live fence state and the exact retained binding, not a sampled copy
+of Pool authority. Retain the guarded fallback and test the held sibling
+sync, superseded views, and sync failure. No worker transport change.
+
 **Measured — a writable direct READ still waits after member I/O.**
 In [three mounted pairs](../validation/local-read-progress/README.md#attribute-the-writable-direct-read-reply-wait),
 a scrub-free, preopened direct READ finished both payload transfers and
