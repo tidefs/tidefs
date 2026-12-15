@@ -7312,22 +7312,39 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
-    check_stranded_orphan_receipt_recovery(2);
+    check_orphan_receipt_recovery(OrphanMarkerCut::MirrorMissingPrimary);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn singleton_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
-    check_stranded_orphan_receipt_recovery(1);
+    check_orphan_receipt_recovery(OrphanMarkerCut::SingletonMissingPayload);
 }
 
-fn check_stranded_orphan_receipt_recovery(copies: u8) {
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn singleton_filesystem_writable_reopen_clears_malformed_orphan_marker() {
+    check_orphan_receipt_recovery(OrphanMarkerCut::SingletonMalformedPayload);
+}
+
+enum OrphanMarkerCut {
+    MirrorMissingPrimary,
+    SingletonMissingPayload,
+    SingletonMalformedPayload,
+}
+
+fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     use tidefs_local_filesystem::orphan_index_object_key;
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::{PoolRuntime, filesystem_object_key};
 
     let work = tempfile::tempdir().unwrap();
-    let mut pool = Pool::new(work.path(), "destroy-stranded-orphan");
+    let mut pool = Pool::new(work.path(), "destroy-orphan-recovery");
+    let copies = if matches!(cut, OrphanMarkerCut::MirrorMissingPrimary) {
+        2
+    } else {
+        1
+    };
     let mut members = vec![pool.member.clone()];
     let mut create = pool.create();
     if copies == 2 {
@@ -7401,32 +7418,44 @@ fn check_stranded_orphan_receipt_recovery(copies: u8) {
             .unwrap()
             .unwrap();
         assert_eq!(receipt.targets.len(), usize::from(copies));
-        // Recreate the old primary-only deletion without clearing the
-        // selected receipt or the mirror's peer payload.
-        if copies == 1 {
-            assert!(raw.raw_primary_store_mut().delete(marker).unwrap());
-        } else {
-            raw.raw_primary_store_mut()
-                .retire_raw_objects([marker])
-                .unwrap();
+        // The orphan log header is 12 bytes and these bytes declare a
+        // missing row. Keep this malformed payload selected in one cut.
+        match cut {
+            OrphanMarkerCut::SingletonMalformedPayload => {}
+            OrphanMarkerCut::SingletonMissingPayload => {
+                assert!(raw.raw_primary_store_mut().delete(marker).unwrap());
+            }
+            OrphanMarkerCut::MirrorMissingPrimary => {
+                raw.raw_primary_store_mut()
+                    .retire_raw_objects([marker])
+                    .unwrap();
+            }
         }
         raw.sync_all().unwrap();
         receipt
     };
-    {
+    let assert_old_marker = || {
         let reader = inspect();
         let raw = reader.pool();
-        assert!(raw.raw_primary_store().location_of(marker).is_none());
+        assert_eq!(reader.dataset_root(id), Some(&original));
+        assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
         assert_eq!(
             raw.placement_receipt_for_key(DeviceIoClass::Data, marker)
                 .unwrap(),
             Some(selected_marker.clone())
         );
-        assert!(
-            raw.get_with_current_receipt(DeviceIoClass::Data, marker)
-                .is_err()
-        );
-    }
+        let current = raw.get_with_current_receipt(DeviceIoClass::Data, marker);
+        if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
+            assert_eq!(
+                current.unwrap(),
+                Some((payload.clone(), selected_marker.clone()))
+            );
+        } else {
+            assert!(raw.raw_primary_store().location_of(marker).is_none());
+            assert!(current.is_err());
+        }
+    };
+    assert_old_marker();
     let images = || {
         members
             .iter()
@@ -7458,11 +7487,13 @@ fn check_stranded_orphan_receipt_recovery(copies: u8) {
         "destroy did not refuse the current orphan receipt: {output:?}"
     );
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
+        "requires an empty intent log and orphan index"
+    } else {
+        "strict read found a missing replicated placement target"
+    };
     assert!(
-        response["error"]
-            .as_str()
-            .unwrap()
-            .contains("strict read found a missing replicated placement target"),
+        response["error"].as_str().unwrap().contains(diagnostic),
         "{response}"
     );
     assert_eq!(images(), before);
@@ -7470,20 +7501,21 @@ fn check_stranded_orphan_receipt_recovery(copies: u8) {
     assert_child_mounted();
     assert_eq!(fs::read(&witness_path).unwrap(), witness);
     pool.export();
-    {
+    assert_old_marker();
+    pool.mount_again_on(&["--options", "noatime"], &extras);
+    assert_child_mounted();
+    if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
         let reader = inspect();
         assert_eq!(reader.dataset_root(id), Some(&original));
         assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
-        assert_eq!(
-            reader
-                .pool()
-                .placement_receipt_for_key(DeviceIoClass::Data, marker)
-                .unwrap(),
-            Some(selected_marker)
+        let remaining = reader
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, marker);
+        assert!(
+            matches!(remaining, Ok(None)),
+            "writable mount left the malformed orphan marker selected before any file read or export: {remaining:?}"
         );
     }
-    pool.mount_again_on(&[], &extras);
-    assert_child_mounted();
     assert_eq!(fs::read(&witness_path).unwrap(), witness);
     pool.export();
     let reader = inspect();

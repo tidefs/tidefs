@@ -6786,11 +6786,13 @@ the filesystem and clears the receipt without changing either selected
 filesystem root or the linked witness. The destroy retry removes only the
 requested dataset. The mirror check still passes; physical reuse is unchanged.
 
-**Taken — snajpagent a013, recover an obsolete orphan marker still on disk.**
-On the ordinary raw singleton, check whether writable reopen retires a
-malformed but receipted marker once the signed filesystem has no orphans.
-Read-only reopen must preserve the marker and detached destroy must refuse
-until recovery. Leave other Pool layouts and physical reuse unchanged.
+**Writable singleton reopen retires an obsolete, receipted orphan marker.**
+On Linux FUSE, a quiet writable mount used to leave a malformed marker
+selected until later filesystem activity. After reconciling the inode state,
+reopen now verifies and clears that marker before the first file read or
+export. Read-only reopen preserves it; detached destroy refuses until recovery
+and then removes only the requested dataset. Unverified marker bodies are
+not admitted to this cleanup, and the change does not measure space reuse.
 
 **Detached destroy also checks the selected inode table for open unlinks.**
 On a Linux file-backed singleton, destroy preflight now refuses if the
