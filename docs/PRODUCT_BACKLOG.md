@@ -6778,11 +6778,13 @@ Both filesystem roots and the linked witness stayed exact; a later offline
 destroy removed only the requested filesystem. This repairs the marker, not
 the destroyed filesystem's payload space.
 
-**Taken — snajpagent a013, recover a stranded singleton orphan receipt.**
-On the ordinary raw singleton, refuse detached destroy while the receipt
-remains selected. Check that read-only reopen preserves it and writable
-reopen clears it after reconciling the exact filesystem. Leave other Pool
-layouts and physical reuse unchanged.
+**Writable reopen clears a stranded orphan receipt on a raw singleton.**
+On Linux FUSE, the old primary-only deletion left the receipt selected.
+Detached `filesystem destroy --force` now refuses without writing to the
+member. Read-only reopen preserves the receipt. Writable reopen reconciles
+the filesystem and clears the receipt without changing either selected
+filesystem root or the linked witness. The destroy retry removes only the
+requested dataset. The mirror check still passes; physical reuse is unchanged.
 
 **Detached destroy also checks the selected inode table for open unlinks.**
 On a Linux file-backed singleton, destroy preflight now refuses if the

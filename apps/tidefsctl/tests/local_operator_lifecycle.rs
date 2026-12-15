@@ -7312,23 +7312,31 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
+    check_stranded_orphan_receipt_recovery(2);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn singleton_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
+    check_stranded_orphan_receipt_recovery(1);
+}
+
+fn check_stranded_orphan_receipt_recovery(copies: u8) {
     use tidefs_local_filesystem::orphan_index_object_key;
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
-    use tidefs_pool_runtime::{filesystem_object_key, PoolRuntime};
+    use tidefs_pool_runtime::{PoolRuntime, filesystem_object_key};
 
     let work = tempfile::tempdir().unwrap();
-    let mut pool = Pool::new(work.path(), "destroy-mirror-orphan");
-    let peer = work.path().join("mirror.img");
-    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
-    assert_eq!(
-        json(
-            pool.create()
-                .arg(&peer)
-                .args(["--redundancy", "replicated=2", "--no-mount"])
-        )["state"],
-        "EXPORTED"
-    );
-    let members = [pool.member.clone(), peer];
+    let mut pool = Pool::new(work.path(), "destroy-stranded-orphan");
+    let mut members = vec![pool.member.clone()];
+    let mut create = pool.create();
+    if copies == 2 {
+        let peer = work.path().join("mirror.img");
+        File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+        create.arg(&peer).args(["--redundancy", "replicated=2"]);
+        members.push(peer);
+    }
+    assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
     let target = format!("{}/victim", pool.name);
     let sibling = format!("{}/sibling", pool.name);
     for path in [&pool.name, &sibling] {
@@ -7340,7 +7348,7 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
     }
     let metadata = work.path().join("inspection");
     fs::create_dir(&metadata).unwrap();
-    let policy = PoolRedundancyPolicy::replicated(2);
+    let policy = PoolRedundancyPolicy::replicated(copies);
     let options = StoreOptions::default();
     let pool_name = pool.name.clone();
     let inspect = || {
@@ -7351,17 +7359,19 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
         PoolRuntime::open_block_devices(&metadata, &members, &pool_name, policy, &options).unwrap()
     };
     let witness = b"linked data remains readable";
-    let extras = &[members[1].as_path()];
-    pool.mount_again_on(&[], extras);
+    let extras: Vec<_> = members[1..].iter().map(PathBuf::as_path).collect();
+    pool.mount_again_on(&[], &extras);
     json(ctl().args(["filesystem", "create", &target]));
     let child = pool.mount.join("victim");
     let assert_child_mounted = || {
-        assert!(Command::new("mountpoint")
-            .arg("-q")
-            .arg(&child)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("mountpoint")
+                .arg("-q")
+                .arg(&child)
+                .status()
+                .unwrap()
+                .success()
+        );
     };
     assert_child_mounted();
     let witness_path = child.join("witness");
@@ -7390,12 +7400,16 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
             .get_with_current_receipt(DeviceIoClass::Data, marker)
             .unwrap()
             .unwrap();
-        assert_eq!(receipt.targets.len(), 2);
-        // Model the old primary-only marker deletion; retain the mirror's
-        // receipt and peer payload for the actual cold admission check.
-        raw.raw_primary_store_mut()
-            .retire_raw_objects([marker])
-            .unwrap();
+        assert_eq!(receipt.targets.len(), usize::from(copies));
+        // Recreate the old primary-only deletion without clearing the
+        // selected receipt or the mirror's peer payload.
+        if copies == 1 {
+            assert!(raw.raw_primary_store_mut().delete(marker).unwrap());
+        } else {
+            raw.raw_primary_store_mut()
+                .retire_raw_objects([marker])
+                .unwrap();
+        }
         raw.sync_all().unwrap();
         receipt
     };
@@ -7408,22 +7422,26 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
                 .unwrap(),
             Some(selected_marker.clone())
         );
-        assert!(raw
-            .get_with_current_receipt(DeviceIoClass::Data, marker)
-            .is_err());
+        assert!(
+            raw.get_with_current_receipt(DeviceIoClass::Data, marker)
+                .is_err()
+        );
     }
     let images = || {
-        members.each_ref().map(|member| {
-            let file = File::open(member).unwrap();
-            let modified = file.metadata().unwrap().modified().unwrap();
-            (
-                blake3::Hasher::new()
-                    .update_reader(file)
-                    .unwrap()
-                    .finalize(),
-                modified,
-            )
-        })
+        members
+            .iter()
+            .map(|member| {
+                let file = File::open(member).unwrap();
+                let modified = file.metadata().unwrap().modified().unwrap();
+                (
+                    blake3::Hasher::new()
+                        .update_reader(file)
+                        .unwrap()
+                        .finalize(),
+                    modified,
+                )
+            })
+            .collect::<Vec<_>>()
     };
     let destroy = || {
         let mut command = ctl();
@@ -7448,7 +7466,7 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
         "{response}"
     );
     assert_eq!(images(), before);
-    pool.mount_again_on(&["--read-only"], extras);
+    pool.mount_again_on(&["--read-only"], &extras);
     assert_child_mounted();
     assert_eq!(fs::read(&witness_path).unwrap(), witness);
     pool.export();
@@ -7464,7 +7482,7 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
             Some(selected_marker)
         );
     }
-    pool.mount_again_on(&[], extras);
+    pool.mount_again_on(&[], &extras);
     assert_child_mounted();
     assert_eq!(fs::read(&witness_path).unwrap(), witness);
     pool.export();
@@ -7479,7 +7497,9 @@ fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
         "ordinary writable reopen did not clear the stranded orphan receipt: {remaining:?}"
     );
     drop(reader);
-    assert_eq!(json(&mut destroy())["destroyed_entries"], 1);
+    let destroyed = json(&mut destroy());
+    assert_eq!(destroyed["destroyed_entries"], 1);
+    assert_eq!(destroyed["id"], id.to_string());
     let reader = inspect();
     assert!(reader.dataset_root(id).is_none());
     assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
