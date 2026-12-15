@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -319,6 +320,47 @@ static void publish_tmpfile(int seed) {
     CHECK(close(fd) == 0 && close(dir) == 0);
 }
 
+static void shared_mapping(int seed) {
+    enum { PAGE = 4096, SPAN = 3 * PAGE, EOF_AFTER_TRUNCATE = 2 * PAGE + 31 };
+    static const char name[] = "/mnt/shared-mapping";
+    static unsigned char expected[SPAN], actual[SPAN];
+    struct stat status;
+    memset(expected, 0x34, sizeof expected);
+    if (seed) {
+        int fd = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+        CHECK(fd >= 0 && write(fd, expected, sizeof expected) == sizeof expected);
+        CHECK(fsync(fd) == 0 && close(fd) == 0);
+        fd = open(name, O_RDWR | O_APPEND);
+        CHECK(fd >= 0);
+        unsigned char *map = mmap(NULL, SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        CHECK(map != MAP_FAILED && !memcmp(map, expected, SPAN));
+        memset(map + PAGE - 11, 0x9c, 37);
+        CHECK(msync(map, 2 * PAGE, MS_SYNC) == 0 && fsync(fd) == 0);
+        CHECK(fstat(fd, &status) == 0);
+        if (status.st_size != SPAN) {
+            fprintf(stderr, "mapped write grew file: expected %d bytes, got %lld\n",
+                    SPAN, (long long)status.st_size);
+            exit(1);
+        }
+        CHECK(write(fd, "a", 1) == 1 && fsync(fd) == 0);
+        CHECK(pread(fd, actual, 1, SPAN) == 1 && actual[0] == 'a');
+        CHECK(ftruncate(fd, EOF_AFTER_TRUNCATE) == 0);
+        CHECK(ftruncate(fd, SPAN) == 0);
+        CHECK(map[EOF_AFTER_TRUNCATE] == 0 && map[SPAN - 1] == 0);
+        map[SPAN - 2] = 0x5d;
+        CHECK(msync(map + 2 * PAGE, PAGE, MS_SYNC) == 0 && fsync(fd) == 0);
+        CHECK(munmap(map, SPAN) == 0 && close(fd) == 0);
+    }
+    memset(expected + PAGE - 11, 0x9c, 37);
+    memset(expected + EOF_AFTER_TRUNCATE, 0, SPAN - EOF_AFTER_TRUNCATE);
+    expected[SPAN - 2] = 0x5d;
+    int fd = open(name, O_RDONLY);
+    CHECK(fd >= 0 && fstat(fd, &status) == 0 && status.st_size == SPAN);
+    CHECK(pread(fd, actual, sizeof actual, 0) == sizeof actual && !memcmp(actual, expected, SPAN));
+    CHECK(pread(fd, actual, 1, SPAN) == 0 && close(fd) == 0);
+    puts("PASSED Linux shared mapping preserved offsets, length and truncated tail");
+}
+
 static void file_sync_loss(int recover) {
     static const char expected[] = "file sync reached the Pool";
     int fd = open("/mnt/ambiguous-sync", recover ? O_RDONLY : O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -392,6 +434,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && (!strcmp(argv[1], "tmpfile-seed") || !strcmp(argv[1], "tmpfile-read"))) {
         publish_tmpfile(!strcmp(argv[1], "tmpfile-seed"));
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "mmap-seed") || !strcmp(argv[1], "mmap-read"))) {
+        shared_mapping(!strcmp(argv[1], "mmap-seed"));
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-remount") ||
