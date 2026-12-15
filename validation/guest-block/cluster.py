@@ -120,13 +120,24 @@ def run(opts, base):
         require(not before['grants'], 'volume is not initially available')
         with tempfile.TemporaryDirectory(prefix='tidefs-volume-card.') as directory:
             path = Path(directory)
-            shutil.copytree(deployment.parent, path / 'deployment')
+            relay = None
+            if opts.litex_card_cut_write:
+                relay = start('reply-relay', ['python3', HERE / 'cut-write-reply.py', '--await-leader-cut',
+                                            '--loopback', *(addr.split(':')[1] for addr in addrs[3:])])
+                ports = wait(relay, 'RELAY-READY ').split()[1:]
+                require(len(set(ports)) == 3, 'expected three distinct relay listeners')
+                # Only routes change; keep the exact enrolled service leaves.
+                holder_deployment = STAGING['volume_deployment'](cli, path / 'deployment', report, certs,
+                    addrs[:3], [f'127.0.0.1:{port}' for port in ports], WRITERS[:2])
+            else:
+                shutil.copytree(deployment.parent, path / 'deployment')
+                holder_deployment = path / 'deployment' / deployment.name
             holder_args = []
             for n in (1, 2):
                 state, key = path / f'state{n}', path / f'writer{n}.key'
                 state.mkdir(mode=0o700)
                 shutil.copyfile(certs / f'w{n}.key', key)
-                holder_args.append(['--deployment', str(path / 'deployment' / deployment.name),
+                holder_args.append(['--deployment', str(holder_deployment),
                                     '--holder', WRITERS[n-1], '--private-key', str(key), '--state-dir', str(state)])
             spec = path / 'selection.json'
             spec.write_text(json.dumps(dict(pool=report['pool_id'], dataset=report['dataset_id'],
@@ -136,6 +147,7 @@ def run(opts, base):
                                             lost_return=opts.litex_card_lost_return,
                                             open_ports=opts.litex_card_packet,
                                             failover=opts.litex_card_failover,
+                                            cut_write=opts.litex_card_cut_write,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
@@ -173,7 +185,46 @@ def run(opts, base):
                         'new majority did not retain the exact block writer')
                 print(f'cluster LiteX block: new leader {new_leader} confirmed the original writer', flush=True)
                 send(guest, 'go')
+            if relay is not None:
+                journal_commands = runpy.run_path(str(HERE.parent / 'quorum_journal.py'))['journal_commands']
+                busybox = Path(shutil.which('busybox'))
+                with busybox.open('rb') as binary:
+                    blocks = [binary.read(4096), binary.read(4096)]
+                require(all(len(b) == 4096 for b in blocks) and blocks[0] != blocks[1], 'expected two distinct blocks')
+
+                def writes_on(slot):
+                    return [(index, payload) for _, index, payload in
+                            journal_commands(base / f'v{slot}/state', committed_only=True)
+                            if payload.startswith(b'TWRT\x02\0\0\0')]
+
+                reply = wait(relay, f'RELAY-WRITE-REPLY 1 {elected} ', seconds=330)
+                size, dropped = map(int, reply.split()[3:])
+                require(size > 0 and dropped == 0, 'guard write reply was not delivered')
+                lost = wait(relay, f'RELAY-WRITE-REPLY 2 {elected} ', seconds=30)
+                require(list(map(int, lost.split()[3:])) == [size, size], 'second full reply was not withheld')
+                original_writes = writes_on(elected)
+                require([(row[40:56], int.from_bytes(row[144:152], 'little'), row[152:])
+                         for _, row in original_writes] ==
+                        [(bytes.fromhex(WRITERS[0]), offset, data) for offset, data in zip((4096, 12288), blocks)],
+                        'leader did not record both exact writes before the cut')
+                leader, _ = voters[elected]
+                leader.kill()
+                require(leader.wait(timeout=1) == -signal.SIGKILL, 'block leader did not stop')
+                send(relay, 'LEADER CUT')
+                boundary = wait(relay, f'RELAY-LOSS-RELEASED {elected}')
+                successor = wait_ready({i: job for i, job in voters.items() if i != elected})
             require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
+            if relay is not None:
+                traffic = lines(relay)
+                writes = [line for line in traffic if line.startswith('RELAY-WRITE ')]
+                exchanges = {f'RELAY-RECEIPT-EXCHANGE {i}' for i in peers if i != elected}
+                require(writes == [f'RELAY-WRITE {n} {elected}' for n in (1, 2)] and
+                        exchanges.intersection(traffic[traffic.index(boundary) + 1:]) and
+                        not any(line.startswith('RELAY-FAIL ') for line in traffic),
+                        'expected two writes and a receipt exchange with a surviving voter after the cut')
+                require(writes_on(successor) == original_writes, 'elected successor changed the committed writes')
+                print(f'cluster LiteX block: lost {size} reply bytes on leader {elected}; '
+                      'two submissions and a receipt exchange with a surviving voter', flush=True)
         if opts.litex_card_lost_commit:
             old = grant_status(2)
             require(old['applied_index'] > before['applied_index'] and len(old['grants']) == 1
@@ -283,6 +334,8 @@ def main():
                    help='open two raw Ethernet ports for the dual quorum card run')
     p.add_argument('--litex-card-failover', action='store_true',
                    help='sync the file during block majority loss, then restore a block majority')
+    p.add_argument('--litex-card-cut-write', action='store_true',
+                   help='stop the block leader without delivering its second write reply')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
@@ -292,8 +345,10 @@ def main():
         p.error('card faults require --litex-card')
     if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
-    if (opts.litex_card_packet or opts.litex_card_failover) and not opts.litex_card_file:
-        p.error('raw ports and live failover require --litex-card-file')
+    if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write) and not opts.litex_card_file:
+        p.error('raw ports and live failover scenarios require --litex-card-file')
+    if opts.litex_card_cut_write and opts.litex_card_failover:
+        p.error('select one live failover scenario')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:

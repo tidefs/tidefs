@@ -195,6 +195,8 @@ def main():
                    help='open two raw Ethernet ports for the dual quorum card run')
     p.add_argument('--litex-card-failover', action='store_true',
                    help='sync the file during block majority loss, then restore a block majority')
+    p.add_argument('--litex-card-cut-write', action='store_true',
+                   help='stop the block leader without delivering its second write reply')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -403,8 +405,10 @@ def main():
     if args.litex_card_both and (not args.litex_card or any(card_scenarios)
                                  or args.guest_module):
         p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
-    if (args.litex_card_packet or args.litex_card_failover) and not args.litex_card_both:
-        p.error('raw ports and live failover require --litex-card-both')
+    if (args.litex_card_packet or args.litex_card_failover or args.litex_card_cut_write) and not args.litex_card_both:
+        p.error('raw ports and live failover scenarios require --litex-card-both')
+    if args.litex_card_cut_write and args.litex_card_failover:
+        p.error('select one live failover scenario')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1835,8 +1839,8 @@ def main():
                 os.chown(private, uid, gid)
                 if args.litex_card_both:
                     block = Path(__file__).resolve().parents[1] / 'guest-block/cluster.py'
-                    options = [flag for enabled, flag in ((args.litex_card_packet, '--litex-card-packet'),
-                                                          (args.litex_card_failover, '--litex-card-failover')) if enabled]
+                    options = [f'--litex-card-{name.replace("_", "-")}' for name in ('packet', 'failover', 'cut_write')
+                               if getattr(args, f'litex_card_{name}')]
                     sp.run([sys.executable, '-B', block, '--litex-card', args.litex_card,
                             '--litex-card-file', spec, *options, args.cli, args.guest_kernel, args.work / 'dual-card'],
                            stdin=sp.DEVNULL, check=True)

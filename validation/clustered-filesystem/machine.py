@@ -20,6 +20,7 @@ from reply_cut import EDIT
 from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
 
 HERE = Path(__file__).resolve().parent
+journal_commands = runpy.run_path(str(HERE.parent / 'quorum_journal.py'))['journal_commands']
 VOTERS = (1, 2, 3)
 BLOCK = 4096
 RETURN = b'tidefs-return/1'
@@ -554,25 +555,6 @@ def filesystem_decisions(journal, *, committed_only, candidate=False):
     return tuple((index, payload) for _, index, payload in
                  journal_commands(journal, committed_only=committed_only, candidate=candidate)
                  if payload.startswith(tags))
-
-
-def journal_commands(journal, *, committed_only, candidate=False):
-    image = (journal / ('image.next' if candidate else 'image')).read_bytes()
-    require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
-    bound = json.loads(image[40:])
-    entries = (journal / 'entries').read_bytes()
-    at = 0
-    while at < bound['end']:
-        length = int.from_bytes(entries[at:at+4], 'little')
-        record = entries[at+36:at+36+length]
-        require(len(record) == length and length >= 17, 'invalid journal record extent')
-        index = int.from_bytes(record[8:16], 'little')
-        if record[16] == 2 and (not committed_only or index <= bound['committed']['index']):
-            payload = record[21:]
-            require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-            yield int.from_bytes(record[:8], 'little'), index, payload
-        at += (36 + length + 4095) // 4096 * 4096
-    require(at == bound['end'], f'{journal}: record crossed the journal boundary')
 
 
 def cold_journal(opts, slot, name):

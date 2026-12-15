@@ -54,7 +54,7 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux saw quorum block EIO and synced local virtio-fs'
     exit 0 ;;
-*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *)
+*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *|*\ tidefs-quorum-cut-write-write\ *|*\ tidefs-quorum-cut-write-read\ *)
     [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
     [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]
     [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 0 ]
@@ -62,6 +62,24 @@ case " $cmdline " in
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
     case " $cmdline " in
+    *\ tidefs-quorum-cut-write-write\ *|*\ tidefs-quorum-cut-write-read\ *)
+        $bb dd if=/bin/busybox of=/second bs=4096 skip=1 count=1
+        if $bb grep -qw tidefs-quorum-cut-write-write /proc/cmdline; then
+            printf 'persisted by the LiteX card' >/patch
+            $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 oflag=direct conv=notrunc,fsync
+            $bb dd if=/second of=/dev/vda bs=4096 seek=3 count=1 oflag=direct conv=notrunc,fsync &
+            writing=$!
+            $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
+            $bb mv /mnt/source /mnt/renamed
+            $bb sync /mnt
+            wait "$writing"
+            mark='PASSED Linux synced both writes despite losing the second quorum reply'
+        else
+            mark='PASSED Linux cold-read both writes and the exact file after the leader cut'
+        fi
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=3 count=1 iflag=direct
+        $bb cmp /second /observed
+        check_quorum_file ;;
     *\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *)
         $bb dd if=/bin/busybox of=/second bs=4096 skip=1 count=1
         for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do

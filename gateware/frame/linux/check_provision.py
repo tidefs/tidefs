@@ -784,6 +784,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     files = selected.get('filesystem')
     open_ports = selected.get('open_ports', False)
     failover = selected.get('failover', False)
+    cut_write = selected.get('cut_write', False)
     if files is None:
         file, root, _ = provision(cli, work, True)
     else:
@@ -801,8 +802,9 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
     lost_return = selected.get('lost_return', False)
-    require(not failover or (files is not None and not lost_commit and not lost_return),
-            'live failover requires both quorum-backed devices and clean handback')
+    require(not (failover and cut_write) and (not (failover or cut_write) or
+            (files is not None and not lost_commit and not lost_return)),
+            'select one live failover scenario with both quorum-backed devices and clean handback')
     require(not open_ports or (files is not None and not lost_commit and not lost_return),
             'packet startup requires both quorum-backed devices and clean handback')
     require(not (lost_commit and lost_return) and (files is None or not (lost_commit or lost_return)),
@@ -831,6 +833,10 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         prefix = 'quorum-failover'
         markers = (b'PASSED Linux synced block through the new leader without reattaching',
                    b'PASSED Linux read both block writes and the file synced during outage after cold boot')
+    elif cut_write:
+        prefix = 'quorum-cut-write'
+        markers = (b'PASSED Linux synced both writes despite losing the second quorum reply',
+                   b'PASSED Linux cold-read both writes and the exact file after the leader cut')
     else:
         prefix = 'quorum-both'
         markers = (b'PASSED Linux synced both quorum-backed devices',
