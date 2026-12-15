@@ -451,6 +451,12 @@ virtio drivers built in. Keep `lo` up for voter traffic. The fixture
 starts the unprivileged carrier with `CAP_NET_RAW` and checks that the
 installed launcher and its storage workers drop their capabilities.
 
+In the healthy dual-quorum test, Linux formats 2 MiB of the disposable
+virtio-blk volume as ext2 with 4 KiB blocks. It copies a file from virtio-fs,
+syncs the copy, renames it and syncs the directory. A fresh guest and new
+holders verify both files byte for byte after clean handback. This tests a
+mounted filesystem on the quorum block port, not physical SFP+.
+
 Add `--litex-card-failover` to stop the block leader and one follower
 after a guest sync. The guest syncs a file while the block quorum is
 unavailable, then syncs another block on the same attachment after a new
