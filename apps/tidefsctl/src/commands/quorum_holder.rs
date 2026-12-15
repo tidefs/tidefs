@@ -71,6 +71,12 @@ impl Owner {
         (self.seal, self.client.volume_bytes())
     }
 
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    pub fn recover_card_return(self, grant: Nz) -> io::Result<(Client, ReturnPermit)> {
+        let enrolled = self.chain.first().cloned().ok_or_else(|| bad("missing enrolled holder leaf"))?;
+        self.recover_return(grant, enrolled)
+    }
+
     pub fn start(self) -> io::Result<(Client, Holder)> {
         Ok((
             self.client,

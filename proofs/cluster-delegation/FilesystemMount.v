@@ -179,6 +179,35 @@ Definition replay_drain (saved : option nat) authenticated requested :=
   | None => None
   end.
 
+(* The private card history binds a session to one quorum grant. Recovery
+   verifies that binding separately from authenticating the saved drain. *)
+Definition reconcile_card_return (saved : option nat) authenticated
+    (session requested_session floor grant : nat) exact_scope (receipt : option nat) :=
+  match replay_drain saved authenticated grant, receipt with
+  | Some _, Some committed =>
+      if exact_scope && (session =? requested_session) && (floor <? committed)
+      then Some committed else None
+  | _, _ => None
+  end.
+
+Theorem card_recovery_requires_exact_drain_and_advancing_receipt
+    saved authenticated session requested_session floor grant exact_scope receipt committed :
+  reconcile_card_return saved authenticated session requested_session floor grant exact_scope receipt
+    = Some committed ->
+  saved = Some grant /\ authenticated = true /\ exact_scope = true /\
+  session = requested_session /\ receipt = Some committed /\ floor < committed.
+Proof.
+  unfold reconcile_card_return, replay_drain.
+  destruct saved as [g|]; simpl; [|discriminate].
+  destruct authenticated; simpl; [|discriminate].
+  destruct (g =? grant) eqn:G; [|discriminate].
+  destruct receipt as [r|], exact_scope; simpl; try discriminate.
+  destruct (session =? requested_session) eqn:S; simpl; try discriminate.
+  destruct (floor <? r) eqn:F; try discriminate.
+  apply Nat.eqb_eq in G, S. apply Nat.ltb_lt in F.
+  intros E. inversion E. subst. repeat split; assumption || reflexivity.
+Qed.
+
 Theorem filesystem_replay_requires_synced_exact_drain s unmounted drained synced grant authenticated requested g :
   replay_drain (saved_drain s unmounted drained synced grant) authenticated requested = Some g ->
   s = Idle /\ unmounted = true /\ drained = true /\ synced = true /\

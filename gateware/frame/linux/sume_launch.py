@@ -15,7 +15,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from manager import REPORT, ROOT, receive, start_manager
+from manager import REPORT, ROOT, receive, recover_block, start_manager
 from packet import bound_packet
 from sume_control import open_serial, plan, serve
 from tap import bound_tap
@@ -168,6 +168,20 @@ def emit(event, **fields):
     print(json.dumps(dict(event=event, **fields), separators=(',', ':')), flush=True)
 
 
+def reconcile_block(config, session):
+    port = config['block']
+    selection = port['selection']
+    if (config.get('shared_pool', False) or set(selection['export']) != {'QuorumVolume'}
+            or 'retired_session' in selection or 'approved_root' in port):
+        raise LaunchRefused('return recovery requires the original quorum block selection')
+    cli, args = Path(port['quorum_cli']), port['quorum_args']
+    if (not cli.is_absolute() or not os.access(cli, os.X_OK)
+            or not isinstance(args, list) or not args or not all(isinstance(arg, str) for arg in args)):
+        raise LaunchRefused('invalid quorum owner for return recovery')
+    closed = recover_block(Path(port['history']), selection, session, cli, args)
+    emit('recovered-handback', device='block', session=session, closed=closed)
+
+
 def launch(config, fences, probe=False, replace_pair=False):
     mapping, ports = deployment(config, probe)
     if replace_pair and (probe or not config.get('shared_pool', False)):
@@ -244,9 +258,15 @@ def main():
                         help='report a recovered Pool root without opening the board or issuing grants')
     parser.add_argument('--replace-pair', action='store_true',
                         help='keep the serial line and histories for pair-wide replacement')
+    parser.add_argument('--recover-block-return', type=int, metavar='SESSION',
+                        help='confirm the old block grant after clean drain, without opening the card')
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit('run SUME with an unprivileged owner')
+    if args.recover_block_return is not None and (
+            not 0 < args.recover_block_return < 1 << 64
+            or args.open_ports or args.probe_paired_root or args.replace_pair):
+        parser.error('return recovery requires a standalone nonzero card session')
 
     def stopped(signum, frame):
         raise InterruptedError('launcher stopped')
@@ -254,6 +274,9 @@ def main():
     signal.signal(signal.SIGTERM, stopped)
     try:
         config = json.loads(args.config.read_bytes())
+        if args.recover_block_return is not None:
+            reconcile_block(config, args.recover_block_return)
+            return
         with ExitStack() as stack:
             if args.open_ports:
                 from packet_bootstrap import open_then_drop
@@ -261,7 +284,7 @@ def main():
             launch(config, 0, args.probe_paired_root, args.replace_pair)
     except LaunchRefused as error:
         raise SystemExit(f'SUME launcher refused: {error}') from None
-    except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.TimeoutExpired) as error:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.SubprocessError) as error:
         raise SystemExit(f'SUME launcher stopped ({type(error).__name__}); check fencing and owner histories') from None
 
 

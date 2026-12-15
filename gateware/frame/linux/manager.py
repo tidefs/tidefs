@@ -8,6 +8,7 @@ import os
 import select
 import signal
 import socket
+import stat
 import struct
 import subprocess as sp
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 STATE = struct.Struct('<QQB')  # last session, generation, unresolved
 ROOT = struct.Struct('<Q32s')  # exact selected generation and canonical root digest
 REPORT = struct.Struct('<8Q')  # session, opened, closed, five dispatch counts
+QUORUM_BLOCK = struct.Struct('<16sQQ')  # holder ID, incarnation, quorum grant
 
 
 def receive(sock, size):
@@ -68,10 +70,10 @@ def binding(selection):
     return json.dumps(['TideFS card handoff 1', kind, *fields], separators=(',', ':')).encode()
 
 
-def save(fd, identity, session, generation, busy):
+def save(fd, identity, session, generation, busy, grant=b''):
     if not generation:
         raise ValueError('zero generation')
-    body = STATE.pack(session, generation, busy)
+    body = STATE.pack(session, generation, busy) + grant
     record = body + hashlib.sha256(identity + body).digest()
     # One fixed inode for the lock and both states. A torn record stops
     # admission; never fall back to an older clean copy.
@@ -92,15 +94,50 @@ def enroll(path, selection, last):
             os.close(directory)
 
 
-def load_history(fd, identity):
-    record = os.pread(fd, STATE.size + 33, 0)
-    body = record[:STATE.size]
-    if len(record) != STATE.size + 32 or record[STATE.size:] != hashlib.sha256(identity + body).digest():
+def read_history(fd, identity):
+    record = os.pread(fd, STATE.size + QUORUM_BLOCK.size + 33, 0)
+    body, digest = record[:-32], record[-32:]
+    if len(body) not in (STATE.size, STATE.size + QUORUM_BLOCK.size) or digest != hashlib.sha256(identity + body).digest():
         raise ValueError('damaged or mismatched attachment history')
-    last, floor, busy = STATE.unpack(body)
+    last, floor, busy = STATE.unpack_from(body)
     if busy not in (0, 1) or floor == 0:
         raise ValueError('invalid attachment history')
+    grant = body[STATE.size:]
+    if grant and not (last and valid_block_grant(grant)):
+        raise ValueError('invalid quorum block grant in attachment history')
+    return last, floor, bool(busy), grant
+
+
+def load_history(fd, identity):
+    last, floor, busy, _ = read_history(fd, identity)
     return last, floor, bool(busy)
+
+
+def valid_block_grant(raw):
+    holder, incarnation, grant = QUORUM_BLOCK.unpack(raw)
+    return any(holder) and incarnation != 0 and grant != 0
+
+
+def recover_block(path, selection, session, peer, peer_args):
+    identity = binding(selection)
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), 'r+b') as state:
+        fd = state.fileno()
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('expected a private enrolled history')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        last, floor, busy, grant = read_history(fd, identity)
+        if not busy or last != session or not grant:
+            raise ValueError('no recorded quorum block grant for this session')
+        authority = bytes(selection['export']['QuorumVolume']['authority'])
+        request = bytes(selection['pool']) + bytes(selection['dataset']) + authority + grant + struct.pack('<Q', floor)
+        receipt = sp.run([peer, 'cluster', 'volume-card', *peer_args, '--recover-return'],
+                         input=request, stdout=sp.PIPE, check=True, timeout=120).stdout
+        closed, = struct.unpack('<Q', receipt)
+        if closed <= floor:
+            raise ValueError('non-advancing quorum return')
+        save(fd, identity, last, closed, False, grant)
+        return closed
 
 
 def resume(fd, identity, retired):
@@ -159,7 +196,12 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                     raise ValueError('regressed opening pin')
                 if kind == 'QuorumVolume' and ready[36] != 2:
                     raise ValueError('quorum volume requires single-block geometry')
-                save(fd, identity, session, opened, True)
+                grant = b''
+                if kind == 'QuorumVolume':
+                    grant = receive(control, QUORUM_BLOCK.size)
+                    if not valid_block_grant(grant):
+                        raise ValueError('invalid quorum block grant identity')
+                save(fd, identity, session, opened, True, grant)
                 board.sendall(ready + struct.pack('<Q', session) + key)
                 identity_sent = False
                 while True:
@@ -183,7 +225,7 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                 closed, = struct.unpack_from('<Q', result)
                 if child.wait(timeout=120) or control.recv(1) or closed < opened or (quorum and closed == opened):
                     raise OSError('invalid owner return')
-                save(fd, identity, session, closed, False)
+                save(fd, identity, session, closed, False, grant)
                 return struct.pack('<QQ', session, opened) + result, action == b'C'
             finally:
                 if child.poll() is None:
