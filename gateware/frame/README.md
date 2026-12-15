@@ -459,7 +459,16 @@ mounts it with `data=journal`. It copies a file from virtio-fs, syncs the
 copy, renames it, syncs the filesystem and checks that JBD2 committed a
 transaction. After clean handback, a fresh guest and new holders verify
 that ext4 does not need journal recovery and that both files match byte
-for byte. This does not test journal replay after a crash or physical SFP+.
+for byte.
+
+Add `--litex-card-guest-loss` to `--litex-card-both` to test ext4 journal
+replay. The guest unmounts the virtio-fs source, syncs the rename on the
+still-mounted ext4 volume and waits. The harness kills QEMU, then drains
+both card functions and checks the exact handbacks. With new holders, the
+cold guest first mounts ext4 with `ro,noload` and requires the renamed file
+to be absent. It then lets Linux replay the journal, compares both files
+byte for byte and checks that ext4 no longer needs recovery. This does not
+test an interrupted virtio-fs mount, storage power loss, or physical SFP+.
 
 Add `--litex-card-failover` to stop the block leader and one follower
 after a guest sync. The guest syncs a file while the block quorum is
