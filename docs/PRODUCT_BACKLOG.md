@@ -55826,9 +55826,12 @@ reply arrived. A fresh sync-only directory handle still recovered a
 lost truncate reply. Directory retention accounting and guest behavior
 are unchanged.
 
-**Taken — session 6952, stop native clustered FUSE metadata reads.**
-Hold quorum replies for lookup and inode checks during stop. Keep
-truncation, edits, guest operations, and exact grant return unchanged.
+**Stop during clustered FUSE metadata reads.** The
+[mounted stop test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm)
+held the replies for lookup, file and root attributes, and ordinary open.
+All four calls returned `EINTR` on `SIGTERM`, and the holder returned its
+grant while the reply was still held. Truncation, edits, guest operations,
+and exact grant return are unchanged.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called

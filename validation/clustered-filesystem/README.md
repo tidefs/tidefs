@@ -2370,6 +2370,15 @@ exact bytes, and returned its own grant. In the lost-truncate recovery
 test, a fresh sync-only directory handle still let `fsync` confirm
 the original edit without publishing it again.
 
+Run `--mounted --stop-during-metadata` with `lookup`, `inode`, `root`, or
+`open` to hold the quorum reply after the corresponding FUSE request
+arrives. The old CLI left all four calls blocked after `SIGTERM`. The new
+CLI returned `EINTR` before the reply arrived; it did not report a missing
+name, return attributes, or open a file. In each run the holder detached
+and returned grant 1 at index 6, all three voters recorded the release,
+and a successor read the exact bytes. The lost-truncate recovery control
+still passed through a fresh sync-only directory handle.
+
 #### Interrupt setup before attachment
 
 In a disposable Linux 6.8.0-147 run, the setup gate held the writer

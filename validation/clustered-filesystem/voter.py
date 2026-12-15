@@ -294,6 +294,8 @@ def main():
                    help='send SIGTERM while a retained directory listing waits for quorum')
     p.add_argument('--stop-during-opendir', action='store_true',
                    help='send SIGTERM while OPENDIR waits for the directory capture')
+    p.add_argument('--stop-during-metadata', choices=('lookup', 'inode', 'root', 'open'),
+                   help='send SIGTERM while a mounted metadata observation waits for quorum')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -497,7 +499,11 @@ def main():
                                   or args.delay_edit_reply or args.cut_edit_connect
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
-    observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir)
+    metadata = args.stop_during_metadata
+    gate_opcode = ({'lookup': 'LOOKUP', 'inode': 'GETATTR', 'root': 'GETATTR', 'open': 'OPEN'}[metadata]
+                   if metadata else 'OPENDIR' if args.stop_during_opendir else None)
+    observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir,
+                         metadata is not None)
     stop_observation = any(observation_stops)
     if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
@@ -1447,10 +1453,11 @@ def main():
                 mounted.append((target, proc, log))
             else:
                 env = None
-                if args.stop_during_opendir:
-                    arm, held, resume = (args.work / name for name in ('opendir-arm', 'opendir-held', 'opendir-resume'))
+                if gate_opcode:
+                    arm, held, resume = (args.work / f'observation-{name}' for name in ('arm', 'held', 'resume'))
                     env = gate_environment(arm, held, resume)
-                    env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
+                    if gate_opcode != 'OPEN':  # The shim defaults to OPEN.
+                        env[f'TIDEFS_TEST_FUSE_{gate_opcode}'] = '1'
                 target, proc, log = first = start_mount(1, env=env)
                 mounted.append(first)
                 require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
@@ -1486,7 +1493,7 @@ def main():
                         if exc.errno != errno.ENOTCONN:
                             raise
             if stop_observation:
-                operation = 'OPENDIR' if args.stop_during_opendir else 'listing' if args.stop_during_listing else 'read'
+                operation = gate_opcode or ('listing' if args.stop_during_listing else 'read')
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 libc = ctypes.CDLL(None, use_errno=True)
                 read = libc.getdents64 if args.stop_during_listing else libc.read
@@ -1500,29 +1507,50 @@ def main():
                     return count, ctypes.get_errno() if count < 0 else None
 
                 def open_once():
-                    open_dir = libc.open
-                    open_dir.argtypes = [ctypes.c_char_p, ctypes.c_int]
-                    open_dir.restype = ctypes.c_int
-                    fd = open_dir(os.fsencode(target), os.O_RDONLY | os.O_DIRECTORY)
+                    open_file = libc.open
+                    open_file.argtypes = [ctypes.c_char_p, ctypes.c_int]
+                    open_file.restype = ctypes.c_int
+                    path, flags = {
+                        'LOOKUP': (target / 'missing-during-stop', os.O_PATH),
+                        'OPEN': (target / 'source', os.O_RDONLY),
+                        'OPENDIR': (target, os.O_RDONLY | os.O_DIRECTORY),
+                    }[gate_opcode]
+                    fd = open_file(os.fsencode(path), flags)
                     if fd < 0:
                         return fd, ctypes.get_errno()
                     os.close(fd)
                     return fd, None
 
-                fd = (None if args.stop_during_opendir else
-                      os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
-                      else os.open(target / 'source', os.O_RDONLY))
+                def stat_once(fd):
+                    statx = libc.statx
+                    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+                    statx.restype = ctypes.c_int
+                    result = (ctypes.c_uint64 * 32)()  # Linux struct statx is 256 bytes.
+                    # AT_EMPTY_PATH | AT_STATX_FORCE_SYNC, STATX_BASIC_STATS.
+                    status = statx(fd, b'', 0x3000, 0x7ff, result)
+                    return status, ctypes.get_errno() if status < 0 else None
+
+                fd = None
+                if gate_opcode == 'GETATTR':
+                    fd = os.open(target if metadata == 'root' else target / 'source', os.O_PATH)
+                elif not gate_opcode:
+                    fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
+                          else os.open(target / 'source', os.O_RDONLY))
                 try:
                     with ThreadPoolExecutor(max_workers=1) as pool:
-                        if args.stop_during_opendir:
+                        if gate_opcode:
                             arm.touch()
-                            reading = pool.submit(open_once)
+                            reading = pool.submit(stat_once, fd) if gate_opcode == 'GETATTR' else pool.submit(open_once)
                         else:
                             cutting.set()
                             reading = pool.submit(read_once, fd)
                         try:
-                            if args.stop_during_opendir:
-                                wait_for(held.exists, 'kernel did not send OPENDIR', seconds=5)
+                            if gate_opcode:
+                                wait_for(lambda: held.exists() and held.stat().st_size != 0,
+                                         f'kernel did not send {gate_opcode}', seconds=5)
+                                if gate_opcode == 'GETATTR':
+                                    require((int(held.read_text()) == 1) == (metadata == 'root'),
+                                            'GETATTR targeted the wrong inode')
                                 cutting.set()
                                 resume.touch()
                             _, size = dropped.get(timeout=5)
@@ -1538,7 +1566,7 @@ def main():
                         finally:
                             hold.resume.set()
                             cutting.clear()
-                            if args.stop_during_opendir:
+                            if gate_opcode:
                                 resume.touch(exist_ok=True)
                 finally:
                     try:
