@@ -23584,6 +23584,13 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+**Taken — Pavel Snajdr, hosted READ retirement after status loss.**
+The qualified ordinary FUSE read carrier already separates a caller
+reply from normal terminal collection. Test whether a separately held
+worker reference can retire the exact raw pin when the reply socket
+closes early. Do not treat status EOF as proof and do not widen read
+or write admission. This is separate from measuring inline reads.
+
 The [shared codec write trial](../validation/mounted-successor-ingress/README.md#measure-shared-write-handoff)
 recovered exact bytes but found no consistent gain for one mounted
 128 KiB overwrite plus `fsync`. The [connection reuse trial](../validation/mounted-successor-ingress/README.md#reuse-the-write-connection)
