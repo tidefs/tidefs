@@ -7526,6 +7526,161 @@ fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
 }
 
 #[test]
+fn offline_filesystem_destroy_refuses_invalid_selected_reclaim_rows() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{
+        FilesystemReclaimQueueUpdate, PoolRuntime, filesystem_reclaim_index,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-reclaim-rows");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = |name| format!("{}/{name}", pool.name);
+    for name in ["victim", "sibling"] {
+        success(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &target(name),
+                    "--no-mount",
+                    "--devices",
+                ])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let open = || {
+        PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options).unwrap()
+    };
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let destroy = || {
+        ctl()
+            .args([
+                "filesystem",
+                "destroy",
+                &target("victim"),
+                "--force",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let (id, victim, sibling_id, sibling) = {
+        let runtime = inspect();
+        let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        let sibling_id = runtime.dataset_catalog().lookup("sibling").unwrap();
+        (
+            id,
+            *runtime.dataset_root(id).unwrap(),
+            sibling_id,
+            *runtime.dataset_root(sibling_id).unwrap(),
+        )
+    };
+    let row = |key: u8, family: u16| {
+        let mut bytes = vec![key; 42];
+        bytes[32..40].copy_from_slice(&(-1i64).to_le_bytes());
+        bytes[40..42].copy_from_slice(&family.to_le_bytes());
+        bytes
+    };
+    let publish = |rows: Vec<Vec<u8>>| {
+        let mut index = filesystem_reclaim_index::MAGIC.to_vec();
+        let mut pages = Vec::new();
+        for bytes in rows {
+            let digest = blake3::hash(&bytes);
+            let key = filesystem_reclaim_index::page_key(id, digest.as_bytes());
+            index.extend_from_slice(&1u16.to_le_bytes());
+            index.extend_from_slice(digest.as_bytes());
+            if !pages.iter().any(|(present, _)| *present == key) {
+                pages.push((key, bytes));
+            }
+        }
+        open()
+            .publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+                dataset_id: id,
+                index: &index,
+                pages: &pages,
+            })
+            .unwrap();
+        {
+            let runtime = inspect();
+            assert_eq!(
+                runtime.filesystem_reclaim_index(id).unwrap().as_deref(),
+                Some(index.as_slice())
+            );
+            for (key, bytes) in &pages {
+                let (read, receipt) = runtime
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, *key)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(&read, bytes);
+                assert_eq!(&receipt.payload_digest, blake3::hash(bytes).as_bytes());
+            }
+        }
+        index
+    };
+
+    for (rows, reason) in [
+        (
+            vec![row(2, u16::MAX)],
+            "selected mounted reclaim entry is invalid",
+        ),
+        (
+            vec![row(7, 0), row(3, 0)],
+            "selected mounted reclaim keys are not strictly ordered",
+        ),
+        (
+            vec![row(5, 0), row(5, 0)],
+            "selected mounted reclaim keys are not strictly ordered",
+        ),
+    ] {
+        let index = publish(rows);
+        let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+        let refused = destroy();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(reason),
+            "{refused:?}"
+        );
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+        assert!(
+            matches!(
+                inotify::Reader::new(&watch, &mut buffer).next(),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            ),
+            "refused destroy wrote to the Pool member"
+        );
+        let runtime = inspect();
+        assert_eq!(runtime.dataset_root(id), Some(&victim));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+        assert_eq!(
+            runtime.filesystem_reclaim_index(id).unwrap().as_deref(),
+            Some(index.as_slice())
+        );
+    }
+
+    publish(vec![row(3, 0), row(7, 0)]);
+    success(destroy());
+    let runtime = inspect();
+    assert!(!runtime.dataset_catalog().contains("victim"));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+}
+
+#[test]
 fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
     check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(false);
 }

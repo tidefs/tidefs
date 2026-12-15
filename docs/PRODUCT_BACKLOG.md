@@ -6750,6 +6750,13 @@ Refusal made no member writes. Restoring the page let deletion proceed, and
 the sibling kept its identity. The check reads one page at a time; it does
 not change legacy queues or return space to the Pool.
 
+**Filesystem destroy refuses malformed rows in a readable reclaim queue.**
+On Linux, offline `--force` refused an unknown queue family, reversed page
+order, and duplicate keys even though the pages had valid receipts. It made
+no member writes and left both filesystem roots and the selected index intact.
+Destroy succeeded after a strictly ordered queue was selected. The shared
+preflight reads one page at a time and does not change legacy queues.
+
 **Detached filesystem destroy checks replicated orphan markers across the Pool.**
 On Linux, `--force` no longer destroys a detached filesystem when the
 primary has lost its orphan marker payload but the mirror still selects
