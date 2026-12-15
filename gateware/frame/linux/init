@@ -356,10 +356,12 @@ case " $cmdline " in
         $bb sync /mnt
         $bb cmp /prefix /mnt/after-remount
         /bin/probe mmap-seed
+        /bin/probe flags-seed
     else
         /bin/probe tmpfile-read
         $bb cmp /prefix /mnt/after-remount
         /bin/probe mmap-read
+        /bin/probe flags-read
     fi
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /prefix /observed

@@ -361,6 +361,57 @@ static void shared_mapping(int seed) {
     puts("PASSED Linux shared mapping preserved offsets, length and truncated tail");
 }
 
+static void set_status(int fd, int set, int clear) {
+    int flags = fcntl(fd, F_GETFL);
+    CHECK(flags >= 0 && fcntl(fd, F_SETFL, (flags | set) & ~clear) == 0);
+    flags = fcntl(fd, F_GETFL);
+    CHECK(flags >= 0 && (flags & set) == set && !(flags & clear));
+}
+
+static void descriptor_status(int seed) {
+    enum { PAGE = 4096, SPAN = 2 * PAGE };
+    static const char name[] = "/mnt/descriptor-status";
+    static unsigned char page[PAGE] __attribute__((aligned(PAGE)));
+    static unsigned char expected[SPAN + 1], actual[SPAN + 2];
+    memset(expected, 'A', sizeof expected);
+    if (seed) {
+        int fd = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+        CHECK(fd >= 0 && write(fd, expected, SPAN) == SPAN);
+        CHECK(fsync(fd) == 0 && close(fd) == 0);
+        fd = open(name, O_RDWR | O_APPEND);
+        CHECK(fd >= 0);
+        set_status(fd, 0, O_APPEND);
+        CHECK(pwrite(fd, "B", 1, 1) == 1 && fsync(fd) == 0);
+        CHECK(pread(fd, actual, 2, 0) == 2 && !memcmp(actual, "AB", 2));
+        CHECK(pread(fd, actual, 1, SPAN) == 0);
+        set_status(fd, O_APPEND, 0);
+        CHECK(pwrite(fd, "Z", 1, 1) == 1 && fsync(fd) == 0);
+        CHECK(pread(fd, actual, 2, 0) == 2 && !memcmp(actual, "AB", 2));
+        CHECK(pread(fd, actual, 2, SPAN) == 1 && actual[0] == 'Z');
+        CHECK(close(fd) == 0);
+
+        fd = open(name, O_RDWR | O_DIRECT);
+        CHECK(fd >= 0);
+        memset(page, 'C', sizeof page);
+        CHECK(pwrite(fd, page, PAGE, 1) == -1 && errno == EINVAL);
+        set_status(fd, 0, O_DIRECT);
+        CHECK(pwrite(fd, page, PAGE, 1) == PAGE && fsync(fd) == 0);
+        CHECK(pread(fd, page, PAGE, 1) == PAGE && page[0] == 'C' && page[PAGE-1] == 'C');
+        set_status(fd, O_DIRECT, 0);
+        memset(page, 'D', sizeof page);
+        CHECK(pread(fd, page, PAGE, 1) == -1 && errno == EINVAL && page[0] == 'D');
+        CHECK(pwrite(fd, page, PAGE, 1) == -1 && errno == EINVAL);
+        CHECK(pread(fd, page, PAGE, 0) == PAGE && page[0] == 'A' && page[PAGE-1] == 'C');
+        CHECK(close(fd) == 0);
+    }
+    memset(expected + 1, 'C', PAGE);
+    expected[SPAN] = 'Z';
+    int fd = open(name, O_RDONLY);
+    CHECK(fd >= 0 && pread(fd, actual, sizeof actual, 0) == sizeof expected);
+    CHECK(!memcmp(actual, expected, sizeof expected) && close(fd) == 0);
+    puts("PASSED Linux live append and direct flags preserved exact file bytes");
+}
+
 static void file_sync_loss(int recover) {
     static const char expected[] = "file sync reached the Pool";
     int fd = open("/mnt/ambiguous-sync", recover ? O_RDONLY : O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -438,6 +489,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && (!strcmp(argv[1], "mmap-seed") || !strcmp(argv[1], "mmap-read"))) {
         shared_mapping(!strcmp(argv[1], "mmap-seed"));
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "flags-seed") || !strcmp(argv[1], "flags-read"))) {
+        descriptor_status(!strcmp(argv[1], "flags-seed"));
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "quorum-resize") || !strcmp(argv[1], "quorum-remount") ||
