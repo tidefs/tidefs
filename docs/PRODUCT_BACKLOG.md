@@ -32235,6 +32235,11 @@ on another inode for 25 ms. In the [held-read check](../validation/local-read-pr
 four metadata requests finished before release without a prior payload
 hit. Isolated scans and the existing credit bounds stayed unchanged.
 
+**Taken — session 1550, mixed metadata stream.**
+Measure exact metadata and scan progress on fixed local imports with
+the worker hint and its matched baseline. Keep the warm page resident
+and record scan cost alongside metadata latency.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
