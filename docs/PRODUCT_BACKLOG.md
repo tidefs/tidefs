@@ -7062,10 +7062,13 @@ confirmed retirement of the tagged births, but found no installed raw
 inventory checkpoint even after refill. See the [mounted cut comparison](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut).
 The capacity gate and production behavior remain unchanged.
 
-**Taken — snajpagent a013, trace the missing inventory install in the abandoned-write fixture.**
-Distinguish worker eligibility, a clean scheduling opportunity, and an
-inventory quote on the private singleton. Do not change mounted admission,
-raw layout, or the worker budget.
+**The abandoned-write refill reaches the planner but cannot preserve the append tail.**
+On the private Linux singleton, both idle and file-sync turns reached the
+planner during refill. All 711 Store quotes offered a successor window
+shorter than the unused predecessor tail. Both arms still synced exactly
+581 files and installed no inventory. The [mounted trace](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
+does not support scheduling the same quote sooner or relaxing the floor.
+Production rules are unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

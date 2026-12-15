@@ -522,8 +522,25 @@ No raw inventory checkpoint was selected at the post-retirement probe
 or after refill. At `ENOSPC`, the cold probe read zero raw append credit
 in every run. Only the tagged records disappeared; the untagged births
 remained exact. This fixture shows no increase in writable capacity from
-logical retirement alone. It does not tell us why no checkpoint installed.
-The private process cut and probes are a test carrier, not production behavior.
+logical retirement alone.
+
+A trace-only build at private commit `b5692312d0` found no quote during
+the idle window before refill. During refill, pressure made the Store
+eligible and both the idle worker and ordinary file sync reached the
+planner. All 355 tagged and 356 untagged Store quotes offered a window
+shorter than the unused predecessor tail. A turn can try more than one
+quote. No quote copied live records in these runs.
+
+| Payload custody | First quote: tail floor / proposed window (bytes) | Last quote: tail floor / proposed window (bytes) |
+| --- | ---: | ---: |
+| On | 66,603,046 / 66,027,520 | 3,964,585 / 1,966,080 |
+| Off | 66,585,673 / 66,011,136 | 3,953,641 / 1,957,888 |
+
+Both traced runs still synced 581 files, preserved all witnesses, and
+installed no inventory. The observed refusal was the append-window floor,
+not a lack of worker turns. This does not show that a different layout can
+preserve the current tail. The trace is not a latency measurement. The
+private cut and probes are test carriers, not production behavior.
 
 ### Earlier reclaim worker trials
 
