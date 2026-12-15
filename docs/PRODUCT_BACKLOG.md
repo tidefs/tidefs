@@ -32562,6 +32562,11 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
+**Taken — Pavel Snajdr, mounted receipt authorization at early sync.**
+Trace the closing call and test a failed member barrier on the disposable
+writable direct READ fixture. Distinguish the existing selected read from
+a grant to issue a new receipt. Do not change runtime authority rules.
+
 **Keep the writable direct READ completion change experimental.**
 The [held and unforced trials](../validation/local-read-progress/README.md#price-the-writable-read-completion-change)
 confirmed that the candidate can reply in a later sync phase. At the
