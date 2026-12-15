@@ -58966,6 +58966,11 @@ Different holders booted a fresh guest and card model, read both exact
 blocks, the untouched hole and the file, and returned both grants. This
 used raw Ethernet links and the wide-DDR LiteX model, not physical I/O.
 
+**Taken — FPGA gateware maintainer: return an unused quorum block grant
+when file startup refuses.** Check the installed launcher before its
+first board command. Return the prepared block grant by exact receipt,
+without admitting the guest or treating an uncertain boot as a drain.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
