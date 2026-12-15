@@ -361,6 +361,41 @@ scan rate. These results do not isolate the cost of inline dispatch:
 not asking for discard also changes warm-reader coordination. Use both
 arms as controls for any future change to worker admission.
 
+### Isolate fixed read worker credit
+
+Run `mixed-read-stages.py TIDEFSCTL SCRATCH --worker-credit --rounds 12
+--samples` in the same private mount runtime. Both arms import the same
+media with the same binary. A Pool worker limit of three allows optional
+workers. A limit of one reserves the foreground lane and refuses the
+optional read. Both arms keep the same warm-page discard advice and
+check 128 sparse reads, 128 warm reads, the file tail, and EOF per batch.
+This mode runs without tracing. It compares the complete paths, including
+the different manifest handling, rather than pricing only the handoff.
+
+On Linux 7.0.0-44 with the TideFS read path from
+`tidefs/tidefs@cc42e2c686`, the admitted arm deferred all 128 scan reads
+per batch. The control reported 128 Pool credit refusals per batch and
+served the scan inline. The table shows medians (ranges) across twelve
+batches per configuration. Each p95 comes from one batch.
+
+| Chunk width | Worker credit | Batch time (ms) | Scan p95 (µs) | Warm p95 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| 32 KiB | Admitted | 51.70 (44.82–62.16) | 401.29 (336.57–482.87) | 98.13 (69.81–170.36) |
+| 32 KiB | Refused | 43.45 (39.74–55.39) | 323.91 (262.14–392.79) | 302.05 (267.55–405.99) |
+| 128 KiB | Admitted | 93.69 (89.06–118.04) | 746.78 (697.76–1118.68) | 95.76 (84.27–121.16) |
+| 128 KiB | Refused | 92.77 (91.19–121.99) | 723.15 (675.07–1089.07) | 705.93 (688.61–1067.64) |
+
+The batch ranges overlapped. Worker admission lowered warm p95 at both
+widths, but it did not lower batch time. To check progress instead of
+aggregate timing, run `fixed-buffered-page.py TIDEFSCTL SCRATCH page`
+and repeat with `no-credit`. The fixture holds a member transfer after
+it starts and sends a separate warm request that must reach the owner.
+In three paired trials, each worker arm returned exact warm bytes in
+133–138 µs while the member read was still held. Each inline arm waited
+for the fixture to release the gate after one second. This proves
+progress in the controlled hold; one second is not a measured storage
+stall. Leave the kernel page and worker admission policies unchanged.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run

@@ -196,7 +196,7 @@ def attribute(rows, requests, member_fds=(), expected_payload=None):
     return output
 
 
-def measure(pool, body, offsets, instance, expected_payload=None):
+def measure(pool, body, offsets, instance, expected_payload=None, *, deny_credit=False):
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     requests = {'warm': [], 'scan': []}
     turn = threading.Barrier(2, timeout=15)
@@ -242,10 +242,15 @@ def measure(pool, body, offsets, instance, expected_payload=None):
         activity = after['mounted_read_cache']['activity']
         assert all(activity[k] - before[k] == len(offsets) for k in ('hits', 'misses')), activity
         deferred = activity['fixed_reads_deferred'] - before['fixed_reads_deferred']
-        assert 0 < deferred <= len(offsets), activity
+        refusals = activity['fixed_reads_inline_pool_credit'] - before['fixed_reads_inline_pool_credit']
+        if deny_credit:
+            assert not deferred and 0 < refusals <= len(offsets), activity
+        else:
+            assert not refusals and 0 < deferred <= len(offsets), activity
         assert activity['fills'] == before['fills'], activity
         manifest = after['mounted_direct_manifest_cache']['pool']
-        assert (manifest['fills'], manifest['hits'], manifest['misses']) == (1, deferred - 1, 1), manifest
+        filled = int(deferred > 0)
+        assert (manifest['fills'], manifest['hits'], manifest['misses']) == (filled, deferred - filled, filled), manifest
         assert os.pread(cold, PAGE, len(body) - 97) == body[-97:]
         assert os.pread(cold, PAGE, len(body)) == b''
         member_fds = set()
@@ -261,7 +266,10 @@ def measure(pool, body, offsets, instance, expected_payload=None):
     else:
         spans = {kind: [dict(total=(end - begin) / 1000) for _, _, begin, end in samples]
                  for kind, samples in requests.items()}
-    return dict(elapsed_ms=elapsed / 1e6, deferred=deferred, spans=spans)
+    result = dict(elapsed_ms=elapsed / 1e6, deferred=deferred, spans=spans)
+    if deny_credit:
+        result['pool_credit_refusals'] = refusals
+    return result
 
 
 def main(args):
@@ -294,6 +302,8 @@ def main(args):
         if args.compare:
             # Both builds import the same media. Reverse the order every round.
             arms = [('before', args.cli, False), ('after', args.compare, False)]
+        elif args.worker_credit:
+            arms = [('admitted', args.cli, False), ('no-credit', args.cli, False)]
         else:
             # A fresh instance per traced batch prevents old requests from joining.
             arms = [('plain', args.cli, False), ('traced', args.cli, True)]
@@ -305,17 +315,21 @@ def main(args):
                 for label, cli, traced in (arms if seq % 2 == 0 else reversed(arms)):
                     pool = pools[width]
                     pool.cli = cli
-                    pool.mount(f'{seq}-{label}', '--read-only', '--active-worker-limit', '3')
+                    deny_credit = label == 'no-credit'
+                    pool.mount(f'{seq}-{label}', '--read-only',
+                               '--active-worker-limit', '1' if deny_credit else '3')
                     try:
                         with trace(cli, args.payload_stages) if traced else nullcontext() as instance:
                             expected = width << 10 if args.payload_stages else None
-                            result = measure(pool, body, offsets, instance, expected)
+                            result = measure(pool, body, offsets, instance, expected, deny_credit=deny_credit)
                     finally:
                         pool.export()
                     if not args.samples:
                         result['spans'] = {kind: {k: round(median(s[k] for s in spans), 2) for k in spans[0]}
                                            for kind, spans in result['spans'].items() if spans}
                     arm = dict(build=label) if args.compare else {}
+                    if args.worker_credit:
+                        arm['worker_credit'] = label
                     print(json.dumps(dict(width_kib=width, traced=traced, round=seq, **arm, **result)), flush=True)
 
 
@@ -328,6 +342,7 @@ if __name__ == '__main__':
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--payload-stages', action='store_true', help='split worker payload time by transfer and verification')
     mode.add_argument('--compare', type=Path, help='run an untraced comparison on the same media')
+    mode.add_argument('--worker-credit', action='store_true', help='compare optional worker credit without tracing')
     args = p.parse_args()
     args.cli = args.cli.resolve(strict=True)
     if args.compare:

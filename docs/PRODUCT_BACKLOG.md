@@ -32176,10 +32176,13 @@ advice. The sparse reader then ran inline because no recent warm owner
 hit triggered worker dispatch. Test any dispatch change against both
 cache conditions. No runtime policy changed.
 
-**Taken — session 1550, fixed worker dispatch control.**
-Compare identical mixed reads under fixed warm discard advice with
-optional Pool worker credit enabled and refused. Check concurrent
-owner progress under a held member read. Change no runtime policy.
+**Measured — fixed workers protect warm reads from a stalled scan.**
+The [same-binary comparison](../validation/local-read-progress/README.md#isolate-fixed-read-worker-credit)
+kept warm discard advice in both arms. Workers improved warm p95 at
+both chunk widths but did not improve batch time. With a held member
+read, the warm request completed before release in all three worker
+runs and in none of the inline controls. Keep the existing dispatch
+policy pending evidence for a better admission signal.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
