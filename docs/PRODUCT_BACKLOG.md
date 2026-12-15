@@ -32728,10 +32728,13 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, fixed inode refill evidence.**
-Try excluding cold name discovery and mixed attribute-operation probes
-from refusal-driven eviction. Keep real repeat demand and the existing
-governor limits. Compare mounted scan, return, and working-set changes.
+**Rejected — same-operation refusal hints stall inode working-set changes.**
+In the [fixed inode refill trial](../validation/local-read-progress/README.md#check-inode-cache-adaptation-after-a-scan),
+the candidate kept all 32 warm records and improved post-scan median p95
+from 145.3 to 103.5 µs. A 32-file replacement set still had zero or one
+hit on its fourth pass. The unchanged owner had 32 hits. Keep the
+runtime policy. A later trial needs evidence that survives a full pass
+over a plausible new working set, not just immediate repeats.
 
 **Measured — pathname resolution can prime its own inode refill.**
 The [mounted trace](../validation/local-read-progress/README.md#attribute-inode-probes-to-fuse-requests)

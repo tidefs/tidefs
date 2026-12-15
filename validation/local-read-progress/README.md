@@ -508,6 +508,39 @@ reuse across requests. No allocation maps contributed to these charges.
 The results expose a TideFS admission problem for this workload; they do
 not establish performance at equal residency or across clusters.
 
+### Check inode-cache adaptation after a scan
+
+A trial on Linux 7.0.0-44 kept the existing four refusal hints and
+separated them by operation on managed read-only local roots. Cold
+`LOOKUP` could use free credit but could not authorize a replacement.
+At the governor limit, `GETATTR` and `GETXATTR` had to repeat their own
+refusal or find eviction history for that inode. The trial left hit
+promotion and the governor's byte limits unchanged.
+
+Use the xattr scan workload above, then read the last 32 scan files in
+one shuffled order for four more passes. Keep the mount and cache
+state intact between phases. Afterward, read each of the first four
+files in that order three times in succession, then read the four
+once more. Check every value and collect ARC counters after each pass.
+The paired trial used the same media and alternated build order across
+eight rounds with and without the scan. The unchanged binary was
+`tidefs/tidefs@4e2445d9c7`. The trial checked 10,496 replies.
+
+| Observation | Unchanged | Trial |
+| --- | ---: | ---: |
+| Pressure replacements during one scan | 102 | 0 |
+| Old hot set hits on return (32 requests) | 0 | 32 |
+| Return median p95 | 145.3 µs | 103.5 µs |
+| Scan median p95 | 378.6 µs | 407.6 µs |
+| Replacement set hits on its fourth pass (32 requests) | 32 | 0–1 |
+| Hits after the immediate-repeat control | 4 | 4 |
+
+The trial protected the old hot set but did not adapt to the new one.
+Four refusal keys cannot retain evidence across a pass of 32 distinct
+uncached inodes. Immediate repeats still fit. The runtime change did
+not land. These results compare two TideFS builds, not new OpenZFS or
+CephFS runs.
+
 ### Attribute inode probes to FUSE requests
 
 In the same disposable private mount runtime, enable tracefs at
