@@ -56293,6 +56293,11 @@ stop the request loop before handback. In the [Linux SIGTERM test](../validation
 an idle mount returned its grant and a successor read the unchanged
 file. An unresolved overwrite still blocked grant return after stop.
 
+**Taken — session 6952, verify clustered FUSE stop before initialization.**
+Stop after successful kernel attachment but before the holder reads the
+first FUSE request. Check exact detach at a stable path, unused grant
+return, and successor readback.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
