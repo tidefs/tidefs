@@ -439,6 +439,25 @@ read-only reopens and a writable reimport. Reject if a warm GETATTR
 needs the engine, a bypassed mount retains the reply, or stat sees a
 different access time after a read. This saves owner work, not requests.
 
+### Separate inode refill evidence from victim choice
+
+The four-key refill trial lost refusal evidence across a working-set
+pass. The follow-up retained stat and xattr refusals in 64 buckets of
+four exact inode keys under the same per-dataset budget. This avoided a
+longer search or shared cross-dataset state. A successful insert forgot
+only its own key. The 4 KiB table held no metadata, paid for no resident,
+and vanished with the cache.
+
+The [mounted trial](../validation/local-read-progress/README.md#check-inode-cache-adaptation-after-a-scan)
+showed that remembering the demands was not enough. All 32 shifted
+records entered on their first return, but some entered by replacing
+earlier admissions. The trial retained 10 of that set on its fourth
+pass. The existing policy stays in place. A replacement design needs a
+separate reason to keep admitted repeat demand from paying for the next
+peer. Test that decision under both a one-pass scan and sustained reuse,
+without raising the existing budget or relying on cache state after
+reimport.
+
 ### Reuse a name without caching its attributes
 
 At `tidefs/tidefs@10a2bd216`, a read-only local reopen could reuse the

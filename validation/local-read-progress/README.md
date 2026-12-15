@@ -541,6 +541,21 @@ uncached inodes. Immediate repeats still fit. The runtime change did
 not land. These results compare two TideFS builds, not new OpenZFS or
 CephFS runs.
 
+The follow-up trial charged 4 KiB for 64 buckets of four refusal
+keys, with the same four-probe bound. It kept the other keys after a
+successful insert. On the same Linux guest and workload, 32 mounted
+batches checked 10,496 replies including the immediate-repeat control.
+The original hot set kept all 32 hits, and return median p95 was
+93.0 µs versus 142.5 µs on unchanged TideFS. Scan median p95 was
+378.4 µs versus 369.6 µs; median scan elapsed time was 64.5 ms versus
+63.7 ms. Median no-scan return p95 was 91.3 µs versus 90.6 µs.
+
+The larger history supplied enough evidence for 32 replacements on
+the first pass over the shifted set. Only one record hit on the next
+pass and 10 on the fourth; unchanged TideFS hit all 32. The cache stayed
+inside its 4 MiB limit. The result rejects the larger history alone,
+not the value of refill evidence, and no policy or new gauge landed.
+
 ### Attribute inode probes to FUSE requests
 
 In the same disposable private mount runtime, enable tracefs at
