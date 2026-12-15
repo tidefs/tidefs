@@ -45405,6 +45405,18 @@ fund the actual selecting turn, not make the buffered claim cheaper by a
 fixed number. Evidence SHA-256:
 `8cf3664316d91ca16fbdf52c31f854be13b9a7feb1ae801ec216c639fca22c3d`.
 
+**Taken — session three, use the staged singleton's residual sector space.**
+On the private mapped singleton, a packed body or canonical pair owns an
+entire sector even when its bytes end before the last half-page. Price
+small placement pages in that already-paid remainder of the same
+authenticated Store selection before allocating another sector. Do not
+let another publication use it, spend predecessor or retirement space,
+change the wire, or widen the mounted caller's claim. Reject this as a
+refill fix unless both 256 MiB Linux FUSE/ublk profiles keep the uncapped
+first-fill threshold and all 61 files through five refills, with named
+progress and exact cold recovery. The rival mechanism remains the exact
+post-refusal joint checkpoint owned by session five.
+
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
 removing only the fixed control lane left 59 of 61 files complete in
