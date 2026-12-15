@@ -32843,6 +32843,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, fixed directory always-plus trial.**
+Try withholding adaptive plus only for fixed, buffered Linux imports.
+Require fewer attribute requests, unchanged strict negotiation, and no
+material fresh names-only regression before landing runtime behavior.
+
 **Measured — first directory attribute listings alternate plus and plain pages.**
 Across four [mount-cold traces](../validation/local-read-progress/README.md#trace-the-first-directory-listing),
 TideFS used five `READDIRPLUS` and four `READDIR` requests for the first
