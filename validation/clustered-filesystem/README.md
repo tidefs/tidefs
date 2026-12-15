@@ -2559,6 +2559,30 @@ could reuse. Neither approach is safe for exact retirement. These probes
 used tmpfs in a private namespace; they did not exercise grant return.
 Log SHA-256: `ecd29ec3808491ccdd7955b63ba207dc88d932e210ee7ade51bf311c88eb20b7`.
 
+#### Reuse the pathname during native FUSE cleanup
+
+On Linux `6.8.0-147-generic`, a test paused the holder just before its
+cleanup poll on `/dev/fuse`. The gate ran the real poll after the test
+had finished its mount changes.
+
+| Case | Device poll | What remained attached after the holder exited |
+| --- | --- | --- |
+| Ordinary `umount`, then mount a replacement tmpfs | `POLLERR` | The replacement, with its marker intact |
+| Lazy unmount with an open directory reference, then mount a replacement tmpfs and send `SIGTERM` | No event | Neither mount; cleanup detached the replacement |
+| Forced unmount with an open directory reference; `umount` returned `EBUSY` | `POLLERR` | The original FUSE mount |
+
+In each case all three voters recorded the original holder's grant return
+at index 6 without an edit. After the fixture removed any remaining test
+mount, a successor read the unchanged file and returned its own grant.
+The probe distinguishes device connection state, namespace attachment,
+and grant return. No shutdown behavior changed.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Ordinary | `5c7e48e573544e44e6a4784f403075d3fa34aa0ea3735272c04ced6356e78662` |
+| Lazy | `e70dc66c282e5c52df10fb20bed5c2aa6f3abcbe762c98c1400d5c1cb7f1360f` |
+| Forced, busy | `1c95edebae89028cc9279a98cb2fdf19f134930caa67068621bf3f4c2440038d` |
+
 ### Unmount during a leader election
 
 ```sh

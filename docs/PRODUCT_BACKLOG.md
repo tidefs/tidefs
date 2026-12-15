@@ -56247,9 +56247,11 @@ pathname. Retire the exact mount without preventing ordinary `umount`.
 Check native shutdown with a moved mount, a replacement at the old
 path, and a pending edit. Keep the existing grant fencing rules.
 
-**Taken — session 6952, verify clustered FUSE cleanup after path reuse.**
-Check whether native cleanup detaches a replacement installed after a
-successful ordinary Linux `umount`. Check grant return independently.
+The [pathname reuse test](../validation/clustered-filesystem/README.md#reuse-the-pathname-during-native-fuse-cleanup)
+preserved the replacement after ordinary `umount`, but detached it after
+lazy unmount while a reference kept the old FUSE connection live. A
+failed forced unmount disconnected the device while leaving the original
+mount attached. Grant return succeeded in all three cases.
 
 Recording a mount ID without keeping a descriptor open preserved ordinary
 `umount`, but did not make shutdown safe: a cover inserted after the ID
