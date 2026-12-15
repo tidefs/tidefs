@@ -57003,8 +57003,11 @@ left the intended mount attached and detached a replacement at the old
 pathname. Retire the exact mount without preventing ordinary `umount`.
 Keep the existing grant fencing rules.
 
-**Taken — session 6952, refuse final-component symlinks in direct Linux FUSE teardown.**
-Verify that stop leaves the unrelated mount intact and returns the same grant.
+The [final-component symlink test](../validation/clustered-filesystem/README.md#preserve-the-mount-behind-a-symlink-on-stop)
+verified that direct Linux teardown now leaves an unrelated mount behind
+the symlink intact. The original, moved FUSE mount also remains attached.
+Exact grant return still succeeds. This does not address symlinks in parent
+components, non-symlink replacements, or helper-based teardown.
 
 The [unresolved-overwrite test](../validation/clustered-filesystem/README.md#stop-a-moved-mount-with-an-unresolved-overwrite)
 also reproduced the wrong detach. The holder did not return its grant,

@@ -210,6 +210,17 @@ Theorem fusermount_failure_reports_without_changing_return state destroyed :
   fusermount_stop_outcome false state destroyed = (true, may_return state destroyed).
 Proof. reflexivity. Qed.
 
+(* Linux can decline traversal of a final symlink in the same syscall.
+   This models only direct unmount, not parent components or helper fallback. *)
+Definition direct_unmount_target (nofollow final_symlink : bool) (resolved : option nat) :=
+  if nofollow && final_symlink then None else resolved.
+
+Theorem direct_unmount_nofollow_preserves_symlink_target resolved state destroyed :
+  (direct_unmount_target true true resolved, may_return state destroyed) =
+  (None, may_return state destroyed) /\
+  direct_unmount_target true false resolved = resolved.
+Proof. split; reflexivity. Qed.
+
 (* The parent keeps close-on-exec set. Only the helper's pre-exec step
    clears the bit in that child's descriptor table. *)
 Definition fusermount_socket_for_child (socket : nat) (helper prepared : bool) :=

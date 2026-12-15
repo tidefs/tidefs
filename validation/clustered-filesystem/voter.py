@@ -327,6 +327,8 @@ def main():
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--mount-identity-preflight', action='store_true',
                    help='refuse an unavailable mount identity before acquiring a writer')
+    p.add_argument('--symlink-on-stop', action='store_true',
+                   help='replace a moved mount’s old name with a symlink (pure FUSE CLI only)')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -370,6 +372,10 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.symlink_on_stop:
+        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--symlink-on-stop'])
+        if args != standalone:
+            p.error('--symlink-on-stop requires its own --mounted run')
     if args.mount_identity_preflight:
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--mount-identity-preflight'])
         if args != standalone:
@@ -1498,7 +1504,7 @@ def main():
 
     def mount_cmd(number):
         parent = args.work
-        if args.move_pending_mount and number == 1:
+        if (args.move_pending_mount or args.symlink_on_stop) and number == 1:
             parent = args.work / 'original-parent'
             parent.mkdir(exist_ok=True)
         target = parent / f'cluster-mount-{number}'
@@ -2188,6 +2194,64 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             if args.stop_during_edit:
                 print(f'SIGTERM finished the dispatched write at index {edit[0][0]} before teardown', flush=True)
             print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
+            return
+        if args.symlink_on_stop:
+            require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                    'symlink stop test needs a private mount namespace')
+            leader, _ = current_leader()
+            baseline = tuple(journal_commands(journal(leader), committed_only=True))
+            saved = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            first = start_mount(1)
+            mounted.append(first)
+            target, holder, log = first
+            old_identity = mount_identity(target)
+            require(old_identity is not None and (target / 'source').read_bytes() == DATA,
+                    'original mount did not serve the expected bytes')
+            moved_parent = target.parent.with_name('moved-parent')
+            moved = moved_parent / target.name
+            other = args.work / 'unrelated-mount'
+            other.mkdir()
+            try:
+                target.parent.rename(moved_parent)
+                require(mount_identity(moved) == old_identity, 'rename changed the FUSE mount')
+                target.parent.mkdir()
+                sp.run(['mount', '-t', 'tmpfs', 'stop-symlink-control', other], check=True, timeout=5)
+                other_identity = mount_identity(other)
+                require(other_identity is not None, 'fixture did not attach the unrelated mount')
+                marker = other / 'marker'
+                marker.write_bytes(b'unrelated bytes')
+                target.symlink_to(other, target_is_directory=True)
+                holder.terminate()
+                require(holder.wait(timeout=15) == 0, f'holder did not return after stop: {log.read_text()}')
+                require(mount_identity(moved) == old_identity, 'stop changed the moved mount')
+                require(mount_identity(other) == other_identity and marker.read_bytes() == b'unrelated bytes',
+                        'stop followed the symlink and detached the unrelated mount')
+                leader, _ = current_leader()
+                rows = tuple(journal_commands(journal(leader), committed_only=True))
+                token = bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
+                require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
+                        [b'TDLG\x01\x08', b'TDLG\x01\x05', b'TDLG\x01\x06']
+                        and rows[-1][2][48:80] == token, 'stop did not return the exact grant')
+                wait_for(lambda: all(boundary(i)['committed']['index'] >= rows[-1][1] for i in SLOTS),
+                         'voters did not settle on the return')
+                for i in SLOTS:
+                    check_retry_commands(journal(i), rows)
+                print(f'symlink target and moved mount preserved; grant 1 returned at {rows[-1][1]}', flush=True)
+                successor = start_mount(2)
+                mounted.append(successor)
+                require((successor[0] / 'source').read_bytes() == DATA, 'successor read different bytes')
+                sp.run(['umount', '-c', successor[0]], check=True, timeout=5)
+                require(successor[1].wait(timeout=15) == 0, 'successor did not return its grant')
+                require(all(fingerprint(seeded[i][1][0]) == saved[i] for i in SLOTS), 'stop changed a member')
+                require(mount_identity(moved) == old_identity and mount_identity(other) == other_identity,
+                        'successor changed a stopped mount')
+                print('successor read exact bytes and returned its grant', flush=True)
+            finally:
+                if target.is_symlink():
+                    target.unlink()
+                for path in (other, moved):
+                    if mount_identity(path) is not None:
+                        sp.run(['umount', '-c', '-l', path], check=True, timeout=5)
             return
         if args.mount_identity_preflight:
             require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

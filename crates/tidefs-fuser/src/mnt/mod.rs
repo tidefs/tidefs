@@ -115,7 +115,13 @@ fn libc_umount(mnt: &CStr) -> io::Result<()> {
     // FUSE mount point. MNT_FORCE (0) is not used, so this is a normal unmount.
     let r = unsafe { libc::unmount(mnt.as_ptr(), 0) };
 
+    #[cfg(target_os = "linux")]
+    // SAFETY: mnt is a live C string. Refuse a final symlink in the kernel
+    // rather than checking the pathname separately before unmounting.
+    let r = unsafe { libc::umount2(mnt.as_ptr(), libc::UMOUNT_NOFOLLOW) };
+
     #[cfg(not(any(
+        target_os = "linux",
         target_os = "macos",
         target_os = "freebsd",
         target_os = "dragonfly",

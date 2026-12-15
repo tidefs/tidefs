@@ -2760,6 +2760,21 @@ or grant ran in this probe.
 
 Matrix SHA-256: `8616fa3eec143af4014f7fc43d773e766e8c9dccac5e5d551af5a67f8b61083d`.
 
+#### Preserve the mount behind a symlink on stop
+
+With a pure Linux CLI built without libfuse, run `--mounted --symlink-on-stop`
+in a private Linux mount and network namespace. The fixture moves the
+parent of an attached FUSE mount and replaces its old mountpoint with a
+symlink to an unrelated tmpfs. On Linux `6.8.0-147-generic`, the old carrier
+followed the symlink and detached the tmpfs. With `UMOUNT_NOFOLLOW`, direct
+teardown preserves the tmpfs and its marker bytes. The moved FUSE mount
+remains attached. The holder returns grant 1 at index 6, and a successor
+reads the exact bytes and returns its own grant without changing the members.
+
+The flag affects only the final pathname component of the direct Linux
+unmount call. It does not give the carrier an exact mount selector or
+change how the unprivileged helper detaches a mount.
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:
