@@ -2369,6 +2369,21 @@ the reply was held. No edit was recorded, and the successor read the
 unchanged bytes. Use `mount` only on a kernel that forwards `SYNCFS` to
 FUSE. The Linux 6.8 test did not receive that request.
 
+<a id="stop-during-mount-wide-sync"></a>
+On Linux `7.4.0-070400rc6-generic`, matched runs in disposable KVM
+guests received `FUSE_SYNCFS` (opcode 50). With the quorum reply held,
+the baseline stayed blocked after `SIGTERM` and returned success only
+after the test released the reply. The CLI with the stop fix returned
+`EINTR` while the reply was still held. The kernel trace matched the
+request and reply on the same connection. All three voters recorded
+grant 1's release at index 6 without an edit, and a successor read the
+unchanged bytes and returned its own grant.
+
+| Linux 7.4-rc6 artifact | SHA-256 |
+| --- | --- |
+| Baseline serial log | `aff0e7dcd37df14fcf3dad88fb330197c8f0273139cd0b9d1f3dc092da17bf9c` |
+| Fixed serial log | `2c1b6b5798cfd2a4f6700bcccd3d465a800c367e20e1c9a7d12aa3135b9638b1` |
+
 Run `--mounted --stop-during-sync-confirmation` to lose the reply to a
 committed rename, then hold its confirmation during directory `fsync`.
 The holder waited for confirmation after `SIGTERM`. After the reply

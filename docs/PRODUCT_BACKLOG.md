@@ -55998,11 +55998,9 @@ that had already committed.
 returned `EINTR` from file and directory `fsync` while the final quorum
 reply was held. A saved rename still had to finish confirmation before
 the holder returned its grant. Both phases retain the shared retry
-budget. Mount-wide `SYNCFS` was not exercised on the test kernel.
-
-**Taken — session 6952, verify native clustered FUSE stop during `SYNCFS`.**
-Repeat the held-barrier test on a kernel that forwards `SYNCFS`. Check the
-kernel request and reply as well as exact grant return and successor data.
+budget. A [Linux 7.4-rc6 repeat](../validation/clustered-filesystem/README.md#stop-during-mount-wide-sync)
+also traced the mount-wide `SYNCFS` request and its `EINTR` reply before
+grant return. A successor read the unchanged file.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
