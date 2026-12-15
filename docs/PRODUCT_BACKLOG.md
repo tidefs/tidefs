@@ -32909,9 +32909,12 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
-**Taken — session 1550, owner progress during an inline direct read.**
-Hold the inline fallback and distinguish kernel-resident reads from
-requests that still need the same Pool owner.
+**Measured — an inline direct read delays unrelated requests to the same owner.**
+The [mounted progress test](../validation/local-read-progress/README.md#check-owner-progress-during-an-inline-direct-read)
+held one deferred read and, in the second case, a disjoint inline
+fallback. Kernel-resident reads finished in both cases. An owner-cache
+hit and an xattr lookup passed the held worker but waited for the inline
+read in all six pairs. No dispatch or cache policy changed.
 
 **Measured — overlapping buffered reads share one FUSE request.**
 The [mounted overlap test](../validation/local-read-progress/README.md#check-overlapping-fixed-reads)

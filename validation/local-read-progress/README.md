@@ -898,6 +898,32 @@ fixture; it does not count physical disk I/O or measure throughput.
 Sharing overlapping direct reads would make the second caller wait on
 the first. No cache or dispatch behavior changed.
 
+### Check owner progress during an inline direct read
+
+Run `direct-inline-progress.py TIDEFSCTL SCRATCH` in the private Linux
+mount namespace with tracefs and a C compiler. Each case takes a fresh
+read-only import and holds an aligned 128 KiB direct read at the member
+transfer. The paired case also holds a disjoint direct read that runs
+inline because the direct reply slot is busy. The fixture leaves the
+owner process running and traces the caller threads' FUSE requests.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@258a6c39cc`, six paired rounds
+checked the results of 54 operations across 12 mounts. The following
+completion counts refer to the time before either held read was released.
+
+| Unrelated operation | FUSE requests per operation | Worker held | Worker and inline read held |
+| --- | --- | ---: | ---: |
+| Kernel-resident buffered read | None | 6/6 | 6/6 |
+| Buffered read served from the owner cache | One `READ` | 6/6 | 0/6 |
+| Extended attribute lookup | One `GETXATTR` | 6/6 | 0/6 |
+
+Both owner-bound requests reached FUSE while the inline read was held.
+They completed after its release, before the held worker resumed. The
+Pool counted one owner-cache hit and no new cache fills in each case.
+The fixture also verified payloads and the attribute after export and
+reimport. This isolates progress across a deliberately held transfer;
+it does not measure storage latency, throughput, or physical disk I/O.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the
