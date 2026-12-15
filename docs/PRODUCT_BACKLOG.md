@@ -59839,6 +59839,13 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: remount the same local virtio-fs export.**
+Check ordinary Linux unmount and a fresh mount of the same installed card
+export without resetting PCI or retiring the Pool. Keep the paired
+virtio-blk device live, and preserve the distinction between an unmounted
+FUSE session and an attachment that can safely return its storage grant.
+This does not change the native clustered FUSE owner.
+
 **A local Pool space refusal no longer stops the FPGA block attachment.**
 After the named Pool rejected a 64 KiB write before staging, Linux got
 `EIO` and read the unchanged range. Linux released the file reservation
