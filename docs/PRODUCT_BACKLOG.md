@@ -24061,10 +24061,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — Pavel Snajdr, mounted data sync phase attribution.** Join
-per-file `fdatasync` latency with synchronous preparation, selector wait,
-commit tail, and final Store sync. Measure remaining owner work before
-choosing another handoff or a change to the publication path.
+**Measured — pre-selector commit dominates continued `fdatasync`.**
+[Joined mounted traces](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#where-data-sync-still-spends-time)
+put 54–56% of dirty continuation latency in the synchronous commit
+before selector submission, versus 14–15% in the final Store sync.
+Split that commit by operation before choosing another handoff.
 
 **Measured — hosted data-only sync is still experimental.** The
 [paired benchmark](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#data-only-sync-cost)

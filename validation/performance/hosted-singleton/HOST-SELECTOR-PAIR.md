@@ -322,3 +322,57 @@ private mount namespace for the OpenZFS file vdev.
 | Binary and fixture manifest | `88c1be4c6e8f5fc502ba5bf4b095d5b14fd2d0cee8557d633173976ac6fa6106` |
 | Linux | `7.0.0-44-generic` |
 | OpenZFS CLI and kernel module | `2.2.2-0ubuntu9.5`, `2.4.1-1ubuntu5.1` |
+
+
+### Where data sync still spends time
+
+The owner spent more time inside the commit before selector submission
+than in any other measured phase of a dirty continued `fdatasync`.
+The final Store sync still costs time, but handing off that phase alone
+would leave the larger owner cost in place.
+
+Three pairs at each client count used the same mounted workload and
+binary. A diagnostic hook recorded durations at the existing phase
+boundaries. The analyzer joined each file's application stages to the
+matching FUSE request and successful reply, then checked that the sum of
+its phases fit inside that interval. All 12 rows reopened byte-exact.
+
+| Clients | Outcome | Calls | Mean app `fdatasync` (ms) | Validate (ms) | Commit call (ms) | Selector continuation (ms) | Root acceptance and tail (ms) | Final Store sync (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Inline | 48 | 120.91 | 1.38 | 99.64 | — | — | 19.41 |
+| 1 | Continued | 48 | 130.68 | 1.54 | 73.26 | 8.78 | 26.47 | 19.27 |
+| 4 | Inline | 34 | 142.85 | 1.80 | 113.00 | — | — | 24.55 |
+| 4 | Continued | 28 | 153.58 | 1.25 | 83.24 | 15.72 | 27.62 | 22.28 |
+| 4 | Already clean, both arms | 34 | 157.83 | <0.01 | — | — | — | — |
+
+For an inline sync the commit call includes selection and the filesystem
+tail. For a continued sync it stops when the exact publication is
+handed off. The selector continuation column also includes owner
+rescheduling and acceptance of the Pool's result. The next column
+covers filesystem root acceptance and the commit tail. The table shows
+wall time per call, not CPU time or summed mount occupancy. The guest
+reported 22–34% CPU steal across these instrumented write windows.
+
+At four clients, 34 calls took the clean path in the filesystem by the
+time the owner ran them. They still averaged 79.24 ms before FUSE ingress
+and 78.38 ms between ingress and reply. A clean filesystem check does
+not imply a fast application reply, and packing several files into one
+commit does not make their queueing cost disappear.
+
+Split the pre-selector commit at the body drain, metadata preparation
+and member barriers before choosing a storage change. Keep the final
+Store sync and the same exact recovery contract in that comparison.
+These diagnostics do not establish which pre-selector operation
+dominates, nor do they change the earlier promotion decision.
+
+Run the phase branch's `compare.py` with the same `--datasync` selectors
+as above, adding `--routing --phase-trace TRACE_DIR`. Pass that directory
+to the same branch's `summarize_trace.py`. Do not use the traced timing
+as an OpenZFS comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Phase experiment and join | `1b2515b45375e3828d43ea35bd319d41efbda9d4` |
+| Twelve mounted rows and phase summaries | `9b0a12abc54df428d951881b8fa55ed8b499b76419ac60f50486039873e28218` |
+| Raw trace archive | `20a27af02d5809abd50b0be542c7dd10c3e12df2c9c4fbfd816c14f2c22aa6fa` |
+| Binary and fixture manifest | `0a370f9e247f0824e8cd99e7c91e61c258731c6917c38eb3b8a71da0091aaca6` |
