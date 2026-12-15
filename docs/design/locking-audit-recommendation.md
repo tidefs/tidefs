@@ -300,17 +300,18 @@ transport rather than dropping the majority or cache-serving check.
 
 ### Native VFS on clustered backing
 
-**Proposed first mounted slice, not a supported profile.** The installed
-`5c71cc3ad` CLI rejects `cluster filesystem-mount --owner kernel`. The
-[clustered mount command](../../apps/tidefsctl/src/commands/cluster_filesystem_mount.rs)
-acquires a writer grant, pins a
-[`FilesystemQueue`](../../crates/tidefs-pool-log/src/write_rpc/filesystem_queue.rs),
-and starts FUSE. The [native VFS shim](../../crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c)
-activates a member-backed engine. Its `cluster_node_id` and
-`transport_carrier` strings do not attach a quorum member, hold a grant or
-fence an effect. Supplying them to the local path would leave a local writer
-outside quorum. A native block volume mounted with a separate filesystem
-would test a different namespace and storage format.
+**Experimental, not a supported profile.** The installed `5c71cc3ad` CLI
+rejected `cluster filesystem-mount --owner kernel`. The newer experimental
+mode attaches a private quorum control descriptor to a `tidefs` superblock.
+It supports uncached lookup, attributes, reads, rename to an absent name,
+and sync on a provisioned flat dataset. It serves neither directory
+iteration nor general POSIX mutations. See the [nested VM checks][native VM checks] for handback, loss, minority and staged reply refusal. The ordinary
+member-backed path, its `cluster_node_id` and `transport_carrier` strings,
+and a separate filesystem over a quorum-backed block volume are not this
+attachment. The rest of this section describes the required design and
+validation boundaries, not claims that the prototype satisfies them.
+
+[native VM checks]: ../../validation/clustered-filesystem/README.md#clustered-native-vfs-rename-and-stop
 
 Use a separate kernel superblock instance backed by the existing quorum
 filesystem service, with the same exclusive dataset grant used by FUSE and

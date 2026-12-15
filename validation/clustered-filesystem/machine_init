@@ -88,7 +88,7 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay|recover-return|native-owner-loss) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     replacement|status) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
@@ -174,7 +174,11 @@ echo "FS-STAGE launching $mode holder"
 # Keep holder diagnostics on the serial console as they happen.
 if [ "$native" = 1 ]; then
     insmod /tidefs_posix_vfs.ko || fail 'load native VFS module'
-    tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+    if [ "$mode" = native-staged-stop ]; then
+        hold-native-stage tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+    else
+        tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+    fi
 else
     tidefsctl cluster filesystem-mount /mnt "$@" &
 fi
@@ -202,16 +206,18 @@ elif [ "$minority" = 1 ] && [ "$mode" = first ]; then
 else
     set --
 fi
-if [ "$mode" = native-owner-loss ]; then
+if [ "$mode" = native-owner-loss ] || [ "$mode" = native-staged-stop ]; then
     [ "$native" = 1 ] || fail 'owner loss requires native mount'
     mkfifo /run/consumer-command || fail 'consumer command FIFO'
-    consumer "$mode" "$operation" </run/consumer-command &
+    consumer native-owner-loss "$operation" </run/consumer-command &
     probe=$!
     exec 3>/run/consumer-command
     read -r command && [ "$command" = MUTATE ] || fail 'MUTATE command'
     echo "$command" >&3
-    read -r command && [ "$command" = CUT ] || fail 'CUT command'
-    kill -KILL "$owner" || fail 'transport already exited before cut'
+    if [ "$mode" = native-owner-loss ]; then
+        read -r command && [ "$command" = CUT ] || fail 'CUT command'
+        kill -KILL "$owner" || fail 'transport already exited before cut'
+    fi
     result=0; wait "$owner" || result=$?
     [ "$result" = 137 ] || fail 'transport did not die from SIGKILL'
     grep -Eq ' /mnt .* - tidefs ' /proc/self/mountinfo || fail 'mount missing after controller death'

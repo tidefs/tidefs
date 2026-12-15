@@ -1485,6 +1485,28 @@ python3 validation/clustered-filesystem/machine.py \
     /path/to/installed/bin/tidefsctl /path/to/vmlinuz /path/to/busybox /path/to/output
 ```
 
+### Clustered native VFS rename and stop
+
+Pass `--native-holder /path/to/installed/tidefs_posix_vfs.ko` with the
+matching kernel and CLI. The first client mounts as `tidefs` (no FUSE or
+lower block mount); the successor uses FUSE. Run each scenario with its own
+output directory:
+
+| Additional option | Required result |
+| --- | --- |
+| None | After the acknowledged rename and sync, cut the leader and then the whole quorum. Verify the retained descriptor, cold bytes and acknowledged return to a FUSE successor. |
+| `--minority` | Warm both names before cutting two voters. Refuse stat on either name, held-file read and stat, and both syncs. Restore quorum and verify the original descriptor and clean return. |
+| `--native-owner-loss` | Kill the controller with the protected rename reply held in the test switch. Deliver it only after the cut and refuse stale observations and a second writer. |
+| `--native-staged-stop` | Stop the real controller at the exit of a successful rename staging ioctl. Stop its kernel endpoint, then require `ESHUTDOWN` when publishing that same ticket. Cut the controller and verify the old mount and a replacement both refuse service. |
+
+Every row verifies exactly one rename on all three reopened members. The
+staged test uses a parent tracer and a duplicate of the child's
+control descriptor inside the VM; it does not change the production binary
+or expose an operator fault flag. These rows do not qualify independent
+platform fencing, retained directory cursors or full clustered POSIX.
+
+### FUSE rename, overwrite and resize
+
 The default kills the leader VM after `rename` and `fsync` succeed. Add
 `--overwrite` for `pwrite` or `--resize` for an extending `ftruncate`.
 Add `--reply-cut` to withhold

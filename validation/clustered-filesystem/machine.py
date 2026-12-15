@@ -264,6 +264,9 @@ def stage(opts):
     shutil.copyfile(HERE / 'machine_init', base / 'init')
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             HERE / 'machine_consumer.c', '-o', base / 'bin/consumer'], check=True)
+    if opts.native_staged_stop:
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                HERE / 'hold-native-stage.c', '-o', base / 'bin/hold-native-stage'], check=True)
     if opts.replay_cut:
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 HERE / 'hold-root-copy.c', '-o', base / 'bin/hold-root-copy.so', '-ldl'], check=True)
@@ -285,7 +288,7 @@ def stage(opts):
         (base / 'slot').write_text(f'{i}\n')
         (base / 'member').write_text(f'{i:02x}' * 16 + '\n')
         keys = (f'v{i}.key', f's{i}.key') if i in VOTERS else (f'w{i-3}.key',)
-        if i == 5 and (opts.holder_return_cut or opts.native_owner_loss):
+        if i == 5 and (opts.holder_return_cut or opts.native_owner_loss or opts.native_staged_stop):
             keys += ('w3.key',)
         for name in keys:
             path = base / 'cert' / name
@@ -337,7 +340,8 @@ class Machines:
                     f'tfs_split={int(self.opts.split_replay_cut)} tfs_minority={int(self.opts.minority)} '
                     f'tfs_return_cut={int(self.opts.holder_return_cut)} '
                     f'tfs_native={int(bool(self.opts.native_holder) and slot == 4)} '
-                    f'tfs_third_writer={int(self.opts.holder_return_cut or self.opts.native_owner_loss)}',
+                    f'tfs_third_writer={int(self.opts.holder_return_cut or self.opts.native_owner_loss
+                                            or self.opts.native_staged_stop)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -891,20 +895,29 @@ def workload(opts):
             m.start(leader, 'rotated', root_cut=initial_cut)
             m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
             leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
-        mode = ('native-owner-loss' if opts.native_owner_loss else
+        mode = ('native-staged-stop' if opts.native_staged_stop else
+                'native-owner-loss' if opts.native_owner_loss else
                 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first')
         m.start(4, 'consumer', mode)
         m.wait('holder descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
-        if opts.native_owner_loss:
+        if opts.native_owner_loss or opts.native_staged_stop:
             require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
-            m.drop_edit = True
+            m.drop_edit = opts.native_owner_loss
             m.send(4, 'MUTATE')
-            m.wait('hold the committed rename reply', lambda: m.held_native_reply is not None, 15)
-            m.send(4, 'CUT')
+            if opts.native_owner_loss:
+                m.wait('hold the committed rename reply', lambda: m.held_native_reply is not None, 15)
+                m.send(4, 'CUT')
+            else:
+                m.wait('a staged kernel rename must lose to explicit STOP',
+                       lambda: m.heard(4, 'FS-NATIVE-LATE-PUBLISH-REFUSED'), 15)
+                require(m.heard(4, 'FS-NATIVE-RENAME-STAGED'), 'successful kernel STAGE not observed')
             m.wait('transport process died with the mount still attached',
                    lambda: m.heard(4, 'FS-NATIVE-OWNER-CUT'), 10)
-            m.active[4][1].send(m.held_native_reply)
-            print('released the held TLS edit reply only after the transport process died', flush=True)
+            if opts.native_owner_loss:
+                m.active[4][1].send(m.held_native_reply)
+                print('released the held TLS edit reply only after the transport process died', flush=True)
+            else:
+                print('STOP rejected publication of the exact already-staged kernel rename', flush=True)
             m.send(4, 'CHECK')
             m.wait('stopped kernel refused stale observations with the mount still attached',
                    lambda: m.heard(4, 'FS-NATIVE-STALE-REFUSED'), 15)
@@ -1117,7 +1130,10 @@ def main():
     edit.add_argument('--overwrite', dest='operation', action='store_const', const='overwrite')
     edit.add_argument('--resize', dest='operation', action='store_const', const='resize')
     p.set_defaults(operation='rename')
-    p.add_argument('--native-owner-loss', action='store_true',
+    stop = p.add_mutually_exclusive_group()
+    stop.add_argument('--native-staged-stop', action='store_true',
+                      help='stop the native endpoint after kernel STAGE but before PUBLISH')
+    stop.add_argument('--native-owner-loss', action='store_true',
                    help='kill the native transport with a committed rename reply in flight')
     p.add_argument('--native-holder', type=lambda s: Path(s).resolve(strict=True),
                    metavar='MODULE', help='mount the first rename holder through the pinned native VFS module')
@@ -1160,8 +1176,8 @@ def main():
                    help='warm seven writes and cut before root selection on a reclaimable member')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
-    if args.native_owner_loss and not args.native_holder:
-        p.error('--native-owner-loss needs --native-holder')
+    if (args.native_owner_loss or args.native_staged_stop) and not args.native_holder:
+        p.error('native stop scenarios need --native-holder')
     if args.native_holder and (args.operation != 'rename' or args.reply_cut or args.replay_cut
                                or args.holder_return_cut or args.passive_status):
         p.error('--native-holder initially covers acknowledged rename, voter cuts and cold FUSE handback')
@@ -1176,7 +1192,7 @@ def main():
         p.error('--warm-reply-cut requires --reply-cut --overwrite')
     if args.minority and (args.operation != ('rename' if args.native_holder else 'overwrite')
                           or args.reply_cut or args.replay_cut or args.measure_raw_frontier
-                          or args.native_owner_loss):
+                          or args.native_owner_loss or args.native_staged_stop):
         p.error('--minority needs its own native rename or FUSE overwrite scenario')
     if args.replay_voter and not args.replay_cut:
         p.error('--replay-voter requires --replay-cut')
