@@ -387,6 +387,27 @@ and the successor read the exact bytes. The majority run attached without
 the failure diagnostic. The first failed route is a clue, not a diagnosis
 of why quorum confirmation failed.
 
+#### Restore observation routes late during setup
+
+On Linux 6.8.0-147, a disposable fixture held the writer after grant
+acquisition. It closed the serving voter's holder listener and dropped
+observation connections on the two other routes. The voters stayed up.
+When the relay reopened 0.661 seconds after the setup gate was released,
+the first holder mounted, read the exact bytes, and returned its grant.
+
+In the late run, the relay counted eight refused follower observations
+before it reopened at about 2.67 seconds. The holder refused attachment
+and returned the unused grant at index 6. A successor read the same bytes
+and returned its grant; the voter term matched before and after the cut.
+The last scheduled recheck starts at 2.5 seconds, so the 3-second budget
+does not guarantee another check when routes recover in that gap.
+
+One early control attached but failed its first read; another late run
+timed out with seven follower observations, not the four complete sweeps
+seen in the late run above. Neither qualifies as a passing control. These
+runs isolate a setup failure without reproducing the earlier spontaneous
+successor error. No retry or election timing changed.
+
 In a separate minority run before the diagnostic change, the fixture
 waited for cleanup to finish before restarting any voters. The mount
 never attached. The command reported setup `EIO` and unconfirmed grant return:
