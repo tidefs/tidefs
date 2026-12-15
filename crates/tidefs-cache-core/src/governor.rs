@@ -1032,6 +1032,28 @@ impl Governor {
         self.admit_partitioned(category, size, Some(partition))
     }
 
+    /// Charge the largest complete prefix that fits, plus its fixed overhead.
+    /// Leave usage unchanged if fewer than `minimum` units fit or `unit` is zero.
+    /// The caller sets both bounds; all three budgets are checked under one lock.
+    pub fn admit_partition_prefix(
+        &self, partition: BudgetPartitionKey, category: BudgetCategory, overhead: u64,
+        unit: u64, minimum: u64, maximum: u64,
+    ) -> Option<AdmissionTicket> {
+        if unit == 0 || minimum == 0 || maximum < minimum {
+            return None;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let idx = Self::category_index(category);
+        let room = inner.config.total_budget_bytes.saturating_sub(inner.total_used)
+            .min(inner.category_configs[idx].hard_limit.saturating_sub(inner.categories[idx].used))
+            .min(Self::partition_limit_locked(&inner, partition, idx).limit
+                .saturating_sub(Self::partition_used_locked(&inner, partition, idx)));
+        let units = maximum.min(room.checked_sub(overhead)? / unit);
+        (units >= minimum).then(|| {
+            Self::charge_locked(&mut inner, category, idx, overhead + units * unit, Some(partition))
+        })
+    }
+
     fn admit_partitioned(
         &self,
         category: BudgetCategory,
@@ -1077,21 +1099,22 @@ impl Governor {
             }
         }
 
-        // Update state.
-        inner.total_used = new_total;
-        inner.categories[idx].used = new_used;
+        Ok(Self::charge_locked(&mut inner, category, idx, size, partition))
+    }
+
+    fn charge_locked(
+        inner: &mut GovernorInner, category: BudgetCategory, idx: usize, size: u64,
+        partition: Option<BudgetPartitionKey>,
+    ) -> AdmissionTicket {
+        inner.total_used = inner.total_used.saturating_add(size);
+        inner.categories[idx].used = inner.categories[idx].used.saturating_add(size);
         if let Some(partition) = partition.filter(|_| size > 0) {
             let state = inner.partitions.entry(partition).or_default();
             state.categories[idx].used = state.categories[idx].used.saturating_add(size);
         }
 
-        Self::refresh_pressure_locked(&mut inner, idx);
-
-        Ok(AdmissionTicket {
-            category,
-            size,
-            partition,
-        })
+        Self::refresh_pressure_locked(inner, idx);
+        AdmissionTicket { category, size, partition }
     }
 
     /// Release `size` bytes back to `category` and the global budget.
@@ -3583,6 +3606,48 @@ mod tests {
         );
         assert_eq!(g.category_used(BudgetCategory::DataCache), 500);
         assert_eq!(g.partition_used(dataset, BudgetCategory::DataCache), 500);
+    }
+
+    #[test]
+    fn prefix_admission_uses_the_tightest_budget_without_charging_on_refusal() {
+        let data = BudgetCategory::DataCache;
+        let target = partition_key(0x31);
+        let other = partition_key(0x32);
+        let mut cfg = single_category_budget_config(data, 1000);
+        cfg.data_cache_fraction = 0.6;
+        cfg.inode_state_fraction = 0.4;
+        // Partition tightest: 300 - 85 = 215, five units after overhead.
+        // Category tightest: 600 - 496 = 104, two units after overhead.
+        for (limit, own, sibling, expected) in [
+            (0.5, 85, 0, 210),
+            (1.0, 0, 496, 90),
+        ] {
+            let governor = Governor::new_with_partition_config(cfg.clone(), GovernorPartitionConfig {
+                policy: BudgetPartitionPolicy::Strict, category_fraction: limit, soft_fraction: 0.70,
+            }).unwrap();
+            governor.admit_for_partition(target, data, own).unwrap();
+            governor.admit_for_partition(other, data, sibling).unwrap();
+            assert!(governor.admit_partition_prefix(target, data, 10, 0, 2, 8).is_none());
+            assert!(governor.admit_partition_prefix(target, data, 10, 40, 6, 8).is_none());
+            assert_eq!(governor.total_used(), own + sibling);
+            let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2, 8).unwrap();
+            assert_eq!((ticket.size, ticket.partition), (expected, Some(target)));
+            assert_eq!(governor.partition_used(other, data), sibling);
+            governor.release_for_partition(target, data, ticket.size);
+            assert_eq!(governor.total_used(), own + sibling);
+        }
+        // The category budget can coincide with the global budget.
+        let governor = Governor::new_with_partition_config(
+            single_category_budget_config(data, 1000), GovernorPartitionConfig {
+                policy: BudgetPartitionPolicy::Strict, category_fraction: 1.0, soft_fraction: 0.70,
+            },
+        ).unwrap();
+        governor.admit_for_partition(other, data, 864).unwrap();
+        let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2, 8).unwrap();
+        assert_eq!(ticket.size, 130);
+        assert_eq!(governor.total_used(), 994);
+        assert!(governor.admit_partition_prefix(target, data, 10, 40, 2, 8).is_none());
+        assert_eq!(governor.total_used(), 994);
     }
 
     #[test]

@@ -450,8 +450,8 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
             let shape = FillShape::Window(page);
-            if cache.try_insert_forward(pending.inode, shape, data) {
-                cache.record_fill(pending.inode, shape, data.len(), FillFunding::Local);
+            if let Some(len) = cache.try_insert_forward(pending.inode, shape, data) {
+                cache.record_fill(pending.inode, shape, len, FillFunding::Local);
             } else {
                 cache.fill_shape(pending.inode, shape, &data[..PAGE_BYTES], LIVE_HISTORY_TAG);
             }
@@ -2135,8 +2135,6 @@ impl ReadCache {
         }
     }
 
-    // Fund the missing range without evicting either this entry or a sibling.
-    // The pair is one entry in file order, with the original EOF witness.
     fn record_fill(&mut self, ino: u64, shape: FillShape, len: usize, funding: FillFunding) {
         self.denied.after_fill(ino, funding);
         self.stats.fills = self.stats.fills.saturating_add(1);
@@ -2147,27 +2145,28 @@ impl ReadCache {
         }
     }
 
-    fn try_insert_forward(&mut self, ino: u64, shape: FillShape, data: &[u8]) -> bool {
+    fn try_insert_forward(&mut self, ino: u64, shape: FillShape, data: &[u8]) -> Option<usize> {
         if self.data.contains_key(&ino) || self.data.len() >= self.entry_limit() {
-            return false;
+            return None;
         }
-        let Some(ReadCacheBudget(governor, dataset)) = &self.budget else { return false };
-        let Some(tables) = self.prepare_tables(ino) else { return false };
-        if self.current_bytes + tables.bytes + data.len() > self.max_bytes {
-            return false;
-        }
-        // A table rebuilt after deletions can be smaller. Let the usual
-        // refill path reconcile that credit rather than underflow here.
-        let Some(growth) = tables.bytes.checked_sub(self.table_bytes())
-            .and_then(|bytes| bytes.checked_add(data.len())) else { return false };
-        if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64).is_err() {
-            return false;
-        }
+        let ReadCacheBudget(governor, dataset) = self.budget.as_ref()?;
+        let tables = self.prepare_tables(ino)?;
+        // A table rebuilt after deletions can shrink. The ordinary fill
+        // reconciles that credit; a forward fill only spends spare bytes.
+        let overhead = tables.bytes.checked_sub(self.table_bytes())? as u64;
+        let local_room = self.max_bytes.checked_sub(self.current_bytes + tables.bytes)?;
+        let maximum = data.len().min(local_room) / PAGE_BYTES;
+        let ticket = governor.admit_partition_prefix(
+            *dataset, BudgetCategory::DataCache, overhead, WINDOW_UNIT, 2, maximum as u64,
+        )?;
+        let len = (ticket.size - overhead) as usize;
         self.recent_fills = 0;
-        self.install_copy(ino, shape, data, LIVE_HISTORY_TAG, Some(tables));
-        true
+        self.install_copy(ino, shape, &data[..len], LIVE_HISTORY_TAG, Some(tables));
+        Some(len)
     }
 
+    // Fund the missing range without evicting either this entry or a sibling.
+    // The pair is one entry in file order, with the original EOF witness.
     fn try_pair_eof_tail(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) -> Option<bool> {
         let current = self.current_bytes;
         let cap = self.max_bytes;
@@ -2975,7 +2974,10 @@ mod tests {
         let data = [13; 8 * PAGE_BYTES];
         let page = 5;
         let offset = u64::from(page) * WINDOW_UNIT;
-        for (limit, expected) in [(16 * PAGE_BYTES, data.len()), (2 * PAGE_BYTES, PAGE_BYTES)] {
+        for (limit, expected) in [
+            (16 * PAGE_BYTES, data.len()), (4 * PAGE_BYTES, 3 * PAGE_BYTES),
+            (2 * PAGE_BYTES, PAGE_BYTES),
+        ] {
             let governor = Governor::mounted_read_cache();
             let home = [1; 16].into();
             let mut state = ReadCache::with_byte_limit(4, limit);

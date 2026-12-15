@@ -271,6 +271,14 @@ windows on either build, with overlapping times (22–27 ms before and
 26–33 ms after). The miss counts describe the owner cache,
 not physical device reads. These runs do not compare other filesystems.
 
+### Check forward fills under cache pressure
+
+Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
+It fills the read cache with verified whole files and leaves room for
+four pages in the root dataset. Repeat an aligned 4 KiB read and check
+that the fill stays within that room. Verify the following seven reads,
+exact Pool charges, EOF, and unchanged eviction and sibling counters.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

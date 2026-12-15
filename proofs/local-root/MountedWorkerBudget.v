@@ -161,3 +161,27 @@ Qed.
 
 Print Assumptions verified_forward_window_stays_within_frame_and_file.
 Print Assumptions fixed_window_requires_repeat_credit_and_verification.
+
+(* Charge one overhead plus complete payload pages under the same budgets. *)
+Definition forward_pages room overhead verified :=
+  Nat.min verified ((room - overhead) / 4096).
+
+Theorem forward_prefix_is_funded room overhead verified :
+  overhead <= room ->
+  overhead + forward_pages room overhead verified * 4096 <= room.
+Proof.
+  intro Fits. unfold forward_pages.
+  pose proof (Nat.le_min_r verified ((room - overhead) / 4096)).
+  pose proof (Nat.div_mod (room - overhead) 4096 ltac:(lia)). lia.
+Qed.
+
+Theorem forward_prefix_is_maximal room overhead verified pages :
+  pages <= verified -> overhead + pages * 4096 <= room ->
+  pages <= forward_pages room overhead verified.
+Proof.
+  intros Verified Fits. unfold forward_pages. apply Nat.min_glb; [exact Verified|].
+  apply Nat.div_le_lower_bound; lia.
+Qed.
+
+Print Assumptions forward_prefix_is_funded.
+Print Assumptions forward_prefix_is_maximal.

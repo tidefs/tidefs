@@ -222,9 +222,11 @@ at the frame boundary or the last complete page in the pinned file.
 Leave short replies, holes, and unsupported frames on the existing
 path. The FUSE response includes only the original requested bytes.
 
-A wide fill must fit in spare cache bytes and a vacant entry using local
-credit. It cannot replace another entry, grow the entry limit or ask
-another dataset for credit. On refusal, use the normal one-page fill.
+A wide fill must fit in spare cache bytes and a vacant entry. The Pool
+governor charges table growth and the largest complete prefix that fits
+its Pool, category, and dataset limits in one turn. No wide fill can
+replace another entry, grow the entry limit, or ask another dataset for
+credit. If fewer than two pages fit, use the normal one-page fill.
 A revoked ticket installs neither copy. A first miss still copies only
 the requested page, so an isolated scan cannot buy forward pages.
 
