@@ -61984,6 +61984,12 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
+**Taken — session b851, M2 software–circuit correspondence for `87b283948`.**
+Use the exact source and archived vendor input of the already installed
+local recovery package. Repeat the checked rotation, acknowledgement
+floor, producer/receipt histories and clocked circuit replay; distinguish
+source correspondence from physical NVMe or real FPGA evidence.
+
 **M2 recovery and software–circuit correspondence on `tidefs/tidefs@928cef72c`.**
 The retained signed bundle reinstalled into an empty disconnected store.
 The installed Linux 7.3.8 runtime passed the external-boot two-cut rehearsal
