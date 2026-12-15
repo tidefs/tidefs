@@ -6839,8 +6839,11 @@ and derives the old dataset's key from the record; a key still listed in
 the complete signed manifest cannot retire through the queue. The Linux
 cold-reopen fixture retired a superseded directory page, an extent-map
 record and the queued chunk. It kept the selected queue index and the
-replacement's data intact. These tests measure exact retirement, not
-earlier reusable capacity. A file-backed Pool test
+replacement's data intact. A matched Linux FUSE comparison of the queue
+change passed the 8 MiB refill gate in both metadata-turnover runs and
+missed it in both standard runs. The earlier worker passed once in each
+fixture. The [per-run refill and sync timings](../validation/local-dataset-identity/README.md#space-after-destroy)
+do not qualify general improvement or production enablement. A file-backed Pool test
 stopped owned-metadata retirement after each verified handoff phase.
 Read-only reopen kept the exact object visible after Prepared and hid it
 after Committed, retaining the nomination at both cuts. Writable reopen

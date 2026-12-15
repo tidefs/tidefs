@@ -567,3 +567,28 @@ refilled 87/91 MiB and missed the 8 MiB gate; all witnesses were exact.
 Keep the floor intact. This trace isolates the refusal in this fixture;
 it does not establish that an earlier layout can preserve the append
 window or that changing the trigger would help.
+
+A separate comparison tested the opt-in worker that also retires
+superseded directory pages and extent-map records from the selected
+queue. Both binaries used the same tree and build flags except for the
+detached worker source (`6be76ccc70` versus `5fe9e7d7d4`). The same
+Linux FUSE owner-loss fixture ran 120 paced foreground syncs in each arm.
+The turnover variant additionally created eight long-named entries in the
+victim. On each of four passes, it synced a distinct 32 KiB temporary
+file, unlinked it, renamed one long-named entry and synced the directory.
+The keep arm checked the final names and victim payload again after refill.
+Both workload comparisons reversed the build order and the arm order.
+
+| Fixture | First arm | Earlier worker keep / destroy refill (MiB) | Queue change keep / destroy refill (MiB) | Earlier worker keep / destroy p95 (ms) | Queue change keep / destroy p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Standard | Keep | 87 / 103 | 87 / 92 | 41.264 / 40.246 | 37.638 / 38.581 |
+| Standard | Destroy | 87 / 92 | 87 / 91 | 30.868 / 33.042 | 33.336 / 33.946 |
+| Turnover | Destroy | 87 / 89 | 87 / 102 | 33.126 / 33.432 | 34.297 / 38.543 |
+| Turnover | Keep | 87 / 100 | 87 / 102 | 32.593 / 32.568 | 32.545 / 35.396 |
+
+All paced writes completed and all witnesses stayed exact. The queue
+change passed the 8 MiB gate in both turnover runs, with higher observed
+destroy-arm p95 in both. It missed the gate in both standard runs. The
+earlier worker passed once per fixture. Each order ran once per build;
+fresh Pools and different scheduling leave room for variation. This does
+not isolate the cause of the refill difference or qualify an enablement.
