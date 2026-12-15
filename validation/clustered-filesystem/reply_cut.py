@@ -20,9 +20,10 @@ class HeldReply:
 
 
 class PausedReply:
-    def __init__(self, protocol, seconds):
+    def __init__(self, protocol, seconds, *, armed_only=False):
         self.protocol = protocol
         self.seconds = seconds
+        self.armed_only = armed_only
         self.resume = Event()
 
 
@@ -257,7 +258,8 @@ class Exchange(BaseRequestHandler):
                     buffered = bytearray() if delay else None
                     direct = bytearray() if selected and isinstance(relay.hold, DirectGrantReply) else None
                     while data := server.recv(16384):
-                        if pause_reply and protected.is_set() and not relay.hold.resume.is_set():
+                        if (pause_reply and protected.is_set() and not relay.hold.resume.is_set()
+                                and (not relay.hold.armed_only or relay.cutting.is_set())):
                             relay.result.put((relay.slot, len(data)))
                             if not relay.hold.resume.wait(timeout=relay.hold.seconds):
                                 client.shutdown(SHUT_RDWR)

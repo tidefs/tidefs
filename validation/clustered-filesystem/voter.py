@@ -288,6 +288,8 @@ def main():
                    help='send SIGTERM while a committed overwrite reply is held')
     p.add_argument('--stop-during-setup', action='store_true',
                    help='send SIGTERM while the pre-mount quorum view reply is held')
+    p.add_argument('--stop-during-read', action='store_true',
+                   help='send SIGTERM while a mounted range reply is held')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -491,6 +493,12 @@ def main():
                                   or args.delay_edit_reply or args.cut_edit_connect
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
+    if args.stop_during_read and (not args.mounted or args.signal_stop or args.stop_during_edit
+                                 or args.stop_during_setup or waiter or cut_leader or args.mount_election
+                                 or args.reply_cut or args.observe_stream or args.delay_read_reply
+                                 or args.delay_edit_reply or args.cut_edit_connect
+                                 or args.stall_edit_followers or args.fuse_device_preflight or args.mount_refused):
+        p.error('--stop-during-read requires its own --mounted run')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1116,6 +1124,8 @@ def main():
         hold = PausedReply(EDIT, 2)
     if args.stop_during_setup:
         hold = PausedReply(OBSERVE, 5)
+    if args.stop_during_read:
+        hold = PausedReply(OBSERVE, 5, armed_only=True)
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -1415,7 +1425,8 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
-        if (args.signal_stop and not args.reply_cut) or args.stop_during_edit or args.stop_during_setup:
+        if ((args.signal_stop and not args.reply_cut) or args.stop_during_edit
+                or args.stop_during_setup or args.stop_during_read):
             if args.stop_during_setup:
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 target, argv = mount_cmd(1)
@@ -1461,7 +1472,45 @@ def main():
                     except OSError as exc:
                         if exc.errno != errno.ENOTCONN:
                             raise
-            if args.stop_during_setup:
+            if args.stop_during_read:
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                read = ctypes.CDLL(None, use_errno=True).read
+                read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+                read.restype = ctypes.c_ssize_t
+
+                def read_once(fd):
+                    # Observe the kernel's errno without Python's automatic EINTR retry.
+                    buf = ctypes.create_string_buffer(16)
+                    count = read(fd, buf, len(buf))
+                    return count, ctypes.get_errno() if count < 0 else None
+
+                fd = os.open(target / 'source', os.O_RDONLY)
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        cutting.set()
+                        reading = pool.submit(read_once, fd)
+                        try:
+                            _, size = dropped.get(timeout=5)
+                            require(size > 0 and not reading.done() and proc.poll() is None, 'no mounted range reply held')
+                            proc.terminate()
+                            try:
+                                result = reading.result(timeout=1.5)
+                            except TimeoutError:
+                                raise RuntimeError('mounted read kept waiting after SIGTERM') from None
+                            require(result == (-1, errno.EINTR), f'wrong mounted stop result: {result}')
+                            require(proc.wait(timeout=2) == 0 and not target.is_mount(),
+                                    f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
+                        finally:
+                            hold.resume.set()
+                            cutting.clear()
+                finally:
+                    try:
+                        os.close(fd)
+                    except OSError as error:
+                        if error.errno != errno.ENOTCONN:
+                            raise
+                print('SIGTERM interrupted the mounted read before the reply was delivered', flush=True)
+            elif args.stop_during_setup:
                 try:
                     _, size = dropped.get(timeout=5)
                     require(size > 0 and proc.poll() is None, 'no pre-mount observation reply held')

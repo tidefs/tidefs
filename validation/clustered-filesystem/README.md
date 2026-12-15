@@ -2336,8 +2336,8 @@ In a separate work directory, add `--overwrite --reply-cut abandon`.
 The fixture withholds the reply to a committed edit. After `SIGTERM`,
 the mount stops but returns an error, and the cold voters still refuse
 the successor on the outstanding grant. The signal does not resolve a
-pending edit or replace the quorum check. A stop also waits for any
-request already dispatched; it is not an immediate abort.
+pending edit or replace the quorum check. A dispatched edit still waits
+for its result. A native range read can stop without waiting for its reply.
 
 Run `--mounted --stop-during-edit` to pause a committed overwrite reply
 and send `SIGTERM` before delivering it. The signal stays pending while
@@ -2345,6 +2345,13 @@ the reply is held. After delivery, the original `pwrite` succeeds and
 the holder returns its grant, even with the file descriptor still open.
 All three journals contain exactly one overwrite before the release.
 A successor reads the updated file and returns its own grant.
+
+Run `--mounted --stop-during-read` to hold a range reply after opening
+the file, then send `SIGTERM`. The old CLI left the read blocked. The
+new CLI returned `EINTR` to the reader, detached the mount, and returned
+grant 1 at index 6 while the reply was still held. All three voters
+recorded the release, no member bytes changed, and a successor read the
+exact file and returned its own grant.
 
 #### Interrupt setup before attachment
 

@@ -55746,10 +55746,11 @@ The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
 
-**Taken — session 6952, stop a native clustered FUSE range read.**
-Check whether a holder waiting for a read-only range reply can stop and
-return its grant without waiting for that reply. Preserve the existing
-rule for dispatched edits and pending-edit fencing.
+**Stop during a clustered FUSE range read.** The
+[mounted stop test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm)
+held the range reply across `SIGTERM`. The native reader received `EINTR`
+and the holder returned its grant before the reply arrived. A dispatched
+edit still waits for its result, and pending edits still block return.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
