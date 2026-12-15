@@ -32151,6 +32151,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, GETATTR cache sample coverage.**
+Expose sampled and unavailable live mounts and final retirement coverage
+in live Pool status without publishing partial reply-cache totals.
+
 **Pool status shows read-cache sample coverage.** The
 [Linux mount check](../validation/mounted-ram-admission/README.md#check-read-cache-sample-coverage)
 reported two sampled caches with a child attached, one after detach,
