@@ -24643,6 +24643,15 @@ both returned success. See the [request and selector census](../validation/perfo
 Keep the current dispatcher. Test the sealed producer/publication
 boundary rather than widening the sync gather window.
 
+**Not landed — reuse the final selector seal for root-directory sync.**
+The [mounted directory trial](../validation/performance/hosted-singleton/DIRECTORY-FINAL-SEAL.md)
+removed 32 member `fsync()` calls across 32 serial directory syncs. Cuts
+and a selector reread error recovered the expected namespace and files.
+Guest contention left timing inconclusive, and OpenZFS remained ahead.
+Keep the current path until the excluded intent cases have mounted tests
+and matched timing is stable. This does not change ordinary file sync or
+qualify shared foreground execution.
+
 **Keep the final barrier for mounted file `fdatasync`.** Reusing the
 fresh selector seal removed 16 member `fsync` calls from 16 file syncs
 in the single-client trace. Owner-loss cuts and a final reread fault
