@@ -9053,6 +9053,107 @@ mod tests {
         (VfsLocalFileSystem::new(fs), dir)
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn named_vfs_failed_fsync_leaves_payload_outside_selected_reclaim_authority() {
+        use crate::{DeviceIoClass, FilesystemCommitBoundary, FilesystemObjectKeyspace, RecoveryPolicy};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+        let work = tempfile::tempdir().unwrap();
+        let member = work.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = PoolDatasetOwner::open_with_block_devices_and_recovery_policy(
+                work.path(), std::slice::from_ref(&member), "tank", PoolRedundancyPolicy::default(),
+                StoreOptions::default(), auth, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            SharedPoolDatasetOwner::new(fs)
+        };
+        let owner = open(RecoveryPolicy::default());
+        let id = DatasetId::from_bytes([0x42; 16]);
+        owner.borrow_mut().create_filesystem_dataset(
+            "child", id, Vec::new(), DatasetFlags::default_create(), SyncGuarantee::Local,
+        ).unwrap();
+        let engine = VfsLocalFileSystem::from_shared_filesystem(
+            owner.attach_filesystem("child", false).unwrap(),
+        );
+        engine.fs.borrow_mut().set_auto_commit(false).unwrap();
+        let (_, handle) = engine.create(ROOT_INODE_ID, b"file", 0o644, O_RDWR, &ctx()).unwrap();
+        let grain = crate::content_chunk_size() as usize;
+        let original = vec![0x4a; 2 * grain];
+        engine.write(&handle, 0, &original, &ctx()).unwrap();
+        engine.fsync(&handle, false, &ctx()).unwrap();
+        let scope = FilesystemObjectKeyspace::new(id);
+        let (predecessor, previous_queue, old_version) = {
+            let fs = engine.fs.borrow();
+            (*fs.store.dataset_root(id).unwrap(), fs.store.filesystem_reclaim_index_reference(id),
+                fs.stat("/file").unwrap().data_version)
+        };
+        assert!(previous_queue.is_some(), "exercise the selected paged reclaim authority");
+
+        // Change just part of each chunk through the buffered VFS write path.
+        let offset = grain - 2048;
+        let patch = [0x93; 4096];
+        assert_eq!(engine.write(&handle, offset as u64, &patch, &ctx()), Ok(4096));
+        let keys = {
+            let fs = engine.fs.borrow();
+            assert!(fs.has_buffered_file_state(handle.inode_id));
+            let version = fs.stat("/file").unwrap().data_version;
+            assert_ne!(version, old_version);
+            let keys = [scope.content(handle.inode_id, version),
+                scope.content_chunk(handle.inode_id, version, 0),
+                scope.content_chunk(handle.inode_id, version, 1)];
+            for key in keys {
+                assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none());
+            }
+            keys
+        };
+        crate::persistence::inject_next_sync_failure_after_boundary(
+            FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        assert_eq!(engine.fsync(&handle, false, &ctx()), Err(Errno::EIO));
+        let subjects = {
+            let fs = engine.fs.borrow();
+            assert_eq!(fs.store.dataset_root(id), Some(&predecessor));
+            assert_eq!(fs.store.filesystem_reclaim_index_reference(id), previous_queue);
+            let mut attempted = original.clone();
+            attempted[offset..offset + patch.len()].copy_from_slice(&patch);
+            assert_eq!(fs.read_file("/file").unwrap(), attempted);
+            keys.map(|key| fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key)
+                .unwrap().expect("writeback sealed the attempted payload before the cut"))
+        };
+        // Model loss of this writer without letting Drop retry the fsync.
+        engine.fs.borrow_mut().arm_mutation_reopen_fence();
+        owner.borrow_mut().arm_mutation_reopen_fence();
+        drop(engine);
+        drop(owner);
+
+        let cold = open(RecoveryPolicy::ReadOnly);
+        let child = cold.attach_filesystem("child", true).unwrap();
+        let fs = child.borrow();
+        assert_eq!(fs.read_file("/file").unwrap(), original);
+        assert_eq!(fs.store.dataset_root(id), Some(&predecessor));
+        assert_eq!(fs.store.filesystem_reclaim_index_reference(id), previous_queue);
+        let pool = fs.store.pool();
+        let raw = pool.raw_primary_store();
+        assert!(raw.filesystem_intent_authority(*id.as_bytes()).is_none());
+        assert!(raw.location_of(scope.intent_log_head()).is_none());
+        let root = crate::decode_root_commit(
+            &fs.store.load_dataset_root(id, crate::DatasetRootKind::Filesystem).unwrap(),
+        ).unwrap();
+        let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+            pool, &root, auth, scope,
+        ).unwrap();
+        let queue = crate::reclaim_persistence::load(&fs.store, scope).unwrap();
+        for (key, exact) in keys.into_iter().zip(subjects) {
+            assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(), Some(exact));
+            assert!(!manifest.entries.iter().any(|entry| entry.object_key == key));
+            assert!(queue.get(&crate::ReclaimObjectKey(*key.as_bytes())).is_none());
+        }
+    }
+
     fn cached_path(engine: &VfsLocalFileSystem, inode: InodeId) -> Option<String> {
         engine.path_cache.borrow().get(&inode).cloned()
     }
