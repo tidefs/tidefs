@@ -58738,6 +58738,12 @@ fixture dropped the write completion instead, recovery left the history
 unchanged and the restarted voters refused a new writer. These tests used
 the wide-DDR LiteX model, not a physical board.
 
+**Taken — FPGA gateware maintainer: recover the quorum virtio-fs card's
+lost clean handback receipt.** Reuse the block card recovery boundary
+for the exact filesystem grant. Prove that a lost edit still keeps the
+old writer fenced and that a successor reads the exact file after a
+clean return.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
