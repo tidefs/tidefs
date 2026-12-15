@@ -112,7 +112,7 @@ pub(super) fn plan(
     }
     let birth = match recovery {
         Some((_, birth)) => birth,
-        None => held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?,
+        None => held.first_placement_generation()?,
     };
     let id = reference.id;
     let old_layout = metadata_key(id, &wire::content_name(r.inode, version));

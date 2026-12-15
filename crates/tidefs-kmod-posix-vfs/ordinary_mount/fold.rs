@@ -529,7 +529,7 @@ fn plan_inner(
         if vacant {
             let birth = match recovery {
                 Some((_, birth)) => birth,
-                None => held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?,
+                None => held.first_placement_generation()?,
             };
             let graph = match prepare(held, selected, reference.id, state, whole, key, tx, generation, birth) {
                 Err(error) if error == unsupported() => return Ok(None),

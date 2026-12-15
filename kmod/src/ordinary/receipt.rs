@@ -254,6 +254,16 @@ pub(crate) struct VerifiedPoolRoot<'a> {
 }
 
 impl VerifiedPoolRoot<'_> {
+    /// Read-only admission can only quote capacity; it has no reusable
+    /// writer credit and must estimate from the cold durable ceiling.
+    pub(crate) fn first_placement_generation(&self) -> Result<u64> {
+        let last = self.write.as_ref().map_or(self.reserved, |w| w.last_used_generation);
+        if last > self.reserved {
+            return Err(dirty());
+        }
+        last.checked_add(1).ok_or(code::EOVERFLOW)
+    }
+
     /// Call after the filesystem has authenticated its entire selected view.
     /// The one surviving selecting normal is never overwritten by repair.
     #[inline(never)]
@@ -321,6 +331,9 @@ pub(crate) struct WriteCursor {
     pub(crate) append_end: u64,
     pub(crate) space_end: u64,
     pub(crate) records: usize,
+    // Cold admission burns the entire durable reservation. Only warm
+    // admission under the same claim may carry a lower verified value.
+    pub(super) last_used_generation: u64,
 }
 
 impl WriteCursor {
@@ -768,6 +781,7 @@ fn admit<'a>(
             append_end,
             space_end: scan.end,
             records: replay.records,
+            last_used_generation: reserved,
         })
     } else {
         None

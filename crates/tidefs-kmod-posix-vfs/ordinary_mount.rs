@@ -257,7 +257,7 @@ fn plan_mutation(
         }
         let file = ranges.checkpoint_file(&state.namespace, head, write::Checkpoint::Fsync(r.child))?
             .ok_or_else(ordinary::unsupported)?;
-        let birth = held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?;
+        let birth = held.first_placement_generation()?;
         Some((file, birth))
     } else {
         None

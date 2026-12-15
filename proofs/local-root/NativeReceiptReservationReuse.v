@@ -100,3 +100,41 @@ Qed.
 Print Assumptions unpriced_cold_refill_keeps_owner.
 Print Assumptions cold_refill_funds_checkpoint_and_protects_outsiders.
 Print Assumptions failed_funded_cold_refill_stops_publication.
+
+(* Native VFS can re-enter admission under its existing member claim. The
+   reused cursor is accepted only with the same verified frontier and exact
+   selecting receipt generation. The durable ceiling is not rewound. A new
+   claim starts at the durable ceiling even if it reads the same root. *)
+Definition reenter st same_frontier selecting_generation : option custody :=
+  if live st && same_frontier && (selecting_generation =? used st) &&
+     (used st <=? durable st) then Some st else None.
+
+Theorem reenter_keeps_exact_live_credit st same gen out :
+  reenter st same gen = Some out ->
+  same = true /\ live st = true /\ gen = used st /\ out = st.
+Proof.
+  unfold reenter. destruct (_ && _) eqn:E; [|discriminate].
+  intro H. inversion H; subst out.
+  repeat rewrite andb_true_iff in E. destruct E as [[[L S] G] _].
+  apply Nat.eqb_eq in G. intuition.
+Qed.
+
+Theorem reentered_publish_does_not_refill_or_reuse st a b next n :
+  publish st a b true true next -> 0 < n -> b + n <= durable next ->
+  exists warm, reenter next true b = Some warm /\
+               can_stage warm (S b) (b + n).
+Proof.
+  intros H Hn Bound. inversion H as [Can| |]; subst next; cbn in *.
+  exists (State b (durable st) true). split.
+  - assert (Fits : (b <=? durable st) = true) by (apply Nat.leb_le; lia).
+    unfold reenter. cbn. now rewrite Nat.eqb_refl, Fits.
+  - unfold can_stage. cbn. repeat split; try reflexivity; lia.
+Qed.
+
+Theorem reentry_does_not_carry_credit_across_a_cold_open st a b p s out c d :
+  publish st a b p s out -> can_stage (open_at (durable out)) c d -> b < c.
+Proof. exact (reopen_never_reuses_potentially_exposed_generations st a b p s out c d). Qed.
+
+Print Assumptions reenter_keeps_exact_live_credit.
+Print Assumptions reentered_publish_does_not_refill_or_reuse.
+Print Assumptions reentry_does_not_carry_credit_across_a_cold_open.

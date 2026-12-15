@@ -63,6 +63,10 @@ impl WriteBase {
             return Err(dirty());
         }
         let write = held.write.as_ref().ok_or(code::EROFS)?;
+        let last_used_generation = write.last_used_generation;
+        if last_used_generation > held.reserved {
+            return Err(dirty());
+        }
         if write.choice.intent.is_some_and(|intent| intent.dataset != reference.id) {
             return Err(unsupported());
         }
@@ -91,7 +95,7 @@ impl WriteBase {
             pool_root: core::mem::take(&mut held.bytes),
             index: core::mem::replace(&mut held.index, Index::new()),
             reserved: held.reserved,
-            last_used_generation: held.reserved,
+            last_used_generation,
         })
     }
 
@@ -142,6 +146,7 @@ impl WriteBase {
                 append_end: self.append_end,
                 space_end: self.space_end,
                 records: self.records,
+                last_used_generation: self.last_used_generation,
             }),
             empty_window_header: None,
             prepared: None,
@@ -225,6 +230,15 @@ impl WriteBase {
             self.reserved,
         )
         .ok_or_else(dirty)?;
+        // If a confirmed owner retains unused credit, the exact selecting
+        // receipt must end that used range. A cold cursor may instead already
+        // equal the durable ceiling, including its deliberately skipped tail.
+        if self.last_used_generation > self.reserved
+            || (self.last_used_generation < self.reserved
+                && authority.generation != self.last_used_generation)
+        {
+            return Err(dirty());
+        }
         let (root, range) = self
             .index
             .current(member, self.stop, key, root_key)?
