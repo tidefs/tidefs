@@ -469,6 +469,45 @@ the ranges overlap in every comparison. The mixed comparison has no
 metadata stream. It checks the existing warm-hit path, not throughput
 under repeated attribute reads.
 
+### Measure inode-cache pressure with extended attributes
+
+Use the disposable Ceph reference setup described above. Under the same
+private mount and network namespaces and fresh `/run`, run
+`fixed-ceph-reference.sh TIDEFSCTL SCRATCH 8 --xattr-scan`. The fixture
+creates 32 warm files and 192 scan files. Each file has two unrelated
+16 KiB attributes and one 128-byte value that the reader checks in full.
+
+Each read-only mount runs a first pass and two warm passes. The scan arm
+then reads the 192 other values once. Both arms return to the warm set
+and repeat it. The fixture alternates arm order and rotates carrier order
+across rounds. TideFS uses the same binary and media with the host cache
+slot available or disabled. OpenZFS uses `xattr=sa`; both CephFS clients
+use one loopback server and one OSD with one replica. The phases use the
+same application requests, not matching cache capacities, I/O paths,
+or durability configurations. Reopening a mount need not clear lower
+layers or the Ceph server cache.
+
+On Linux 7.0.0-44, TideFS `tidefs/tidefs@4e2445d9c7`, OpenZFS kernel
+module 2.4.1, and CephFS 19.2.3 returned 20,480 exact results in 80
+mounted batches. Times below are medians of eight per-round p95s in µs.
+
+| Carrier | Warm return without scan | 192-file scan | Warm return after scan |
+| --- | ---: | ---: | ---: |
+| TideFS with cache credit | 90.6 | 374.5 | 153.3 |
+| TideFS without credit | 113.6 | 332.2 | 125.2 |
+| OpenZFS | 16.7 | 493.1 | 17.0 |
+| CephFS kernel client | 9.8 | 633.8 | 15.4 |
+| CephFS FUSE client | 536.1 | 1,435.2 | 612.8 |
+
+With credit and no scan, TideFS hit all 32 records on return. The scan
+filled 4,194,300 of 4,194,304 bytes and caused 102 pressure replacements.
+All 32 warm records missed and matched frequent-lane eviction history
+(B2) on return; only one hit on the next pass. The scan's 192 application
+requests generated 576 TideFS probes. Probe hits therefore do not imply
+reuse across requests. No allocation maps contributed to these charges.
+The results expose a TideFS admission problem for this workload; they do
+not establish performance at equal residency or across clusters.
+
 ### Check cached allocation-map charges
 
 Run `allocation-map-residency.py TIDEFSCTL SCRATCH` in the same private

@@ -32697,10 +32697,12 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, extended-attribute scan reference.**
-Compare exact mounted xattr reads before and after an inode scan. Use one
-TideFS binary with cache credit and without, plus disposable OpenZFS and
-single-node CephFS references. Check the owner budget and hit counts.
+**Measured — a scan displaces the warm inode set.**
+In the [mounted xattr comparison](../validation/local-read-progress/README.md#measure-inode-cache-pressure-with-extended-attributes),
+all 32 warm TideFS records missed after the scan in each of eight rounds.
+Without a scan, all 32 hit. Repeated owner probes within one cold syscall
+can promote a scan entry. Separate that case from reuse across requests
+before changing admission. No runtime policy changed.
 
 **Pool status shows cached allocation-map charges.**
 The [mounted check](../validation/local-read-progress/README.md#check-cached-allocation-map-charges)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Disposable same-host reference. No service units or host Ceph configuration.
 set -euo pipefail
-[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
+[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
@@ -123,5 +123,9 @@ poll check_pgs || { ctl pg stat; exit 1; }
 ctl fs authorize qa client.seed / rw -o "$d/seed.keyring"
 ctl fs authorize qa client.bench / r -o "$d/bench.keyring"
 ceph-authtool -n client.bench -p "$d/bench.keyring" > "$d/bench.secret"
-python3 -B "$probe" "$tidefs" "$d" --rounds "$rounds" "${@:4}"
+if [[ ${4:-} == --xattr-scan ]]; then
+    python3 -B "${probe%/*}/xattr-scan-reference.py" "$tidefs" "$d" --rounds "$rounds"
+else
+    python3 -B "$probe" "$tidefs" "$d" --rounds "$rounds" "${@:4}"
+fi
 poll check_pgs
