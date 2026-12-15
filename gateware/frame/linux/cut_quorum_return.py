@@ -36,6 +36,9 @@ def main():
             if device == 'block':
                 require(receive(manager, 1) == b'S', 'manager did not start the prepared block port')
                 control.sendall(b'S')
+            # The carrier owns the guest deadline and reaps this process.
+            # Mounted I/O can outlast the private command/receipt timeout.
+            manager.settimeout(None)
             require(receive(manager, 1) == b'D', 'manager did not certify card drain')
             control.sendall(b'D')
             closed, *_ = struct.unpack('<6Q', receive(control, 48))
