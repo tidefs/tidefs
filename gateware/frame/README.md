@@ -147,6 +147,8 @@ list on its own. PCIe extended configuration space does not substitute:
 [Linux virtio-pci](https://github.com/torvalds/linux/blob/v6.12/drivers/virtio/virtio_pci_modern_dev.c#L105-L131)
 searches the standard capability list. Verify that the external endpoint
 can expose both complete lists before selecting it for the board.
+The [LitePCIe 7-series hard-IP wrapper](https://github.com/enjoy-digital/litepcie/blob/2d7377ad52eac5a0f17871f23d98e08a7cad3faf/litepcie/phy/s7pciephy.py#L86-L96)
+is single-function; it is not a drop-in shell for this profile.
 
 Use these byte offsets in a separate 4 KiB BAR on each function:
 
@@ -156,6 +158,26 @@ Use these byte offsets in a separate 4 KiB BAR on each function:
 | `0x100` | Notifications | Write the 16-bit queue number at `0x100 + 4 * number` |
 | `0x200` | Interrupt status | Read the low byte to clear this function's pending interrupts |
 | `0x300` | Device configuration | Block capacity in sectors and transfer limits, or the 36-byte mount tag and one request queue |
+
+#### Check PCI function enumeration before storage I/O
+
+On Linux, build the read-only [PCI preflight](linux/pci-preflight.c).
+On an isolated test host, substitute the two PCI addresses of the card:
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -o pci-preflight gateware/frame/linux/pci-preflight.c
+sudo ./pci-preflight /sys/bus/pci/devices/0000:01:00.0 /sys/bus/pci/devices/0000:01:00.1
+```
+
+The check reads both standard capability lists and verifies the IDs,
+BAR0 resources, INTx pins, and the card's region offsets. It does not
+write configuration or map BARs. It checks the `PCI_CFG` header, not
+its live data field.
+A pass does not verify how the endpoint forwards `PCI_CFG` accesses,
+handles DMA and FLR, or drives the physical links. The Linux guest test
+runs this same check before starting its storage workload.
+
+#### Connect the decoded BAR interface
 
 Drive the [PCIe bridge](rtl/pcie.py) on `pcie_clk`. Select the function
 with `bar_function`. Use a dword-aligned byte offset in `bar_address`,

@@ -89,6 +89,7 @@ cp "$here/init" "$work/root/init"
 if [ -n "$module" ]; then zstd -qd "$module" -o "$work/root/virtiofs.ko"; fi
 cc -Wall -Werror -fsyntax-only proofs/virtiofs-guest-open-flags/check-x86.c
 cc -static -Os -Wall -Werror -o "$work/root/bin/probe" "$here/probe.c"
+cc -static -std=c11 -Os -Wall -Wextra -Werror -o "$work/root/bin/pci-preflight" "$here/pci-preflight.c"
 (cd "$work/root" && find . -print0 | cpio -o -0 --quiet -H newc >../guest.cpio)
 if [ -n "$profile" ]; then
     peer="$profile/bin/tidefs-card-owner"

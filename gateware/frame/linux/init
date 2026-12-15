@@ -9,10 +9,9 @@ exec </dev/null >/dev/console 2>&1
 trap '$bb poweroff -f' EXIT
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
+/bin/pci-preflight /sys/bus/pci/devices/0000:00:04.0 /sys/bus/pci/devices/0000:00:04.1
 if [ -f /virtiofs.ko ]; then $bb insmod /virtiofs.ko; fi
 [ -b /dev/vda ]
-[ "$( $bb cat /sys/bus/pci/devices/0000:00:04.0/device )" = 0x1042 ]
-[ "$( $bb cat /sys/bus/pci/devices/0000:00:04.1/device )" = 0x105a ]
 tag=cardfs-parent-home-01-lab-0123456789
 # Fault-recovery and snapshot tests use one session per function. In the
 # other workload Linux repeatedly rebinds the drivers and storage owners.
