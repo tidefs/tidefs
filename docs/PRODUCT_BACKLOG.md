@@ -56741,6 +56741,9 @@ stop. TideFS now passes the original pathname bytes to `fusermount3`.
 The mount detached, the exact grant returned, and a successor read the
 unchanged bytes. This does not address moved or replaced mountpoints.
 
+**Taken — session 6952, report pure FUSE unmount helper failure.**
+Distinguish a failed helper detach from exact grant return on unprivileged stop.
+
 The [pure Linux helper refusal test](../validation/clustered-filesystem/README.md#check-a-mount-helper-that-sends-no-descriptor)
 verified that a silent helper exit now reports the missing descriptor and
 the helper's exit status. The unused grant still returns, and a successor
