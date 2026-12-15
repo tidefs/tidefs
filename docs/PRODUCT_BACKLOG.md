@@ -32207,6 +32207,13 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Measured — repeated overlapping writes leave little owner-cache work for an open buffered reader.**
+The [mounted demand check](../validation/mounted-ram-admission/README.md#count-owner-reads-after-repeated-overlapping-writes)
+counted zero owner probes across 4,096 reads without kernel page
+discard. With discard, 3,776 misses were on untouched windows. Keep
+whole-entry eviction for overlap until a mounted workload without
+forced discards demonstrates demand for selective eviction.
+
 **Preserve packed writable read windows across a bounded disjoint overwrite.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-packed-window-retention-after-an-overwrite)
 kept all 32 cached windows after an eight-byte write outside them and

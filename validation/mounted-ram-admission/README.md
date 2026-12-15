@@ -888,6 +888,37 @@ vary too much for a general latency claim.
 | Disjoint overwrite | 4,181 / 7,956 | 779 / 2,509 | 118,809 / 122,219 | 9,772 / 64,227 |
 | Overlapping overwrite | 2,443 / 4,537 | 9,655 / 2,978 | 39,269 / 120,235 | 143,818 / 106,134 |
 
+### Count owner reads after repeated overlapping writes
+
+Run `writable-overlap-demand.py TIDEFSCTL SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). Each case warms 32
+4 KiB owner windows and leaves both descriptors open. Four successive
+same-size writes each touch one or four of the original windows. After
+each sync, two exact read passes sample the touched and untouched
+ranges separately. The test compares normal buffered reads with reads
+that request a kernel page discard before each `pread`.
+
+Two runs on Linux 7.0.0-44 with the adapter from
+`tidefs/tidefs@dfcf417d99` verified 8,192 post-write reads across 32
+writable imports. Each run checked the whole file after reimport. The
+table counts owner-cache misses across both runs.
+
+| Buffered reader | Windows touched per write | Misses on touched windows | Misses on untouched windows |
+| --- | ---: | ---: | ---: |
+| Without discard advice | 1 | 0 | 0 |
+| Without discard advice | 4 | 0 | 0 |
+| With discard advice | 1 | 64 | 1,984 |
+| With discard advice | 4 | 256 | 1,792 |
+
+The first write evicted all 32 owner windows in every case. Without
+page-discard advice, none of the 4,096 measured reads reached the
+owner cache and the table stayed empty after later writes. With
+advice, both passes missed and the second rebuilt the full cluster
+before the next write. These counts describe the fixture's demand,
+not the hit rate of a selective-eviction implementation. The open,
+kernel-resident case does not justify adding work to the write path.
+Reopen or memory-pressure workloads may behave differently.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same
