@@ -32829,9 +32829,14 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, post-refill xattr reference and warm FUSE trace.**
-Repeat the mounted OpenZFS and CephFS comparison with the shipped refill
-policy. Bound attribution with separate warm syscall and FUSE timestamps.
+**Measured — fixed-root scan protection leaves a warm xattr latency gap.**
+The [reference rerun](../validation/local-read-progress/README.md#rerun-the-xattr-reference-with-confirmed-refills)
+kept all 32 warm TideFS records through the scan. Return p95 was 101.1 µs,
+compared with 9.2 µs for OpenZFS and 9.8 µs for kernel CephFS. A separate
+[trace](../validation/local-read-progress/README.md#pair-warm-xattr-calls-with-fuse-completions)
+found one FUSE exchange per warm call. Its send-to-completion interval
+covered about 47% of the cache-hit call; this does not isolate owner CPU
+or name the source of the time outside that interval. No runtime change.
 
 **Fixed-root inode refills keep a reused working set through a scan.**
 The [mounted check](../validation/local-read-progress/README.md#verify-confirmed-inode-refill-placement)

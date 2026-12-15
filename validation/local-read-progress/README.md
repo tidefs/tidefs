@@ -508,6 +508,53 @@ reuse across requests. No allocation maps contributed to these charges.
 The results expose a TideFS admission problem for this workload; they do
 not establish performance at equal residency or across clusters.
 
+### Rerun the xattr reference with confirmed refills
+
+Run the same `--xattr-scan` comparison with `tidefs/tidefs@823dddc14a`.
+On Linux 7.0.0-44, the five carrier and admission combinations returned
+20,480 exact results across 80 mounted batches. TideFS saved all 32 warm
+records in every admitted scan run and made no pressure replacements
+during those scans. These are medians of eight per-round p95s in µs:
+
+| Carrier | Warm return without scan | 192-file scan | Warm return after scan |
+| --- | ---: | ---: | ---: |
+| TideFS with cache credit | 106.1 | 384.0 | 101.1 |
+| TideFS without credit | 115.5 | 348.9 | 146.5 |
+| OpenZFS | 6.2 | 502.3 | 9.2 |
+| CephFS kernel client | 8.1 | 642.9 | 9.8 |
+| CephFS FUSE client | 622.5 | 1,450.9 | 545.3 |
+
+Cache credit helped TideFS on the return, not on the single pass.
+The references used the same requests, but not equal cache capacities
+or durability configurations. CephFS used one loopback OSD with one
+replica. These timings do not qualify a lead over the kernel carriers.
+
+### Pair warm xattr calls with FUSE completions
+
+In the private mount runtime with tracefs available, run
+`warm-xattr-roundtrip.py TIDEFSCTL SCRATCH --rounds 4`. The fixture warms
+32 named files, then checks 256 exact xattr replies per phase. It runs
+both tracing states and both TideFS cache admission states. The tracer
+uses a private instance and the monotonic clock. It pairs send and end
+by connection and request ID, rejects dropped events, and requires one
+`GETXATTR` submission per traced call from the test process. Keep these
+trace timings separate from the cross-carrier comparison.
+
+With inode credit, all 1,024 traced calls hit the owner ARC. The median
+of the per-round p50s was 81.1 µs for the whole call, 39.0 µs between the
+FUSE events, and 42.3 µs outside those events. The median per-round
+fraction inside the interval was 47%. The traced p95 medians were
+94.3 µs for the call and 46.0 µs between events. Without credit, the
+traced call p95 was 101.1 µs. The untraced phases were noisy: their p95
+medians were 97.1 µs with credit and 92.6 µs without. They do not show
+a steady-warm latency win from adding the cache.
+
+The FUSE interval includes time waiting for the daemon, request
+transport, and processing. The rest can include pathname work and
+resumption of the caller. The trace does not partition CPU time by
+subsystem. Removing owner record lookup alone cannot remove the
+observed round trip.
+
 ### Check inode-cache adaptation after a scan
 
 A trial on Linux 7.0.0-44 kept the existing four refusal hints and
