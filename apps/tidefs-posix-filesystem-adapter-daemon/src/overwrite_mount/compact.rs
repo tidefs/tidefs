@@ -28,6 +28,8 @@ use tidefs_pool_import::overwrite_arena::compact_qa::{
 use trace::{Timing, Trace};
 
 const ROOT: u64 = 1;
+const REPLACE_INODE: u64 = 3;
+const REPLACE_MAPPING: usize = 2;
 const FILES: [(u64, &str, u64); 2] = [(2, "alpha", 2 * GRAIN_BYTES), (3, "beta", GRAIN_BYTES)];
 const MAX_HANDLES: usize = 64;
 
@@ -42,10 +44,20 @@ struct Job {
 struct WriteJob {
     ino: u64,
     count: u32,
-    reply: ReplyWrite,
+    reply: WriteReply,
     phase: WritePhase,
     sync: Option<ReplyEmpty>,
     timing: Timing,
+}
+
+enum WriteReply {
+    Durable(ReplyWrite),
+    Frozen(u64),
+}
+
+struct Dirty {
+    revision: u64,
+    bytes: Box<[u8]>,
 }
 
 enum WritePhase {
@@ -64,6 +76,9 @@ struct Mount {
     writes: VecDeque<WriteJob>,
     write_limit: usize,
     checkpoint_group: bool,
+    replace: bool,
+    revision: u64,
+    dirty: Option<Dirty>,
     control: Option<Control<Publication, io::Result<Completed>>>,
     trace: Option<Trace>,
 }
@@ -120,21 +135,52 @@ impl Mount {
             } else {
                 reply.error(libc::EAGAIN);
             }
+        } else if ino == REPLACE_INODE && self.dirty.is_some() {
+            self.submit_dirty(reply);
         } else {
             reply.ok();
         }
     }
 
-    fn settle_write(job: WriteJob, error: Option<i32>) {
-        if let Some(errno) = error {
-            job.reply.error(errno);
-            if let Some(sync) = job.sync {
-                sync.error(errno);
+    fn submit_dirty(&mut self, reply: ReplyEmpty) {
+        let dirty = self.dirty.as_ref().expect("accepted compact value");
+        match self.reader.as_mut().expect("compact owner").submit_write(
+            &self.sockets, REPLACE_MAPPING, &dirty.bytes, self.trace.is_some(),
+        ) {
+            Ok(Some(body)) => self.queue_write(
+                REPLACE_INODE, GRAIN_BYTES as u32, body, WriteReply::Frozen(dirty.revision), Some(reply), 0,
+            ),
+            Ok(None) => reply.error(libc::EAGAIN),
+            Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),
+            Err(error) => {
+                eprintln!("compact frozen WRITE submission: {error}");
+                self.fence();
+                reply.error(libc::EIO);
             }
-        } else {
-            job.reply.written(job.count);
-            if let Some(sync) = job.sync {
-                sync.ok();
+        }
+    }
+
+    fn queue_write(&mut self, ino: u64, count: u32, body: MountedWrite, reply: WriteReply,
+                   sync: Option<ReplyEmpty>, submit: u64) {
+        let timing = Timing {
+            submit,
+            host: body.trace_fields(),
+            ..Timing::default()
+        };
+        self.writes.push_back(WriteJob { ino, count, reply, phase: WritePhase::Body(body), sync, timing });
+    }
+
+    fn settle_write(job: WriteJob, error: Option<i32>) {
+        if let WriteReply::Durable(reply) = job.reply {
+            match error {
+                Some(errno) => reply.error(errno),
+                None => reply.written(job.count),
+            }
+        }
+        if let Some(sync) = job.sync {
+            match error {
+                Some(errno) => sync.error(errno),
+                None => sync.ok(),
             }
         }
     }
@@ -197,11 +243,23 @@ impl Mount {
                     "compact completion has no matching publishing prefix",
                 ));
             }
+            let frozen = self.writes.iter().take(width).find_map(|job| match job.reply {
+                WriteReply::Frozen(revision) => Some(revision),
+                WriteReply::Durable(_) => None,
+            });
+            if frozen.is_some_and(|revision| {
+                self.dirty.as_ref().map(|dirty| dirty.revision) != Some(revision)
+            }) {
+                return Err(io::Error::other("compact completion names a different dirty revision"));
+            }
             let generation = done.generation();
             self.reader
                 .as_mut()
                 .expect("compact owner")
                 .collect_publication(done)?;
+            if frozen.is_some() {
+                self.dirty = None;
+            }
             for job in self.writes.drain(..width) {
                 let row = self
                     .trace
@@ -338,7 +396,8 @@ impl Filesystem for Mount {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        let in_flight = !self.writes.is_empty() || self.reads.iter().any(Option::is_some);
+        let in_flight = self.dirty.is_some() || !self.writes.is_empty()
+            || self.reads.iter().any(Option::is_some);
         if let Some(control) = self.control.as_mut() {
             control.stop().map_err(|_| libc::EIO)?;
         }
@@ -478,10 +537,6 @@ impl Filesystem for Mount {
             reply.error(libc::EBADF);
             return;
         }
-        if self.writes.iter().any(|job| job.ino == ino) {
-            reply.error(libc::EAGAIN);
-            return;
-        }
         let Ok(offset) = u64::try_from(offset) else {
             reply.error(libc::EINVAL);
             return;
@@ -489,6 +544,17 @@ impl Filesystem for Mount {
         let len = FILES[(ino - 2) as usize].2;
         if size == 0 || offset >= len {
             reply.data(&[]);
+            return;
+        }
+        if ino == REPLACE_INODE {
+            if let Some(dirty) = self.dirty.as_ref() {
+                let end = offset + u64::from(size).min(len - offset);
+                reply.data(&dirty.bytes[offset as usize..end as usize]);
+                return;
+            }
+        }
+        if self.writes.iter().any(|job| job.ino == ino) {
+            reply.error(libc::EAGAIN);
             return;
         }
         let Some(slot) = self.reads.iter_mut().find(|slot| slot.is_none()) else {
@@ -529,7 +595,7 @@ impl Filesystem for Mount {
         offset: i64,
         data: &[u8],
         write_flags: u32,
-        _: i32,
+        request_flags: i32,
         _: Option<u64>,
         reply: ReplyWrite,
     ) {
@@ -541,10 +607,11 @@ impl Filesystem for Mount {
             reply.error(libc::EROFS);
             return;
         }
-        if self
-            .handle(ino, fh)
-            .is_none_or(|flags| flags & libc::O_ACCMODE == libc::O_RDONLY)
-        {
+        let Some(open_flags) = self.handle(ino, fh) else {
+            reply.error(libc::EBADF);
+            return;
+        };
+        if open_flags & libc::O_ACCMODE == libc::O_RDONLY {
             reply.error(libc::EBADF);
             return;
         }
@@ -569,36 +636,37 @@ impl Filesystem for Mount {
             reply.error(libc::EAGAIN);
             return;
         }
-        let mapping = if ino == 2 {
-            (offset / GRAIN_BYTES) as usize
-        } else {
-            2
-        };
-        let timing = Timing {
-            submit: trace::now_if(self.trace.is_some()),
-            ..Timing::default()
-        };
-        match self
-            .reader
-            .as_mut()
-            .expect("active compact mount")
+        let replace = self.replace && ino == REPLACE_INODE
+            && (open_flags | request_flags) & (libc::O_DIRECT | libc::O_SYNC | libc::O_DSYNC | libc::O_APPEND) == 0;
+        if replace {
+            let Some(revision) = self.revision.checked_add(1) else {
+                reply.error(libc::EOVERFLOW);
+                return;
+            };
+            if let Some(dirty) = self.dirty.as_mut() {
+                dirty.bytes.copy_from_slice(data);
+                dirty.revision = revision;
+            } else {
+                if let Err(error) = self.reader.as_ref().expect("compact owner").check_replace_credit() {
+                    reply.error(error.raw_os_error().unwrap_or(libc::EIO));
+                    return;
+                }
+                self.dirty = Some(Dirty { bytes: data.into(), revision });
+            }
+            self.revision = revision;
+            reply.written(count as u32);
+            return;
+        }
+        if self.dirty.is_some() {
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        let mapping = if ino == 2 { (offset / GRAIN_BYTES) as usize } else { REPLACE_MAPPING };
+        let submitted = trace::now_if(self.trace.is_some());
+        match self.reader.as_mut().expect("active compact mount")
             .submit_write(&self.sockets, mapping, data, self.trace.is_some())
         {
-            Ok(Some(body)) => self.writes.push_back(WriteJob {
-                ino,
-                count: count as u32,
-                reply,
-                timing: if self.trace.is_some() {
-                    Timing {
-                        host: body.trace_fields(),
-                        ..timing
-                    }
-                } else {
-                    timing
-                },
-                phase: WritePhase::Body(body),
-                sync: None,
-            }),
+            Ok(Some(body)) => self.queue_write(ino, count as u32, body, WriteReply::Durable(reply), None, submitted),
             Ok(None) => reply.error(libc::EAGAIN),
             Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),
             Err(error) => {
@@ -650,6 +718,10 @@ pub fn run(
     if checkpoint_group && std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some() {
         return Err("single-write timing cannot measure a checkpoint group".into());
     }
+    let replace = writable && std::env::var_os("TIDEFS_COMPACT_QA_REPLACE").is_some();
+    if replace && (overlap || std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some()) {
+        return Err("compact replacement requires the untraced singleton mount".into());
+    }
     let trace = writable
         .then(|| std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE"))
         .flatten()
@@ -676,6 +748,9 @@ pub fn run(
         writes: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
         write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
         checkpoint_group,
+        replace,
+        revision: 0,
+        dirty: None,
         control,
         trace,
     };

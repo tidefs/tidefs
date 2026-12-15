@@ -277,6 +277,28 @@ impl Reader {
         })
     }
 
+    /// Back the fixed beta overwrite before accepting live-only bytes.
+    /// The mount excludes all other writes until it settles the cut. The
+    /// compact format reserves both metadata banks, including a full fold.
+    pub fn check_replace_credit(&self) -> io::Result<()> {
+        let w = self.writer.as_ref().ok_or_else(|| io::Error::other("not a writable compact claim"))?;
+        if !w.pending.is_empty() || w.publisher.is_none() {
+            return Err(rustix::io::Errno::AGAIN.into());
+        }
+        if w.frontier.checked_add(2).is_none()
+            || w.head.generation.checked_add(1).is_none()
+            || self.live.inodes[1].version.checked_add(1).is_none()
+        {
+            return Err(rustix::io::Errno::OVERFLOW.into());
+        }
+        if !self.live.allocations[..self.member.geometry.grains() as usize]
+            .iter().any(|row| *row == Allocation::default())
+        {
+            return Err(rustix::io::Errno::NOSPC.into());
+        }
+        Ok(())
+    }
+
     /// None is bounded local pressure, before sending any body.
     pub fn submit_write(
         &mut self,
