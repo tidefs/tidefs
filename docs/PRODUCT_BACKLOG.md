@@ -31589,9 +31589,12 @@ showed no repeatable improvement with one or four readers. The prototype
 could answer a no-pressure query while the mutex was held. The owner
 keeps the existing locked snapshot; the FUSE round trip remains.
 
-**Taken — session 1550, show zero-charge read activity by dataset.**
-A mounted dataset can lose its final copy and live hints while its counters
-still contribute to the Pool. Report the activity without adding a charge row.
+**Dataset cache counters stay visible after the last charge is released.**
+In the [mounted last-close check](../validation/mounted-ram-admission/README.md#keep-dataset-activity-after-releasing-the-last-copy),
+the root had one hit, one invalidation, and no retained bytes. The old
+owner showed the counters only in the Pool totals. The new owner also
+reports the live dataset in JSON and text. Charge and history rows stay
+separate, and export and reimport reset the counters.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
