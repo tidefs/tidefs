@@ -224,6 +224,24 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     {
         return Err(invalid("unexpected host read descriptor rights"));
     }
+    if let Some(selected) = std::env::var_os("TIDEFS_TEST_DUAL_READ_MEMBER") {
+        let expected = std::fs::metadata(selected)?;
+        let actual = member.metadata()?;
+        if actual.dev() == expected.dev() && actual.ino() == expected.ino() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static HELD: AtomicBool = AtomicBool::new(false);
+            if !HELD.swap(true, Ordering::Relaxed) {
+                let ready = std::env::var_os("QA_HELD").ok_or_else(|| invalid("missing READ witness marker"))?;
+                let gate = std::env::var_os("QA_GATE").ok_or_else(|| invalid("missing READ witness gate"))?;
+                File::create_new(ready)?;
+                let mut action = [0];
+                File::open(gate)?.read_exact(&mut action)?;
+                if action != [b'+'] {
+                    return Err(invalid("READ witness release"));
+                }
+            }
+        }
+    }
     copy_frames(&member, &output, ranges)
 }
 
