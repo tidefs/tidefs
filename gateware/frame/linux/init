@@ -33,6 +33,15 @@ step() {
 attach() {
     echo "0000:00:04.$2" >"/sys/bus/pci/drivers/virtio-pci/$1"
 }
+check_quorum_file() {
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+        printf 'canonical filesystem seed contents'
+    done >/expected-file
+    printf 'persisted by the LiteX card' >/patch
+    $bb dd if=/patch of=/expected-file conv=notrunc
+    [ ! -e /mnt/source ]
+    $bb cmp /expected-file /mnt/renamed
+}
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
 *\ tidefs-quorum-block-loss\ *)
@@ -54,12 +63,8 @@ case " $cmdline " in
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
     case " $cmdline " in
     *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
-        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
-            printf 'canonical filesystem seed contents'
-        done >/expected-file
-        printf 'persisted by the LiteX card' >/patch
-        $bb dd if=/patch of=/expected-file conv=notrunc
         if $bb grep -qw tidefs-quorum-both-write /proc/cmdline; then
+            printf 'persisted by the LiteX card' >/patch
             $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 oflag=direct conv=notrunc,fsync &
             writing=$!
             $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
@@ -70,8 +75,7 @@ case " $cmdline " in
         else
             mark='PASSED Linux read both quorum-backed devices after cold handback'
         fi
-        [ ! -e /mnt/source ]
-        $bb cmp /expected-file /mnt/renamed ;;
+        check_quorum_file ;;
     *\ tidefs-quorum-block-write\ *)
         $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
         $bb dd if=/payload of=/mnt/quorum-block-witness bs=4096 count=1 conv=fsync
@@ -89,10 +93,11 @@ case " $cmdline " in
     finish_pair
     echo "$mark"
     exit 0 ;;
-*\ tidefs-quorum-file\ *|*\ tidefs-quorum-lost-edit\ *)
+*\ tidefs-quorum-file\ *|*\ tidefs-quorum-file-read\ *|*\ tidefs-quorum-lost-edit\ *)
     $bb mount -t virtiofs "$tag" /mnt
     case " $cmdline " in
         *\ tidefs-quorum-lost-edit\ *) /bin/probe quorum-lost-edit ;;
+        *\ tidefs-quorum-file-read\ *) check_quorum_file ;;
         *)
             printf 'persisted by the LiteX card' >/patch
             $bb dd if=/patch of=/mnt/source bs=4096 count=1 conv=notrunc,fsync
@@ -100,12 +105,15 @@ case " $cmdline " in
             $bb sync /mnt ;;
     esac
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
-    $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    if ! $bb grep -qw tidefs-quorum-file-read /proc/cmdline; then
+        $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    fi
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /payload /observed
     finish_pair
     case " $cmdline " in
         *\ tidefs-quorum-lost-edit\ *) echo 'PASSED Linux saw quorum edit EIO and synced local virtio-blk' ;;
+        *\ tidefs-quorum-file-read\ *) echo 'PASSED Linux read both ports after quorum file handback' ;;
         *) echo 'PASSED Linux synced quorum virtio-fs and local virtio-blk' ;;
     esac
     exit 0 ;;

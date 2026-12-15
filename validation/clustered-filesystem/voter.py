@@ -1817,7 +1817,7 @@ def main():
                 spec = private / 'selection.json'
                 spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
                                                 lost_edit=args.litex_card_lost_edit,
-                                                recovery_holder_args=owners[1] if args.litex_card_lost_return else None,
+                                                successor_args=owners[1] if args.litex_card_lost_return else None,
                                                 holder_args=owners if args.litex_card_both else owners[0])))
                 for entry in private.iterdir():
                     os.chown(entry, uid, gid)
@@ -1868,6 +1868,9 @@ def main():
                         'denied successor changed an enrolled member')
                 print('cluster LiteX card: one committed edit, unresolved handback and cold successor refusal',
                       flush=True)
+                return
+            if args.litex_card_lost_return:
+                print('cluster LiteX card: a different holder read the exact voted file after cold boot', flush=True)
                 return
             target, owner, log = start_mount(2)
             mounted.append((target, owner, log))

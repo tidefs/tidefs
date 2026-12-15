@@ -727,15 +727,15 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     # Allow for a quorum operation, not just a local-memory round trip.
     config['file']['timeout'] = 1_000_000_000
     lost_edit = selected.get('lost_edit', False)
-    wrong_holder = selected.get('recovery_holder_args')
-    require(not (lost_edit and wrong_holder), 'choose one quorum file fault')
+    successor = selected.get('successor_args')
+    require(not (lost_edit and successor), 'choose one quorum file fault')
     args = selected['holder_args']
     mode, marker = (('quorum-lost-edit', b'PASSED Linux saw quorum edit EIO and synced local virtio-blk')
                     if lost_edit else ('quorum-file', b'PASSED Linux synced quorum virtio-fs and local virtio-blk'))
     reports = run_guest(kernel, initrd, card, peer, live, mode, 1, marker,
                         board_map=json.dumps(config).encode(), configured=True,
-                        quorum={'file': (cli, args)}, cut_return='file' if wrong_holder else None)
-    if lost_edit or wrong_holder:
+                        quorum={'file': (cli, args)}, cut_return='file' if successor else None)
+    if lost_edit or successor:
         with live[1][2].open('rb') as state:
             session, opened, busy = load_history(state.fileno(), binding(file))
             require(session == 1 and opened >= 1 and busy, 'lost reply cleared the file history')
@@ -745,18 +745,24 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
             print('PASSED unresolved quorum edit retained the card history', flush=True)
             return
         recover(args, session + 1, b'SUME launcher stopped (ValueError)')
-        recover(wrong_holder, session, b'does not match the recorded owner or seed')
+        recover(successor, session, b'does not match the recorded owner or seed')
         wrong_seed = list(args)
         wrong_seed[wrong_seed.index('--root') + 1] = '55' * 32
         recover(wrong_seed, session, b'does not match the recorded owner or seed')
         closed = recover(args, session)
         require(closed > opened, 'regressed recovered quorum return')
         print(f'PASSED recovered exact quorum file handback at committed index {closed}', flush=True)
-        return
+        reports = run_guest(kernel, initrd, card, peer, live, 'quorum-file-read', 2,
+                            b'PASSED Linux read both ports after quorum file handback',
+                            board_map=json.dumps(config).encode(), configured=True,
+                            quorum={'file': (cli, successor)})
+        session = 2
+    else:
+        session = 1
     returned = reports[2]
     with live[1][2].open('rb') as state:
         require(returned['closed'] > returned['opened']
-                and load_history(state.fileno(), binding(file)) == (1, returned['closed'], False),
+                and load_history(state.fileno(), binding(file)) == (session, returned['closed'], False),
                 'committed quorum return did not clear the exact card session')
     print(f"PASSED quorum file handback at committed index {returned['closed']}", flush=True)
 
