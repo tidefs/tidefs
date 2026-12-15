@@ -590,6 +590,12 @@ fn persist_latest_filesystem_table(pool: &mut Pool, key: ObjectKey, bytes: &[u8]
     Ok(())
 }
 
+fn validate_legacy_reclaim_queue_bytes(bytes: &[u8]) -> Result<()> {
+    BPlusTreeReclaimQueue::validate_encoded(bytes).map_err(|_| FileSystemError::CorruptState {
+        reason: "mounted filesystem reclaim queue failed integrity-checked decode",
+    })
+}
+
 fn pending_legacy_filesystem_reclaim_queue(
     pool: &Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -599,11 +605,7 @@ fn pending_legacy_filesystem_reclaim_queue(
     let key = keyspace.scope(filesystem_reclaim_queue_object_key());
     let changed = match pool.get_with_current_receipt(DeviceIoClass::Data, key)? {
         Some((bytes, _)) => {
-            BPlusTreeReclaimQueue::validate_encoded(&bytes).map_err(|_| {
-                FileSystemError::CorruptState {
-                    reason: "mounted filesystem reclaim queue failed integrity-checked decode",
-                }
-            })?;
+            validate_legacy_reclaim_queue_bytes(&bytes)?;
             bytes != encoded
         }
         None => !queue.is_empty(),
@@ -850,9 +852,8 @@ pub fn check_detached_filesystem_destroy(
             reason: "filesystem destroy refuses an unfinished replicated repair transition",
         });
     }
-    // Destruction drops the reference that leads to the selected index and
-    // all its pages. Refuse rather than mask unreadable reclaim evidence.
-    reclaim_persistence::check_selected_pages(runtime, keys)
+    // Refuse rather than lose the identity that leads to unreadable reclaim evidence.
+    reclaim_persistence::check_selected_queue(runtime, keys)
 }
 
 fn publish_initial_filesystem(

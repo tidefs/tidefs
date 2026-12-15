@@ -97,6 +97,19 @@ Proof.
   unfold admits_reclaim_queue. intros [-> | ->]; now rewrite !andb_false_r.
 Qed.
 
+(* A selected index wins, including an empty one. Fall back to the
+   legacy object only when no paged index is selected. *)
+Definition admits_selected_reclaim paged legacy :=
+  match paged with Some valid => valid | None => reclaim_index_admitted legacy end.
+
+Theorem invalid_legacy_queue_without_index_refuses_destroy :
+  admits_selected_reclaim None (Some false) = false.
+Proof. reflexivity. Qed.
+
+Theorem selected_index_is_independent_of_legacy_queue index legacy :
+  admits_selected_reclaim (Some index) legacy = index.
+Proof. reflexivity. Qed.
+
 Definition remove_selected {Root : Type} (previous : nat -> option Root)
     (admitted recovered : nat) (selectable : bool) :=
   fun id => if selectable && Nat.eqb admitted recovered && Nat.eqb id recovered

@@ -84,13 +84,17 @@ fn visit_indexed_pages(
     Ok(())
 }
 
-/// Verify that recovery could decode the selected paged queue. Keep only one
-/// page and the last key, including at the boundary between two pages.
-pub(crate) fn check_selected_pages(
+/// Verify the same queue recovery would read, without constructing its tree.
+/// For a paged queue, keep only one page and the last key across page edges.
+pub(crate) fn check_selected_queue(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
     let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? else {
+        let key = keyspace.scope(filesystem_reclaim_queue_object_key());
+        if let Some((bytes, _)) = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key)? {
+            crate::validate_legacy_reclaim_queue_bytes(&bytes)?;
+        }
         return Ok(());
     };
     let mut previous = None;
