@@ -46566,6 +46566,32 @@ changes to selector I/O. Control artifacts (SHA-256):
 (Strict), `688ed00db996f0ce8378a3ba96bb156ef5a60a97a5ef8fcdfc5a524fd035de4a`
 (Writeback).
 
+**A later placement search did not restore both profiles.** On the
+matched `7c6cd81dba` copy, the named claim needed 9,190 bytes before
+receipt framing. There were no payload claims or file grants. About
+14 MB was logically free, but the selected append range had less than
+the 8,371,200-byte recovery reserve, so ordinary Data credit was zero.
+Staging a fresh inventory and copying whole retained frames compete for
+the same predecessor-free space. A single-checkpoint search found no
+8,384,512-byte window at the terminal cuts. A bounded two-checkpoint
+search found a placement on the captured Strict projection with exact
+file retirement, but none on Writeback. Neither placement was installed.
+
+Earlier captures had one staging run while the serial prefix was still
+selected. At the first observed exact file-retirement cut, exhaustive
+aligned placement with one contiguous inventory-and-copy staging run
+found maximum append widths of 8,269,824 bytes (Strict) and 8,265,728
+(Writeback). Every later sampled serial cut was smaller. A bounded
+search for two placements that grew the first append window at those
+cuts found no fit. These are geometry results for the tested searches,
+not a proof against other placements. Both traced runs still matched
+every stock file length and reopened exactly after process loss.
+Raw captures: `a1b481453ec30669b6b6b391e5394124490e085f5fd857d2f5a85ccc99ba145d`
+(Strict), `91f1e196a188a670ecb44c820dcabd18dff2d14dca621992f4a71c0492cbaab2`
+(Writeback). Keep the claim open. Start before this pressure boundary or
+use a separately funded control turnover; don't spend the reserve or
+interpret another terminal-only retry as reclaim progress.
+
 **The demand-priced retry did not admit the fuller overwrite.** On matched
 `89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
 with 61 complete files on 256 MiB Linux loop members. Stock and the retry

@@ -2367,6 +2367,22 @@ layout should recycle the prior bounded control workspace after it becomes
 unreachable. If it only moves an ever-growing tail, the implementation has
 not solved the release blocker.
 
+**Test a reusable control turnover, not an earlier pressure threshold.**
+On the 256 MiB singleton, the first observed serial retirement cuts
+could not fund even one small named publication and the existing reserve
+in a single new append window. In the later inventory layout, a two-turn
+placement search found a candidate on Strict but none on Writeback. The
+first complete trial must show where the ordinary publication and the
+next control update fit before the member reaches those cuts. It may
+reuse the previous control extent after verified selection, not count
+that extent on the preceding quote. A separate range counts toward
+recovery only if the existing recovery path can locate and use it after
+an interruption; fragmented free bytes and an in-memory hold are not a
+substitute for a selected reservation. Don't change the early trigger
+alone, enlarge the verification unit, or reserve a fixed bank at the
+expense of the matched first fill. No reader should need to select a new
+format to confirm a geometry quote.
+
 **Do not split detached bodies merely to pack their tails.** The mapped
 prototype trial separated the sector-aligned run from the 44-byte content
 remainder and put the existing authenticated fragment map beside the
