@@ -32654,6 +32654,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, protect a mixed cache under single-victim byte pressure.**
+Reuse the finite mixed scan allowance only for equal-sized complete
+copies with unchanged table charges. Verify warm return and scan reuse.
+
 **A one-pass scan can evict a partially warm cache at the byte limit.**
 In the [mounted comparison](../validation/owner-cache-scan/README.md#scan-a-partially-warm-cache-at-the-byte-limit),
 447 of 448 warm return reads missed with 15 untouched files in the
