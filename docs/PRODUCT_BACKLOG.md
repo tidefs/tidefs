@@ -43700,6 +43700,17 @@ unchanged. This does not cover the ACL/xattr workload or a native block
 attachment, and it does not change the default refill result. Capture:
 `c46a3ae4328a310263684251f4cefbe176c41bf0d1b09d94b34a8beb7ce16909`.
 
+The combined handoff used the repository's direct-only block patch on
+Linux 7.3.8. The live FUSE owner and ublk sealed three files and 32
+synced 4 KiB overwrites on one loop member. Native VFS and native block
+then verified all file bytes and the entire 8 MiB volume on the same
+exported member. Both refused the same damaged selected body with
+`EUCLEAN`; neither published a mount or block disk. Restoring the byte
+restored the exact files and volume. Every read-only boot left its member
+unchanged. This is a clean handoff and a corruption test, not a native
+write, an owner-loss test, or a full-capacity refill pass. Capture:
+`0232e627983b4a142e1d5581861e4c89a661c7afcf48ac8868ddc9781101fe37`.
+
 VM archives (SHA-256): 512 KiB cohort
 `47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
 default cohort
