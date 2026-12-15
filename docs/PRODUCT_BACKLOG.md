@@ -58726,10 +58726,15 @@ three DDR return banks, both file overflow pages and all 28 two-stage
 synchronizers. The Linux tests ran against generated RTL, not that
 netlist. Neither result checks placement, timing or physical I/O.
 
-**Taken — FPGA gateware maintainer: recover a lost quorum block card
-handback receipt.** Reconcile only the exact drained grant recorded in
-the card history, using the authenticated return checkpoint. Do not reopen
-the old owner or release a grant after an uncertain I/O completion.
+Linux 7.3.8 synced through the LiteX quorum block port, and the fixture
+dropped the clean handback receipt at committed index 5. The installed
+launcher rejected the wrong session and holder without changing the card
+history. With the original credentials it recovered the receipt without
+opening the card. A different holder then booted cold, read the exact
+block and untouched hole, and returned its grant at index 8. When the
+fixture dropped the write completion instead, recovery left the history
+unchanged and the restarted voters refused a new writer. These tests used
+the wide-DDR LiteX model, not a physical board.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
