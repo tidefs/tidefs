@@ -15926,8 +15926,14 @@ failed mounted I/O test. Guest b851 `m5-b851-native-vfs-admission.KchKaM`
 manifest: `5d71474f1f0345f16679d1d5bd2677afd4c42597ec20f643e07d3c8d1059d09e`.
 The [first attachment design](design/locking-audit-recommendation.md#native-vfs-on-clustered-backing)
 uses the existing quorum filesystem service and a kernel-controlled endpoint.
-The model and mounted acceptance run are not implemented. First observable
-goal: mount with `tidefs_posix_vfs`,
+The [publication model](../proofs/cluster-delegation/NativeFilesystemPublication.v)
+now checks ten closed properties, including exact edit settlement and
+refusal of late Linux completions. The delegation proof runner, return
+record check and extracted handoff passed with Coq 8.20.1 and the temporary
+standard-library import mapping. Guest b851 `m5-b851-native-vfs-proof-runner.eLFBbo`
+proof log SHA-256: `d765debb96c0f40d2d09ff5337d696d1a8884994970c3ba4e9c1ad723f55e95a`.
+The kernel attachment and its mounted test remain unimplemented. First
+observable goal: mount with `tidefs_posix_vfs`,
 not FUSE, commit one edit under the existing quorum grant, cut the holder,
 and recover the exact committed result without admitting a stale writer.
 This claim covers the clustered filesystem attachment, not allocation,

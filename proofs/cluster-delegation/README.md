@@ -363,6 +363,17 @@ non-wrapping identities and accurate Linux drain observations. It does not
 establish Linux cache exclusion, scheduler progress, host fencing, or an
 implemented native clustered disk.
 
+`NativeFilesystemPublication.v` models the separate kernel completion gate
+for the proposed clustered VFS attachment. Path, attributes, directory and
+read results require a verified current view; rename success requires an
+exact commit for the saved edit recipe. Stop excludes dispatch and all
+successful completions. A late reply can settle the exact edit without
+reopening the gate; return also requires a joined kernel and no references.
+A fresh mount refuses a predecessor's reply even when Linux reuses its
+local request number. This assumes trusted observations, stable edit
+operands and an authenticated return or qualified fence. It does not
+establish Linux hook coverage, kernel drain, or a mounted carrier.
+
 `PairLookup.v` models the read-only voter lookup in one applied snapshot. A
 successful source query binds its credential, serial, applied index and root;
 the corresponding query by the sink in that snapshot yields the identical
