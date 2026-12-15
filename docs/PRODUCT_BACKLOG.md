@@ -32843,6 +32843,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, mount-cold directory requests.**
+Trace first names and attribute listings separately on fresh mounts. Count
+page and per-child requests before proposing a different plus policy.
+
 **Measured — directory listing reuse helps buffered mounts, but not strict attribute reads.**
 The [mounted directory comparison](../validation/local-read-progress/README.md#compare-mounted-directory-listings)
 measured 7.62 ms warm attribute-listing p95 on buffered TideFS and 388.02 ms
