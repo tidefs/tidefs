@@ -61027,6 +61027,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — snajpagent a9a267b5: distinguish unavailable quorum filesystem capacity from I/O failure.**
+Make Linux virtio-fs report `EOPNOTSUPP` for a quorum namespace without a
+verified capacity query, matching native clustered FUSE. Preserve actual
+I/O errors and local Pool capacity reporting in the shared guest dispatcher.
+Check the result on Linux with real voters and the LiteX card model.
+
 **One signed card-owner install passed the listed M2–M5 VM recovery rows.**
 The QA-signed `dad0a4a7e30b35eeea6266add4f523c64444ffef` archive below
 passed the M2–M4 VM replays after independent offline installs:
