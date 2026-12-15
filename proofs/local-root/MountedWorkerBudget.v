@@ -311,3 +311,13 @@ Proof.
 Qed.
 
 Print Assumptions counted_dispatch_requires_the_metadata_hint.
+
+(* The report projects the same paid charges, not the file storage they describe. *)
+Definition allocation_map_charge (live roots : nat) := live + roots.
+
+Theorem allocation_map_sample_is_a_subset live roots other inode_budget :
+  allocation_map_charge live roots + other <= inode_budget ->
+  allocation_map_charge live roots <= inode_budget.
+Proof. lia. Qed.
+
+Print Assumptions allocation_map_sample_is_a_subset.

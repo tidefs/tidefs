@@ -5760,9 +5760,13 @@ fn retained_allocation_uses_the_pool_and_dataset_budget() {
     assert_eq!(fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).unwrap().len(), 1);
     assert_eq!(governor.partition_used(dataset, InodeState), charge);
     assert_eq!(governor.category_used(InodeState), a + charge);
+    assert_eq!(fs.filesystem.authenticated_content_allocation_cache.charged_residency(),
+        AllocationMapResidency { live_bytes: 0, retained_root_bytes: charge });
     check(&mut fs);
     assert_eq!(governor.category_used(InodeState), a + charge);
     fs.rollback_to_snapshot("keep").unwrap();
+    assert_eq!(fs.filesystem.authenticated_content_allocation_cache.charged_residency(),
+        AllocationMapResidency::default());
     assert_eq!(governor.partition_used(dataset, InodeState), 0);
     assert_eq!(governor.category_used(InodeState), a);
     drop(fs);

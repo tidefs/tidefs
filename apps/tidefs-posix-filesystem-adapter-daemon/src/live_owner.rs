@@ -4206,7 +4206,7 @@ fn pool_status(
     let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
-        data_rows, buffered_manifest, release_debt) = match admin {
+        data_rows, inode_rows, buffered_manifest, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -4228,9 +4228,10 @@ fn pool_status(
                 owner.mutation_requires_reopen(),
                 statfs,
                 owner.pool_runtime().physical_capacity(),
-                Some(budget),
+                Some(budget.clone()),
                 Some(owner.inode_arc_stats()),
                 data_rows,
+                budget.partition_pressure_states(InodeState),
                 buffered_manifest,
                 owner.pool_runtime().volume_reclaim_debt(),
             )
@@ -4244,6 +4245,7 @@ fn pool_status(
                 runtime.physical_capacity(),
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 runtime.volume_reclaim_debt(),
@@ -4268,9 +4270,8 @@ fn pool_status(
         .as_ref()
         .map(|result| result.as_ref().map_err(String::as_str));
     let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
-    let inode_rows = read_cache_budget.as_ref().map(|budget| budget.partition_pressure_states(InodeState));
     let cache_status = |category| read_cache_budget.as_ref().map(|budget| {
-        let rows = if category == DataCache { data_rows.as_slice() } else { inode_rows.as_deref().unwrap_or(&[]) };
+        let rows = if category == DataCache { data_rows.as_slice() } else { inode_rows.as_slice() };
         let used = rows.iter().map(|row| row.used).sum::<u64>();
         (used, budget.category_cap(category), budget.partition_protected_limit(category), rows)
     });
@@ -4328,6 +4329,7 @@ fn pool_status(
                     dataset["mount_history"] = json!(active.map(|s| s.history));
                 } else if let Some(stats) = arc {
                     dataset["balance"] = json!(stats.by_dataset.get(row.partition.as_bytes()));
+                    dataset["allocation_maps"] = json!(stats.allocation_maps_by_dataset.get(row.partition.as_bytes()));
                 }
                 dataset
             }).collect();
@@ -4357,6 +4359,7 @@ fn pool_status(
                 status[name]["getattr"] = json!(attr_stats);
                 status[name]["activity"] = json!(stats.activity);
                 status[name]["residency"] = json!(stats.residency);
+                status[name]["allocation_maps"] = json!(stats.allocation_maps);
             }
         }
         if let Some(report) = direct_manifest {
@@ -4428,6 +4431,7 @@ fn pool_status(
             } else if let Some(stats) = arc {
                 let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);
                 let _ = write!(text, "\n    inode ARC now: {}", stats.residency);
+                let _ = write!(text, "\n    allocation maps: {}", stats.allocation_maps);
                 if let Some(attrs) = attr_stats {
                     let _ = write!(text, "\n    GETATTR replies: {attrs}");
                 } else {
@@ -4452,6 +4456,11 @@ fn pool_status(
                         let _ = write!(text, ", {balance}");
                     } else {
                         text.push_str(", inode ARC balance unavailable");
+                    }
+                    if let Some(maps) = stats.allocation_maps_by_dataset.get(row.partition.as_bytes()) {
+                        let _ = write!(text, "\n      allocation maps: {maps}");
+                    } else {
+                        text.push_str("\n      allocation maps: unavailable");
                     }
                 }
             }

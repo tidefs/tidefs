@@ -1341,6 +1341,20 @@ or `uncharged_history` does not appear there. Use the same governor rows
 for all three sections. Show no retained bytes or payload gauges in the
 new list. The text view labels these rows `uncharged activity`.
 
+### Show cached allocation-map charges
+
+`pool status --json` reports `allocation_maps` under
+`mounted_inode_cache` and its dataset rows. `live_bytes` counts
+cached file allocation rows and their hash table. `retained_root_bytes`
+counts the cached allocation union and its root list. The text view
+labels both gauges `allocation maps`.
+
+These gauges describe memory charges already included in
+`retained_bytes`. They don't measure disk allocation, process RSS,
+or transient working memory. The owner samples attached filesystems
+without traversing the maps. A detached dataset no longer contributes
+its map charge, and a fresh import does not restore cached maps.
+
 ### Show metadata-dependent worker dispatch
 
 `fixed_reads_deferred_metadata` counts fixed buffered reads that the

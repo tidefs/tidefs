@@ -2247,6 +2247,21 @@ struct FileSystemNamespaceStats {
     generation: u64,
 }
 
+/// Allocation-map charges already included in the mounted inode-state budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AllocationMapResidency {
+    /// Cached live-file allocation rows and their allocated hash table.
+    pub live_bytes: u64,
+    /// Cached allocation union and the exact retained root list.
+    pub retained_root_bytes: u64,
+}
+
+impl std::fmt::Display for AllocationMapResidency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "live_bytes={} retained_root_bytes={}", self.live_bytes, self.retained_root_bytes)
+    }
+}
+
 /// Pool inode statistics sampled together under the owner lock.
 pub struct InodeArcStats {
     /// All probes since import, including engines that have detached.
@@ -2255,6 +2270,10 @@ pub struct InodeArcStats {
     pub residency: InodeArcResidency,
     /// Local weights and targets keyed by stable dataset ID.
     pub by_dataset: HashMap<[u8; 16], InodeArcBalance>,
+    /// Allocation-map charges across attached engines only.
+    pub allocation_maps: AllocationMapResidency,
+    /// Allocation-map charges by stable dataset ID.
+    pub allocation_maps_by_dataset: HashMap<[u8; 16], AllocationMapResidency>,
 }
 
 /// Snapshot of [`FsyncStats`] counters at a point in time.
@@ -5465,12 +5484,18 @@ impl PoolDatasetOwner {
             activity: self.retired_inode_activity,
             residency: InodeArcResidency::default(),
             by_dataset: HashMap::with_capacity(1 + self.parked_filesystems.len()),
+            allocation_maps: AllocationMapResidency::default(),
+            allocation_maps_by_dataset: HashMap::with_capacity(1 + self.parked_filesystems.len()),
         };
         for engine in std::iter::once(&self.filesystem).chain(self.parked_filesystems.values()) {
             let cache = engine.inode_cache.borrow();
             stats.activity.include(&cache);
             let balance = stats.residency.include(&cache);
             stats.by_dataset.insert(engine.mounted_dataset_id, balance);
+            let maps = engine.authenticated_content_allocation_cache.charged_residency();
+            stats.allocation_maps.live_bytes += maps.live_bytes;
+            stats.allocation_maps.retained_root_bytes += maps.retained_root_bytes;
+            stats.allocation_maps_by_dataset.insert(engine.mounted_dataset_id, maps);
         }
         stats
     }

@@ -32697,10 +32697,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, allocation-map residency in Pool status.**
-Show the existing verified file and retained-root allocation map charges
-by Pool and dataset. Sample the live owner without walking map rows.
-Check release and isolation on mounted filesystems.
+**Pool status shows cached allocation-map charges.**
+The [mounted check](../validation/local-read-progress/README.md#check-cached-allocation-map-charges)
+verifies the live-file gauge through last close, child unmount, and
+reimport. The owner budget test checks retained-root charges and
+rollback. Neither gauge changes cache admission.
 
 **Shipped — release cached allocation maps when mounted inodes are removed.**
 The Pool-backed filesystem used to retain the authenticated allocation

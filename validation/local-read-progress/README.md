@@ -469,6 +469,23 @@ the ranges overlap in every comparison. The mixed comparison has no
 metadata stream. It checks the existing warm-hit path, not throughput
 under repeated attribute reads.
 
+### Check cached allocation-map charges
+
+Run `allocation-map-residency.py TIDEFSCTL SCRATCH` in the same private
+mount runtime. Write and sync one file on the Pool root and one on an
+attached child. Check that the Pool gauge sums the dataset gauges,
+that the charges fit inside `mounted_inode_cache.retained_bytes`, and
+that text and JSON agree. Two Linux FUSE runs reported 488 live-map
+bytes per dataset, including hash-table capacity.
+
+Remove a hard link, then unlink the last name while holding the file
+open. Check the exact file data and wait for last close to release only
+its map. Detach the child and check that its charge disappears.
+Reimport, verify the surviving file, and check that both gauges start
+empty. The focused owner tests also verify the retained-root gauge
+against the governor charge, rollback, and last retaining-name removal.
+This checks cache memory, not disk reclamation or read throughput.
+
 ### Check which fixed reads needed the metadata hint
 
 Run `fixed-buffered-page.py TIDEFSCTL SCRATCH page --metadata foreign

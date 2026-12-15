@@ -98,6 +98,18 @@ pub(crate) struct AuthenticatedContentAllocationCache {
 }
 
 impl AuthenticatedContentAllocationCache {
+    pub(crate) fn charged_residency(&self) -> crate::AllocationMapResidency {
+        crate::AllocationMapResidency {
+            live_bytes: if self.budget.is_some() {
+                self.live_row_bytes + self.live_inodes.allocation_size() as u64
+            } else {
+                0
+            },
+            retained_root_bytes: self.retained.as_ref().and_then(|entry| entry._charge.as_ref())
+                .map_or(0, |charge| charge.bytes),
+        }
+    }
+
     pub(crate) fn set_budget(&mut self, governor: Governor, partition: BudgetPartitionKey) {
         self.invalidate();
         self.budget = Some((governor, partition));
@@ -1577,6 +1589,7 @@ mod tests {
         }
         let retained = cache.live_inodes.allocation_size() as u64 + 48 * size_of::<(ObjectKey, u64)>() as u64;
         assert_eq!(governor.partition_used(dataset, category), retained);
+        assert_eq!(cache.charged_residency(), crate::AllocationMapResidency { live_bytes: retained, retained_root_bytes: 0 });
         let new_version = test_record(42, 8, 124);
         cache.record_live_entries(&new_version, &entries);
         assert!(cache.live_entries(&first).is_none());
@@ -1587,6 +1600,7 @@ mod tests {
             cache.live_inodes.allocation_size() as u64 + size_of::<(ObjectKey, u64)>() as u64);
         cache.forget_live_inode(first.inode_id);
         assert_eq!(governor.partition_used(dataset, category), 0);
+        assert_eq!(cache.charged_residency(), crate::AllocationMapResidency::default());
         cache.record_live_entries(&first, &entries);
         cache.invalidate();
         assert_eq!(governor.partition_used(dataset, category), 0);
