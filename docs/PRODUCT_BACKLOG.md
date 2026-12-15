@@ -55674,6 +55674,10 @@ sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
 to attach. The successor read the exact bytes.
 
+**Taken — session 6952, cancel a clustered FUSE setup view on stop.**
+Interrupt an in-flight read-only quorum check before attachment. Verify
+that the holder returns the unused grant while the view reply is held.
+
 The [SIGTERM release-reply cut](../validation/clustered-filesystem/README.md#lose-the-release-reply-after-sigterm)
 confirmed the original release after leader loss, both with the holder
 still running and by replaying its saved checkpoint after it was killed.
