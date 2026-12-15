@@ -32612,6 +32612,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, interleave a one-pass scan with a hot Pool.**
+Compare idle, same-Pool, and other-Pool scan traffic while revisiting
+the same warm files. Check counters beyond the scan history epoch.
+
 **A long one-pass buffered scan leaves the mounted Pool's hot set in place.**
 In the [matched mounted check](../validation/owner-cache-scan/README.md#check-long-scan-protection-and-reuse),
 all 127 warm reads hit after each 381-file scan, up from zero. The same
