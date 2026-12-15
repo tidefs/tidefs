@@ -55514,7 +55514,7 @@ now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
 rules are unchanged. The intermittent successor setup failure remains unexplained.
 
-**Open — clustered FUSE setup can miss late route recovery.** The
+**Taken — session 6952, final native clustered FUSE setup recheck.** The
 [controlled route cut](../validation/clustered-filesystem/README.md#restore-observation-routes-late-during-setup)
 passed with early recovery but refused when routes reopened after the
 last scheduled check and before the retry budget ended. The unused grant
