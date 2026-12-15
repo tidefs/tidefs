@@ -58930,6 +58930,12 @@ booted a fresh guest and card model, read both exact blocks, the untouched
 hole and the file, and returned at index 10. The test stopped voters
 between block writes; it did not test a write in flight or physical I/O.
 
+**Taken — FPGA gateware maintainer: recover an in-flight quorum block
+write after leader loss.** Hold the authenticated reply after the second
+guest block write, verify its exact committed record, and stop the block
+leader. Check receipt recovery on the same LiteX attachment and exact
+cold readback without a duplicate write.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
