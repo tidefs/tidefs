@@ -2353,6 +2353,14 @@ grant 1 at index 6 while the reply was still held. All three voters
 recorded the release, no member bytes changed, and a successor read the
 exact file and returned its own grant.
 
+Run `--mounted --stop-during-listing` to hold the quorum reply for
+`getdents64` after opening the directory. The old CLI left the listing
+blocked after `SIGTERM`. The new CLI returned `EINTR` without publishing
+names, detached the mount, and returned grant 1 at index 6 while the
+reply was still held. All three voters recorded the release without an
+edit. The successor listed `source`, read its exact bytes, and returned
+its own grant. Member bytes stayed unchanged.
+
 #### Interrupt setup before attachment
 
 In a disposable Linux 6.8.0-147 run, the setup gate held the writer

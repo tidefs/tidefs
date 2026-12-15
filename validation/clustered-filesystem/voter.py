@@ -290,6 +290,8 @@ def main():
                    help='send SIGTERM while the pre-mount quorum view reply is held')
     p.add_argument('--stop-during-read', action='store_true',
                    help='send SIGTERM while a mounted range reply is held')
+    p.add_argument('--stop-during-listing', action='store_true',
+                   help='send SIGTERM while a retained directory listing waits for quorum')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -493,12 +495,15 @@ def main():
                                   or args.delay_edit_reply or args.cut_edit_connect
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
-    if args.stop_during_read and (not args.mounted or args.signal_stop or args.stop_during_edit
+    stop_observation = args.stop_during_read or args.stop_during_listing
+    if args.stop_during_read and args.stop_during_listing:
+        p.error('choose one mounted observation stop test')
+    if stop_observation and (not args.mounted or args.signal_stop or args.stop_during_edit
                                  or args.stop_during_setup or waiter or cut_leader or args.mount_election
                                  or args.reply_cut or args.observe_stream or args.delay_read_reply
                                  or args.delay_edit_reply or args.cut_edit_connect
                                  or args.stall_edit_followers or args.fuse_device_preflight or args.mount_refused):
-        p.error('--stop-during-read requires its own --mounted run')
+        p.error('--stop-during-read and --stop-during-listing each require a separate --mounted run')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1124,7 +1129,7 @@ def main():
         hold = PausedReply(EDIT, 2)
     if args.stop_during_setup:
         hold = PausedReply(OBSERVE, 5)
-    if args.stop_during_read:
+    if stop_observation:
         hold = PausedReply(OBSERVE, 5, armed_only=True)
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
@@ -1426,7 +1431,7 @@ def main():
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         if ((args.signal_stop and not args.reply_cut) or args.stop_during_edit
-                or args.stop_during_setup or args.stop_during_read):
+                or args.stop_during_setup or stop_observation):
             if args.stop_during_setup:
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 target, argv = mount_cmd(1)
@@ -1472,31 +1477,34 @@ def main():
                     except OSError as exc:
                         if exc.errno != errno.ENOTCONN:
                             raise
-            if args.stop_during_read:
+            if stop_observation:
+                operation = 'listing' if args.stop_during_listing else 'read'
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
-                read = ctypes.CDLL(None, use_errno=True).read
+                libc = ctypes.CDLL(None, use_errno=True)
+                read = libc.getdents64 if args.stop_during_listing else libc.read
                 read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
                 read.restype = ctypes.c_ssize_t
 
                 def read_once(fd):
                     # Observe the kernel's errno without Python's automatic EINTR retry.
-                    buf = ctypes.create_string_buffer(16)
+                    buf = ctypes.create_string_buffer(4096 if args.stop_during_listing else 16)
                     count = read(fd, buf, len(buf))
                     return count, ctypes.get_errno() if count < 0 else None
 
-                fd = os.open(target / 'source', os.O_RDONLY)
+                fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
+                      else os.open(target / 'source', os.O_RDONLY))
                 try:
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         cutting.set()
                         reading = pool.submit(read_once, fd)
                         try:
                             _, size = dropped.get(timeout=5)
-                            require(size > 0 and not reading.done() and proc.poll() is None, 'no mounted range reply held')
+                            require(size > 0 and not reading.done() and proc.poll() is None, f'no mounted {operation} reply held')
                             proc.terminate()
                             try:
                                 result = reading.result(timeout=1.5)
                             except TimeoutError:
-                                raise RuntimeError('mounted read kept waiting after SIGTERM') from None
+                                raise RuntimeError(f'mounted {operation} kept waiting after SIGTERM') from None
                             require(result == (-1, errno.EINTR), f'wrong mounted stop result: {result}')
                             require(proc.wait(timeout=2) == 0 and not target.is_mount(),
                                     f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
@@ -1509,7 +1517,7 @@ def main():
                     except OSError as error:
                         if error.errno != errno.ENOTCONN:
                             raise
-                print('SIGTERM interrupted the mounted read before the reply was delivered', flush=True)
+                print(f'SIGTERM interrupted the mounted {operation} before the reply was delivered', flush=True)
             elif args.stop_during_setup:
                 try:
                     _, size = dropped.get(timeout=5)
@@ -1549,6 +1557,8 @@ def main():
                         'SIGTERM changed the committed edit history')
             successor = start_mount(2)
             mounted.append(successor)
+            if args.stop_during_listing:
+                require(os.listdir(successor[0]) == ['source'], 'successor listed different names')
             require((successor[0] / 'source').read_bytes() == expected, 'successor read different bytes')
             sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
             require(successor[1].wait(timeout=15) == 0, 'successor did not return')
