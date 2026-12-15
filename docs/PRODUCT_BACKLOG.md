@@ -55601,6 +55601,10 @@ committed entry. Two other runs had a silent guest and no state disk
 mount record for that guest. Capture early boot and replication as
 separate failures; their causes remain open.
 
+**Taken — session 6952, capture early boot of silent clustered FUSE guests.**
+Compare a disposable early-console diagnostic against the ordinary VM
+fixture. Keep the existing boot deadline and election settings.
+
 **Clustered FUSE recovery after a split vote.** Four of six writes in the
 [leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
 succeeded. Two failed at the inode check with a split vote.
