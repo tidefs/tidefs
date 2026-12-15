@@ -31889,10 +31889,12 @@ completed a warm hit while a cold third-file read waited for its member.
 The worker released the temporary view charge and left the retained
 manifests alone. Worker and retained-view limits are unchanged.
 
-**Taken — session 1550, ordinary fixed overflow comparison.**
-Compare shipped and prior TideFS builds and OpenZFS on matching read-only
-files, with both TideFS retained views occupied. Measure warm tail latency
-and scan throughput without a held member read.
+**Temporary read views improve warm latency during an unstalled scan.**
+The [matched read-only comparison](../validation/local-read-progress/README.md#measure-an-unstalled-scan-with-both-retained-views-occupied)
+reduced median warm-read p95 from 1.36 ms to 0.18 ms over six mixed
+rounds. OpenZFS reached 0.048 ms. Mixed scan throughput split the six
+paired TideFS rounds and fell from 3.43 to 3.23 MiB/s at the median.
+Keep the worker path for warm progress, not as a scan accelerator.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

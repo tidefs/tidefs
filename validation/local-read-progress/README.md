@@ -163,6 +163,41 @@ and returned the charge on completion. The existing two-worker and
 no-credit tests also passed. This measures progress during a held
 read, not steady throughput.
 
+### Measure an unstalled scan with both retained views occupied
+
+Run `fixed-overflow-compare.py BEFORE AFTER SCRATCH` in a private runtime
+on a disposable Linux host with no other imported ZFS pools. Use the same
+release build configuration for `tidefs/tidefs@ed3101c49e` and
+`tidefs/tidefs@a2f634dfe4`. The comparison used test builds of these
+patches, whose runtime sources differ only in the temporary-view change.
+
+Each of six rounds per carrier used a fresh read-only import, with one
+128 KiB member chunk per sampled 4 KiB offset. The fixed shuffle sampled
+128 distinct chunks in a 16 MiB file. Two more files occupied TideFS's
+retained views. In mixed rounds, another reader advised away a warm
+file's Linux pages before each read. Both readers checked the exact
+bytes. The scan had no held member read or fault injection. The scan
+rate includes synchronization with the warm reader in mixed rounds.
+
+Linux 7.0.0-44 used the ordinary `/dev/fuse` carrier and OpenZFS 2.4.1
+(kernel module) with BLAKE3, 128 KiB records, compression off, and no
+atime. Each carrier used a fresh file-backed member on the same guest.
+
+| Carrier | Warm p95 in mixed rounds, median (range), µs | Mixed scan, median (range), MiB/s | Scan alone, median (range), MiB/s |
+| --- | ---: | ---: | ---: |
+| TideFS before | 1356.1 (923.7–1715.5) | 3.43 (2.19–4.13) | 3.71 (2.71–4.50) |
+| TideFS after | 178.0 (134.3–256.3) | 3.23 (2.42–3.47) | 4.13 (3.12–4.62) |
+| OpenZFS | 47.9 (30.2–138.7) | 3.50 (1.43–3.75) | 3.49 (1.89–3.79) |
+
+The TideFS candidate improved warm p95 in all six paired mixed rounds.
+It handed off 127 or 128 scan reads per mixed round and none when the
+scan ran alone. Each TideFS build had the higher mixed scan rate in
+three rounds. The samples show TideFS misses at all 128 scan offsets,
+but OpenZFS had 119 ARC demand misses in each batch, so the scans do not
+represent identical raw I/O. Advice did not purge the host's caches.
+This comparison covers local reads only. It does not measure Ceph,
+failover, memory pressure, or matched cache sizes.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
