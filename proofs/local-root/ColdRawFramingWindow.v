@@ -40,3 +40,25 @@ Section Replay.
     rewrite skipn_skipn. f_equal. f_equal. lia.
   Qed.
 End Replay.
+
+(* The small native verifier can consume one exact frame: header, payload,
+   footer and trailer at the same checked offsets as the split reader. A
+   complete observation is still untrusted until the same verifier accepts
+   all four slices. A failed transfer contributes no bytes. *)
+Section NativeFrame.
+  Context {byte verdict : Type}.
+  Variable media : list byte.
+  Variable verify : list byte -> list byte -> list byte -> list byte -> verdict.
+
+  Definition native_frame start h p f t transfer :=
+    let read_at := read media start
+      (if transfer : bool then Some (observed media start (h + p + f + t)) else None) in
+    verify (read_at start h) (read_at (start + h) p)
+           (read_at (start + h + p) f) (read_at (start + h + p + f) t).
+
+  Theorem native_small_frame_same_verdict start h p f t transfer :
+    native_frame start h p f t transfer = native_frame start h p f t false.
+  Proof. unfold native_frame; repeat rewrite exact_slice_or_fallback; reflexivity. Qed.
+End NativeFrame.
+
+Print Assumptions native_small_frame_same_verdict.

@@ -72,25 +72,26 @@ pub(crate) fn verify_record(
     footer: &[u8; RECORD_FOOTER_LEN],
     payload: &[u8],
 ) -> Result<()> {
-    checked_trailer(member, record, header, range, footer, payload).map(|_| ())
+    let at = range.integrity_trailer_offset.ok_or(dirty())?;
+    let mut trailer = [0; INTEGRITY_TRAILER_V2_LEN];
+    member.read_exact(at, &mut trailer)?;
+    verify_trailer(record, header, range, footer, payload, &trailer)
 }
 
 #[inline(never)]
-fn checked_trailer(
-    member: &Member,
+fn verify_trailer(
     record: Header,
     header: &[u8; RECORD_HEADER_LEN],
     range: CheckedRecordRange,
     footer: &[u8; RECORD_FOOTER_LEN],
     payload: &[u8],
-) -> Result<[u8; INTEGRITY_TRAILER_V2_LEN]> {
+    bytes: &[u8; INTEGRITY_TRAILER_V2_LEN],
+) -> Result<()> {
     if record_wire::checksum64(payload) != record.payload_checksum {
         return Err(corrupt(range.payload_offset, "payload checksum mismatch"));
     }
     let at = range.integrity_trailer_offset.ok_or(dirty())?;
-    let mut bytes = [0; INTEGRITY_TRAILER_V2_LEN];
-    member.read_exact(at, &mut bytes)?;
-    let trailer = record_wire::decode_trailer(&bytes)
+    let trailer = record_wire::decode_trailer(bytes)
         .map_err(|(delta, reason)| corrupt(at + delta, reason))?;
     record_wire::verify_trailer_header(
         trailer.format_version,
@@ -112,7 +113,7 @@ fn checked_trailer(
     if full != trailer.record_digest {
         return Err(corrupt(at + 48, "record digest mismatch"));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub(crate) fn read_receipt_choice(
@@ -845,6 +846,12 @@ impl RecordEnvelope {
         trailer: [0; INTEGRITY_TRAILER_V2_LEN],
     };
 
+    fn verify(&self, record: Header, range: CheckedRecordRange, payload: &[u8]) -> Result<()> {
+        record_wire::decode_footer(&self.footer, record)
+            .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
+        verify_trailer(record, &self.header, range, &self.footer, payload, &self.trailer)
+    }
+
     fn read_frame(&mut self, member: &Member, range: CheckedRecordRange) -> Result<()> {
         member.read_exact(range.payload_offset - RECORD_HEADER_LEN_U64, &mut self.header)?;
         member.read_exact(range.footer_offset, &mut self.footer)
@@ -872,16 +879,53 @@ pub(crate) fn read_checked_envelope(
     max: usize,
 ) -> Result<(KVVec<u8>, RecordEnvelope)> {
     let len = plain_payload_len(record, range, max)?;
+    // Coalesce only a bounded frame at the already checked exact offsets.
+    // A transfer error supplies no bytes; try the split reads instead. An
+    // integrity error is not retried and cannot select a different object.
+    if len <= 1024 {
+        if let Some(frame) = read_small_frame(member, record, range, len)? {
+            return Ok(frame);
+        }
+    }
     let mut envelope = RecordEnvelope::EMPTY;
     envelope.read_frame(member, range)?;
-    record_wire::decode_footer(&envelope.footer, record)
-        .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
     let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
     member.read_exact(range.payload_offset, &mut payload)?;
-    envelope.trailer = checked_trailer(
-        member, record, &envelope.header, range, &envelope.footer, &payload,
-    )?;
+    member.read_exact(range.integrity_trailer_offset.ok_or(dirty())?, &mut envelope.trailer)?;
+    envelope.verify(record, range, &payload)?;
     Ok((payload, envelope))
+}
+
+#[inline(never)]
+fn read_small_frame(
+    member: &Member,
+    record: Header,
+    range: CheckedRecordRange,
+    len: usize,
+) -> Result<Option<(KVVec<u8>, RecordEnvelope)>> {
+    let at = range.payload_offset.checked_sub(RECORD_HEADER_LEN_U64).ok_or(dirty())?;
+    let end = RECORD_HEADER_LEN + len;
+    let trailer = end + RECORD_FOOTER_LEN;
+    let total = trailer + INTEGRITY_TRAILER_V2_LEN;
+    if at.checked_add(end as u64) != Some(range.payload_end_offset)
+        || range.payload_end_offset != range.footer_offset
+        || at.checked_add(trailer as u64) != range.integrity_trailer_offset
+        || at.checked_add(total as u64) != Some(range.end_offset)
+    {
+        return Err(dirty());
+    }
+    let Ok(mut frame) = KVVec::from_elem(0u8, total, GFP_KERNEL) else { return Ok(None) };
+    if member.read_exact(at, &mut frame).is_err() {
+        return Ok(None);
+    }
+    let mut envelope = RecordEnvelope::EMPTY;
+    envelope.header.copy_from_slice(&frame[..RECORD_HEADER_LEN]);
+    envelope.footer.copy_from_slice(&frame[end..trailer]);
+    envelope.trailer.copy_from_slice(&frame[trailer..]);
+    envelope.verify(record, range, &frame[RECORD_HEADER_LEN..end])?;
+    frame.copy_within(RECORD_HEADER_LEN..end, 0);
+    frame.truncate(len);
+    Ok(Some((frame, envelope)))
 }
 
 #[inline(never)]
