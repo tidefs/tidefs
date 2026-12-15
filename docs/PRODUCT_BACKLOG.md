@@ -7070,10 +7070,12 @@ shorter than the unused predecessor tail. Both arms still synced exactly
 does not support scheduling the same quote sooner or relaxing the floor.
 Production rules are unchanged.
 
-**Taken — snajpagent a013, refuse an over-budget detached reclaim index before retirement.**
-On the private singleton, distinguish an oversized selected index from an
-empty queue. Preserve the selected custody and payloads when the worker
-cannot verify all page references. Leave checkpoint geometry with session three.
+**The private detached worker refuses an index over its page budget.**
+On Linux, a selected 4,097-page index previously let the worker append 15
+records by treating the queue as empty. With the refusal, the append cursor,
+detached root, selected index, and exact payload receipt stayed unchanged.
+Private commits `ea77bc1072` and `6987fe8cab` cover the fix and regression.
+Production and checkpoint geometry are unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
@@ -44292,6 +44294,11 @@ than the current tail in both idle and loaded runs. The first accepted
 quotes needed bounded relocation. This is a separate 128 MiB owner-loss
 fixture; use it to check destroy-to-refill progress without relaxing the
 floor or changing retirement ownership.
+The [abandoned-write variant](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
+also gives this geometry work a smaller control: neither arm installed an
+inventory, though both reached the planner and all 711 quotes fit less
+append space than the predecessor already had. Both arms synced exactly
+581 64 KiB files. Retiring the tagged records alone did not increase refill.
 
 With the companion using `pool import --foreground`, the Linux 256 MiB loop
 baseline `216fb93b6` wrote 257,687,552 bytes and 61 full files on copy one
