@@ -59503,6 +59503,12 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: keep local virtio-blk usable after
+a Pool space refusal.** A named Pool can reject an OUT before staging.
+Check that Linux can read the previously synced data, release the file
+reservation, and write again without a reset or attachment replacement.
+Uncertain writes must still fence. This does not change quorum writes.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
