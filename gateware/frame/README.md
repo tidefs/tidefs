@@ -149,6 +149,9 @@ searches the standard capability list. Verify that the external endpoint
 can expose both complete lists before selecting it for the board.
 The [LitePCIe 7-series hard-IP wrapper](https://github.com/enjoy-digital/litepcie/blob/2d7377ad52eac5a0f17871f23d98e08a7cad3faf/litepcie/phy/s7pciephy.py#L86-L96)
 is single-function; it is not a drop-in shell for this profile.
+The 7-series Gen2 core (PG054) implements [only function 0](https://docs.amd.com/r/en-US/pg054-7series-pcie/cfg_bus_number-7-0-cfg_device_number-4-0-cfg_function_number-2-0)
+and [does not support function-level reset (FLR)](https://docs.amd.com/r/en-US/pg054-7series-pcie/Configuration-Interface?tocId=jME~ae3ulpX1YuWqr045fw).
+It is not a substitute for the two-function endpoint.
 
 Use these byte offsets in a separate 4 KiB BAR on each function:
 
@@ -176,6 +179,50 @@ its live data field.
 A pass does not verify how the endpoint forwards `PCI_CFG` accesses,
 handles DMA and FLR, or drives the physical links. The Linux guest test
 runs this same check before starting its storage workload.
+
+#### Select an external endpoint for a physical build
+
+No external shell is qualified for the NetFPGA-SUME target. Before choosing
+one, obtain the endpoint configuration and the corresponding board build:
+
+- Require a stable, complete capability list for each function. The host
+  must be able to reread capability headers in any order. Do not rely on
+  the Linux driver's enumeration order or put the descriptors in PCIe
+  extended configuration space.
+- Check that the shell routes alternate `PCI_CFG` accesses to the same
+  BAR decoder as normal MMIO and preserves the function number on BAR,
+  DMA, completion, interrupt and reset paths. Do not acknowledge FLR for
+  one function before its traffic has drained or been isolated, or reset
+  the sibling to make the acknowledgement possible. Verify INTx delivery
+  for each function; the current card supplies no MSI-X vectors.
+- Run the read-only preflight on an isolated host, then verify both stock
+  Linux drivers, per-function FLR and DMA isolation while the sibling
+  remains active, calibrated LiteDRAM, and storage I/O through both SFP+
+  links. The configuration check alone does not qualify the shell.
+
+The [Rambus PCIe 3.1 controller with AXI](https://www.rambus.com/interface-ip/pci-express/pcie3-controller/)
+is a multifunction FPGA IP candidate to check with the supplier. Its
+public description does not establish support for this part's PCIe PHY,
+five fixed conventional capabilities per function, or the required FLR
+handshake. Request the exact part/PHY build and configuration map before
+adopting it.
+
+As a reference for a replacement board, the Altera P-Tile streaming IP
+documents [all five standard Virtio capabilities per physical function](https://docs.altera.com/r/docs/683059/25.3/p-tile-avalon-streamingip-for-pci-express-user-guide/virtio-supported-features-list).
+Its documented [Virtio setup enables SR-IOV](https://docs.altera.com/r/docs/683059/25.3/p-tile-avalon-streamingip-for-pci-express-user-guide/virtio-parameters),
+which [requires MSI or MSI-X](https://docs.altera.com/r/docs/683059/25.3/p-tile-avalon-streamingip-for-pci-express-user-guide/sr-iov-supported-features-list).
+Do not assume that configuration can route the card's INTx interrupts on
+both physical functions. A compatible shell must also
+[forward `PCI_CFG` accesses](https://docs.altera.com/r/docs/683059/25.3/p-tile-avalon-streamingip-for-pci-express-user-guide/virtio-pci-configuration-access-interface)
+and [report completion for the selected FLR](https://docs.altera.com/r/docs/683059/25.3/p-tile-avalon-streamingip-for-pci-express-user-guide/function-level-reset-flr).
+Test reset with DMA outstanding. Dropping a completion is not proof that
+the original DMA did not reach host memory.
+The [Agilex 7 DK-DEV-AGF014EB](https://www.altera.com/products/devkit/po-3202/agilex-7-fpga-f-series-development-kit-p-tile-and-e-tile)
+has P-Tile PCIe, DDR4 sockets and QSFP-DD cages. It is not a SUME drop-in.
+[Upstream LiteDRAM](https://github.com/enjoy-digital/litedram#-features)
+does not list an Agilex 7 DDR4 PHY, and no two-port MAC integration for
+this target has been qualified here. Keep the existing SUME target until
+a replacement meets both requirements.
 
 #### Connect the decoded BAR interface
 

@@ -60330,11 +60330,16 @@ both histories busy. Linux also synced and cold-read both quorum devices
 over raw Ethernet in the wide-DDR LiteX model, and recovered a separate
 lost block handback receipt. See the [startup and handback instructions](../gateware/frame/README.md#attach-virtio-fs-to-a-quorum-filesystem).
 
-**Taken — FPGA gateware maintainer: qualify the external PCIe shell contract.**
-Check candidate endpoint IP against standard capability placement, two
-functions, independent reset and the existing interrupt contract. Keep
-NetFPGA-SUME's LiteX/LiteDRAM target; do not implement an endpoint or claim
-physical support without a working shell.
+**Open — supply a physical I/O shell for the LiteX card.** The 7-series
+Gen2 core is single-function with no FLR, so it cannot substitute for the
+Gen3 core's short configuration window. The [board guide](../gateware/frame/README.md#select-an-external-endpoint-for-a-physical-build)
+identifies an unverified multifunction FPGA IP candidate for SUME and a
+Virtio-capable endpoint on different hardware without a qualified LiteDRAM
+PHY. Neither is a qualified shell. To proceed on SUME, obtain endpoint and
+MAC sources for the exact board and the held-payload timing constraints.
+Check both Linux functions, independent FLR with DMA in flight, calibrated
+DDR and both physical storage links. No endpoint or MAC implementation is
+part of this gateware.
 
 **PCI enumeration preflight available.** The [read-only Linux check](../gateware/frame/README.md#check-pci-function-enumeration-before-storage-io)
 passed for both functions on two guest boots using the wide-DDR LiteX
