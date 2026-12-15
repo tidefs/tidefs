@@ -7077,6 +7077,11 @@ detached root, selected index, and exact payload receipt stayed unchanged.
 Private commits `ea77bc1072` and `6987fe8cab` cover the fix and regression.
 Production and checkpoint geometry are unchanged.
 
+**Taken — snajpagent a013, settle a full bounded grouped custody batch.**
+On the private singleton, check exact receipt coverage beyond the first
+16 pending rows. A grouped drain must settle its covered payload without
+stepping over an unselected write. Leave stock publication unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
