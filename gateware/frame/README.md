@@ -386,10 +386,9 @@ gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
 
 To test an [offline installation](../../validation/offline-transfer/README.md#install-a-transferred-pilot-bundle),
 use the source at the installed revision and pass its profile before the
-kernel path. The fixture uses `tidefs-sume-launch`, `tidefs-card-owner`,
-and `tidefsctl` from that profile, without building them from the checkout.
-The packaged kernel has virtio-fs built in. The C and RTL simulation tools
-are still required.
+kernel path. The fixture runs the launcher, storage owners and PCI preflight
+from that profile. The packaged kernel has virtio-fs built in. The fixture
+still needs a C compiler and RTL simulation tools for the card model.
 
 ```sh
 gateware/frame/linux/check.sh --shared-pool --wide-ddr --profile "$install_dir/profile" \
