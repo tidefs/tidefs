@@ -45481,7 +45481,7 @@ selected capacity: the page and body can now keep a sector occupied for
 different lifetimes. Evidence SHA-256:
 `42ab3762e182088ab0fdb32bb82e2f833927eb837b86de68dedc269141b4612f`.
 
-**Taken — session three, keep refused mapped quotes byte preserving.**
+**Verified privately — an unfunded mapped retry leaves the member unchanged.**
 After a stopped prepare, a writable retry currently settles the witness
 before quoting the next publication. Check the surviving selected normal
 and price the whole new turn first. An unfunded retry must leave the
@@ -45490,6 +45490,25 @@ before staging the successor. This is the private singleton Store boundary,
 not native admission, overwrite receipt retirement, or mounted caller
 policy. Verify an owner restart, the unfunded retry, and successful
 selection with cold byte checks on the actual member.
+
+On a 64 MiB Linux loop device on VM 104, the control changed the full
+member digest when it refused a retry after a deliberately failed
+prepare. The candidate priced the retry against the recovered selection
+before repairing its witness. It refused without changing any bytes,
+rejected an old receipt plan, and recovered the exact newly funded root
+and dependency receipt generations on read-only reopen. The Rocq model
+checks the order of effects; the loop test verifies the Store behavior,
+not physical power loss. Control and candidate log SHA-256:
+`db7a7a4689d7d3969cb6114ca6a1423a83221f6cceeade67b9b8c130fc224f5a` and
+`ae9dd7bb53ff7087928c2235261023a0ca6f9f77ab54d1690aa54f6ade8bf3c7`.
+
+The 256 MiB mixed rerun still left every refill short (57–58 complete
+files in Writeback and 58 in Strict). Both first fills reached
+257,687,552 bytes and 61 files. Named-volume flushes continued in every
+refill, and both cold imports verified the acknowledged bytes after
+owner loss. This fixes refusal ordering, not refill capacity. The
+allocator and the fix remain private. Mixed run SHA-256:
+`600dcb95063158dcdeec8c7db7e7d2426c8c8130f1e99f956108c1dfa7866df9`.
 
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
