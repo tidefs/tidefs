@@ -2070,6 +2070,20 @@ leave both unrelated datasets unchanged. The next read hits the owner
 cache with exact bytes. Use `--control` with `tidefs/tidefs@f7fe9509c0`
 to reproduce one failed retry before the same transfer.
 
+### Fund a second 4 KiB window at the Pool limit
+
+Run `pair-window-credit.py TIDEFSCTL SCRATCH` in a fresh private runtime.
+The fixture fills four datasets of one Pool and pays for one 4 KiB page
+of the target file. The next page first records demand, then refuses
+admission without displacing the paid page. On the exact retry, the
+recipient can grow the existing entry by 4 KiB, funded by one cold
+8 KiB donor copy. Check both datasets through `pool status`, then compare
+the bytes from both windows and verify EOF.
+
+Use `--control` with `tidefs/tidefs@31b461cccf` to check that the old
+owner refuses the same second window again. This fixture measures cache
+admission and reuse, not general read throughput.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare

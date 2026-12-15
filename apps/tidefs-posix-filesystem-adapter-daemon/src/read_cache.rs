@@ -964,6 +964,15 @@ enum FillFunding {
     Sibling,
 }
 
+// None means the ordinary replacement path may try; Err preserves the slot.
+fn local_extension(installed: Option<bool>) -> Result<Option<FillFunding>, ()> {
+    match installed {
+        None => Ok(None),
+        Some(true) => Ok(Some(FillFunding::Local)),
+        Some(false) => Err(()),
+    }
+}
+
 #[derive(Debug, Default)]
 struct RefusalHistory([Option<RefusalGroup>; 4]);
 
@@ -2137,17 +2146,17 @@ impl ReadCache {
 
     // Adding the other half costs one window, no queue or table growth.
     // None means use ordinary replacement. On refusal keep the first half.
-    fn try_extend_windows(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Option<bool> {
+    fn try_extend_windows(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Result<Option<FillFunding>, ()> {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
-        let entry = self.data.get_mut(&ino)?;
+        let Some(entry) = self.data.get_mut(&ino) else { return Ok(None); };
         let len = data.len();
         if entry.generation != generation
             || matches!(entry.layout, CopyLayout::Complete | CopyLayout::PageAndEofTail)
         {
-            return None;
+            return Ok(None);
         }
         if entry.layout == CopyLayout::EofTail {
-            return self.try_pair_eof_tail(ino, FillShape::Window(page), data, generation);
+            return local_extension(self.try_pair_eof_tail(ino, FillShape::Window(page), data, generation));
         }
         let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
         if entry.layout == CopyLayout::PageAndBody {
@@ -2158,7 +2167,7 @@ impl ReadCache {
             } else if page != 0 && len == entry.bytes.len() - PAGE_BYTES {
                 if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
                     self.current_bytes += growth;
-                    return Some(true);
+                    return Ok(Some(FillFunding::Local));
                 }
                 entry.bytes[PAGE_BYTES..].copy_from_slice(data);
                 if page != entry.page {
@@ -2166,14 +2175,14 @@ impl ReadCache {
                     entry.page = page;
                 }
             } else {
-                return None;
+                return Ok(None);
             }
-            return Some(true);
+            return Ok(Some(FillFunding::Local));
         }
         if page == 0 && len == PAGE_BYTES && entry.layout != CopyLayout::Window {
             if entry.layout == CopyLayout::PageAndCluster {
                 entry.bytes[..PAGE_BYTES].copy_from_slice(data);
-                return Some(true);
+                return Ok(Some(FillFunding::Local));
             }
             // Don't replace a whole group of larger body windows for a header.
             let large = match entry.layout {
@@ -2184,9 +2193,9 @@ impl ReadCache {
             if large {
                 if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
                     self.current_bytes += growth;
-                    return Some(true);
+                    return Ok(Some(FillFunding::Local));
                 }
-                return Some(false);
+                return Err(());
             }
         }
         let paired = entry.layout.paired();
@@ -2196,10 +2205,10 @@ impl ReadCache {
             } else if entry.page == 0 && page != 0 {
                 (entry.bytes.len(), len, entry.bytes.len())
             } else {
-                return None;
+                return Ok(None);
             };
             if header != PAGE_BYTES || packed_stride(body).is_none() {
-                return None;
+                return Ok(None);
             }
             (page.max(entry.page), 0, at, CopyLayout::PageAndBody)
         } else if paired {
@@ -2211,14 +2220,14 @@ impl ReadCache {
             // interior cycle, even when the reader repeats all three pages.
             let with_header = packed_stride(len).is_some() && (page == 0 || entry.lower_page() == Some(0));
             if !cycle && !with_header {
-                return entry.replace_partner(page, data);
+                return local_extension(entry.replace_partner(page, data));
             }
-            if len == 0 || entry.bytes.len() != len.checked_mul(2)? {
-                return None;
+            if len == 0 || entry.bytes.len() != len.checked_mul(2).ok_or(())? {
+                return Ok(None);
             }
-            let low = entry.lower_page()?;
+            let Some(low) = entry.lower_page() else { return Ok(None); };
             let Some((high, gaps, at)) = ReadCacheEntry::triple_plan(low, entry.page, page, len) else {
-                return entry.replace_partner(page, data);
+                return local_extension(entry.replace_partner(page, data));
             };
             let layout = CopyLayout::triple(at / len, entry.layout == CopyLayout::PairPreferLower);
             (high, gaps, at, layout)
@@ -2241,7 +2250,7 @@ impl ReadCache {
                                 row.displaced[DISPLACED_PAGES - 1] = 0;
                                 row.displaced_len -= 1;
                             }
-                            return Some(true);
+                            return Ok(Some(FillFunding::Local));
                         }
                     }
                 }
@@ -2250,11 +2259,12 @@ impl ReadCache {
                     // replacing the entire paid cluster with a single page.
                     match entry.replace_cluster_page(page, data) {
                         Some(outgoing) => outgoing,
-                        None if entry.cluster_parts(page, len).is_some() => return Some(false),
-                        None => return None,
+                        None if entry.cluster_parts(page, len).is_some() => return Err(()),
+                        None => return Ok(None),
                     }
                 } else {
-                    entry.replace_third(page, data)?
+                    let Some(outgoing) = entry.replace_third(page, data) else { return Ok(None); };
+                    outgoing
                 };
                 if outgoing != page {
                     self.stats.window_displacements = self.stats.window_displacements.saturating_add(1);
@@ -2262,26 +2272,36 @@ impl ReadCache {
                         hint.remember_displacement(page, outgoing);
                     }
                 }
-                return Some(true);
+                return Ok(Some(FillFunding::Local));
             }
-            let distance = pair_distance(page, entry.page, len as u64)?;
+            let Some(distance) = pair_distance(page, entry.page, len as u64) else { return Ok(None); };
             let lower = page < entry.page;
             (page.max(entry.page), distance, if lower { 0 } else { len }, CopyLayout::pair(lower))
         };
-        let total = entry.bytes.len().checked_add(len)?;
+        let total = entry.bytes.len().checked_add(len).ok_or(())?;
         let fallback = |entry: &mut ReadCacheEntry| {
-            if paired { entry.replace_partner(page, data) } else { Some(false) }
+            if paired { local_extension(entry.replace_partner(page, data)) } else { Err(()) }
         };
-        if self.current_bytes + tables > self.max_bytes - len {
+        if room < len {
             return fallback(entry);
         }
+        let mut bytes = Vec::new();
+        let mut funded = FillFunding::Local;
         if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
             if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, len as u64).is_err() {
-                return fallback(entry);
+                if entry.layout != CopyLayout::Window || entry.bytes.len() != PAGE_BYTES || len != PAGE_BYTES {
+                    return fallback(entry);
+                }
+                // Only a second full page uses sibling credit. Prepare the
+                // replacement buffer before asking a donor to drop its copy.
+                let recipient = *dataset;
+                let key = RefusedFill { ino, generation, window: Some(page), bytes: len };
+                funded = self.try_sibling_growth(recipient, key, len, || bytes.try_reserve_exact(total).is_ok())
+                    .ok_or(())?;
             }
         }
-        let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(total).is_err() {
+        let entry = self.data.get_mut(&ino).expect("cache guard preserves the priced window");
+        if matches!(funded, FillFunding::Local) && bytes.try_reserve_exact(total).is_err() {
             let result = fallback(entry);
             self.release(len);
             return result;
@@ -2294,7 +2314,7 @@ impl ReadCache {
         entry.page = highest;
         entry.back_pages = back_pages;
         self.current_bytes += len;
-        Some(true)
+        Ok(Some(funded))
     }
 
     // Two turns through the cold slots can spend both chances on a
@@ -2353,6 +2373,37 @@ impl ReadCache {
         Some(tables)
     }
 
+    fn try_sibling_growth(
+        &mut self,
+        recipient: BudgetPartitionKey,
+        key: RefusedFill,
+        growth: usize,
+        prepare: impl FnOnce() -> bool,
+    ) -> Option<FillFunding> {
+        // A header at page zero is not a whole file. Different ranges
+        // cannot combine their refusals to evict a sibling.
+        if !self.denied.record(key, &mut self.stats.refusal_history_losses) {
+            self.stats.pressure_deferrals = self.stats.pressure_deferrals.saturating_add(1);
+            return None;
+        }
+        let request = FundingRequest {
+            recipient,
+            growth,
+            max_victim: if key.window.is_some() { growth.saturating_mul(2) } else { usize::MAX },
+        };
+        // Detach may be joining this callback. Never wait here.
+        let funded = self.pressure.as_ref().and_then(Weak::upgrade).is_some_and(|pool| {
+            prepare() && pool.try_lock().is_ok_and(|mut mounts| mounts.try_fund(request))
+        });
+        if !funded {
+            self.stats.pressure_retry_failures = self.stats.pressure_retry_failures.saturating_add(1);
+            return None;
+        }
+        self.stats.sibling_grants = self.stats.sibling_grants.saturating_add(1);
+        self.stats.sibling_grant_bytes = self.stats.sibling_grant_bytes.saturating_add(growth as u64);
+        Some(FillFunding::Sibling)
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
@@ -2365,12 +2416,12 @@ impl ReadCache {
             return None;
         }
         let extension = match shape {
-            FillShape::Complete => None,
+            FillShape::Complete => Ok(None),
             FillShape::Window(page) => self.try_extend_windows(ino, page, data, generation),
-            FillShape::EofTail(_) => self.try_pair_eof_tail(ino, shape, data, generation),
+            FillShape::EofTail(_) => local_extension(self.try_pair_eof_tail(ino, shape, data, generation)),
         };
-        if let Some(funded) = extension {
-            return funded.then_some(FillFunding::Local);
+        if let Some(funded) = extension.ok()? {
+            return Some(funded);
         }
         let window = shape.page();
         let limit = self.entry_limit();
@@ -2419,29 +2470,9 @@ impl ReadCache {
                     .admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64)
                     .is_err()
                 {
-                    // A header at page zero is not a whole file. Different
-                    // ranges cannot combine their refusals to evict a sibling.
+                    let recipient = *dataset;
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
-                    if !self.denied.record(key, &mut self.stats.refusal_history_losses) {
-                        self.stats.pressure_deferrals = self.stats.pressure_deferrals.saturating_add(1);
-                        return None;
-                    }
-                    let request = FundingRequest {
-                        recipient: *dataset,
-                        growth,
-                        max_victim: if window.is_some() { growth.saturating_mul(2) } else { usize::MAX },
-                    };
-                    // Detach may be joining this callback. Never wait here.
-                    let funded = self.pressure.as_ref().and_then(Weak::upgrade).is_some_and(|pool| {
-                        pool.try_lock().is_ok_and(|mut mounts| mounts.try_fund(request))
-                    });
-                    if !funded {
-                        self.stats.pressure_retry_failures = self.stats.pressure_retry_failures.saturating_add(1);
-                        return None;
-                    }
-                    funding = FillFunding::Sibling;
-                    self.stats.sibling_grants = self.stats.sibling_grants.saturating_add(1);
-                    self.stats.sibling_grant_bytes = self.stats.sibling_grant_bytes.saturating_add(growth as u64);
+                    funding = self.try_sibling_growth(recipient, key, growth, || true)?;
                 }
             }
         }

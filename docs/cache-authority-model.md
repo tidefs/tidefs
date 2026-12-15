@@ -1806,6 +1806,14 @@ that satisfies both budgets. A busy donor, a scan or a failed exchange
 leaves resident copies intact.
 No capacity is reserved between misses.
 
+A cache entry holding one full 4 KiB page can use the same sibling
+exchange to add a disjoint page from the same inode and generation.
+A first admission refusal leaves the resident page alone. On an exact
+repeat, allocate the pair before transferring credit. Allow one cold
+copy of at most 8 KiB to fund the 4 KiB growth. The existing per-dataset
+limit, donor floor, and scan bounds still apply. The EOF tail, wider
+windows, and packed clusters keep their existing local-only rules.
+
 A header starts on page zero, just like a complete file. Keep the copy type
 separate from the index. The existing offset-zero size check
 distinguishes the cases. A reply covering the entire file keeps its

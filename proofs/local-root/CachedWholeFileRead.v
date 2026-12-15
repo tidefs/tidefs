@@ -2029,3 +2029,32 @@ Proof. unfold select_cold_victim; cbn [firstn find]; now intros -> ->. Qed.
 
 Print Assumptions selected_cold_victim_preserves_balance.
 Print Assumptions skip_unfundable_cold_copy.
+
+(* The incoming page is a distinct, same-generation, fully observed page.
+   Allocation precedes any sibling exchange. Only an exact refused key can
+   use that exchange to pay for growth. Copy bytes stay under the cache guard. *)
+Definition pair_growth (old incoming : list nat) prepared local repeated exchanged :=
+  if prepared && (local || (repeated && exchanged))
+  then (old ++ incoming, length old + length incoming)
+  else (old, length old).
+
+Theorem pair_refused_exchange_preserves_paid_page (old incoming : list nat) prepared repeated :
+  pair_growth old incoming prepared false repeated false = (old, length old).
+Proof. now destruct prepared, repeated. Qed.
+
+Theorem pair_first_refusal_preserves_paid_page (old incoming : list nat) prepared exchanged :
+  pair_growth old incoming prepared false false exchanged = (old, length old).
+Proof. now destruct prepared. Qed.
+
+Theorem pair_exact_repeat_installs_both_pages (old incoming : list nat) :
+  pair_growth old incoming true false true true = (old ++ incoming, length (old ++ incoming)).
+Proof. cbn. now rewrite app_length. Qed.
+
+Theorem pair_failed_allocation_preserves_paid_page (old incoming : list nat) local repeated exchanged :
+  pair_growth old incoming false local repeated exchanged = (old, length old).
+Proof. reflexivity. Qed.
+
+Print Assumptions pair_refused_exchange_preserves_paid_page.
+Print Assumptions pair_first_refusal_preserves_paid_page.
+Print Assumptions pair_exact_repeat_installs_both_pages.
+Print Assumptions pair_failed_allocation_preserves_paid_page.
