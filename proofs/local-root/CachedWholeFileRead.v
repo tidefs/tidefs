@@ -2199,3 +2199,43 @@ Proof. unfold sum_refresh; simpl; now rewrite !Nat.add_assoc. Qed.
 
 Print Assumptions refresh_sample_counts_only_copied_bytes.
 Print Assumptions retiring_refresh_activity_preserves_pool_totals.
+
+(* Replace the accepted subrange, not the file extent. A cached complete
+   copy may already have the wrong size for the requested interval, in
+   which case the adapter drops it instead of clipping the overwrite. *)
+Definition refresh_complete_copy (cached payload : list nat) offset cap : option (list nat) :=
+  if (0 <? length payload) && (length payload <=? cap) &&
+     (offset + length payload <=? length cached)
+  then Some (firstn offset cached ++ payload ++ skipn (offset + length payload) cached)
+  else None.
+
+Theorem complete_refresh_preserves_extent_and_replaces_exact_range
+    cached payload offset cap next :
+  refresh_complete_copy cached payload offset cap = Some next ->
+  length next = length cached /\
+  firstn offset next = firstn offset cached /\
+  range next offset (length payload) = payload /\
+  skipn (offset + length payload) next = skipn (offset + length payload) cached /\
+  range next (length cached) 1 = [].
+Proof.
+  unfold refresh_complete_copy.
+  destruct (_ && _) eqn:Bound; [|discriminate].
+  apply andb_true_iff in Bound as [_ Fits]. apply Nat.leb_le in Fits.
+  intros H; inversion H; subst next; clear H.
+  assert (Len : length (firstn offset cached) = offset) by (rewrite length_firstn; lia).
+  assert (Full : length (firstn offset cached ++ payload ++ skipn (offset + length payload) cached)
+      = length cached) by (rewrite !length_app, Len, length_skipn; lia).
+  split; [exact Full|].
+  split.
+  - rewrite firstn_app, <- Len at 1. rewrite firstn_all, Len, Nat.sub_diag. now rewrite app_nil_r.
+  - split.
+    + unfold range. rewrite skipn_app, Len. rewrite skipn_all2 by lia.
+      rewrite Nat.sub_diag. simpl. rewrite firstn_app, firstn_all, Nat.sub_diag. now rewrite app_nil_r.
+    + split.
+      * rewrite skipn_app, Len. rewrite skipn_all2 by lia. simpl.
+        replace (offset + length payload - offset) with (length payload) by lia.
+        rewrite skipn_app, skipn_all, Nat.sub_diag. reflexivity.
+      * unfold range. rewrite <- Full at 1. rewrite skipn_all. reflexivity.
+Qed.
+
+Print Assumptions complete_refresh_preserves_extent_and_replaces_exact_range.

@@ -1018,6 +1018,30 @@ first Pool keeps its activity after unmount, and reimport resets the
 counters. The second Pool's counts stay at zero. The test checks exact
 cached data after the small writes and both files after reimport.
 
+### Check complete file refresh after an overwrite
+
+Run `complete-cache-refresh.py BASELINE CANDIDATE SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). The fixture rotates the
+build and case order on one Pool. It warms a complete 64 KiB copy, keeps
+the writer open during the overwrite case, and checks exact bytes and
+EOF on two buffered reader reopens after each operation. It does not
+request kernel page discard.
+
+Two matched runs on Linux `7.0.0-44-generic` used baseline
+`tidefs/tidefs@baf69ebf11`. Across 32 writable imports, both builds
+returned the expected bytes for 112 post-operation reads and all 32
+full files after read-only reimport. The candidate turned all 16
+first-reopen misses after small overwrites into hits, including writes
+ending at EOF. It copied eight bytes each time without changing the
+cache charge. Pool and root dataset text and JSON agreed on the counts.
+A write over 16 KiB, append, and truncate still evicted the entry.
+
+The median first `pread` after a small overwrite was 1.59 / 1.77 ms
+for the baseline and 0.64 / 0.80 ms for the candidate, in run
+order. The sample is small and excludes open, close, and sync. The
+repeatable result is one less owner miss and fill per small overwrite
+in this workload, not a general latency bound.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same

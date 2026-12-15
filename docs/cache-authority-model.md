@@ -821,14 +821,18 @@ writable owner read path stalls under a full table. Use mutation and
 rollback witnesses, matched owner reads against the previous build and
 OpenZFS, and label any concurrency ceiling observed only in a unit test.
 
-### Refresh packed read windows after a bounded overwrite
+### Refresh resident read copies after a bounded overwrite
 
 On a local Linux FUSE root, an ordinary buffered write can leave a
-packed owner-cache entry in place. Require a fully accepted write
-within the size the serialized callback observed. Exclude append,
-direct I/O, writeback, strict mode, guest transport, attached datasets,
-and block-volume mirrors. Retain only the packed cluster layout without
-a separate header or an EOF claim.
+complete or plain packed owner-cache entry in place. Require a fully
+accepted write within the size the serialized callback observed.
+Exclude append, direct I/O, writeback, strict mode, guest transport,
+attached datasets, and block-volume mirrors.
+
+For a complete file, replace the accepted subrange in place for writes
+up to 16 KiB, and require the entire write to fit the cached extent.
+Leave the file's cached length unchanged. An incomplete layout with a
+separate header or an EOF tail still takes the eviction path.
 
 Intersect the write interval with the occupied bitmap, not the cluster's
 span. For writes up to 16 KiB, copy only accepted bytes that intersect an
@@ -844,8 +848,10 @@ size changes, and dataset replacement keep their invalidation rules.
 `window_refreshes` counts writes that copy at least one resident byte.
 `window_refresh_bytes` counts only the bytes copied, including bytes
 whose values match the old copy. The counters exclude disjoint writes,
-whole-entry invalidation, and cache fills. Both saturate at the maximum
-unsigned 64-bit value and follow the Pool's activity-since-import lifetime.
+whole-entry invalidation, and cache fills. `file_refreshes` and
+`file_refresh_bytes` count the corresponding work for complete files.
+All four counters saturate at the maximum unsigned 64-bit value and
+follow the Pool's activity-since-import lifetime.
 
 ### Carry visible EOF with the owner read
 

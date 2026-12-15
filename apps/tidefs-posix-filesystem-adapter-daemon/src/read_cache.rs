@@ -32,7 +32,7 @@ const PAGE_BYTES: usize = WINDOW_UNIT as usize;
 const MAX_CLUSTER_PAYLOAD: usize = 1 << 20;
 // Limit work under the cache and engine locks. Larger disjoint writes
 // still preserve the entry without touching its payload.
-const MAX_CLUSTER_REFRESH: usize = 16 * 1024;
+const MAX_OVERWRITE_REFRESH: usize = 16 * 1024;
 
 // Bitmap positions cover whole, naturally aligned requests. Keep all
 // absolute addresses and displacement history in 4 KiB file pages.
@@ -640,6 +640,8 @@ pub(crate) struct ReadCacheStats {
     // those copied bytes. Neither measure is a hit, fill, or charge.
     window_refreshes: u64,
     window_refresh_bytes: u64,
+    file_refreshes: u64,
+    file_refresh_bytes: u64,
 }
 
 impl ReadCacheStats {
@@ -693,6 +695,8 @@ impl ReadCacheStats {
             window_trim_bytes: self.window_trim_bytes.saturating_add(other.window_trim_bytes),
             window_refreshes: self.window_refreshes.saturating_add(other.window_refreshes),
             window_refresh_bytes: self.window_refresh_bytes.saturating_add(other.window_refresh_bytes),
+            file_refreshes: self.file_refreshes.saturating_add(other.file_refreshes),
+            file_refresh_bytes: self.file_refresh_bytes.saturating_add(other.file_refresh_bytes),
         }
     }
 }
@@ -719,6 +723,7 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_refreshes={} window_refresh_bytes={}", self.window_refreshes, self.window_refresh_bytes)?;
+        write!(f, " file_refreshes={} file_refresh_bytes={}", self.file_refreshes, self.file_refresh_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
         write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
@@ -1320,6 +1325,19 @@ impl ReadCacheEntry {
         (mask & (bit - 1)).count_ones() as usize * width
     }
 
+    // A complete copy owns exactly the old file extent. Check the stored
+    // extent as well as the adapter's in-file write guard. Never clip a
+    // complete copy: it would still advertise the old EOF on a hit.
+    fn refresh_complete(&mut self, start: u64, data: &[u8]) -> Option<usize> {
+        if data.is_empty() || data.len() > MAX_OVERWRITE_REFRESH {
+            return None;
+        }
+        let start = usize::try_from(start).ok()?;
+        let end = start.checked_add(data.len())?;
+        self.bytes.get_mut(start..end)?.copy_from_slice(data);
+        Some(data.len())
+    }
+
     // Retain a plain packed entry by refreshing only the occupied bytes
     // covered by the accepted write. The bitmap and its rank order do not
     // change. Mixed and EOF-bearing layouts keep whole-inode fallback.
@@ -1345,7 +1363,7 @@ impl ReadCacheEntry {
         if affected == 0 {
             return Some(0);
         }
-        if data.len() > MAX_CLUSTER_REFRESH {
+        if data.len() > MAX_OVERWRITE_REFRESH {
             return None;
         }
         let mut copied = 0;
@@ -2913,11 +2931,21 @@ impl ReadCache {
     }
 
     /// At the ordinary write publication point, reconcile the resident
-    /// packed copy with the full accepted payload, or evict it.
+    /// complete or packed copy with the full accepted payload, or evict it.
     pub(super) fn publish_overwrite(&mut self, ino: u64, start: u64, data: &[u8]) {
         self.revoke_fills(Some(ino));
-        if let Some(copied) = self.data.get_mut(&ino).and_then(|entry| entry.refresh_cluster(start, data)) {
-            if copied != 0 {
+        let refreshed = self.data.get_mut(&ino).and_then(|entry| {
+            if entry.layout == CopyLayout::Complete {
+                entry.refresh_complete(start, data).map(|copied| (copied, true))
+            } else {
+                entry.refresh_cluster(start, data).map(|copied| (copied, false))
+            }
+        });
+        if let Some((copied, complete)) = refreshed {
+            if complete {
+                self.stats.file_refreshes = self.stats.file_refreshes.saturating_add(1);
+                self.stats.file_refresh_bytes = self.stats.file_refresh_bytes.saturating_add(copied as u64);
+            } else if copied != 0 {
                 self.stats.window_refreshes = self.stats.window_refreshes.saturating_add(1);
                 self.stats.window_refresh_bytes = self.stats.window_refresh_bytes.saturating_add(copied as u64);
             }
@@ -5234,20 +5262,52 @@ mod tests {
         assert!(cache.get_through_eof(1, pos(67), 1, 9).is_none());
         assert_eq!(cache.get_through_eof(1, pos(68), 2, 9), Some(vec![0xfd, 68]));
 
-        cache.publish_overwrite(1, pos(68), &vec![0xab; MAX_CLUSTER_REFRESH + 1]);
+        cache.publish_overwrite(1, pos(68), &vec![0xab; MAX_OVERWRITE_REFRESH + 1]);
         assert_eq!(cache.stats.invalidations, 1);
         assert_eq!(cache.used_bytes(), 0);
         assert!(cache.get_through_eof(1, pos(64), 1, 9).is_none());
 
-        cache.insert(1, b"complete".to_vec(), 9);
-        cache.publish_overwrite(1, 0, &[0xab]);
-        assert!(cache.get(1).is_none());
         assert_eq!((cache.stats.window_refreshes, cache.stats.window_refresh_bytes), (1, 2));
         let full = ReadCacheStats {
             window_refreshes: u64::MAX, window_refresh_bytes: u64::MAX - 1, ..Default::default()
         };
         let total = full.plus(cache.stats);
         assert_eq!((total.window_refreshes, total.window_refresh_bytes), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn bounded_overwrite_refreshes_complete_copy_through_eof() {
+        let mut cache = ReadCache::new(1);
+        let before = vec![0x42; MAX_OVERWRITE_REFRESH + 2];
+        cache.insert(1, before.clone(), 9);
+        let slot = cache.reserve_fill(1).unwrap();
+        let ptr = cache.data[&1].bytes.as_ptr();
+        let used = cache.used_bytes();
+        let payload = vec![0xab; MAX_OVERWRITE_REFRESH];
+        cache.publish_overwrite(1, 2, &payload);
+        assert!(cache.pending_fills[slot].as_ref().unwrap().revoked);
+        assert_eq!(cache.used_bytes(), used);
+        assert_eq!(cache.data[&1].bytes.as_ptr(), ptr);
+        assert_eq!(cache.get_range(1, 0, 3, 10), None);
+        assert_eq!(cache.get_range(1, 0, 3, 9), Some(vec![0x42, 0x42, 0xab]));
+        assert_eq!(cache.get_through_eof(1, used as u64 - 2, 8, 9), Some(vec![0xab; 2]));
+        assert_eq!(cache.get_through_eof(1, used as u64, 1, 9), Some(vec![]));
+        assert_eq!((cache.stats.file_refreshes, cache.stats.file_refresh_bytes), (1, payload.len() as u64));
+        assert_eq!((cache.stats.window_refreshes, cache.stats.invalidations), (0, 0));
+        let full = ReadCacheStats {
+            file_refreshes: u64::MAX, file_refresh_bytes: u64::MAX - 1, ..Default::default()
+        };
+        let total = full.plus(cache.stats);
+        assert_eq!((total.file_refreshes, total.file_refresh_bytes), (u64::MAX, u64::MAX));
+
+        for (start, data) in [(0, &before[..]), (used as u64 - 1, &[1, 2][..]),
+                              (u64::MAX, &[1][..]), (0, &[][..])] {
+            cache.insert(1, before.clone(), 9);
+            cache.publish_overwrite(1, start, data);
+            assert!(cache.get(1).is_none());
+        }
+        assert_eq!((cache.stats.file_refreshes, cache.stats.file_refresh_bytes), (1, payload.len() as u64));
+        assert_eq!(cache.stats.invalidations, 4);
     }
 
     #[test]
