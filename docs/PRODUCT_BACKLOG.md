@@ -56525,9 +56525,12 @@ The final check also refuses a directory populated during setup. In the
 same Linux fixture, the old CLI mounted over the local file; the fixed
 CLI left it visible and unchanged and returned the unused grant.
 
-**Taken — session 6952, check clustered FUSE target mount identity before attachment.**
-Refuse a bind cover that presents the original inode, preserve the cover,
-and verify exact unused grant return and successor readback.
+The [same-inode bind cover test](../validation/clustered-filesystem/README.md#refuse-a-bind-cover-of-the-original-directory)
+reproduced attachment over a different mount with the original device and
+inode. The final check now also requires matching Linux mount IDs. The
+holder refused the cover and returned the unused grant. The cover remained
+in place while a successor read the exact bytes and returned its own grant.
+The check does not close the race between the observation and attachment.
 
 The [pre-mount quorum check](../validation/clustered-filesystem/README.md#enrolled-voters)
 now names the failed check and first failed route when available. The

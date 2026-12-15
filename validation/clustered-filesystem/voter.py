@@ -259,7 +259,7 @@ def main():
                           help='read an acknowledged overwrite immediately after leader loss')
     election.add_argument('--stat-election', action='store_true',
                           help='stat a retained file descriptor immediately after leader loss')
-    election.add_argument('--mount-election', choices=('majority', 'minority', 'replaced', 'nonempty'),
+    election.add_argument('--mount-election', choices=('majority', 'minority', 'replaced', 'nonempty', 'bind-cover'),
                           help='stop voters or change the target after grant acquisition but before mounting')
     election.add_argument('--open-election', choices=('majority', 'minority'),
                           help='stop voters after the kernel sends a non-truncating OPEN')
@@ -2425,7 +2425,11 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             print(f'cluster FUSE: {result}; distinct successor read exact bytes', flush=True)
             return
         if args.mount_election:
-            target_changed = args.mount_election in ('replaced', 'nonempty')
+            bind_cover = args.mount_election == 'bind-cover'
+            target_changed = bind_cover or args.mount_election in ('replaced', 'nonempty')
+            if bind_cover:
+                require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                        'bind cover test needs a private mount namespace')
             arm, held, resume = (args.work / f'setup-{stage}' for stage in ('arm', 'held', 'resume'))
             env = gate_environment(arm, held, resume)
             env['TIDEFS_TEST_FUSE_SETUP'] = '1'
@@ -2436,8 +2440,12 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             for char, escape in ((b'\\', br'\134'), (b' ', br'\040'), (b'\t', br'\011'), (b'\n', br'\012')):
                 encoded = encoded.replace(char, escape)
 
+            cover = None
+
             def attached():
-                return any(line.split()[4] == encoded for line in Path('/proc/self/mountinfo').read_bytes().splitlines())
+                return any(fields[4] == encoded and (cover is None or fields[0] != cover[0])
+                           for line in Path('/proc/self/mountinfo').read_bytes().splitlines()
+                           if (fields := line.split()))
 
             arm.touch()
             with log.open('wb') as out:
@@ -2452,7 +2460,16 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                     original = None
                     marker = target / 'keep'
                     contents = b'local file must stay visible'
-                    if args.mount_election == 'replaced':
+                    if bind_cover:
+                        initial = target.stat()
+                        sp.run(['mount', '--bind', target, target], check=True, timeout=5)
+                        cover = mount_identity(target)
+                        covered = target.stat()
+                        require(cover is not None and (covered.st_dev, covered.st_ino) ==
+                                (initial.st_dev, initial.st_ino) and not any(target.iterdir()),
+                                'bind cover did not preserve the original empty directory inode')
+                        error = 'mount identity changed before attachment'
+                    elif args.mount_election == 'replaced':
                         original = target.with_name('original-mount-directory')
                         target.rename(original)
                         target.mkdir()
@@ -2475,7 +2492,13 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                                 and return_history(s, release - 2)[-1][1] == release for s in SLOTS),
                             'wrong recall or release history for the unused grant')
                     require(target.stat().st_ino == target_inode, 'refused mount changed the target inode')
-                    if original is not None:
+                    if bind_cover:
+                        require(mount_identity(target) == cover and not any(target.iterdir()),
+                                'refused mount changed the bind cover')
+                        require(all(return_history(s, release - 2)[-1][2][48:80] ==
+                                    bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1) for s in SLOTS),
+                                'bind cover refusal returned a different grant')
+                    elif original is not None:
                         require(not any(target.iterdir()) and not original.is_mount() and not any(original.iterdir()),
                                 'refused mount changed the original or replacement directory')
                     else:
@@ -2538,6 +2561,11 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             if target_changed:
                 require(all(fingerprint(seeded[s][1][0]) == before[s] for s in SLOTS),
                         'mount setup or successor changed a member')
+                if bind_cover:
+                    require(mount_identity(target) == cover and not any(target.iterdir()),
+                            'successor changed the original bind cover')
+                    sp.run(['umount', '-c', target], check=True, timeout=5)
+                    require(mount_identity(target) is None, 'fixture did not remove the bind cover')
                 print('successor read exact bytes and returned its grant', flush=True)
             return
         if args.mount_refused:

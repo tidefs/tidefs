@@ -869,6 +869,8 @@ pub fn run_quorum_mount(
     report: &mut QuorumMountReport,
     signals: &HandoffSignals,
 ) -> io::Result<()> {
+    use rustix::fs::{statx, AtFlags, FileType, StatxFlags, CWD};
+
     *report = QuorumMountReport::default();
     // The device may have changed during handoff.
     check_fuse_path()?;
@@ -901,14 +903,34 @@ pub fn run_quorum_mount(
     if signals.take_pending()? {
         return Err(interrupted());
     }
-    // The quorum check can wait through an election. Compare the pathname
-    // with the directory pinned before acquisition, not an earlier match.
-    let expected = original.metadata()?;
-    let current = fs::symlink_metadata(path)?;
-    if !current.is_dir() || (expected.dev(), expected.ino()) != (current.dev(), current.ino()) {
+    // Compare with the pinned path after the quorum wait. Mount ID also
+    // distinguishes a bind cover of the same inode. The kernel still
+    // looks up the pathname again when it attaches FUSE.
+    let mask = StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID;
+    let expected = statx(original, "", AtFlags::EMPTY_PATH, mask)?;
+    let current = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, mask)?;
+    if expected.stx_mask & mask.bits() != mask.bits()
+        || current.stx_mask & mask.bits() != mask.bits()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot verify mount target identity: statx did not report inode, type and mount ID",
+        ));
+    }
+    if FileType::from_raw_mode(current.stx_mode.into()) != FileType::Directory
+        || expected.stx_dev_major != current.stx_dev_major
+        || expected.stx_dev_minor != current.stx_dev_minor
+        || expected.stx_ino != current.stx_ino
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "mount directory changed before attachment",
+        ));
+    }
+    if expected.stx_mnt_id != current.stx_mnt_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount identity changed before attachment",
         ));
     }
     let adapter = Adapter::new(

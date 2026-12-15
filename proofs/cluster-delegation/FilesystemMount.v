@@ -128,13 +128,22 @@ Proof. destruct selected; split; reflexivity. Qed.
 
 (* The directory observation used for native attachment comes after the
    verified-view wait. An earlier match does not authorize attachment. *)
-Definition native_mount_admits view_ready same_directory_after_wait empty_after_wait signal_pending :=
-  mountpoint_admits view_ready same_directory_after_wait && empty_after_wait && negb signal_pending.
+Definition native_mount_admits view_ready same_directory_after_wait same_mount_after_wait
+                               empty_after_wait signal_pending :=
+  mountpoint_admits view_ready same_directory_after_wait && same_mount_after_wait &&
+  empty_after_wait && negb signal_pending.
 
-Theorem native_mount_needs_empty_post_view_directory_and_clear_stop ready same empty stopped :
-  native_mount_admits ready same empty stopped = true ->
-  ready = true /\ same = true /\ empty = true /\ stopped = false.
-Proof. destruct ready, same, empty, stopped; simpl; intuition discriminate. Qed.
+Theorem native_mount_needs_empty_post_view_directory_and_clear_stop ready same mount empty stopped :
+  native_mount_admits ready same mount empty stopped = true ->
+  ready = true /\ same = true /\ mount = true /\ empty = true /\ stopped = false.
+Proof. destruct ready, same, mount, empty, stopped; simpl; intuition discriminate. Qed.
+
+(* A matching inode alone does not admit a bind cover or an unverified
+   mount identity. This models the observation, not the later syscall. *)
+Theorem bind_cover_refuses_attachment_and_permits_idle_return ready empty stopped :
+  native_mount_admits ready true false empty stopped = false /\
+  may_return Idle true = true.
+Proof. destruct ready; split; reflexivity. Qed.
 
 (* This is one metadata observation, not a pin for the later mount syscall.
    A missing observation or a special file cannot supply a root mode. *)
@@ -216,8 +225,8 @@ Proof. split; reflexivity. Qed.
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 
-Theorem native_setup_stop_refuses_attachment_and_permits_idle_return ready same empty :
-  native_mount_admits (native_setup_view ready true) same empty false = false /\
+Theorem native_setup_stop_refuses_attachment_and_permits_idle_return ready same mount empty :
+  native_mount_admits (native_setup_view ready true) same mount empty false = false /\
   may_return Idle true = true.
 Proof. destruct ready; split; reflexivity. Qed.
 

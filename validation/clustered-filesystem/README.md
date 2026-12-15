@@ -488,6 +488,21 @@ A distinct holder must then mount, read the unchanged file, and return
 its grant. The old `/dev/null` fixture passed without reaching the mount
 syscall: device preflight rejected it before grant acquisition.
 
+### Refuse a bind cover of the original directory
+
+Run `--mounted --mount-election bind-cover` in a private Linux mount and
+network namespace. The fixture bind-mounts the empty directory onto itself
+after the holder obtains its grant. The device and inode stay the same,
+but the mount ID changes. On Linux `6.8.0-147-generic`, the old carrier
+attached over the cover. The fixed carrier refused attachment and returned
+unused grant 1 at index 6. The cover remained in place while a successor
+read the exact bytes and returned its own grant. All three journals agreed,
+with no filesystem edits or member changes.
+
+The check requires `statx` to report the mount ID. Keep the path stable:
+this comparison does not make the later mount syscall atomic or change
+teardown.
+
 ### Verify mount target metadata without libfuse
 
 The pure Linux carrier reads the target's mode without opening the target.
