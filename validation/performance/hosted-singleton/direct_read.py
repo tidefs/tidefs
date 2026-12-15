@@ -171,6 +171,8 @@ def run(args):
     env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(MIB if use_units or args.mode == 'native-large' else CHUNK)
     if use_units:
         env['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
+    if args.custody:
+        env['TIDEFS_EXPERIMENT_HOST_READ_CUSTODY'] = '1'
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch)))
         verifier = None
@@ -198,6 +200,8 @@ def run(args):
             owner_gate.mkdir()
         point.mkdir()
         runtime.mkdir(mode=0o700)
+        endpoint_name = 'manifest-read-custody' if args.custody else 'manifest-read'
+        assert len(os.fsencode(runtime / endpoint_name)) < 108
         with member.open('xb') as image:
             os.posix_fallocate(image.fileno(), 0, 512 << 20)
         name = 'qadirect' + secrets.token_hex(5)
@@ -208,7 +212,7 @@ def run(args):
         result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
                   'phases': args.phases is not None, 'request_views': args.request_views,
                   'published_views': args.published_views, 'hold_owner': args.hold_owner,
-                  'mapped': args.mapped,
+                  'mapped': args.mapped, 'custody': args.custody,
                   'verifier_workers': args.read_slots if verifier else 0,
                   'preopen': args.preopen, 'workers': args.workers if args.mode != 'zfs' else 0, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
@@ -291,7 +295,7 @@ def run(args):
                     with (root / 'worker.log').open('wb') as worker_log:
                         provider = sp.Popen(provider_cmd, env=env, stdout=worker_log, stderr=sp.STDOUT,
                                             start_new_session=True)
-                    ready((runtime / 'manifest-read').is_socket, provider)
+                    ready((runtime / endpoint_name).is_socket, provider)
                     owner = mount(hosted=args.mode in ('hosted', 'hosted-unit'))
                 assert os.path.ismount(point)
                 before = direct_counters(name) if imported else None
@@ -299,16 +303,19 @@ def run(args):
                 start = log.tell()
                 result['first_read'] = timed(rows, args.clients, trace=args.trace is not None or args.phases is not None,
                                              preopen=args.preopen, owner_gate=owner_gate)
+                drain = time.monotonic_ns()
                 if before is not None:
                     result['zfs_dio'] = {field: value - before[field] for field, value in direct_counters(name).items()}
                     assert result['zfs_dio'] == {'direct_read_count': ROWS, 'direct_read_bytes': ROWS * CHUNK}, result
                 if args.mode == 'zfs':
                     export_zfs()
+                    result['active_export_ms'] = (time.monotonic_ns() - drain) / 1e6
                     imported = False
                     command('zpool', 'import', '-d', root, '-o', 'cachefile=none', '-o', 'readonly=on', name)
                     imported = True
                 else:
                     export_tide()
+                    result['active_export_ms'] = (time.monotonic_ns() - drain) / 1e6
                     # Wait for the owner to finish emitting diagnostics before snapshotting.
                     if args.phases:
                         log.flush()
@@ -379,6 +386,7 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2, 4))
+    parser.add_argument('--custody', action='store_true', help='use the hosted read custody pipe')
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--request-views', action='store_true')
     parser.add_argument('--published-views', action='store_true')
@@ -393,6 +401,8 @@ if __name__ == '__main__':
     parser.add_argument('--unit-touch', action='store_true', help='touch mapped unit pages before hashing in diagnostics')
     parser.add_argument('--async-verify', action='store_true', help='use a separately supervised sealed-unit verifier')
     args = parser.parse_args()
+    if args.custody and args.mode != 'hosted-unit':
+        parser.error('custody comparison requires hosted-unit')
     if args.async_verify and not (args.mapped and args.published_views and args.mode == 'hosted-unit'):
         parser.error('async verification requires the mapped published first-unit path')
     if args.unit_touch and not args.owner_loop:
