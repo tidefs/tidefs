@@ -270,10 +270,12 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
-    if (!strcmp(argv[1], "foldretire") || !strcmp(argv[1], "foldretirefault")) {
+    if (!strcmp(argv[1], "foldretire") || !strcmp(argv[1], "foldretirefault") ||
+        !strcmp(argv[1], "foldretirefull")) {
         const int failing = !strcmp(argv[1], "foldretirefault");
+        const int sync_mode = !strcmp(argv[1], "foldretirefull") ? O_SYNC : O_DSYNC;
         content(buffered, new);
-        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        fd = open(argv[2], O_RDWR | sync_mode | O_CLOEXEC);
         REQUIRE(fd >= 0);
         if (failing) {
             char byte;

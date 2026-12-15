@@ -1305,6 +1305,39 @@ def selected_before_retirement(disk, read_only=False, donors=()):
                 bad.unlink()
         arm.unlink()
         return
+    def append_frames(media, start):
+        while media[start:start + 8] == b'VLOSREC1':
+            yield start
+            start += 224 + u64(media, start + 24)
+
+    def map_tracking(media, frames, base):
+        maps = [at + 96 for at in frames
+                if media[at + 96:at + 104] == b'VFSEMAP1' and u64(media, at + 104) == 3]
+        (at,) = maps
+        count = struct.unpack_from('<I', media, at + 38)[0]
+        ids = [u64(media, at + 42 + i * 28) for i in range(count)]
+        assert media[at - 40:at - 8] != bytes(32) and u64(media, at - 80) >= base
+        return u64(media, at + 30), ids, at
+
+    assert new[48:184] == bytes(136)
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        folded_birth = u64(new, 8)
+        origin = [at for at in append_frames(media, head + 232) if u64(media, at + 16) < folded_birth]
+        prior_id, old_ids, _ = map_tracking(media, origin, u64(old, 8) + 1)
+        assert len(old_ids) > 1 and prior_id > max(old_ids)
+        last_seq = u64(media, head + 16)
+        triple_frames = [at for at in append_frames(media, 294912)
+                         if last_seq - 95 <= u64(media, at + 16) <= last_seq]
+        assert len(triple_frames) == 96
+        assert triple_frames[-1] == head
+        old_keys = [key]
+        for data, entry, old_head in zip(triple_frames[::3], triple_frames[1::3], triple_frames[2::3]):
+            assert staged(media, data, u64(media, old_head + 96) - 1,
+                          u64(media, entry + 157), media[data + 96:data + 96 + u64(media, data + 24)]) == old_head
+            assert media[old_head + 56:old_head + 88] == key
+            old_keys.extend(media[at + 56:at + 88] for at in (data, entry))
+        assert len(old_keys) == 65 and len(set(old_keys)) == 65
+
     broken = work / 'after-head-before-reuse.raw'
     sp.run(['cp', '--sparse=always', arm, broken], check=True)
     config = evidence / 'fold-head-retired.conf'
@@ -1319,17 +1352,41 @@ def selected_before_retirement(disk, read_only=False, donors=()):
         assert media[stop + 224:stop + 320] == bytes(96)
     boot(broken, 'inline', 'foldchecked', 'fold-retire-fault-reopen')
     broken.unlink()
+
+    full = work / 'fold-retire-fullsync.raw'
+    sp.run(['cp', '--sparse=always', arm, full], check=True)
+    boot(full, 'inline', 'foldretirefull')
+    with full.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        choice = media[slots[0]:slots[0] + RAW_CHOICE_BYTES]
+        assert all(media[o:o + RAW_CHOICE_BYTES] == choice for o in slots)
+        assert u64(choice, 0) == u64(new, 0) + 3 and u64(choice, 8) > folded_birth
+        assert choice[48:184] == bytes(136)
+        fresh_next, ids, compacted = map_tracking(media, append_frames(media, stop), folded_birth + 1)
+        assert ids == [prior_id] and fresh_next == prior_id + 1
+        assert u64(media, compacted + 50) == 0 and u64(media, compacted + 58) == 26
+    boot(full, 'inline', 'foldretirenew', 'fold-retire-fullsync-native-fuse')
+    full.unlink()
+
     boot(arm, 'inline', 'foldretire')
     with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        assert all(media[o:o + RAW_CHOICE_BYTES] == new for o in slots)
-        assert all(media[stop + i * 224:stop + i * 224 + 12] == b'VLOSREC1\3\0\2\0'
-                   for i in range(65))
+        choice = media[slots[0]:slots[0] + RAW_CHOICE_BYTES]
+        assert all(media[o:o + RAW_CHOICE_BYTES] == choice for o in slots)
+        assert u64(choice, 0) == u64(new, 0) + 1 and choice[8:48] == new[8:48]
+        deleted = set()
+        for i in range(65):
+            at = stop + i * 224
+            assert media[at:at + 12] == b'VLOSREC1\3\0\2\0'
+            deleted.add(media[at + 56:at + 88])
+        assert deleted == set(old_keys) and media[stop + 56:stop + 88] == key
         reused = stop + 65 * 224
         head_new = staged(media, reused, 0, 18, b'!')
         assert media[head_new + 56:head_new + 88] == key
         assert u64(media, head_new + 24) == 8 and u64(media, head_new + 96) == 1
+        assert u64(choice, 136) == head_new + 232 and u64(choice, 144) == u64(media, head_new + 16)
+        assert any(choice[48:136]) and any(choice[152:184])
         (evidence / 'fold-slot-reuse.txt').write_text(
-            f'old-head-tombstone={stop} reused-payload={reused} new-head={head_new} new-head-value=1\n')
+            f'old-head-tombstone={stop} reused-payload={reused} new-head={head_new} new-head-value=1\n'
+            f'full-sync-map: replaced-ids={old_ids} selected-id={prior_id} next-id={fresh_next}\n')
     boot(arm, 'inline', 'foldretirenew')
     arm.unlink()
 

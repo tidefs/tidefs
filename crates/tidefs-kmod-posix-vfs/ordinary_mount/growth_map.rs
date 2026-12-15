@@ -53,6 +53,17 @@ fn page_checksum(page: &[u8], count: usize) -> [u8; 32] {
 
 impl<'a> Map<'a> {
     pub(super) fn read(bytes: &'a [u8], transaction: u64) -> Result<Self> {
+        Self::read_with(bytes, transaction, false)
+    }
+
+    // FUSE range fold can split one ingest object into several logical rows
+    // at the same locator. Full replacement reads no old payload at these
+    // locators. Growth retains its stricter physical-order admission.
+    pub(super) fn read_for_fold(bytes: &'a [u8], transaction: u64) -> Result<Self> {
+        Self::read_with(bytes, transaction, true)
+    }
+
+    fn read_with(bytes: &'a [u8], transaction: u64, folded_ingest: bool) -> Result<Self> {
         if !bytes.starts_with(b"VFSEMAP1") || bytes.get(24..30) != Some(b"VXMP\x03\0") {
             return Err(unsupported());
         }
@@ -112,7 +123,8 @@ impl<'a> Map<'a> {
             let locator = u64_at(row, 18)?;
             if id <= last_id
                 || id >= next_id
-                || locator < end
+                || locator == 0
+                || (locator < end && !(folded_ingest && row[17] == 8))
                 || length == 0
                 || u32_at(bytes, at + 24)? != 1
                 || u64_at(row, 0)? != logical
@@ -124,7 +136,7 @@ impl<'a> Map<'a> {
                 return Err(unsupported());
             }
             last_id = id;
-            end = locator.checked_add(length).ok_or_else(dirty)?;
+            end = end.max(locator.checked_add(length).ok_or_else(dirty)?);
         }
         Ok(Self {
             bytes,
@@ -135,6 +147,36 @@ impl<'a> Map<'a> {
             next_id,
             paged,
         })
+    }
+
+    pub(super) fn replace_dense(
+        &self, tx: u64, locator: u64, generation: u64, data: &[u8],
+    ) -> Result<KVVec<u8>> {
+        let len = data.len() as u64;
+        let mut next = 0u64;
+        for n in 0..self.count {
+            let row = self.entry(n);
+            if u64_at(row, 0)? != next {
+                return Err(unsupported());
+            }
+            next = next.checked_add(u64_at(row, 8)?).ok_or_else(dirty)?;
+        }
+        if next != len {
+            return Err(unsupported());
+        }
+        locator.checked_add(len).ok_or(code::EOVERFLOW)?;
+        let row = record(0, locator, generation, data);
+        if self.count == 1 && !self.paged {
+            // Preserve the established one-row transcript so a prepared
+            // native checkpoint can still be reconstructed exactly.
+            let mut out = super::fold::alloc(self.bytes)?;
+            set64(&mut out, 16, tx);
+            out[self.start..].copy_from_slice(&row);
+            return Ok(out);
+        }
+        // Every old row was singly owned and covered by the new range.
+        // Use the existing encoder with no retained rows and a fresh ID.
+        encode(self.inode, tx, Some(self), 0, &[row])
     }
 
     pub(super) fn entry(&self, n: usize) -> &[u8] {

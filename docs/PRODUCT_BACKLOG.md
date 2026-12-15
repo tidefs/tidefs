@@ -15805,16 +15805,33 @@ selector generations, raw frame positions and exact tombstone keys.
 
 **Taken — session b851, finish the installed native VFS matrix.**
 
-**Taken — session b851, restore native synchronous overwrite after an
-exact FUSE fold and owner loss.** Narrow scope: `ordinary_mount` native VFS
-range admission and the existing mounted retained-head fault/reuse row.
-The signed `87b283948` local package mounts the cut image but
-refuses the next one-byte O_DSYNC overwrite with `EOPNOTSUPP`, both with
-and without the fault armed; the no-fault member is unchanged. This claim
-excludes native block rotation and opt-in VFS buffered writeback.
-The full run from fresh media is underway with the tested fold, rollover
-and range-selector fixtures against the unchanged `87b283948` binaries.
-Do not treat the focused passes as the full M3 result.
+The full installed native VFS run on signed `87b283948` passed the updated
+fold, rollover and exact range-selection fixtures before stopping at the
+retained-head reentry row. With or without a lower fault armed, the kernel
+owner mounted the FUSE-folded member but the next O_DSYNC write returned
+`EOPNOTSUPP` before changing media. The intent selector was already clear.
+FUSE had left one content chunk with eight singly owned, dense allocator
+rows whose ingest locators were not in physical order.
+
+Native VFS now verifies the dense allocator coverage, recomputes the maximum
+locator across the admitted maps, and uses the existing map encoder for
+multiple rows. It preserves a single-row graph's exact transcript for
+prepared recovery, and leaves EOF-growth admission unchanged. `OrdinaryNativeFold`
+checks byte coverage, fresh allocator identity, unrelated map preservation and
+publication order. The carrier still assumes valid media barriers and checks
+receipt/hash, ownership, no pending free and arithmetic bounds independently.
+
+Guest b851's focused `m3-b851-whole-map-native-gate.rNsrYE` passed using the
+rebuilt module, the package's byte-identical kernel, and its installed CLI and
+block module. A real lower write failure fenced the native mount after the
+head tombstone; a cold mount recovered pre-write bytes. The clean arm deleted
+exactly 65 obsolete keys before selecting a fresh one-row intent, with native
+and FUSE cold reads of the acknowledged bytes. The O_SYNC arm compacted IDs
+1–8 into fresh ID 9 (next 10) and both carriers reopened the checkpoint.
+Gate manifest SHA-256 `cd9c2641676c7e844687d1edfad92eae7adfebf909686dac9e1ec3203fc8d8aa`;
+build manifest `729d63cc31b57f177da528375d6e63903d4420dcc9a5e026b20fc9c7365b3db2`.
+This covers the small dense, inline, singleton path only. The full native
+VFS matrix and a newly installed integrated package remain to be tested.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4

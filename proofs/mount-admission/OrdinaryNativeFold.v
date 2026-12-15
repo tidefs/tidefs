@@ -2,7 +2,7 @@
 (* Dependencies are complete and durable before a normal selector may
    select the successor. Retiring the intent head requires the durable
    successor, not just its prepared witness. *)
-From Stdlib Require Import List Arith Bool PeanoNat.
+From Stdlib Require Import List Arith Bool PeanoNat Lia.
 Section Fold.
 Context {File Range : Type}.
 Variable patch : File -> Range -> File.
@@ -137,3 +137,63 @@ End ExtentMapEdit.
 Print Assumptions no_map_or_duplicate_owner_refuses.
 Print Assumptions unrelated_map_keeps_exact_row.
 Print Assumptions fresh_locator_not_inside_retained_extent.
+
+(* The allocated extents need not be the same partition as the readable
+   file chunk, and FUSE can retain old locators in logical order that is
+   not physical order. The carrier checks every row before replacing the
+   unique target map; checksums, exact receipt edges, single ownership,
+   no pending free, and checked u64 arithmetic remain carrier premises. *)
+Section DenseReplacement.
+Import ListNotations.
+Fixpoint dense (pos : nat) (rows : list (nat * nat)) (eof : nat) :=
+  match rows with
+  | [] => pos =? eof
+  | (start, len) :: rest =>
+      (start =? pos) && (0 <? len) && dense (pos + len) rest eof
+  end.
+Definition covers_byte rows byte :=
+  exists start len, In (start, len) rows /\ start <= byte < start + len.
+Lemma dense_forward pos rows eof : dense pos rows eof = true -> pos <= eof.
+Proof.
+  induction rows as [|[start len] rows IH] in pos |- *; simpl.
+  - rewrite Nat.eqb_eq; lia.
+  - rewrite !andb_true_iff, Nat.eqb_eq, Nat.ltb_lt.
+    intros [[_ Positive] Rest]. specialize (IH _ Rest). lia.
+Qed.
+Lemma dense_exact_coverage pos rows eof byte :
+  dense pos rows eof = true -> (covers_byte rows byte <-> pos <= byte < eof).
+Proof.
+  induction rows as [|[start len] rows IH] in pos |- *; simpl.
+  - rewrite Nat.eqb_eq. intros ->. unfold covers_byte. simpl. split; [intros [? [? [[] _]]]|lia].
+  - rewrite !andb_true_iff, Nat.eqb_eq, Nat.ltb_lt.
+    intros [[Equal Positive] Rest]. subst pos. specialize (IH _ Rest).
+    pose proof (dense_forward _ _ _ Rest) as Last.
+    unfold covers_byte in *. split.
+    + intros [s [l [[Same|InRow] Span]]].
+      * injection Same as <- <-. lia.
+      * assert (start + len <= byte < eof) by (apply IH; exists s, l; auto).
+        lia.
+    + intros Bound. destruct (Nat.lt_ge_cases byte (start + len)) as [L|R].
+      * exists start, len. split; [now left|lia].
+      * destruct (proj2 IH ltac:(lia)) as [s [l [InRow Span]]].
+        exists s, l; split; [now right|exact Span].
+Qed.
+
+Theorem dense_fold_preserves_coverage old eof byte :
+  0 < eof -> dense 0 old eof = true ->
+  (covers_byte old byte <-> covers_byte [(0, eof)] byte).
+Proof.
+  intros Positive Dense. rewrite (dense_exact_coverage 0 old eof byte Dense).
+  rewrite (dense_exact_coverage 0 [(0, eof)] eof byte); [reflexivity|].
+  simpl. now rewrite (proj2 (Nat.ltb_lt 0 eof) Positive), Nat.eqb_refl.
+Qed.
+
+Theorem dense_fold_does_not_reuse_old_id (old_ids : list nat) next fresh :
+  Forall (fun id => id < next) old_ids -> fresh = next ->
+  ~ In fresh old_ids /\ fresh < S next.
+Proof.
+  intros Old ->. split; [intros Same; rewrite Forall_forall in Old; specialize (Old _ Same)|]; lia.
+Qed.
+End DenseReplacement.
+Print Assumptions dense_fold_preserves_coverage.
+Print Assumptions dense_fold_does_not_reuse_old_id.

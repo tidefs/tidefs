@@ -23,7 +23,6 @@ use crate::{
 use kernel::{error::code, prelude::*};
 
 const FOLD_INODE_BYTES: usize = 144;
-const FOLD_MAP_BYTES: usize = 172;
 const FOLD_LAYOUT_BYTES: usize = 92;
 
 pub(super) fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
@@ -69,51 +68,6 @@ pub(super) fn extent_key(dataset: [u8; 16], bytes: &[u8]) -> [u8; 32] {
     hash.update(b"tidefs:filesystem:immutable-extent-map:v1");
     hash.update(bytes);
     pool_keys_wire::scope_filesystem_key(dataset, *hash.finalize().as_bytes())
-}
-
-/// One inline, singly owned extent. It covers the whole non-sparse file.
-/// Preserve its tracking row and use the fresh locator selected by the caller.
-fn rewrite_extent(
-    mut map: KVVec<u8>,
-    inode: u64,
-    root: &wire::Commit,
-    tx: u64,
-    generation: u64,
-    locator: u64,
-    data: &[u8],
-) -> Result<KVVec<u8>> {
-    const ENTRY: usize = 91;
-    let size = data.len() as u64;
-    if map.len() != FOLD_MAP_BYTES
-        || !map.starts_with(b"VFSEMAP1")
-        || u64_at(&map, 8)? != inode
-        || u64_at(&map, 16)? == 0
-        || u64_at(&map, 16)? > root.transaction
-        || map[24..30] != *b"VXMP\x03\0"
-        || u64_at(&map, 30)? != 2
-        || u32_at(&map, 38)? != 1
-        || u64_at(&map, 42)? != 1
-        || u64_at(&map, 50)? != 0
-        || u64_at(&map, 58)? != size
-        || u32_at(&map, 66)? != 1
-        || u32_at(&map, 70)? != 0
-        || map[74..87] != *b"VXPM\x01\0\0VX11\x01\0"
-        || u32_at(&map, 87)? != 1
-        || u64_at(&map, ENTRY)? != 0
-        || u64_at(&map, ENTRY + 8)? != size
-        || map[ENTRY + 16] != 0
-        || !matches!(map[ENTRY + 17], 0 | 8 | 16)
-        || map[ENTRY + 66..] != [0; 15]
-    {
-        return Err(unsupported());
-    }
-    locator.checked_add(size).ok_or(code::EOVERFLOW)?;
-    set64(&mut map, 16, tx);
-    map[ENTRY + 17] = 8; // finalized ingest extent, as in Pool replay
-    set64(&mut map, ENTRY + 18, locator);
-    map[ENTRY + 26..ENTRY + 58].copy_from_slice(blake3::hash(data).as_bytes());
-    set64(&mut map, ENTRY + 58, generation);
-    Ok(map)
 }
 
 fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
@@ -246,7 +200,7 @@ pub(super) fn content_edit(
                 if row[4..36] != extent_key(dataset, &bytes) {
                     return Err(dirty());
                 }
-                let map = Map::read(&bytes, root.transaction)?;
+                let map = Map::read_for_fold(&bytes, root.transaction)?;
                 locator = locator.max(map.end);
                 if map.inode == inode {
                     if target_map.is_some() {
@@ -264,7 +218,8 @@ pub(super) fn content_edit(
     // Keep every other row byte-for-byte, and allocate after all admitted
     // extent locators. The exact same graph shape is used for quote and fold.
     let (i, before) = target_map.ok_or_else(unsupported)?;
-    let bytes = rewrite_extent(before, inode, root, tx, generation, locator, data)?;
+    let map = Map::read_for_fold(&before, root.transaction)?;
+    let bytes = map.replace_dense(tx, locator, generation, data)?;
     let key = extent_key(dataset, &bytes);
     let at = i * wire::MANIFEST_ROW_BYTES;
     replace_edge(&mut rows[at..at + wire::MANIFEST_ROW_BYTES], key, &bytes);

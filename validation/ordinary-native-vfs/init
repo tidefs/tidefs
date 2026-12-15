@@ -1075,6 +1075,15 @@ foldretire|foldretirefault)
     /bin/check-write "$phase" /native/subdir/ordinary
     signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
+foldretirefull)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write foldretirefull /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    echo M3:ordinary-named-foldretirefull-verified;;
+
 foldretirenew)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
