@@ -2083,16 +2083,6 @@ impl VfsLocalFileSystem {
                 ),
             );
         }
-        if !hazards.is_empty() && !force {
-            return live_admin_error(
-                1,
-                format!(
-                    "{object_label} destroy: '{name}' has {}; retry with --force to destroy it",
-                    hazards.join(", ")
-                ),
-            );
-        }
-
         let dataset_type = fs
             .dataset_catalog()
             .get_by_id(

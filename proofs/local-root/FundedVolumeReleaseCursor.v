@@ -2,6 +2,14 @@
 From Stdlib Require Import Arith Bool List Lia.
 Import ListNotations.
 
+(* A retained snapshot prevents entering volume release, irrespective of how
+   the operator requested deletion. The live owner reports this same gate. *)
+Definition admits_volume_release (_force has_snapshot : bool) := negb has_snapshot.
+
+Theorem retained_snapshot_refuses_volume_release force :
+  admits_volume_release force true = false.
+Proof. reflexivity. Qed.
+
 Inductive reachability := Selected | Held | Unreachable.
 Inductive disposition := Keep | Park | Retire.
 Definition classify reach :=
