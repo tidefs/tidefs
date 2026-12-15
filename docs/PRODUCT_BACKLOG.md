@@ -46804,6 +46804,14 @@ was unchanged. The Rocq check covers abstract sector exclusion and choice,
 not the Rust allocator or durable I/O. Driver log SHA-256:
 `03837c2abe5b276e1d4537c3ac14fac43f95ad9dc6f129a73592293b0aeb2325`.
 
+**Taken — session three, fit short mapped placement pages into smaller slots.**
+Under the private Pool/Store allocation claim, fit small nonroot placement
+pages into 1 KiB slots using their existing complete framed size. Both
+placement readers must agree on the protected range. No file record,
+new selector, reserve reduction, or extension to the stock format. Keep
+the test private unless the uncapped Strict and Writeback refill, crash
+recovery, and native handoff still pass.
+
 **The demand-priced retry did not admit the fuller overwrite.** On matched
 `89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
 with 61 complete files on 256 MiB Linux loop members. Stock and the retry

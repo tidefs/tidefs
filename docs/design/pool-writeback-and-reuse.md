@@ -2424,6 +2424,15 @@ loan out of the allocator. A usable continuation must reduce what remains
 live across selections or combine the exact body and closure in a single
 selection; making more control addresses eligible is not enough on its own.
 
+**Trial: right-size small placement pages.** Allow a nonroot page whose
+complete frame fits in 1 KiB to take a 1 KiB slot within a predecessor-free
+sector. Authenticate that spelling in the existing page header. Check the
+same footprint, slot alignment, and parent fence in Store and native
+admission. Root and larger slot rules remain unchanged. Sharing by pages
+staged in one quote does not make unused pieces of a live sector reusable
+by another turn. If existing fragmentation still pins the same number of
+sectors, reject the change rather than cutting the recovery reserve.
+
 **Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
 selection. Durable but unselected staging still recovers the predecessor.
 Once activation is attempted, a failed or uncertain write fences further
