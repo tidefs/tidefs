@@ -388,8 +388,18 @@ Theorem card_history_check_does_not_replace_authority block_history file_history
   locked = true /\ authorized = true.
 Proof. unfold serve_card_owner. repeat rewrite andb_true_iff. tauto. Qed.
 
+(* Collect the complete prepared block grant before opening an independent
+   filesystem writer. A failed block startup leaves no new file reservation. *)
+Definition start_card_file block_history file_history block_ready :=
+  start_card_owners block_history file_history && block_ready.
+
+Theorem card_file_start_requires_prepared_block block_history file_history block_ready :
+  start_card_file block_history file_history block_ready = true -> block_ready = true.
+Proof. unfold start_card_file. intros H. now apply andb_true_iff in H as [_ H]. Qed.
+
 Print Assumptions invalid_card_history_starts_no_owner.
 Print Assumptions card_history_check_does_not_replace_authority.
+Print Assumptions card_file_start_requires_prepared_block.
 
 (* A synced checkpoint represents a permit minted after local drain. Recovery
    loads the exact authenticated grant from the private holder directory. It

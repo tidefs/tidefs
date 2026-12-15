@@ -188,8 +188,9 @@ def reconcile(config, device, session):
 
 def launch(config, fences, probe=False, replace_pair=False):
     mapping, ports = deployment(config, probe)
-    if all(QUORUM_PORTS[name][0] in port[0]['export']
-           for name, port in zip(PORTS, ports, strict=True)):
+    dual_quorum = all(QUORUM_PORTS[name][0] in port[0]['export']
+                      for name, port in zip(PORTS, ports, strict=True))
+    if dual_quorum:
         # A refusal already known locally must not acquire either grant.
         # Each manager repeats the check under its own exclusive lock.
         for name, (selection, history, *_) in zip(PORTS, ports, strict=True):
@@ -219,8 +220,9 @@ def launch(config, fences, probe=False, replace_pair=False):
             finally:
                 root[:] = bytes(len(root))
             return
-        owners, reports = [], {}
-        try:
+        reports = {}
+
+        def start_owners():
             for name, key, (selection, history, ethernet, root_fd, _) in zip(PORTS, b'BF', ports, strict=True):
                 board, manager = socket.socketpair()
                 stack.enter_context(board)
@@ -233,7 +235,12 @@ def launch(config, fences, probe=False, replace_pair=False):
                     worker = start_manager(peer, history, selection, root if root_fd is not None else b'',
                                            manager, ethernet, peer_args=args)
                     reports[key] = stack.enter_context(worker)
-                owners.append(board)
+                yield board
+
+        try:
+            # The broker reads each grant before advancing the iterator. Both
+            # quorum ports have no Pool root approval or local root credential.
+            owners = start_owners() if dual_quorum else list(start_owners())
         finally:
             root[:] = bytes(len(root))
         approvals = []

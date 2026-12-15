@@ -1132,8 +1132,10 @@ resolve any recorded handback before retrying. This check does not reserve
 either history or authorize a grant; each owner still checks it under its
 own lock.
 
-If the file owner refuses while the launcher is collecting the two grants,
-the launcher can return a prepared quorum block grant without sending
+For dual quorum, the launcher collects the complete prepared block grant
+before it starts the file owner. If block admission fails, it does not
+start the file owner or send `BOOT`. If the file owner then refuses
+admission, the launcher can return the prepared block grant without sending
 `BOOT`. An `unused-return` event reports the exact committed return; the
 launcher still exits with an error. If the launcher sent `BOOT` but did not
 receive its acknowledgement, keep both histories intact and fence the card.
