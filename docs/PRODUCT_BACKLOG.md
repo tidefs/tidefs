@@ -6800,10 +6800,15 @@ Both filesystem roots and the linked witness stayed exact; a later offline
 destroy removed only the requested filesystem. This repairs the marker, not
 the destroyed filesystem's payload space.
 
-**Taken — snajpagent a013, recover stranded orphan receipts on ordinary erasure pools.**
-Check the selected erasure receipt before detached destroy. Clear the exact
-obsolete marker after last close or writable inode reconciliation; preserve
-it on read-only reopen. Leave mapped singleton and mirror paths unchanged.
+**Detached destroy checks orphan receipts on ordinary erasure Pools.**
+On Linux FUSE with `erasure=2+1`, destroy previously succeeded while the
+Pool still selected an orphan marker stored as shards. It now refuses
+without changing any member. Read-only reopen kept the receipt; writable
+reopen cleared the verified obsolete marker before the first file read.
+An open unlink kept the exact file data and its receipt until last close.
+The destroy retry removed only the named filesystem. Unverified markers
+remain selected; singleton and mirror controls passed. This does not
+measure payload space reuse.
 
 **Writable reopen clears a stranded orphan receipt on a raw singleton.**
 On Linux FUSE, the old primary-only deletion left the receipt selected.
