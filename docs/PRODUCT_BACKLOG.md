@@ -31619,9 +31619,12 @@ reuse hints. The owner replaced four clean records in the same dataset.
 The quiet sibling kept its charge. All five attribute values matched
 after read-only reimport.
 
-**Taken — session 1550, count only sibling mounts in the refill probe.**
-A requester cannot donate to itself. Skip it before counting up to four
-real donor probes in the managed local FUSE mount registry.
+**A refill can reach its fourth sibling on the first retry.**
+In the [five-dataset mounted check](../validation/mounted-ram-admission/README.md#spend-all-four-probes-on-sibling-mounts),
+the requester no longer consumed one of the four donor probes. The owner
+funded 69,820 bytes on read two instead of read three, left the other
+siblings unchanged, and returned exact bytes from the warm cache. The
+first refusal and per-donor limits did not change.
 
 **A bounded sibling probe can skip a cold copy that cannot fund the refill.**
 The [four-dataset mounted check](../validation/mounted-ram-admission/README.md#choose-a-fundable-cold-sibling-victim)
