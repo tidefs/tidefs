@@ -86,6 +86,13 @@ change local filesystem capacity reporting or edit admission.
 
 ### Return a filesystem grant during an election
 
+On a native FUSE mount, a stop signal interrupts an in-flight range
+observation with `EINTR` and publishes no bytes from that request. Leave
+the signal pending so the session stops before dispatching more work.
+This does not change guest reads, cancel a dispatched edit, or resolve
+a pending edit. The holder follows the existing session teardown and
+exact grant-return path.
+
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after
 leader loss left both surviving voters with the old grant. The mount
 process tried each route once and exited after 106 ms. Even after the

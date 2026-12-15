@@ -48,6 +48,16 @@ Theorem stop_preempts_new_request request_ready :
   receive_after_stop true request_ready = false.
 Proof. reflexivity. Qed.
 
+(* Returning EINTR to a native range read neither publishes its bytes
+   nor resolves an edit that was already pending. *)
+Definition finish_native_range (stop_ready verified : bool) (s : state) :=
+  (s, negb stop_ready && verified && may_observe s).
+
+Theorem stopped_range_publishes_no_bytes_and_preserves_return_gate s verified destroyed :
+  snd (finish_native_range true verified s) = false /\
+  may_return (fst (finish_native_range true verified s)) destroyed = may_return s destroyed.
+Proof. split; reflexivity. Qed.
+
 (* A pipe diagnostic is one nonblocking attempt. After it returns, the
    stopped loop enters teardown regardless of whether the line was sent.
    Teardown must still complete before the holder can return the grant. *)

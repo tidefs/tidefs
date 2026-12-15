@@ -10,7 +10,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     num::NonZeroU64 as Nz,
-    os::fd::AsFd,
+    os::fd::{AsFd, BorrowedFd},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -24,6 +24,7 @@ use tidefs_canonical_frame::namespace_wire::{valid_name, MAX_NAME_BYTES};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tidefs_pool_log::write_rpc::{FilesystemQueue, FilesystemResult, FilesystemSyncError};
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
+use tokio::io::unix::AsyncFd;
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
 
@@ -43,6 +44,7 @@ struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     report: &'q mut QuorumMountReport,
     runtime: &'q tokio::runtime::Runtime,
+    stop: Option<&'q AsyncFd<BorrowedFd<'q>>>,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
     // None is a live sync-only handle. It never acquires a capture.
@@ -119,11 +121,13 @@ impl<'q, 'h> Adapter<'q, 'h> {
         runtime: &'q tokio::runtime::Runtime,
         report: &'q mut QuorumMountReport,
         owner: (u32, u32),
+        stop: Option<&'q AsyncFd<BorrowedFd<'q>>>,
     ) -> Self {
         Self {
             queue,
             runtime,
             report,
+            stop,
             owner,
             handles: BTreeMap::new(),
             directories: DirectoryCaptures::default(),
@@ -161,9 +165,21 @@ impl<'q, 'h> Adapter<'q, 'h> {
     ) -> Result<(NamedFile, Vec<u8>), i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        match self
-            .runtime
-            .block_on(self.queue.read_range(inode, offset, size))
+        let range = self.queue.read_range(inode, offset, size);
+        // The observation cannot submit an edit. Leave the stop signal
+        // readable so the session loop will not dispatch another request.
+        let result = if let Some(stop) = self.stop {
+            self.runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    ready = stop.readable() => ready.map(|_| None),
+                    result = range => result.map(Some),
+                }
+            })
+        } else {
+            self.runtime.block_on(range).map(Some)
+        };
+        match result
             .map_err(|error| {
                 self.report.first_read_failure.get_or_insert_with(|| {
                     let (stage, route) = if self.queue.pending() {
@@ -178,6 +194,7 @@ impl<'q, 'h> Adapter<'q, 'h> {
                 });
                 libc::EIO
             })?
+            .ok_or(libc::EINTR)?
         {
             FilesystemResult::File(file, bytes) => Ok((file, bytes)),
             FilesystemResult::Absent => Err(libc::ENOENT),
@@ -803,8 +820,8 @@ pub fn run_quorum_mount(
             "mount interrupted before attachment",
         )
     };
+    let stop = runtime.block_on(async { AsyncFd::new(signals.fd().as_fd()) })?;
     runtime.block_on(async {
-        let stop = tokio::io::unix::AsyncFd::new(signals.fd().as_fd())?;
         let view = tokio::select! {
             biased;
             ready = stop.readable() => {
@@ -844,8 +861,9 @@ pub fn run_quorum_mount(
             rustix::process::geteuid().as_raw(),
             rustix::process::getegid().as_raw(),
         ),
+        Some(&stop),
     );
-    fuser::Session::new(
+    let mut session = fuser::Session::new(
         adapter,
         path,
         &[
@@ -857,8 +875,8 @@ pub fn run_quorum_mount(
             MountOption::DefaultPermissions,
             MountOption::FSName("tidefs-cluster".into()),
         ],
-    )?
-    .run_until_readable(signals.fd().as_fd())
+    )?;
+    session.run_until_readable(signals.fd().as_fd())
 }
 
 /// Dispatch the same canonical filesystem operations over guest FUSE frames.
@@ -872,7 +890,7 @@ pub fn serve_quorum_guest<T>(
 ) -> io::Result<T> {
     *report = QuorumMountReport::default();
     runtime.block_on(queue.check_mounted_view())?;
-    let adapter = Adapter::new(queue, runtime, report, owner);
+    let adapter = Adapter::new(queue, runtime, report, owner, None);
     let mut guest = fuser::GuestSession::new(adapter, owner.0, owner.1, 128 * 1024);
     serve(&mut |frame, priority, capacity| guest.dispatch(frame, priority, capacity))
 }
