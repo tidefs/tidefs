@@ -429,6 +429,46 @@ mod tests {
     }
 
     #[test]
+    fn occupied_apply_receipt_refuses_before_writing_the_new_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 63);
+        let before = *owner.dataset_root(id).unwrap();
+        owner.bind_replicated_volume("vol", *id.as_bytes(), before.digest, [42; 32]).unwrap();
+        let write = CommittedVolumeWrite {
+            index: 4,
+            term: 1,
+            entry: [4; 32],
+            before: before.digest,
+        };
+        let payload = [0x6a; 4096];
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 6, &payload).unwrap();
+        let (next, graph) = volume.prepare_dirty_successor(&owner, None).unwrap();
+        assert!(!graph.is_empty());
+        let receipt = encode(EMPTY, write, next.reference.digest);
+        let key = object_key(*blake3::hash(&receipt).as_bytes());
+        owner.pool.put(DeviceIoClass::Data, key, b"conflicting apply record").unwrap();
+        drop(volume);
+        for (key, _) in &graph {
+            assert!(owner.pool.get(DeviceIoClass::Data, *key).unwrap().is_none());
+        }
+        assert!(matches!(
+            owner.apply_replicated_volume_write("vol", write, 6, &payload),
+            Err(PoolRuntimeError::Store(StoreError::ImmutableKeyOccupied { key: found }))
+                if found == key
+        ));
+        drop(owner);
+        let owner = runtime(dir.path());
+        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert!(owner.replicated_volume_history().unwrap().is_empty());
+        for (key, _) in graph {
+            assert!(owner.pool.get(DeviceIoClass::Data, key).unwrap().is_none());
+        }
+        assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 6, 1).unwrap(), [0; 4096]);
+    }
+
+    #[test]
     #[cfg(feature = "root-sync-fault")]
     fn uncertain_publish_recovers_one_matching_root_and_record() {
         let dir = tempfile::tempdir().unwrap();
