@@ -60493,10 +60493,15 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
-**Taken — FPGA gateware maintainer: check shared mappings through local virtio-fs.**
-Check Linux mapped writes, truncate and exact cold readback over the real
-named TideFS Pool, using the existing LiteX card and sibling block device.
-Do not change quorum caching or extend the export on an unqualified carrier.
+**Fixed: local virtio-fs writes mapped pages at their original offsets.**
+Linux reported successful syncs but extended the file when `MAP_SHARED`
+writeback used a descriptor opened with `O_APPEND`. The local owner now
+preserves the page offset without changing ordinary append behavior.
+With installed TideFS and the wide-DDR LiteX model, Linux checked exact
+bytes and length after a cold shared-Pool reopen, including zeroes after
+truncate and regrowth. The sibling volume retained its data. Native FUSE
+also passed the ordinary append test with writeback cache on and off.
+This does not qualify quorum mappings, DAX or a physical card.
 
 **A block-only Linux boot can cleanly retire both LiteX ports.**
 The installed shared-Pool test wrote and synced virtio-blk without mounting
