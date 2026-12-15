@@ -118,7 +118,11 @@ with a sibling filesystem. It requires the complete overwrite workload
 on one native attachment, and checks the current volume, retained clone,
 snapshot and a 128 KiB FUSE file after a VM cut. Use
 `--profile ordinary-native-mixed-fault` to fail each span-selector write
-in turn and verify the same views at the acknowledged frontier.
+in turn and verify the same views at the acknowledged frontier. Use
+`--profile ordinary-native-mixed-cycle-cut` for 24 native attachments of
+512 writes each. `--profile ordinary-native-mixed-changed-cut` repeats
+that test with a synced FUSE rewrite between the fourth and fifth
+attachments, and requires the new bytes after the cut.
 
 `--profile ordinary-native-space-cut` is the old mixed-catalog control.
 On the previous module it requires two `ENOSPC` returns with the same

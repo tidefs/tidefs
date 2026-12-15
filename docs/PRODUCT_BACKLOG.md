@@ -62535,13 +62535,32 @@ reuse, physical power loss or OpenZFS parity. VM evidence SHA-256:
 `46087925ab92087747c0a0aeebf2247118b8cf72b740c325f0d556bdc6fbcd5f`
 (old saturation control).
 
-**Taken — session three, native block reuse across clean reattachments.**
-Use the same 64 MiB mixed Pool with a filesystem and retained volume
-views. Exercise short native sessions on the same target, then cut and
-verify the exact acknowledged bytes and untouched siblings. Work only on
-historical authority for ordinary native block rollover. Do not broaden
-filesystem reachability, persist an advisory claim as authority, or
-change mounted overwrite admission or per-write durability.
+**Landed — native block reuse across clean reattachments.**
+The mixed-Pool rollover follows consecutive authenticated roots with the
+same catalog, properties, sibling rows, and reclaim-index directory. A
+change or a missing ancestor stops the scan. Both members of an obsolete
+volume pair must be younger than that boundary. The authenticated active
+reservation ceiling is kept; obsolete copies no longer pin earlier spans.
+
+VM 104 completed 12,288 synced 4 KiB overwrites on one 64 MiB mixed Pool
+across 24 attachments, and again with a 128 KiB FUSE file rewritten and
+synced between attachments 4 and 5. Both reached span generation 9.
+After QEMU SIGKILL, cold native and ublk matched the live volume, ublk
+matched the retained clone and snapshot, and read-only FUSE matched
+its expected file. The single-attachment and both selector-failure
+controls also passed. The previous writer refused at 6,138 acknowledgments
+on the unchanged-sibling cycle. A suffix-only prototype refused at
+9,900; removing only superseded ceiling copies did not move the limit.
+
+`NativeRetirementSuffix.v` checks abstract birth protection and history
+boundaries. It assumes verified receipt ancestry and a closed non-target
+view, not machine-checked Rust refinement or physical power-loss safety.
+VM evidence SHA-256:
+`c9da8bb1e779a5100a60d24cb173c26b322655bba2d0b93a761945fbc018c4e1`
+(unchanged sibling), `da5b050bacf56597d967f66400bf299d045229340eda88c4910112b0fc33b0b8`
+(changed sibling), `08dbf2ad74273884021a9e2eb6f151e3a8efc9dac6da25bd6aadca7cc5b3d737`
+(mixed selector faults). This does not qualify continual sibling updates
+or the OpenZFS performance target.
 
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard

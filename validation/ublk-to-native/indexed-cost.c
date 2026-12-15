@@ -213,12 +213,13 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
     const int fill = !strcmp(mode, "ordinary-fill");
     const int attributed = !strcmp(mode, "ordinary-attribute");
     const int reuse = attributed || !strcmp(mode, "ordinary-reuse");
+    const int cycle = !strcmp(mode, "ordinary-cycle");
     const int rollover = !strcmp(mode, "ordinary-rollover");
     const int rollover_fault = !strcmp(mode, "ordinary-rollover-fault");
     const int retry = !strcmp(mode, "ordinary-retry-full");
-    if ((!strcmp(mode, "ordinary-verify-full") || retry) != (acknowledged != 0)) return 2;
+    if ((!strcmp(mode, "ordinary-verify-full") || retry || cycle) != (acknowledged != 0)) return 2;
     uint64_t bytes;
-    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat || fill || retry || reuse || rollover || rollover_fault ? O_RDWR : O_RDONLY;
+    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat || fill || retry || reuse || rollover || rollover_fault || cycle ? O_RDWR : O_RDONLY;
     int fd = open(path, access | O_DIRECT | O_CLOEXEC);
     if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != (empty ? 2 * CAPACITY : CAPACITY))
         fail("ordinary open/size");
@@ -272,6 +273,19 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
                    limit, elapsed, latency[(95 * limit + 99) / 100 - 1]);
         }
         printf("M3B:ordinary-%s-acked=%u\n", reuse ? "reuse" : "rollover", limit);
+    } else if (cycle) {
+        for (unsigned i = acknowledged - 512; i < acknowledged; i++) {
+            memset(expected, ordinary_fill_value(i + 1), BLOCK);
+            ssize_t n = pwrite(fd, expected, BLOCK, (off_t)ORDINARY_FILL_BLOCK * BLOCK);
+            if (n != BLOCK) {
+                int err = errno;
+                fprintf(stderr, "M3B:ordinary-cycle-refused-acked=%u\n", i);
+                errno = err;
+                fail("ordinary cycle write");
+            }
+            if (fdatasync(fd)) fail("ordinary cycle sync");
+        }
+        printf("M3B:ordinary-cycle-acked=%u\n", acknowledged);
     } else if (fill || retry) {
         unsigned start = retry ? acknowledged : 0;
         unsigned stop = retry ? acknowledged + 1 : ORDINARY_FILL_LIMIT;
@@ -438,11 +452,13 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-rollover") ||
                       !strcmp(argv[1], "ordinary-rollover-fault"))) return ordinary(argv[1], argv[2], 0);
     if (argc == 4 && (!strcmp(argv[1], "ordinary-verify-full") ||
-                      !strcmp(argv[1], "ordinary-retry-full"))) {
+                      !strcmp(argv[1], "ordinary-retry-full") ||
+                      !strcmp(argv[1], "ordinary-cycle"))) {
         char *end;
         unsigned long acknowledged = strtoul(argv[3], &end, 10);
         if (*end || acknowledged < 1 || acknowledged > ORDINARY_REUSE_WRITES ||
-            (!strcmp(argv[1], "ordinary-retry-full") && acknowledged >= ORDINARY_FILL_LIMIT)) return 2;
+            (!strcmp(argv[1], "ordinary-retry-full") && acknowledged >= ORDINARY_FILL_LIMIT) ||
+            (!strcmp(argv[1], "ordinary-cycle") && acknowledged % 512 != 0)) return 2;
         return ordinary(argv[1], argv[2], (unsigned)acknowledged);
     }
     if (argc == 3 && !strncmp(argv[1], "height-", 7)) return height(argv[1], argv[2]);
