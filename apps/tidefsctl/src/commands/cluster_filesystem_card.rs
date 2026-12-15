@@ -244,7 +244,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             }
             return Err(error);
         }
-        if !file.finished() {
+        if !file.ready_for_handback() {
             return Err(io::Error::other("incomplete filesystem handback"));
         }
         // D came from the platform, not the card. Only the exact committed

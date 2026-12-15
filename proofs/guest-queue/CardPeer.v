@@ -243,11 +243,12 @@ End FileAccess.
    transport replay returns the old answer without entering this transition.
    Freshness uses the transport operation ID, not the new kernel FUSE ID. *)
 Module FileRemount.
-Inductive Phase := Mounted | Destroyed | Fenced.
+Inductive Phase := Unused | Mounted | Destroyed | Fenced.
 Inductive Request := Init | Other.
 
 Definition receive phase remount drained ordinary request fresh admitted :=
   match phase with
+  | Unused => if fresh && admitted then Mounted else phase
   | Destroyed =>
       match request with
       | Init =>
@@ -259,7 +260,18 @@ Definition receive phase remount drained ordinary request fresh admitted :=
   end.
 
 Definition can_return phase drained :=
-  match phase with Destroyed => drained | _ => false end.
+  match phase with Unused | Destroyed => drained | _ => false end.
+
+(* Accept before staging any body fragment. Even an uncompleted INIT or
+   no-reply request ends the unused exception. Failed exchanges fence. *)
+Theorem first_accepted_fragment_requires_destroy remount drained ordinary request :
+  can_return (receive Unused remount drained ordinary request true true) drained = false.
+Proof. reflexivity. Qed.
+
+Theorem file_return_requires_platform_drain phase drained fenced :
+  fenced && can_return phase drained = true ->
+  fenced = true /\ drained = true /\ (phase = Unused \/ phase = Destroyed).
+Proof. destruct phase, drained, fenced; cbn; intuition discriminate. Qed.
 
 Theorem remount_requires_drained_fresh_init remount drained ordinary request fresh admitted :
   receive Destroyed remount drained ordinary request fresh admitted = Mounted ->

@@ -596,9 +596,11 @@ allocate session numbers or expose a management command.
    session, attachment and distinct unicast addresses. Never transmit
    grant material on the storage link. The test passes it through a local
    socket, not a persistent management service.
-4. After card drain, write `D` to the management stream. A clean file
-   handback also requires a completed `DESTROY`. Wait for the serving call
-   to return before replacing the owner. Save its returned generation
+4. After card drain, write `D` to the management stream. A file port that
+   accepted any request also needs a completed `DESTROY` and both receive
+   and reply queues drained. A port that never accepted a request can retire
+   without a mount. Wait for the serving call to return before replacing the
+   owner. Save its returned generation
    as `minimum_generation` for the next import of that dataset. The file
    owner samples it after mount close and returns it only on successful
    export. Don't substitute the generation from the original grant.

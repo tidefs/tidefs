@@ -37,8 +37,13 @@ impl Filesystem {
             ..Self::new(grant)
         }
     }
-    pub fn finished(&self) -> bool {
-        !self.failed && self.destroyed && self.lanes.iter().all(|l| !l.fetching && l.next == 0)
+    fn drained(&self) -> bool {
+        self.lanes.iter().all(|l| !l.fetching && l.next == 0)
+    }
+    /// Check only after a trusted retirement. The first accepted upload
+    /// consumes an operation ID, even if it never reaches FUSE dispatch.
+    pub fn ready_for_handback(&self) -> bool {
+        !self.failed && self.drained() && (self.destroyed || self.lanes.iter().all(|l| l.id == 0))
     }
     pub fn exchange(
         &mut self,
@@ -68,7 +73,7 @@ impl Filesystem {
         if !repeated {
             let upload = body[62] != 0;
             let begin_mount = self.destroyed && upload;
-            let drained = !begin_mount || self.finished();
+            let drained = !begin_mount || self.drained();
             self.failed = true;
             if begin_mount {
                 // The old reply and both lanes must have drained. Retain

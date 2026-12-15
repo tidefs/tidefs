@@ -451,7 +451,7 @@ impl Target<'_> {
                 }
                 Ok(())
             })?;
-            if !file.finished() {
+            if !file.ready_for_handback() {
                 return Err(error("incomplete filesystem handback"));
             }
             Ok(())
@@ -595,7 +595,7 @@ impl Target<'_> {
                             Ok(())
                         }
                         (0, None) if block.drained() => Ok(()),
-                        (1, None) if file.finished() => Ok(()),
+                        (1, None) if file.ready_for_handback() => Ok(()),
                         _ => Err(error("incomplete paired handback")),
                     }
                 })
