@@ -38052,12 +38052,26 @@ Guest b851 combined source `85e33dd6193c4241c55d63347cfd16864ce5a945`:
   3+3 run, checkset
   `e03328169e7d99ce5c94d9641ecebe289854313641e359e5b22038c244656bbb`.
 
-**Taken — session b851, `generic/005` lower I/O attribution.** On the
-same kernel, CLI and tested symlink module, bracket the unchanged
-xfstests row with lower-device counters on native VFS and ext4. Measure
-stable write and flush load without changing member selection, the
-publication protocol, or the test. Use the result to bound, not infer,
-the contribution of the current publisher to the missed timing gate.
+A diagnostic rerun sampled `/sys/block/vda/stat` immediately around
+`./check`, without patching xfstests or the filesystem. The same six
+matched arms passed. Both sample points showed zero in-flight requests;
+the counters exclude VM boot and member setup, but not unrelated work
+that the filesystem issues to that member during the bracket.
+
+| Filesystem | Median elapsed (s) | Read I/Os | Write I/Os | Written 512-byte sectors | Flushes | Reported flush time (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ext4 | 0.399714 | 134 | 19 | 208 | 15 | 5 |
+| Native VFS | 0.945027 | 149 | 747 | 8,024 | 299 | 70 |
+
+All three runs in each arm agreed on request counts. The ratio remained
+2.36426. At this ext4 median the limit is 0.500 s, about 445 ms below
+the native result. The reported flush-time difference was just 65 ms;
+it does not account for the full deficit and is not exclusive syscall
+time. Device request counts justify tracing the publisher but do not
+justify removing its barriers. The upstream workload creates 51
+symlinks plus the availability probe (52 total).
+Guest b851 `m3-b851-native-symlink-005-counters.SocCBC`, checkset
+`25106b5036edf5515047f221c950907c51a12ffe03dd9b1bc6f3f3dec4e9105c`.
 
 **Native ordinary VFS removes the last name of an existing symlink.**
 The shared signed unlink publishes the new directory, inode membership and
