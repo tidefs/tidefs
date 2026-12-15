@@ -59998,6 +59998,12 @@ again verified 1,024 blocks each. Median TideFS throughput and p95 were
 The gate still fails. Rerun log SHA-256
 `ac0ba8bf017f008bf6d1114e1d1fd9f6fd56a6f36de041d630dc4300026a5e82`.
 
+**Taken — FPGA gateware maintainer: attribute the shared quorum block write cost.**
+Use the existing Linux ublk writer and real voters to separate setup,
+request transit, durable consensus and canonical Pool apply. The card and
+native ublk share this writer. Keep holder receipts, election, read authority
+and the write protocol unchanged during measurement.
+
 **The native quorum block reader misses the read-only zvol target.** The
 [read comparison](../validation/clustered-ublk-cut/README.md#compare-quorum-reads-against-an-openzfs-zvol)
 verified exact 4 KiB `O_DIRECT` reads at queue depth one in all six runs.
