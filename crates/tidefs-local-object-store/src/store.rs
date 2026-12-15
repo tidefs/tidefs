@@ -460,7 +460,13 @@ impl RawMutationGate {
     }
 
     pub(crate) fn admits_read_completion(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == Self::RECEIPT_ALLOWED
+        let bits = self.0.load(Ordering::SeqCst);
+        if std::env::var_os("TIDEFS_TEST_TRACE_READ_GATE").is_some() {
+            eprintln!("read completion gate: receipt={} transition={} selector={}",
+                bits & Self::RECEIPT_ALLOWED != 0, bits & Self::TRANSITION_FENCED != 0,
+                bits & Self::SELECTION_UNCERTAIN != 0);
+        }
+        bits == Self::RECEIPT_ALLOWED
     }
 
     fn fence_transition(&self) {
