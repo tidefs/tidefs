@@ -56263,13 +56263,12 @@ Neither run duplicated the release, and both successors read exact bytes.
 [Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
 left the intended mount attached and detached a replacement at the old
 pathname. Retire the exact mount without preventing ordinary `umount`.
-Check native shutdown with a moved mount, a replacement at the old
-path, and a pending edit. Keep the existing grant fencing rules.
+Keep the existing grant fencing rules.
 
-**Taken — session 6952, verify grant fencing on a moved clustered FUSE mount.**
-Lose the reply to a committed edit, move the mount's parent, and put a
-replacement at the old path. Check pathname cleanup separately from the
-successor refusal after all voters restart.
+The [unresolved-overwrite test](../validation/clustered-filesystem/README.md#stop-a-moved-mount-with-an-unresolved-overwrite)
+also reproduced the wrong detach. The holder did not return its grant,
+and the successor was refused after all three voters restarted. The
+committed edit history and member bytes did not change.
 
 The [pathname reuse test](../validation/clustered-filesystem/README.md#reuse-the-pathname-during-native-fuse-cleanup)
 preserved the replacement after ordinary `umount`, but detached it after

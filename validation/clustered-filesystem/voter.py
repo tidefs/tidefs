@@ -286,6 +286,8 @@ def main():
                    help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--signal-stop', action='store_true',
                    help='send SIGTERM to an attached holder instead of unmounting it')
+    p.add_argument('--move-pending-mount', action='store_true',
+                   help='move the mount parent before stopping with an unresolved overwrite')
     p.add_argument('--stop-after-canceled-receive', action='store_true',
                    help='cancel a queued FUSE attribute query before the holder can receive it')
     p.add_argument('--stop-during-edit', action='store_true',
@@ -499,6 +501,8 @@ def main():
                              or args.reply_cut not in (None, 'abandon')
                              or (args.reply_cut is None and (args.overwrite or args.resize or args.rename_preflight))):
         p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut abandon')
+    if args.move_pending_mount and not (args.overwrite and args.signal_stop and args.reply_cut == 'abandon'):
+        p.error('--move-pending-mount needs --mounted --overwrite --signal-stop --reply-cut abandon')
     if args.stop_during_edit and (not args.mounted or args.signal_stop or waiter or cut_leader
                                  or args.abort_full_stderr or args.fuse_device_preflight or args.mount_refused
                                  or args.overwrite or args.resize or args.rename_preflight or args.reply_cut
@@ -598,6 +602,12 @@ def main():
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
     os.umask(0o077)
     args.work.mkdir()
+    if args.move_pending_mount:
+        args.work = args.work.resolve(strict=True)
+        require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+                and sp.check_output(['findmnt', '-rnf', '-T', args.work, '-o', 'PROPAGATION'],
+                                    text=True).strip() == 'private',
+                'the moved-mount test needs a private mount namespace and private work path')
     if args.litex_card:
         runtime = Path('/run/tidefs').stat()
         require(runtime.st_uid == 0 and runtime.st_mode & 0o022 == 0,
@@ -1410,9 +1420,25 @@ def main():
                         '--service-certificate', *[certificate(f's{slot}.der') for slot in SLOTS]]
 
     def mount_cmd(number):
-        target = args.work / f'cluster-mount-{number}'
+        parent = args.work
+        if args.move_pending_mount and number == 1:
+            parent = args.work / 'original-parent'
+            parent.mkdir(exist_ok=True)
+        target = parent / f'cluster-mount-{number}'
         target.mkdir(exist_ok=True)
         return target, ['cluster', 'filesystem-mount', target, *holder_options(number)]
+
+    def mount_identity(target):
+        encoded = os.fsencode(target)
+        for char, escape in ((b'\\', br'\134'), (b' ', br'\040'), (b'\t', br'\011'), (b'\n', br'\012')):
+            encoded = encoded.replace(char, escape)
+        matches = [fields for line in Path('/proc/self/mountinfo').read_bytes().splitlines()
+                   if (fields := line.split())[4] == encoded]
+        if not matches:
+            return None
+        fields, = matches
+        at = fields.index(b'-')
+        return (fields[0], fields[2], *fields[at + 1:at + 3])
 
     def check_size_warning(log, expected=None):
         warnings = [line for line in log.read_text().splitlines()
@@ -3686,12 +3712,40 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 if args.reply_cut == 'abandon':
                     opened.close()
                     directory.close()
+                    if args.move_pending_mount:
+                        old_mount = mount_identity(mount)
+                        require(old_mount is not None and old_mount[2].startswith(b'fuse'),
+                                'missing original FUSE mount')
+                        moved_parent = args.work / 'moved-parent'
+                        moved = moved_parent / mount.name
+                        mount.parent.rename(moved_parent)
+                        require(mount_identity(moved) == old_mount and mount_identity(mount) is None,
+                                'rename changed the FUSE mount identity')
+                        stack.callback(lambda: mount_identity(moved) == old_mount and
+                                       sp.run(['umount', '-c', '-l', moved], check=True, timeout=5))
+                        mount.mkdir(parents=True)
+                        sp.run(['mount', '-t', 'tmpfs', '-o', 'size=64k', 'moved-mount-replacement', mount],
+                               check=True, timeout=5)
+                        replacement = mount_identity(mount)
+                        require(replacement is not None and replacement[2:] == (b'tmpfs', b'moved-mount-replacement'),
+                                'wrong replacement identity')
+                        marker = mount / 'marker'
+                        marker.write_bytes(b'local replacement')
                     if args.signal_stop:
                         client.terminate()
                     else:
                         sp.run(['umount', mount], timeout=10, check=True)
-                    require(client.wait(timeout=15) == 1 and not mount.is_mount(),
-                            'unresolved mount did not stop with status 1')
+                    require(client.wait(timeout=15) == 1, 'unresolved mount did not stop with status 1')
+                    if args.move_pending_mount:
+                        moved_after, replacement_after = mount_identity(moved), mount_identity(mount)
+                        require(moved_after in (None, old_mount) and replacement_after in (None, replacement),
+                                'unexpected mount at a fixture path after shutdown')
+                        if replacement_after is not None:
+                            require(marker.read_bytes() == b'local replacement', 'replacement contents changed')
+                        print(f'moved FUSE still attached: {moved_after == old_mount}; '
+                              f'replacement preserved: {replacement_after == replacement}', flush=True)
+                    else:
+                        require(not mount.is_mount(), 'unresolved mount remained attached')
                     edit = 'rename' if rename else 'resize' if args.resize else 'overwrite'
                     errors = [line for line in log.read_text().splitlines()
                               if line.startswith('cluster filesystem mount: ')]
@@ -3709,10 +3763,17 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         boundary(i)['committed']['index'] >= index for i in SLOTS),
                         'no fresh majority after holder loss')
                     check_blocked_writer(SLOTS, recalled=False)
+                    if args.move_pending_mount:
+                        cold = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+                        require(cold[:-1] == commands and cold[-1][2].startswith(b'TDLG\x01\x08')
+                                and cold[-1][2][48:64] == bytes.fromhex('bb' * 16),
+                                'cold successor recorded more than its refused acquisition')
+                        for s in SLOTS:
+                            check_retry_commands(journal(s), cold)
                     # Busy is a decided acquisition, not a return or a mutation.
                     require(all(fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                             'replacement attempt rewrote the sealed filesystem')
-                    print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
+                    print(f'unresolved reply {exchanges}: holder stopped, successor still fenced', flush=True)
                     return
             if args.hold_follower_apply:
                 edits = overwrite_during_apply(opened.fileno(), mutate)

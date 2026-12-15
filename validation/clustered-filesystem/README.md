@@ -2566,6 +2566,32 @@ could reuse. Neither approach is safe for exact retirement. These probes
 used tmpfs in a private namespace; they did not exercise grant return.
 Log SHA-256: `ecd29ec3808491ccdd7955b63ba207dc88d932e210ee7ade51bf311c88eb20b7`.
 
+#### Stop a moved mount with an unresolved overwrite
+
+In a private Linux mount and network namespace, run:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --overwrite --reply-cut abandon --signal-stop --move-pending-mount
+```
+
+The fixture loses the reply to a committed overwrite, renames the parent
+of the live mount, and installs a tmpfs at the old path. On Linux
+`6.8.0-147-generic`, `SIGTERM` detached the tmpfs and left the original
+FUSE mount attached at the moved path. The holder exited with an unresolved
+edit and did not return its grant.
+
+After all three voters restarted, the successor was refused on the original
+grant. The only new journal command was the refused acquisition. All three
+voters kept the exact edit history and member bytes. The unchanged-path
+control also refused the successor. This checks grant fencing, not safe
+mount cleanup.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Moved mount | `8d61f9bad91c9c8406f50d6fb59fcc60e5650f3644f73125a6074f2be39e4bb5` |
+| Unchanged path | `e883c69542f3b2eb0d6cb120eebbaf5cfce33122b01bd4c35ee93124fcd648f3` |
+
 #### Reuse the pathname during native FUSE cleanup
 
 On Linux `6.8.0-147-generic`, a test paused the holder just before its
