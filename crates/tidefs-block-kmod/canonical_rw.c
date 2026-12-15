@@ -316,7 +316,7 @@ static void tidefs_checkpoint_run(struct work_struct *work)
 	struct tidefs_checkpoint_job *job = container_of(work, struct tidefs_checkpoint_job, work);
 	unsigned int noio = memalloc_noio_save();
 
-	job->result = tidefs_rw_operate(job->rw->state, 3, 0, job->rw->buffer);
+	job->result = tidefs_operate(job->rw, 3, 0);
 	memalloc_noio_restore(noio);
 }
 
@@ -325,8 +325,7 @@ static int tidefs_rw_ioctl(struct block_device *bdev, blk_mode_t mode,
 {
 	struct tidefs_checkpoint_job job;
 
-	if (((struct tidefs_rw_disk *)bdev->bd_disk->queue->queuedata)->ordinary ||
-	    cmd != TIDEFS_IOC_CHECKPOINT)
+	if (cmd != TIDEFS_IOC_CHECKPOINT)
 		return -ENOTTY;
 	if (arg)
 		return -EINVAL;

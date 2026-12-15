@@ -255,7 +255,7 @@ pub enum BlockCommand {
         device_id: u32,
     },
 
-    /// Fold a quiesced native replayable volume before unloading its driver.
+    /// Checkpoint a quiesced native volume before unloading its driver.
     #[cfg(target_os = "linux")]
     CheckpointNative,
 
@@ -286,7 +286,10 @@ fn checkpoint_native() -> std::io::Result<()> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let writable =
         std::fs::read_to_string("/sys/module/tidefs_block_kmod/parameters/canonical_writable")?;
-    if writable.trim() != "Y" {
+    if writable.trim() != "Y"
+        && std::fs::read_to_string("/sys/module/tidefs_block_kmod/parameters/ordinary_write")?
+            .trim() != "Y"
+    {
         return Err(Errno::OPNOTSUPP.into());
     }
     let dev = std::fs::read_to_string("/sys/block/tidefs/dev")?;

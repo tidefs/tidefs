@@ -39,6 +39,37 @@ volume-only case. This is bounded volume retirement: repeatedly changing
 sibling roots can still accumulate protected history. It does not qualify
 physical power loss or equal-durability OpenZFS performance.
 
+## Retire the native suffix before a changing sibling takes ownership
+
+A clean unload releases the lower-device claim, but it does not necessarily
+retire obsolete births. After FUSE changes its root, the next native owner
+can no longer use the preceding attachment's unchanged sibling history.
+The 64 MiB mixed control reaches `ENOSPC` after 6,500 acknowledged writes;
+keeping the same file or changing it just once hides this failure.
+
+Use the existing explicit `tidefsctl block checkpoint-native` command while
+writers are quiescent and the native module still holds the member. For an
+ordinary raw singleton, select the existing bounded retirement projection,
+not a retaining rollover. If no projection can place both metadata and a
+useful successor window, return `ENOSPC` before any store. Reuse starts
+only after the existing selector protocol succeeds; an I/O failure during
+selection fences the native writer. Do not retry under that attachment.
+The command changes neither the selected Pool root nor the acknowledged
+volume bytes. It does not interpret filesystem manifests, authorize
+retirement across a changed sibling, or run on regular flush or unload.
+The replayable native checkpoint retains its existing behavior.
+
+The explicit boundary makes the maintenance cost visible and avoids writes
+hidden in unload, which cannot report a failed selector. On small members
+the inventory still needs a staging gap outside all predecessor bytes.
+The existing bounds on ancestry, rows, read bytes, and allocation remain;
+this is not general compaction or a new format. The release gate is 23
+checkpoint/handoff cycles with distinct synced 128 KiB FUSE values and
+12,288 synced native writes, exact cold recovery of all four views, a
+second empty checkpoint that leaves the member unchanged, and fenced cuts
+at both selector writes. This is a capacity and recovery gate, not a
+performance result. See the [carrier fixture](../../validation/ublk-to-native/README.md).
+
 ## Ordinary volume checkpoint prepare
 
 A healthy direct singleton can append new immutable Data objects, their

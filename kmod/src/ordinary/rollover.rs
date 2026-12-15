@@ -450,6 +450,29 @@ pub(crate) fn rotate_quoted(
     quote: Option<Credit>,
     project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
 ) -> Result<()> {
+    rotate_inner(member, base, started, quote, false, project)
+}
+
+/// Quiescent maintenance must select a retirement projection or leave the
+/// current inventory alone. A retaining rollover would only spend space.
+pub(crate) fn retire(
+    member: &Member,
+    base: &mut WriteBase,
+    started: &mut bool,
+    project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
+) -> Result<()> {
+    rotate_inner(member, base, started, None, true, project)
+}
+
+#[inline(never)]
+fn rotate_inner(
+    member: &Member,
+    base: &mut WriteBase,
+    started: &mut bool,
+    quote: Option<Credit>,
+    require_projection: bool,
+    project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
+) -> Result<()> {
     // A held prefix names this exact span, not just its object keys.
     // Do not relocate it; the admitting writer must leave fold credit.
     if base.choice.intent.is_some() {
@@ -492,6 +515,9 @@ pub(crate) fn rotate_quoted(
             index = Some(next_index);
             rows = projected.take().ok_or_else(dirty)?;
         }
+    }
+    if require_projection && placement.is_none() {
+        return Err(code::ENOSPC);
     }
     let len = encoded_len(rows.len());
     let metadata_bytes = raw_span_wire::inventory_end(0, len as u64).ok_or(code::ENOSPC)?;

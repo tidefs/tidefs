@@ -220,6 +220,24 @@ impl State {
         result
     }
 
+    fn checkpoint(&mut self) -> Result<()> {
+        let writer = self.writer.as_mut().ok_or(code::EROFS)?;
+        if writer.fenced {
+            return Err(code::EIO);
+        }
+        let mut started = false;
+        let result = super::ordinary_rollover::retire(
+            &self.member,
+            &mut writer.base,
+            &mut started,
+            super::ordinary_retirement::project,
+        );
+        if result.is_err() && started {
+            writer.fenced = true;
+        }
+        result
+    }
+
     fn flush(&self) -> Result<()> {
         if self.writer.as_ref().is_some_and(|writer| writer.fenced) {
             return Err(code::EIO);
@@ -357,6 +375,7 @@ unsafe extern "C" fn tidefs_ordinary_operate(
         0 => state.read(byte, buf),
         1 => state.write(byte, buf),
         2 => state.flush(),
+        3 => state.checkpoint(),
         _ => Err(unsupported()),
     }
     .map_or_else(|e| e.to_errno(), |()| 0)
