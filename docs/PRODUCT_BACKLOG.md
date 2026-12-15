@@ -31547,10 +31547,12 @@ cut worker read syscalls from six to three per 128 KiB request. The
 existing Pool and dataset report includes the charge and reuse; closing
 the file releases the entry. This does not establish a throughput gain.
 
-**Taken — session 1550, two cold misses on a fixed buffered mount.**
-Keep the dispatcher available while two fixed local read-only buffered
-misses hold member I/O. Use the existing worker credits and two workers,
-bound completion custody, and preserve the direct and writable paths.
+**Warm reads can finish beside two fixed buffered misses.**
+In the [mounted check](../validation/local-read-progress/README.md#check-progress-beside-two-fixed-buffered-misses),
+a warm read finished while both cold reads were held. The baseline and
+the Pool- and host-credit controls waited for release. Pool status counted
+the two pending workers as they finished independently, and both files
+returned exact bytes. This does not qualify mixed-load throughput.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

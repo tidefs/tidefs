@@ -152,6 +152,36 @@ current fast serial path for small requests if it wins; parallelism must not be
 required to preserve correctness. An `async fn` calling blocking syscalls
 under the same mutex does not change any of these boundaries.
 
+## Warm FUSE replies and cold-read overlap
+
+On Linux 6.8.0-147, a single reader alternated between two cached 4 KiB
+ranges on both writable noatime and fixed read-only imports. Page advice
+sent each of the 1,024 reads per batch to the owner; all hit. With the
+reader and daemon on separate vCPUs, the median time from `pread`
+entry to daemon receipt was 35–48 µs. The daemon took 6–11 µs to post
+its reply, and the reader took another 31–38 µs to return from `pread`
+after the post began. These are traced intervals, not a CPU profile.
+In untraced rounds on that guest, sharing one vCPU improved throughput
+from 8,726–11,012 to 22,452–23,285 reads/s. This does not qualify
+production CPU affinity or remove the synchronous FUSE round trip.
+
+Test [FUSE over io_uring](https://docs.kernel.org/filesystems/fuse/fuse-io-uring.html)
+separately. Linux gives it per-CPU queues, but still uses `/dev/fuse`
+for some operations, including interrupts. Check request and reply
+custody, control and unmount progress, and one-reader and concurrent
+loads on the same kernel. Do not copy retained payload into
+another cache to address a delay outside the cache probe.
+
+The existing two-worker member lane addresses a different delay. Keep
+at most two outstanding buffered read replies per fixed local import.
+Both must own existing Pool and host worker credits; keep the existing
+single-job rule if a direct read is involved. Release waits only for its
+own admitted replies, and teardown drains all of them. A saturated or
+unfunded read still takes the existing inline path. Qualify this with two
+separately held member requests and a concurrent warm hit, exact data
+after release, a one-credit control, and a matched ordinary stream. This
+is not an attempt to speed up an isolated warm request.
+
 ## Rebalance and rebake execution boundary
 
 The mounted `device remove` path moves receipt-backed objects, reconciles

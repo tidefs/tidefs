@@ -776,8 +776,8 @@ the existing receipt, length and integrity checks. Direct replies do
 not install kernel or daemon payload caches. A late reply for an
 admitted read retains its own view; it cannot bind a new handle.
 
-Allow one pending job for the FUSE session, using the existing Pool read
-workers and optional host worker credit. Credit must be configured at
+A direct read uses the pending job slot alone. It uses the existing
+Pool read workers and optional host worker credit. Credit must be configured at
 both levels and leave headroom. Fall back inline on refusal or no view;
 a worker that cannot use a pinned plan drops the pin and takes the
 existing guarded member path. Workers do not hold the adapter engine
@@ -797,11 +797,13 @@ report this stall witness as progress, not parity or throughput.
 
 Probe the daemon cache first. An eligible large buffered miss on a
 fixed local Linux read-only import can use the existing pinned worker.
-It must have a clean view, worker credit and the mount's single pending
-read slot. The worker returns the bytes and EOF from the same view. It
-carries the existing fill ticket, so a revoked ticket cannot install a
-copy. Other reads keep their existing admission paths. Writable buffered
-reads stay inline.
+It must have a clean view, worker credit, and one of the mount's two
+pending reply slots. Both slots can be occupied only by fixed buffered
+reads. Each worker returns the bytes and EOF from the same view and
+carries the existing fill ticket. A revoked ticket cannot install a copy.
+The Pool reports the number of pending workers. Closing a handle waits
+for its own replies; unmount drains both slots. Writable buffered reads
+stay inline.
 
 ### Revalidate a writable mount's pinned read at completion
 

@@ -59,6 +59,12 @@ static int stall_member(int fd, int second_gate) {
     return stall_member_path(fd, second_gate, getenv("TIDEFS_TEST_STALL_MEMBER"));
 }
 
+// Arm the second read only after the first gate is held.
+static int stall_payload_read(int fd) {
+    if (getenv("TIDEFS_TEST_STALL_SECOND_READ") && stall_member(fd, 2)) return 1;
+    return stall_member(fd, 0);
+}
+
 /* Observe only the unique payload witness on the exact member. B's marker
  * is created after the actual syscall covers its witness, never on entry. */
 static const char first_payload[] = "tidefs:ordinary:placement:file:A!";
@@ -374,7 +380,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     }
     const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
     size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
-    if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read && stall_member(fd, 0)) _exit(196);
+    if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read && stall_payload_read(fd)) _exit(196);
     return real(fd, buf, count, offset);
 }
 
@@ -389,7 +395,7 @@ ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset) {
     const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
     size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
     if (!manifest && getenv("TIDEFS_TEST_STALL_READ") && iov[1].iov_len >= min_read
-        && stall_member(fd, 0)) _exit(196);
+        && stall_payload_read(fd)) _exit(196);
     const char *marker = getenv("TIDEFS_TEST_SHORT_VECTORED_FRAME");
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");

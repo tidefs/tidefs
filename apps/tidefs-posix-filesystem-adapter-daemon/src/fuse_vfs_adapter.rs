@@ -3211,9 +3211,13 @@ enum LocalReadRetention {
     OfflineSnapshot,
 }
 
+// Only fixed buffered requests may share the two existing read workers.
+const FIXED_READ_SLOTS: usize = 2;
+
 // Keep the admitted engine handle alive through its final reply.
 struct FixedReadCompletion {
     fh: u64,
+    buffered: bool,
     done: std::sync::mpsc::Receiver<()>,
 }
 
@@ -3229,7 +3233,7 @@ pub struct FuseVfsAdapter {
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
-    fixed_read_completion: Mutex<Option<FixedReadCompletion>>,
+    fixed_read_completion: Mutex<[Option<FixedReadCompletion>; FIXED_READ_SLOTS]>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3370,7 +3374,7 @@ impl FuseVfsAdapter {
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
-            fixed_read_completion: Mutex::new(None),
+            fixed_read_completion: Mutex::new([None, None]),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3866,7 +3870,7 @@ impl FuseVfsAdapter {
 
     fn prepare_host_pinned_direct_read(
         &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
-    ) -> Option<tidefs_vfs_engine::FixedRead> {
+    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
         let mutable_local = cfg!(target_os = "linux")
             && self.local_read_retention == LocalReadRetention::Daemon
             && !self.read_only
@@ -3894,20 +3898,26 @@ impl FuseVfsAdapter {
 
     fn prepare_host_pinned_read(
         &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool,
-    ) -> Option<tidefs_vfs_engine::FixedRead> {
+    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
         let mut completion = self.fixed_read_completion.lock().ok()?;
-        if completion.as_ref().is_some_and(|job| {
-            matches!(job.done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
-        }) {
+        for slot in completion.iter_mut() {
+            if slot.as_ref().is_some_and(|job| !matches!(
+                job.done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)
+            )) {
+                *slot = None;
+            }
+        }
+        let available = completion.iter().position(Option::is_none);
+        let compatible = completion.iter().flatten().all(|job| buffered && job.buffered);
+        let Some(slot) = available.filter(|_| compatible) else {
             if let Ok(mut cache) = self.page_cache.lock() {
                 cache.record_fixed_read_busy();
             }
             return None;
-        }
-        *completion = None;
+        };
         let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered);
         match admission {
-            Ok(start) => Some(start),
+            Ok(start) => Some((slot, start)),
             Err(refusal) => {
                 if let Ok(mut cache) = self.page_cache.lock() {
                     cache.record_fixed_read_refusal(refusal);
@@ -3919,14 +3929,19 @@ impl FuseVfsAdapter {
 
     fn start_host_pinned_read(
         &self,
-        start: tidefs_vfs_engine::FixedRead,
+        (slot, start): (usize, tidefs_vfs_engine::FixedRead),
         fh: u64,
+        buffered: bool,
         reply: ReplyData,
         fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>)>,
         timer: crate::observability::LatencyTimer<'static>,
     ) {
         let (done, completion) = std::sync::mpsc::channel::<()>();
-        *self.fixed_read_completion.lock().unwrap() = Some(FixedReadCompletion { fh, done: completion });
+        // Only the FUSE dispatcher prepares and hands off a job.
+        let mut jobs = self.fixed_read_completion.lock().unwrap();
+        assert!(jobs[slot].is_none());
+        jobs[slot] = Some(FixedReadCompletion { fh, buffered, done: completion });
+        drop(jobs);
         let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
         start(Box::new(move |result| {
             drop(pending);
@@ -6158,7 +6173,7 @@ impl FuseVfsAdapter {
         }) {
             if let Some(start) = self.prepare_host_pinned_read(&resolved_engine_fh, plan.offset, plan.size, true) {
                 let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
-                self.start_host_pinned_read(start, fh, reply.take().expect("FUSE read reply"), fill, timer);
+                self.start_host_pinned_read(start, fh, true, reply.take().expect("FUSE read reply"), fill, timer);
                 return Ok(None);
             }
         }
@@ -10054,7 +10069,7 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         // The FUSE loop will admit no more jobs. Let the captured member
         // view and reply finish before dropping the mounted engine.
-        if let Some(done) = self.fixed_read_completion.get_mut().unwrap().take() {
+        for done in self.fixed_read_completion.get_mut().unwrap().iter_mut().filter_map(Option::take) {
             done.wait();
         }
         // Step 1: stop deferred advisory-lock waits before tearing down the
@@ -10475,7 +10490,7 @@ impl Filesystem for FuseVfsAdapter {
         if flags & libc::O_DIRECT != 0 {
             if let Some(start) = self.prepare_host_pinned_direct_read(ino, fh, offset, size, lock_owner) {
                 let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
-                self.start_host_pinned_read(start, fh, reply, None, timer);
+                self.start_host_pinned_read(start, fh, false, reply, None, timer);
                 return;
             }
         }
@@ -10634,9 +10649,9 @@ impl Filesystem for FuseVfsAdapter {
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
         let completion = self.fixed_read_completion.get_mut().unwrap();
-        if completion.as_ref().is_some_and(|job| job.fh == fh) {
-            if let Some(done) = completion.take() {
-                done.wait();
+        for slot in completion.iter_mut() {
+            if slot.as_ref().is_some_and(|job| job.fh == fh) {
+                slot.take().expect("matching read completion").wait();
             }
         }
         let result = self.dispatch_release(ino, fh, flags as u32, lock_owner, flush);

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Lia.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* The successful compare/exchange is the admission point. Inline calls do
    not increase the active count; only joined calls release their slots. *)
@@ -28,3 +28,36 @@ Proof.
   unfold acquire_optional. destruct (S used <? cap) eqn:E; try discriminate.
   apply Nat.ltb_lt in E. intros [= <-]. lia.
 Qed.
+
+(* The adapter tracks outstanding replies in addition to the worker
+   credits. Only fixed buffered reads share the two completion places. *)
+Definition accepts_fixed_reply buffered (pending : list bool) :=
+  (length pending <? 2) && forallb (fun job => buffered && job) pending.
+
+Theorem fixed_replies_remain_bounded buffered pending :
+  accepts_fixed_reply buffered pending = true -> length (buffered :: pending) <= 2.
+Proof.
+  unfold accepts_fixed_reply. rewrite andb_true_iff.
+  intros [Count _]. apply Nat.ltb_lt in Count. simpl. lia.
+Qed.
+
+Theorem fixed_direct_reply_is_exclusive pending :
+  accepts_fixed_reply false pending = true -> pending = nil.
+Proof. destruct pending as [|job pending]; [reflexivity|].
+  unfold accepts_fixed_reply. rewrite andb_true_iff.
+  cbn. intros [_ H]. discriminate.
+Qed.
+
+Definition joins_handle (handle : nat) (jobs : list nat) :=
+  filter (Nat.eqb handle) jobs.
+
+Theorem closing_joins_only_own_fixed_replies owner jobs other :
+  In other (joins_handle owner jobs) -> other = owner.
+Proof.
+  unfold joins_handle. rewrite filter_In. intros [_ Same].
+  now apply Nat.eqb_eq in Same.
+Qed.
+
+Print Assumptions fixed_replies_remain_bounded.
+Print Assumptions fixed_direct_reply_is_exclusive.
+Print Assumptions closing_joins_only_own_fixed_replies.

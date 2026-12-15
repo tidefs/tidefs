@@ -86,6 +86,29 @@ Add `--whole` to `progress --buffered` to check a 128 KiB whole-file
 fill. Drop the Linux pages and check that the next read hits the daemon
 cache with exact bytes and no new fill.
 
+### Check progress beside two fixed buffered misses
+
+Run `two-fixed-buffered.py TIDEFSCTL SCRATCH MODE` in the same private
+mount namespace. Use `baseline` with `tidefs/tidefs@309f41c6d` and `two`
+with the candidate. The test holds two 128 KiB buffered reads on separate
+files and drops the Linux page for an unrelated warm file on the same
+mount. It checks Pool status while both jobs are pending, releases the
+second job first, then checks exact bytes, EOF, fills, and fresh reopen.
+Use `pool-credit` and `host-credit` to withhold the second worker credit
+at each level. The second miss should fall back inline in both controls.
+
+On Linux 6.8.0-147, the warm read finished in 0.44–0.50 ms while both
+misses were held. The baseline and both credit controls waited for the
+test to release the member I/O after about one second.
+
+A separate unstalled comparison used two batches per build and mode.
+Each batch scanned 64 MiB with 512 KiB `pread` calls. Scan-only throughput
+rose from 106–118 to 127–131 MiB/s on this guest. The worker handled all
+512 FUSE misses per candidate batch; the baseline sent about half inline.
+With a concurrent warm reader, throughput was 122 MiB/s before and
+112–123 MiB/s after. The test does not establish a mixed-load gain or
+compare other filesystems.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

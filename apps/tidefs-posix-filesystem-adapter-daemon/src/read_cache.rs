@@ -483,8 +483,7 @@ pub(super) struct PendingFixedRead(Arc<Mutex<ReadCache>>);
 impl PendingFixedRead {
     pub(super) fn start(cache: Arc<Mutex<ReadCache>>) -> Self {
         if let Ok(mut state) = cache.lock() {
-            debug_assert!(!state.fixed_read_pending);
-            state.fixed_read_pending = true;
+            state.fixed_reads_pending += 1;
             state.stats.fixed_reads_deferred = state.stats.fixed_reads_deferred.saturating_add(1);
         }
         Self(cache)
@@ -494,7 +493,7 @@ impl PendingFixedRead {
 impl Drop for PendingFixedRead {
     fn drop(&mut self) {
         if let Ok(mut state) = self.0.lock() {
-            state.fixed_read_pending = false;
+            state.fixed_reads_pending -= 1;
         }
     }
 }
@@ -514,7 +513,7 @@ impl Drop for PendingFixedRead {
 #[derive(Debug)]
 pub struct ReadCache {
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
-    fixed_read_pending: bool,
+    fixed_reads_pending: u8,
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -1559,7 +1558,7 @@ impl ReadCache {
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
             pending_fills: [None; FILL_TICKET_CAPACITY],
-            fixed_read_pending: false,
+            fixed_reads_pending: 0,
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -1736,7 +1735,7 @@ impl ReadCache {
         }
         let mut history = ReadCacheHistory {
             pending_fills: self.pending_fills.iter().flatten().count() as u64,
-            fixed_reads_pending: u64::from(self.fixed_read_pending),
+            fixed_reads_pending: u64::from(self.fixed_reads_pending),
             detailed_files: self.window_misses.iter().flatten().count() as u64,
             summary_capacity: self.summaries.len() as u64,
             refusal_capacity: self.denied.0.len() as u64,
@@ -2751,6 +2750,20 @@ impl Drop for ReadCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_pending_gauge_counts_independent_worker_lifetimes() {
+        let cache = Arc::new(Mutex::new(ReadCache::new(4)));
+        let first = PendingFixedRead::start(Arc::clone(&cache));
+        let second = PendingFixedRead::start(Arc::clone(&cache));
+        assert_eq!(cache.lock().unwrap().sample().history.fixed_reads_pending, 2);
+        drop(second);
+        assert_eq!(cache.lock().unwrap().sample().history.fixed_reads_pending, 1);
+        drop(first);
+        let sample = cache.lock().unwrap().sample();
+        assert_eq!(sample.history.fixed_reads_pending, 0);
+        assert_eq!(sample.activity.fixed_reads_deferred, 2);
+    }
 
     #[test]
     fn fixed_read_activity_survives_without_retaining_a_pending_gauge() {
