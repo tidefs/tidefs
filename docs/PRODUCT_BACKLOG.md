@@ -55757,9 +55757,11 @@ still blocked a successor. With the guest still running, `fsync`
 confirmed the same edit without republishing it, and the host FUSE
 successor read the exact file after handback.
 
-**Taken — session 6952, verify live virtiofs recall on x86-64.**
-Check that a waiting host FUSE holder can mount after recall and that
-the still-running guest cannot publish another edit.
+The [x86-64 live recall test](../validation/clustered-filesystem/README.md#recall-a-live-x86-64-guest)
+passed. The guest worker returned its grant while the VM was still
+running, and the host FUSE successor read the exact file. The old
+guest's attempted write did not complete before VM stop and changed
+neither the journals nor member bytes.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -1207,6 +1207,17 @@ the guest received `EIO`.
 All three stopped journals agreed in both runs. These are lost-reply and
 process-restart tests, not power-loss tests.
 
+#### Recall a live x86-64 guest
+
+Run `--virtiofs-recall` with `--guest-x86-kvm` in a fresh work directory.
+The host FUSE writer queued at index 8. The guest worker returned grant 1
+at index 9 while its VM was still running. The voters activated the
+host writer at index 10. The old guest then attempted a write, but it
+did not complete before the fixture stopped the VM. The attempt changed
+neither the journals nor member bytes. The host writer read the exact
+file and returned grant 2 at index 12. All three stopped journals
+agreed, with only the original overwrite, resize, and rename.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`
