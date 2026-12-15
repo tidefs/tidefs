@@ -56290,6 +56290,10 @@ mount by descriptor moved its cover too. A pinned working directory
 still detached the cover. One-way mount propagation removed an unrelated
 replacement after ordinary public unmount. No product change landed.
 
+**Taken — session 6952, test layered one-way propagation for exact teardown.**
+Keep a propagated placeholder below the public mount and test ordinary
+unmount, late replacement, moved parent, and hidden-peer retirement.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
