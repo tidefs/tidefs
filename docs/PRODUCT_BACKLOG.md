@@ -15894,7 +15894,20 @@ install: three virtiofs rows (named, named reset and pinned reset) and four
 vhost-user-blk rows (named, in-flight reset, barrier EIO and selector EIO).
 Guest b851 `m4-b851-exact-densefold-guest.QTNtUs` evidence manifest:
 `85fb7cdab9a88a384c4c65487df0c565637c2e726e80016f506ad18da7a12691`.
-Neither matrix qualifies clustered backing or establishes release acceptance.
+These local matrices do not establish release acceptance.
+
+Fresh installs of the same bundle passed the following clustered recovery
+fixtures. The member, voter and holder kernels ran in separate VMs on one
+physical host; that does not qualify independent physical fencing.
+
+| Tested carrier and failure | Guest b851 evidence and manifest SHA-256 |
+| --- | --- |
+| Host FUSE lost durable reply and minority refusal; virtiofs retry, recall and lost reply; vhost-user-blk lost receipt followed by exact host handback and minority refusal | `m5-b851-exact-densefold-private-run.idgdeO`, `429f323bee3e1ab7cdf4b0f01d78f41e2046c33c87810b6eb49570702bbda05c` |
+| Host ublk writer-machine loss, grant renewal and return recovery | `m5-b851-exact-densefold-cluster.dYiP41/ublk-holder-loss`, `19d343fe11e6cf7004fb20bf1cec5256ede27f734ffab330bde8040422880cfa` |
+| Native block handoff through ublk, direct-only origin, minority read/write refusal, holder loss, lost reply and recall | `m5-b851-exact-densefold-native-block.dfgGpM`, `c52c117463dddc55330a6d86f2281956868fb4dd548e39193c8197b1c348569a` |
+
+Clustered FUSE is not native VFS. These runs do not establish clustered
+native VFS, the full clustered interface matrix, or release acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
