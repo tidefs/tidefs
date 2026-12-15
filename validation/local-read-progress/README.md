@@ -2099,6 +2099,38 @@ also checks that a new owner skips the previous durable ceiling.
 | Rocq compile and kernel check | `2de4d25cb3ce72f769ef917b6d4ae00e96b8beec55c744d0ab24e158c02406cb` |
 | Linux | `7.0.0-44-generic` |
 
+### Count owner lookups during cached overwrites
+
+Run `refresh-resident-precheck.py BASELINE CANDIDATE SCRATCH` in the same
+[private Linux runtime](#compare-synced-writes-and-buffered-reopens). You
+need tracefs with uprobes and release binaries that keep the local VFS
+`getattr` symbol. The fixture writes 32 eight-byte overwrites to a 64 KiB
+file, with and without a complete owner-cache copy. It counts calls to
+`getattr` inside each `pwrite` in traced cases, times `pwrite` without
+probes in separate cases, and checks exact bytes after read-only reimport.
+The default expects two lookups on both builds. To repeat the experiment,
+pass `--candidate-cold-lookups 1` for the experimental build that skips
+the locked extent check when the inode has no eligible resident copy.
+
+Two four-round runs on Linux `7.0.0-44-generic` compared the experiment
+with `tidefs/tidefs@6b0ee7b8c3`. They checked 2,048 writes and verified all
+64 files after reimport. The experiment cut lookups from two to one in
+all 256 traced candidate writes without a resident copy. It kept both
+lookups on writes with a resident copy and preserved whole-file refresh
+counts and cache charge. The skipped lookup had a median traced duration
+of 3 µs in both runs. This duration includes probe effects and does not
+measure the cost of the replacement cache probe.
+
+Without a resident copy, untraced median `pwrite` was 0.81 / 0.84 ms on
+the baseline and 0.81 / 1.81 ms in the experiment. With a resident copy,
+it was 0.81 / 0.74 ms and 0.77 / 0.79 ms respectively. The comparison
+does not show a repeatable latency gain. The extra cache probe did not
+ship. To reconstruct the experiment, add a nonblocking cache lookup
+before the locked `getattr`; skip the extent lookup only if it finds no
+complete or plain packed entry for that inode. Use eviction and fill
+revocation on that path, and leave the extent check in place if the
+probe cannot take the lock.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

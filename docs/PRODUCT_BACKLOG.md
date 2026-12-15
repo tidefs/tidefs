@@ -32535,9 +32535,11 @@ verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
 TideFS hit on every reopened read but took longer per write–sync–read
 cycle than OpenZFS and kernel CephFS in both runs.
 
-**Taken — session 1550, skip overwrite refresh work without a resident copy.**
-Measure the locked size recheck and skip it only when the owner knows no
-eligible copy is present. Keep the write-time eviction and fill fence.
+**Keep the locked extent check on overwrite refresh candidates.**
+The [mounted lookup comparison](../validation/local-read-progress/README.md#count-owner-lookups-during-cached-overwrites)
+removed one roughly 3 µs lookup per write without a resident copy, but did
+not show a repeatable write latency gain. Leave the cache probe out of
+the shipped write path.
 
 **Recheck the file extent before refreshing cached overwrite bytes.**
 The adapter test shrinks a file and repopulates its packed windows after
