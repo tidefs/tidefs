@@ -44473,6 +44473,34 @@ control / charged):
 `8ac16bc89908d9bd9bae43647ba13631da16631c8d75887a871fd55e3e589704` /
 `64c2003095320eab1fed5076e3d27b2130565935da628417a3bfc8e5f0608749`.
 
+**The archived refill pass depended on both layout choices.** With
+serialized named turns enabled on the same VM 104 Writeback binary,
+removing only the fixed control lane left 59 of 61 files complete in
+every refill, even though each refill copied 257,818,624 bytes. Removing
+only compact extent maps left 58 complete files at 257,294,336 bytes per
+refill; removing both left 56 at the same byte count. Named flushes made
+progress in every refill and cold recovery was exact in all three runs.
+Neither aggregate bytes nor a scalar reserve check can replace the
+full-file gate. The archived lane and compact format remain private.
+VM archives (lane off / maps off / both off):
+`232ab70da8e908d3f60ea6f3101d15c88f8033de898ae286a378b6a7ce22190f` /
+`137a1c8684cdc55f4846102dbf4055d62892b5a7ab6be6707fa67b01c3d1613a` /
+`67326cf3b81285e15656ac6b05dd40d53f57c4c3636872efe7fe624ca7bcdfe5`.
+
+**A cheaper buffered claim did not fund a selecting turn.** Retiring the
+prior authenticated manifest object in the same private checkpoint kept
+all five mixed passes running, but only 50–52 files were complete per
+refill. Cold recovery was exact. On that candidate, charging detached
+bodies without serial framing still passed the idle named test. In the
+mixed run it admitted a file whose actual checkpoint could not restore
+the unchanged recovery floor, leaving a dirty claim that blocked later
+operations. The harness stopped on the first refill, before cold import.
+Keep both changes private. A clean admission retry needs the real
+selecting plan; removing bytes from the scalar claim is not a substitute.
+VM archives (manifest retirement / cheaper body quote):
+`cb49b0c0f3720e92964a538a47c625f87e565bbd2dd2de75d50368d716764273` /
+`d103b27172e8e104bc986070d37810f4868252e088e35de6bdbb1483325ef906`.
+
 **The mapped prototype misses the equal-durability write baseline.** On
 the same CLI, the four alternating Linux loop trials per profile each ran
 192 direct 4 KiB overwrites with an `fsync` after every write. Both arms
