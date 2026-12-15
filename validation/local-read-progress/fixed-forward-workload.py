@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Compare forward fills, one-page fills, or suffix trim on mounted buffered reads."""
+"""Compare forward-fill policies on mounted buffered reads."""
 
 import argparse
 from contextlib import ExitStack
@@ -145,6 +145,8 @@ def main(args):
     arms = [('forward', args.forward), ('one-page', args.one_page)]
     if args.trim:
         arms.append(('trim', args.trim))
+    if args.headroom:
+        arms.append(('headroom', args.headroom))
     layouts = ('nearby', 'half', 'far')
     with tempfile.TemporaryDirectory(prefix='fixed-forward-workload-', dir=args.scratch) as root, ExitStack() as stack:
         pool = Pool(args.forward, Path(root) / 'pool', b's')
@@ -164,12 +166,19 @@ def main(args):
             for pressure in ((False, True) if trial % 2 == 0 else (True, False)):
                 for index in range(len(layouts)):
                     layout = layouts[(index + trial) % len(layouts)]
-                    for label, cli in (arms if (trial + index + int(pressure)) % 2 == 0 else reversed(arms)):
+                    if args.headroom:
+                        start = (trial + index + int(pressure)) % len(arms)
+                        choices = arms[start:] + arms[:start]
+                        if trial % 2:
+                            choices = list(reversed(choices))
+                    else:
+                        choices = arms if (trial + index + int(pressure)) % 2 == 0 else reversed(arms)
+                    for label, cli in choices:
                         if cli is None:
                             continue
                         pool.cli = cli
                         phase = f'{trial}-{layout}-{pressure}-{label}'
-                        result = measure(pool, phase, layout, pressure, order, files, fillers, label, bool(args.trim))
+                        result = measure(pool, phase, layout, pressure, order, files, fillers, label, bool(args.trim or args.headroom))
                         print(json.dumps(dict(build=label, round=trial, layout=layout, pressure=pressure, **result)), flush=True)
 
 
@@ -178,11 +187,15 @@ if __name__ == '__main__':
     for key in ('forward', 'one_page', 'scratch'):
         p.add_argument(key, type=Path)
     p.add_argument('--rounds', type=int, default=4)
-    p.add_argument('--trim', type=Path, help='add a suffix-trim build and reread the cached files')
+    variant = p.add_mutually_exclusive_group()
+    variant.add_argument('--trim', type=Path, help='add a suffix-trim build and reread the cached files')
+    variant.add_argument('--headroom', type=Path, help='add a demand-headroom build and reread the cached files')
     args = p.parse_args()
     args.forward = args.forward.resolve(strict=True)
     args.one_page = None if args.one_page == Path('-') else args.one_page.resolve(strict=True)
     if args.trim:
         args.trim = args.trim.resolve(strict=True)
+    if args.headroom:
+        args.headroom = args.headroom.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)
     main(args)

@@ -2195,10 +2195,20 @@ impl ReadCache {
         // A table rebuilt after deletions can shrink. The ordinary fill
         // reconciles that credit; a forward fill only spends spare bytes.
         let overhead = tables.bytes.checked_sub(self.table_bytes())? as u64;
-        let local_room = self.max_bytes.checked_sub(self.current_bytes + tables.bytes)?;
+        let vacant = self.bound - self.data.len() - 1;
+        let table_allowance = if tables.data.as_ref().unwrap_or(&self.data).capacity() < self.bound
+            || tables.order.as_ref().unwrap_or(&self.order).capacity() < self.bound
+        {
+            // Budget for the next table rebuilds without allocating them.
+            self.bound * 2 * size_of::<ReadCacheEntry>()
+        } else {
+            0
+        };
+        let headroom = vacant * PAGE_BYTES + table_allowance;
+        let local_room = self.max_bytes.checked_sub(self.current_bytes + tables.bytes + headroom)?;
         let maximum = data.len().min(local_room) / PAGE_BYTES;
         let ticket = governor.admit_partition_prefix(
-            *dataset, BudgetCategory::DataCache, overhead, WINDOW_UNIT, 2, maximum as u64,
+            *dataset, BudgetCategory::DataCache, overhead, WINDOW_UNIT, 2..=maximum as u64, headroom as u64,
         )?;
         let len = (ticket.size - overhead) as usize;
         self.recent_fills = 0;
@@ -3027,7 +3037,7 @@ mod tests {
         ] {
             let governor = Governor::mounted_read_cache();
             let home = [1; 16].into();
-            let mut state = ReadCache::with_byte_limit(4, limit);
+            let mut state = ReadCache::with_byte_limit(1, limit);
             assert!(state.set_budget(governor.clone(), home));
             let cache = Mutex::new(state);
             let old = FillTicket::reserve(&cache, 7).unwrap();
@@ -3055,6 +3065,26 @@ mod tests {
             state.invalidate(7);
             assert_eq!(governor.total_used(), 0);
         }
+    }
+
+    #[test]
+    fn forward_fill_leaves_room_for_each_vacant_demand_slot() {
+        let governor = Governor::mounted_read_cache();
+        let home = [1; 16].into();
+        let mut state = ReadCache::with_byte_limit(5, 9 * PAGE_BYTES);
+        assert!(state.set_budget(governor.clone(), home));
+        state.insert(1, [1; PAGE_BYTES], LIVE_HISTORY_TAG);
+        let cache = Mutex::new(state);
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &[13; 8 * PAGE_BYTES]);
+        let mut state = cache.into_inner().unwrap();
+        assert_eq!(state.stats.forward_extra_retained_bytes, 3 * WINDOW_UNIT);
+        for ino in 8..11 {
+            state.fill(ino, Some(4), &[9; PAGE_BYTES], LIVE_HISTORY_TAG);
+        }
+        assert_eq!(state.order, [1, 7, 8, 9, 10]);
+        assert_eq!(state.used_bytes(), 8 * PAGE_BYTES);
+        assert_eq!(state.stats.evictions, 0);
+        assert_eq!(governor.total_used(), (state.used_bytes() + state.table_bytes()) as u64);
     }
 
     #[test]

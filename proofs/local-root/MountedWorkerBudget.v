@@ -217,3 +217,14 @@ Proof. reflexivity. Qed.
 
 Print Assumptions first_forward_touch_is_counted_once.
 Print Assumptions forward_touch_cannot_restore_an_accounted_page.
+
+(* One turn leaves byte headroom after the paid table growth and prefix. *)
+Theorem forward_headroom_stays_free room head overhead verified :
+  head + overhead <= room ->
+  overhead + forward_pages (room - head) overhead verified * 4096 + head <= room.
+Proof.
+  intro Fits.
+  pose proof (forward_prefix_is_funded (room - head) overhead verified ltac:(lia)). lia.
+Qed.
+
+Print Assumptions forward_headroom_stays_free.

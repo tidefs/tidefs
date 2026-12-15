@@ -1034,11 +1034,13 @@ impl Governor {
 
     /// Charge the largest complete prefix that fits, plus its fixed overhead.
     /// Leave usage unchanged if fewer than `minimum` units fit or `unit` is zero.
-    /// The caller sets both bounds; all three budgets are checked under one lock.
+    /// Leave `headroom` bytes uncharged under each budget. Check all three
+    /// budgets and publish the resulting charge under one lock.
     pub fn admit_partition_prefix(
         &self, partition: BudgetPartitionKey, category: BudgetCategory, overhead: u64,
-        unit: u64, minimum: u64, maximum: u64,
+        unit: u64, units: std::ops::RangeInclusive<u64>, headroom: u64,
     ) -> Option<AdmissionTicket> {
+        let (minimum, maximum) = units.into_inner();
         if unit == 0 || minimum == 0 || maximum < minimum {
             return None;
         }
@@ -1048,7 +1050,7 @@ impl Governor {
             .min(inner.category_configs[idx].hard_limit.saturating_sub(inner.categories[idx].used))
             .min(Self::partition_limit_locked(&inner, partition, idx).limit
                 .saturating_sub(Self::partition_used_locked(&inner, partition, idx)));
-        let units = maximum.min(room.checked_sub(overhead)? / unit);
+        let units = maximum.min(room.checked_sub(headroom)?.checked_sub(overhead)? / unit);
         (units >= minimum).then(|| {
             Self::charge_locked(&mut inner, category, idx, overhead + units * unit, Some(partition))
         })
@@ -3627,10 +3629,19 @@ mod tests {
             }).unwrap();
             governor.admit_for_partition(target, data, own).unwrap();
             governor.admit_for_partition(other, data, sibling).unwrap();
-            assert!(governor.admit_partition_prefix(target, data, 10, 0, 2, 8).is_none());
-            assert!(governor.admit_partition_prefix(target, data, 10, 40, 6, 8).is_none());
+            assert!(governor.admit_partition_prefix(target, data, 10, 0, 2..=8, 0).is_none());
+            assert!(governor.admit_partition_prefix(target, data, 10, 40, 6..=8, 0).is_none());
             assert_eq!(governor.total_used(), own + sibling);
-            let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2, 8).unwrap();
+            let reserved = governor.admit_partition_prefix(target, data, 10, 40, 2..=8, 40);
+            if expected >= 130 {
+                let size = reserved.unwrap().size;
+                assert_eq!(size, expected - 40);
+                governor.release_for_partition(target, data, size);
+            } else {
+                assert!(reserved.is_none());
+            }
+            assert_eq!(governor.total_used(), own + sibling);
+            let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2..=8, 0).unwrap();
             assert_eq!((ticket.size, ticket.partition), (expected, Some(target)));
             assert_eq!(governor.partition_used(other, data), sibling);
             governor.release_for_partition(target, data, ticket.size);
@@ -3643,10 +3654,10 @@ mod tests {
             },
         ).unwrap();
         governor.admit_for_partition(other, data, 864).unwrap();
-        let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2, 8).unwrap();
+        let ticket = governor.admit_partition_prefix(target, data, 10, 40, 2..=8, 0).unwrap();
         assert_eq!(ticket.size, 130);
         assert_eq!(governor.total_used(), 994);
-        assert!(governor.admit_partition_prefix(target, data, 10, 40, 2, 8).is_none());
+        assert!(governor.admit_partition_prefix(target, data, 10, 40, 2..=8, 0).is_none());
         assert_eq!(governor.total_used(), 994);
     }
 

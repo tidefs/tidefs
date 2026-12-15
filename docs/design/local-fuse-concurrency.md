@@ -230,6 +230,19 @@ credit. If fewer than two pages fit, use the normal one-page fill.
 A revoked ticket installs neither copy. A first miss still copies only
 the requested page, so an isolated scan cannot buy forward pages.
 
+### Leave room for demanded fills
+
+Do not wait for an eviction to recover speculative bytes. When admitting
+extra verified pages, leave one 4 KiB page for each vacant slot after the
+fill. If the current tables cannot cover those slots, also leave an
+allowance for table growth. Apply the same allowance to the local byte
+limit and to the Pool governor's global, category, and dataset limits.
+The allowance is not a charge and does not change ordinary fill policy.
+It protects one-page demand while free slots last, not larger reads or
+unbounded churn. Verify the 160 previously cached files with all, half,
+and none of the next reads nearby. Keep the slice only if those files
+survive and nearby reads still benefit over one-page fills.
+
 ### Fixed local FUSE ring trial
 
 Do not adopt the single-dispatcher ring prototype. It registered two
