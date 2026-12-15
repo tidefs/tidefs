@@ -6792,8 +6792,12 @@ receipt. Two matched FUSE runs found no consistent fsync penalty and no
 change in refill capacity. A follow-up trial selected the receipt frontier
 with the covered filesystem root and reclaim index. Linux reopened 4,160
 owned receipts and kept exactly the 64 from an unselected attempt pending.
-The trial remains off pending detached destroy custody and qualification
-on the newer native selector. No production reclaim behavior has changed.
+The detached destroy trial kept the old root, reclaim index, frontier and
+an abandoned receipt across reopen and same-name recreation. In the matched
+Linux FUSE fill, both arms synced 98 MiB before `ENOSPC`; destroy did not
+improve capacity. The detached worker must still prove exclusion and return
+space. Native admission remains unqualified. No production reclaim behavior
+has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
