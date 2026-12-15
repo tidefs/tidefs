@@ -2151,6 +2151,30 @@ struct InodeSyncReply {
     inode: InodeId,
     started: Instant,
     datasync: bool,
+    trace: Option<DataSyncTrace>,
+}
+
+// Diagnostic only. Distinguish the continued commit's wall wait from the
+// time spent accepting the selected root, without adding a test barrier.
+struct DataSyncTrace {
+    started: Instant,
+    validated: Instant,
+    commit_returned: Instant,
+    choice_accepted: Option<Instant>,
+}
+
+impl DataSyncTrace {
+    fn report(self, inode: InodeId, final_started: Instant) {
+        let prepare = self.validated - self.started;
+        let commit = self.commit_returned - self.validated;
+        let (selector, tail) = self.choice_accepted.map_or((Duration::ZERO, Duration::ZERO), |choice| {
+            (choice - self.commit_returned, final_started - choice)
+        });
+        eprintln!("tidefs-data-phase: ino={} outcome={} prepare_ns={} commit_ns={} selector_ns={} tail_ns={} final_ns={}",
+            inode.get(), if self.choice_accepted.is_some() { "continued" } else { "inline" },
+            prepare.as_nanos(), commit.as_nanos(), selector.as_nanos(), tail.as_nanos(),
+            final_started.elapsed().as_nanos());
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2203,11 +2227,14 @@ impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
                         if let Some(pool) = owner.store.complete_metadata_publication(pool)? {
                             return Ok(Some(MountedSyncPhase::Select(PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync })));
                         }
+                        let InodeSyncReply { inode, started, datasync, mut trace } = sync.expect("mounted inode sync captured its reply");
+                        if let Some(trace) = &mut trace {
+                            trace.choice_accepted = Some(Instant::now());
+                        }
                         owner.accept_committed_filesystem(publication)?;
                         owner.finish_commit_tail(had_intent_log_entries, false)?;
-                        let InodeSyncReply { inode, started, datasync } = sync.expect("mounted inode sync captured its reply");
                         if datasync {
-                            owner.finish_data_sync(inode, started)?;
+                            owner.finish_data_sync(inode, started, trace)?;
                         } else if std::env::var_os("TIDEFS_TEST_DEFER_FINAL_MEMBER_SYNC").is_some() {
                             if let Some(sync) = owner.store.begin_final_inode_sync()? {
                                 return Ok(Some(MountedSyncPhase::Final { sync, inode, started }));
@@ -17290,7 +17317,7 @@ impl PoolDatasetOwner {
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
         if let Some(mut pending) = self.run_commit(false, defer_selector)? {
-            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: false });
+            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: false, trace: None });
             return Ok(Some(pending));
         }
         self.finish_inode_sync(inode_id, started)?;
@@ -17410,6 +17437,7 @@ impl PoolDatasetOwner {
     {
         self.ensure_mutation_allowed("synchronize mounted inode data")?;
         let started = Instant::now();
+        let trace_phases = std::env::var_os("TIDEFS_TEST_TRACE_DATA_SYNC_PHASES").is_some();
 
         let had_dirty_buffer = self
             .write_buffers
@@ -17419,6 +17447,10 @@ impl PoolDatasetOwner {
 
         if datasync && !had_dirty_buffer && !self.filesystem.state.dirty_content.contains(&inode_id)
         {
+            if trace_phases {
+                eprintln!("tidefs-data-phase: ino={} outcome=clean prepare_ns={} commit_ns=0 selector_ns=0 tail_ns=0 final_ns=0",
+                    inode_id.get(), started.elapsed().as_nanos());
+            }
             return Ok(None);
         }
 
@@ -17434,16 +17466,25 @@ impl PoolDatasetOwner {
         // owns the clean transition and real commit-group sync gate; a
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
-        if let Some(mut pending) = self.run_commit(false, defer_selector)? {
-            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: true });
+        let validated = trace_phases.then(Instant::now);
+        let pending = self.run_commit(false, defer_selector)?;
+        let trace = validated.map(|validated| DataSyncTrace {
+            started, validated, commit_returned: Instant::now(), choice_accepted: None,
+        });
+        if let Some(mut pending) = pending {
+            pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: true, trace });
             return Ok(Some(pending));
         }
-        self.finish_data_sync(inode_id, started)?;
+        self.finish_data_sync(inode_id, started, trace)?;
         Ok(None)
     }
 
-    fn finish_data_sync(&mut self, inode_id: InodeId, started: Instant) -> Result<()> {
+    fn finish_data_sync(&mut self, inode_id: InodeId, started: Instant, trace: Option<DataSyncTrace>) -> Result<()> {
+        let final_started = trace.as_ref().map(|_| Instant::now());
         self.finish_scoped_sync()?;
+        if let Some((trace, final_started)) = trace.zip(final_started) {
+            trace.report(inode_id, final_started);
+        }
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,
             LocalAckReceiptTarget::inode(inode_id.get()),
