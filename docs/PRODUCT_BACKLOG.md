@@ -6806,7 +6806,13 @@ Prepared and hid it after Committed; writable reopen resolved the handoff
 without changing the replacement witness. A separate FUSE run killed both
 owners after the new witness was synced, then reopened without export:
 keep and destroy synced 98 and 109 MiB after 30 seconds idle. This was not a
-power cut. Owner contention, remaining object types, and native admission
+power cut. The trial moved inline envelope reads outside the Pool owner
+and rechecks the exact detached root before deletion. It also retires
+signed directory pages and extent maps when the receipted bytes derive
+the old identity's key. After reopen, the Linux fixture retained an old
+inode outside the batch and read the recreated filesystem's exact payload.
+The 30-second mounted owner-loss comparison remained 98 and 109 MiB.
+Contention during deletion, remaining object types, and native admission
 are still open. No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
