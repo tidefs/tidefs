@@ -15717,6 +15717,14 @@ Evidence manifests (SHA-256):
 - M4 `m3-stack-signed-m4.2nUOT0`:
   `47e37bac193d30894bbbdc3701653c5dba9df67a5732960559cf1736ce851263`.
 
+**Taken — session b851, installed local host and guest handoff on `87b283948`.**
+Reinstall the already checked local-recovery package unchanged. Run owner
+loss, native block and ordinary native VFS, then the local virtiofs and
+vhost-user-blk reset and failure rows. Do not mix in clustered or card
+carriers, claim new semantic support, or substitute a new kernel for the
+packaged x86-64 kernel. Keep the separately pinned ARM64 guest inputs
+and all results identifiable.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and
