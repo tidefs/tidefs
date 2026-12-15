@@ -7335,10 +7335,17 @@ fn singleton_filesystem_writable_reopen_clears_malformed_orphan_marker() {
     check_orphan_receipt_recovery(OrphanMarkerCut::SingletonMalformedPayload);
 }
 
+#[test]
+#[ignore = "requires tidefs-local-filesystem/distributed-repair, /dev/fuse, mounts, and writable runtime directories"]
+fn erasure_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
+    check_orphan_receipt_recovery(OrphanMarkerCut::ErasureShards);
+}
+
 enum OrphanMarkerCut {
     MirrorMissingPrimary,
     SingletonMissingPayload,
     SingletonMalformedPayload,
+    ErasureShards,
 }
 
 fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
@@ -7348,18 +7355,21 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "destroy-orphan-recovery");
-    let copies = if matches!(cut, OrphanMarkerCut::MirrorMissingPrimary) {
-        2
-    } else {
-        1
+    let (width, label_policy, policy) = match cut {
+        OrphanMarkerCut::ErasureShards => (3, "erasure=2+1", PoolRedundancyPolicy::erasure(2, 1)),
+        OrphanMarkerCut::MirrorMissingPrimary => (2, "replicated=2", PoolRedundancyPolicy::replicated(2)),
+        _ => (1, "replicated=1", PoolRedundancyPolicy::replicated(1)),
     };
     let mut members = vec![pool.member.clone()];
     let mut create = pool.create();
-    if copies == 2 {
-        let peer = work.path().join("mirror.img");
+    for index in 1..width {
+        let peer = work.path().join(format!("member-{index}.img"));
         File::create(&peer).unwrap().set_len(256 << 20).unwrap();
-        create.arg(&peer).args(["--redundancy", "replicated=2"]);
+        create.arg(&peer);
         members.push(peer);
+    }
+    if width > 1 {
+        create.args(["--redundancy", label_policy]);
     }
     assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
     let target = format!("{}/victim", pool.name);
@@ -7373,7 +7383,6 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     }
     let metadata = work.path().join("inspection");
     fs::create_dir(&metadata).unwrap();
-    let policy = PoolRedundancyPolicy::replicated(copies);
     let options = StoreOptions::default();
     let pool_name = pool.name.clone();
     let inspect = || {
@@ -7425,11 +7434,11 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
             .get_with_current_receipt(DeviceIoClass::Data, marker)
             .unwrap()
             .unwrap();
-        assert_eq!(receipt.targets.len(), usize::from(copies));
+        assert_eq!(receipt.targets.len(), width);
         // The orphan log header is 12 bytes and these bytes declare a
         // missing row. Keep this malformed payload selected in one cut.
         match cut {
-            OrphanMarkerCut::SingletonMalformedPayload => {}
+            OrphanMarkerCut::SingletonMalformedPayload | OrphanMarkerCut::ErasureShards => {}
             OrphanMarkerCut::SingletonMissingPayload => {
                 assert!(raw.raw_primary_store_mut().delete(marker).unwrap());
             }
@@ -7453,14 +7462,14 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
             Some(selected_marker.clone())
         );
         let current = raw.get_with_current_receipt(DeviceIoClass::Data, marker);
-        if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
-            assert_eq!(
-                current.unwrap(),
-                Some((payload.clone(), selected_marker.clone()))
-            );
-        } else {
+        match cut {
+            OrphanMarkerCut::SingletonMalformedPayload | OrphanMarkerCut::ErasureShards => {
+                assert_eq!(current.unwrap(), Some((payload.clone(), selected_marker.clone())));
+            }
+            _ => assert!(current.is_err()),
+        }
+        if !matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
             assert!(raw.raw_primary_store().location_of(marker).is_none());
-            assert!(current.is_err());
         }
     };
     assert_old_marker();
@@ -7495,7 +7504,7 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
         "destroy did not refuse the current orphan receipt: {output:?}"
     );
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let diagnostic = if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
+    let diagnostic = if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload | OrphanMarkerCut::ErasureShards) {
         "requires an empty intent log and orphan index"
     } else {
         "strict read found a missing replicated placement target"
@@ -7512,7 +7521,7 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     assert_old_marker();
     pool.mount_again_on(&["--options", "noatime"], &extras);
     assert_child_mounted();
-    if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload) {
+    if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload | OrphanMarkerCut::ErasureShards) {
         let reader = inspect();
         assert_eq!(reader.dataset_root(id), Some(&original));
         assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
@@ -7537,6 +7546,32 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
         "ordinary writable reopen did not clear the stranded orphan receipt: {remaining:?}"
     );
     drop(reader);
+    if matches!(cut, OrphanMarkerCut::ErasureShards) {
+        // Verify last close separately from recovery so a later mount
+        // cannot hide a missed deletion after the unlink.
+        pool.mount_again_on(&["--options", "noatime"], &extras);
+        assert_child_mounted();
+        let directory = File::open(&child).unwrap();
+        let path = child.join("open-unlink");
+        fs::write(&path, b"unlinked but open").unwrap();
+        let mut handle = File::open(&path).unwrap();
+        handle.sync_all().unwrap();
+        fs::remove_file(&path).unwrap();
+        directory.sync_all().unwrap();
+        let (body, receipt) = inspect().pool()
+            .get_with_current_receipt(DeviceIoClass::Data, marker).unwrap().unwrap();
+        assert_eq!(receipt.targets.len(), width);
+        assert_eq!(u32::from_le_bytes(body[..4].try_into().unwrap()), 1);
+        let mut retained = Vec::new();
+        std::io::Read::read_to_end(&mut handle, &mut retained).unwrap();
+        assert_eq!(retained, b"unlinked but open");
+        drop(handle);
+        directory.sync_all().unwrap();
+        assert!(inspect().pool().get_with_current_receipt(DeviceIoClass::Data, marker).unwrap().is_none());
+        assert_eq!(fs::read(&witness_path).unwrap(), witness);
+        drop(directory);
+        pool.export();
+    }
     let destroyed = json(&mut destroy());
     assert_eq!(destroyed["destroyed_entries"], 1);
     assert_eq!(destroyed["id"], id.to_string());
