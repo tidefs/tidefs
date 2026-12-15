@@ -103,9 +103,8 @@ Four focused Linux transport tests covered early status loss, an early
 success status, untracked end-of-file, and a terminal worker error.
 [HostedFsyncManifestRetirement.v](../../../proofs/local-root/HostedFsyncManifestRetirement.v)
 checks the credit, successor, and single-reply rules given a correct
-release observation. The mounted rows do not test graceful teardown
-while the status is lost and the worker remains held. They do not measure
-handoff cost or power-loss recovery. Keep the runtime experimental.
+release observation. These rows do not measure handoff cost or
+power-loss recovery. Keep the runtime experimental.
 
 | Custody evidence | Revision or SHA-256 |
 | --- | --- |
@@ -114,6 +113,32 @@ handoff cost or power-loss recovery. Keep the runtime experimental.
 | Mounted owner-kill control | `3864444dce75f444b5756dfff2ef8752228120159b2959abc01298d89c9f465f` |
 | Focused Linux transport tests | `2885f4b669a6d34cbe4a36a209fbb055c42d197fdab5c3dadcb2c408b8496511` |
 | Rocq compile and kernel check | `4e6e23b69747d3a217c0e11ef7103537249f7faaf03bab475c9da54cf2e3d32a` |
+
+
+## Export after the worker loses its status connection
+
+After `fsync` returned `EIO`, `pool export` refused while the last file
+handle was open. The adapter did not start its drain. The close returned
+success while the worker still held the read. The fixture then retried
+normal export, without a lazy unmount or a forced disconnect.
+
+| Worker release | Export and cold reopen |
+| --- | --- |
+| Held past the two-second drain deadline | The adapter reported teardown failure and the CLI returned nonzero. The mount detached without changing the member. Read-only import refused takeover while the worker held its claim. After release, the original writer, sibling and guard matched byte for byte. |
+| Released after the adapter entered drain | The adapter completed its drain and export succeeded. Read-only reopen found the exact patch staged by close and the unchanged sibling and guard. The original `fsync` had already failed; export supplied the later durability boundary. |
+
+Two runs per arm used fresh disposable file members. A separate control
+repeated the queued `fsync` test on the same binaries. Test-only trace
+points bracketed the adapter call and did not change its deadline. This
+qualification changed no runtime source. It covers graceful export of
+the opt-in predecessor fetch, not failure during physical writes or
+root selection.
+
+| Export evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted fixture and trace points | `c19fd2df4e100fc5699999222b9801b8c2ccd2f9` |
+| Five mounted runs | `f1af65c98bbbbbce63dbb66aa2adfa8c53f9bc810654a5137150675b950637a6` |
+| Exact input and binary manifest | `36701320faa5371d82f5119f56e564538fe4ed0d3693f7b1d6da3b0f17cb4ff0` |
 
 
 ## Scope and next gate

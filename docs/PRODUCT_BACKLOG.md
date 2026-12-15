@@ -23686,11 +23686,12 @@ a lost status failed the caller without releasing its raw range or
 posting the next sync. The queued sync progressed after worker release.
 Keep the runtime experimental; the ordinary publisher is unchanged.
 
-**Taken — Pavel Snajdr, hosted `fsync` export drain.** Cut the manifest
-status connection while the worker holds its member, then exercise
-ordinary `pool export` with the last open handle closed. Distinguish
-kernel unmount refusal from the adapter's drain deadline and verify the
-on-media result. Qualification only; no default path change.
+**Measured — hosted `fsync` export drain.** In the
+[disposable Linux runs](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md#export-after-the-worker-loses-its-status-connection),
+a busy handle refused export before teardown. With the handle closed,
+drain timeout left the member unchanged and refused takeover until
+worker release. Release within the drain let export persist the exact
+patch staged by close. The runtime remains experimental.
 
 The [host manifest read trial](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md)
 held the first cold manifest read of an ordinary `fsync`. With the host
