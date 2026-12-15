@@ -2361,6 +2361,21 @@ the holder returns its grant, even with the file descriptor still open.
 All three journals contain exactly one overwrite before the release.
 A successor reads the updated file and returns its own grant.
 
+Run `--mounted --stop-during-sync-barrier file` or
+`--mounted --stop-during-sync-barrier directory` to hold the final quorum
+reply during `fsync`. On Linux 6.8, the baseline stayed blocked after
+`SIGTERM`. The fix returned `EINTR` and released grant 1 at index 6 while
+the reply was held. No edit was recorded, and the successor read the
+unchanged bytes. Use `mount` only on a kernel that forwards `SYNCFS` to
+FUSE. The Linux 6.8 test did not receive that request.
+
+Run `--mounted --stop-during-sync-confirmation` to lose the reply to a
+committed rename, then hold its confirmation during directory `fsync`.
+The holder waited for confirmation after `SIGTERM`. After the reply
+arrived, `fsync` returned `EINTR` and the holder released grant 1 at
+index 7. The successor saw the renamed file, and the journals contained
+only the original edit.
+
 Run `--mounted --stop-during-read` to hold a range reply after opening
 the file, then send `SIGTERM`. The old CLI left the read blocked. The
 new CLI returned `EINTR` to the reader, detached the mount, and returned

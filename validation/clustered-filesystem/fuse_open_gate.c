@@ -50,6 +50,12 @@ ssize_t read(int fd, void *buf, size_t count)
         opcode = FUSE_WRITE;
     if (getenv("TIDEFS_TEST_FUSE_SETATTR"))
         opcode = FUSE_SETATTR;
+    if (getenv("TIDEFS_TEST_FUSE_FSYNC"))
+        opcode = FUSE_FSYNC;
+    if (getenv("TIDEFS_TEST_FUSE_FSYNCDIR"))
+        opcode = FUSE_FSYNCDIR;
+    if (getenv("TIDEFS_TEST_FUSE_SYNCFS"))
+        opcode = FUSE_SYNCFS;
     int match = rename ? header.opcode == FUSE_RENAME || header.opcode == FUSE_RENAME2
                        : header.opcode == opcode;
     if (!match || header.len != (size_t)n ||

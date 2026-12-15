@@ -20,10 +20,11 @@ class HeldReply:
 
 
 class PausedReply:
-    def __init__(self, protocol, seconds, *, armed_only=False):
+    def __init__(self, protocol, seconds, *, armed_only=False, pause_result=None):
         self.protocol = protocol
         self.seconds = seconds
         self.armed_only = armed_only
+        self.pause_result = pause_result
         self.resume = Event()
 
 
@@ -260,7 +261,7 @@ class Exchange(BaseRequestHandler):
                     while data := server.recv(16384):
                         if (pause_reply and protected.is_set() and not relay.hold.resume.is_set()
                                 and (not relay.hold.armed_only or relay.cutting.is_set())):
-                            relay.result.put((relay.slot, len(data)))
+                            (relay.hold.pause_result or relay.result).put((relay.slot, len(data)))
                             if not relay.hold.resume.wait(timeout=relay.hold.seconds):
                                 client.shutdown(SHUT_RDWR)
                                 return 0

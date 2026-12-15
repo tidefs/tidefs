@@ -300,6 +300,10 @@ def main():
                    help='send SIGTERM while WRITE waits for the read-only inode check')
     p.add_argument('--stop-before-edit', choices=('resize', 'truncate-open', 'rename'),
                    help='send SIGTERM while a size or name edit waits for its read-only check')
+    p.add_argument('--stop-during-sync-barrier', choices=('file', 'directory', 'mount'),
+                   help='send SIGTERM while a native sync waits for its final quorum reply')
+    p.add_argument('--stop-during-sync-confirmation', action='store_true',
+                   help='hold pending rename confirmation before allowing native sync to stop')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -514,8 +518,15 @@ def main():
     preflight = args.stop_before_edit
     if preflight:
         gate_opcode = {'resize': 'SETATTR', 'truncate-open': 'OPEN', 'rename': 'RENAME'}[preflight]
+    sync_stop = args.stop_during_sync_barrier
+    confirm_stop = args.stop_during_sync_confirmation
+    if sync_stop:
+        gate_opcode = {'file': 'FSYNC', 'directory': 'FSYNCDIR', 'mount': 'SYNCFS'}[sync_stop]
+    if confirm_stop:
+        gate_opcode = 'FSYNCDIR'
     observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir,
-                         metadata is not None, args.stop_before_write, preflight is not None)
+                         metadata is not None, args.stop_before_write, preflight is not None,
+                         sync_stop is not None, confirm_stop)
     stop_observation = any(observation_stops)
     if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
@@ -1152,6 +1163,9 @@ def main():
         hold = PausedReply(OBSERVE, 5)
     if stop_observation:
         hold = PausedReply(OBSERVE, 5, armed_only=True)
+    if confirm_stop:
+        hold = PausedReply(EDIT, 5, armed_only=True, pause_result=Queue())
+        hold.resume.set()  # Drop edit replies during rename; pause the retry's reply later.
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -1565,15 +1579,38 @@ def main():
                     status = rename(os.fsencode(target / 'source'), os.fsencode(target / 'stop-destination'))
                     return status, ctypes.get_errno() if status < 0 else None
 
+                def sync_once(fd):
+                    sync = libc.syncfs if sync_stop == 'mount' else libc.fsync
+                    sync.argtypes = [ctypes.c_int]
+                    sync.restype = ctypes.c_int
+                    status = sync(fd)
+                    return status, ctypes.get_errno() if status < 0 else None
+
                 fd = None
                 if gate_opcode == 'GETATTR':
                     fd = os.open(target if metadata == 'root' else target / 'source', os.O_PATH)
                 elif gate_opcode in ('WRITE', 'SETATTR'):
                     fd = os.open(target / 'source', os.O_RDWR)
+                elif sync_stop or confirm_stop:
+                    fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if gate_opcode == 'FSYNCDIR'
+                          else os.open(target / 'source', os.O_RDONLY))
                 elif not gate_opcode:
                     fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
                           else os.open(target / 'source', os.O_RDONLY))
                 try:
+                    if confirm_stop:
+                        cutting.set()
+                        try:
+                            fail_with(errno.EIO, lambda: os.rename(target / 'source', target / 'destination'),
+                                      'rename did not lose its reply')
+                        finally:
+                            cutting.clear()
+                        edit = committed_edits(journal(current_leader()[0]), 1)
+                        index, command = edit[0]
+                        require(command.startswith(b'TFSRENA1'), 'pending edit was not the rename')
+                        wait_for(lambda: all(applied(i, 1, index) for i in SLOTS), 'rename did not apply on all voters')
+                        before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                        hold.resume.clear()
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         if gate_opcode:
                             arm.touch()
@@ -1585,6 +1622,8 @@ def main():
                                 calling = pool.submit(resize_once, fd)
                             elif gate_opcode == 'RENAME':
                                 calling = pool.submit(rename_once)
+                            elif sync_stop or confirm_stop:
+                                calling = pool.submit(sync_once, fd)
                             else:
                                 calling = pool.submit(open_once)
                         else:
@@ -1599,9 +1638,19 @@ def main():
                                             'GETATTR targeted the wrong inode')
                                 cutting.set()
                                 resume.touch()
-                            _, size = dropped.get(timeout=5)
+                            replies = hold.pause_result if confirm_stop else dropped
+                            _, size = replies.get(timeout=5)
                             require(size > 0 and not calling.done() and proc.poll() is None, f'no mounted {operation} reply held')
                             proc.terminate()
+                            if confirm_stop:
+                                try:
+                                    calling.result(timeout=0.25)
+                                except TimeoutError:
+                                    require(proc.poll() is None, 'holder stopped while confirmation was held')
+                                else:
+                                    raise RuntimeError('sync did not wait for pending rename confirmation')
+                                cutting.clear()
+                                hold.resume.set()
                             try:
                                 result = calling.result(timeout=1.5)
                             except TimeoutError:
@@ -1621,7 +1670,10 @@ def main():
                     except OSError as error:
                         if error.errno != errno.ENOTCONN:
                             raise
-                print(f'SIGTERM interrupted the mounted {operation} before the reply was delivered', flush=True)
+                if confirm_stop:
+                    print('SIGTERM waited for the pending rename confirmation, then interrupted the sync barrier', flush=True)
+                else:
+                    print(f'SIGTERM interrupted the mounted {operation} before the reply was delivered', flush=True)
             elif args.stop_during_setup:
                 try:
                     _, size = dropped.get(timeout=5)
@@ -1663,12 +1715,15 @@ def main():
             mounted.append(successor)
             if args.stop_during_listing or args.stop_during_opendir or preflight == 'rename':
                 require(os.listdir(successor[0]) == ['source'], 'successor listed different names')
-            require((successor[0] / 'source').read_bytes() == expected, 'successor read different bytes')
+            name = 'destination' if confirm_stop else 'source'
+            if confirm_stop:
+                require(os.listdir(successor[0]) == [name], 'successor did not see the exact rename')
+            require((successor[0] / name).read_bytes() == expected, 'successor read different bytes')
             sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
             require(successor[1].wait(timeout=15) == 0, 'successor did not return')
             require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
                     'SIGTERM or successor changed a member')
-            if edit:
+            if args.stop_during_edit:
                 print(f'SIGTERM finished the dispatched write at index {edit[0][0]} before teardown', flush=True)
             print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
             return
