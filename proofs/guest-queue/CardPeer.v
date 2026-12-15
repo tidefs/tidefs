@@ -239,6 +239,43 @@ Proof.
 Qed.
 End FileAccess.
 
+(* The authenticated attachment survives the guest unmount. An exact
+   transport replay returns the old answer without entering this transition.
+   Freshness uses the transport operation ID, not the new kernel FUSE ID. *)
+Module FileRemount.
+Inductive Phase := Mounted | Destroyed | Fenced.
+Inductive Request := Init | Other.
+
+Definition receive phase remount drained ordinary request fresh admitted :=
+  match phase with
+  | Destroyed =>
+      match request with
+      | Init =>
+          if remount && drained && ordinary && fresh && admitted
+          then Mounted else Fenced
+      | Other => Fenced
+      end
+  | _ => phase
+  end.
+
+Definition can_return phase drained :=
+  match phase with Destroyed => drained | _ => false end.
+
+Theorem remount_requires_drained_fresh_init remount drained ordinary request fresh admitted :
+  receive Destroyed remount drained ordinary request fresh admitted = Mounted ->
+  request = Init /\ remount = true /\ drained = true /\ ordinary = true /\
+  fresh = true /\ admitted = true.
+Proof.
+  destruct request; cbn; [|discriminate].
+  destruct (remount && drained && ordinary && fresh && admitted) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. intuition.
+Qed.
+
+Theorem previous_destroy_cannot_return_remounted_attachment remount drained ordinary fresh admitted :
+  can_return (receive Destroyed remount drained ordinary Init fresh admitted) drained = false.
+Proof. cbn. now destruct (remount && drained && ordinary && fresh && admitted). Qed.
+End FileRemount.
+
 Module SnapshotAccess.
 (* Neither an absent path nor a live object at the selected path constitutes
    snapshot custody. The mounted/volume view supplies the selected identity. *)

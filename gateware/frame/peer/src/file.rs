@@ -15,6 +15,7 @@ pub struct Filesystem {
     grant: Grant,
     lanes: [Lane; 2],
     destroyed: bool,
+    remount: bool,
     failed: bool,
 }
 
@@ -24,8 +25,13 @@ impl Filesystem {
             grant,
             lanes: Default::default(),
             destroyed: false,
+            remount: false,
             failed: false,
         }
+    }
+    #[cfg(all(target_os = "linux", feature = "named-pool"))]
+    pub(crate) fn remountable(grant: Grant) -> Self {
+        Self { remount: true, ..Self::new(grant) }
     }
     pub fn finished(&self) -> bool {
         !self.failed && self.destroyed && self.lanes.iter().all(|l| !l.fetching && l.next == 0)
@@ -53,19 +59,28 @@ impl Filesystem {
         {
             return Ok(None);
         }
-        let lane = &mut self.lanes[usize::from(priority)];
-        let repeated = lane.cache.hit(&frame);
+        let index = usize::from(priority);
+        let repeated = self.lanes[index].cache.hit(&frame);
         if !repeated {
+            let upload = body[62] != 0;
+            let begin_mount = self.destroyed && upload;
+            let drained = !begin_mount || self.finished();
             self.failed = true;
-            // After DESTROY, only fetches of the final result may proceed.
-            if self.destroyed && body[62] != 0 {
-                return Err(io::Error::other("request after destroy"));
+            if begin_mount {
+                // The old reply and both lanes must have drained. Retain
+                // their transport IDs and replay floors across a new INIT.
+                let init = body.get(HEADER + 4..HEADER + 8)
+                    .is_some_and(|code| code == 26u32.to_le_bytes());
+                if !self.remount || !drained || priority || !init {
+                    return Err(io::Error::other("request after destroy"));
+                }
+                self.destroyed = false;
             }
-            self.destroyed |= lane.accept(&self.grant, &frame, priority, dispatch)?;
+            self.destroyed |= self.lanes[index].accept(&self.grant, &frame, priority, dispatch)?;
             self.failed = false;
         }
         Ok(Some(Response {
-            bytes: &lane.cache.answer,
+            bytes: &self.lanes[index].cache.answer,
             repeated,
             operation: None,
         }))

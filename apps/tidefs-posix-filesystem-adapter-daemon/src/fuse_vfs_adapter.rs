@@ -10034,7 +10034,22 @@ impl Filesystem for FuseVfsAdapter {
         perf |= CAP_SPLICE_WRITE | CAP_SPLICE_MOVE | CAP_SPLICE_READ | CAP_READDIRPLUS_AUTO;
 
         if self.guest_transport {
-            // vhost-user does not offer host splice, DAX or cache notifications.
+            if self.lock_wait_shutdown.load(Ordering::Acquire) {
+                // DESTROY drained the lookup projections. Require RELEASE and
+                // RELEASEDIR before accepting a new mount on the same owner.
+                let files = self.file_handles.lock().map_err(|_| libc::EIO)?;
+                if !files.handles.is_empty()
+                    || !files.open_ref_counts.is_empty()
+                    || !self.dir_handles.get_mut().map_err(|_| libc::EIO)?.handles.is_empty()
+                {
+                    return Err(libc::EIO);
+                }
+                self.poll_registrations.get_mut().map_err(|_| libc::EIO)?.registrations.clear();
+                // Leave any old waiter on its permanently cancelled state.
+                self.lock_dispatch = Arc::new(Mutex::new(DaemonLockDispatch::new()));
+                self.lock_wait_shutdown = Arc::new(AtomicBool::new(false));
+            }
+            // Guest transports do not offer host splice, DAX or cache notifications.
             // One guest kernel owns its locks; no uncancellable daemon waiter.
             let capabilities = CAP_POSIX_ACL | CAP_DO_READDIRPLUS | CAP_HANDLE_KILLPRIV | CAP_DONT_MASK;
             if let Err(missing) = config.add_capabilities(capabilities) {

@@ -17,7 +17,7 @@ use tidefs_pool_import::{
 };
 use tidefs_pool_runtime::{PoolRuntime, PoolRuntimeError, PoolVolume};
 use tidefs_posix_filesystem_adapter_daemon::{
-    run_named_guest, run_named_guest_with_owner, MountAuthority, MountConfig, MountRuntimeOptions,
+    run_named_guest_with_owner, MountAuthority, MountConfig, MountRuntimeOptions,
 };
 
 const BLOCK: usize = 4096;
@@ -428,7 +428,7 @@ impl Target<'_> {
             }
         };
         let config = self.mount_config(owner, read_only, key);
-        run_named_guest(config, persona, |dataset, generation, dispatch| {
+        run_named_guest_with_owner(config, persona, false, |dataset, generation, _, dispatch| {
             if dataset != self.dataset || generation < floor {
                 return Err(error("filesystem changed during open"));
             }
@@ -436,7 +436,7 @@ impl Target<'_> {
             if grant.generation != generation {
                 return Err(error("wrong filesystem grant"));
             }
-            let mut file = Filesystem::new(grant);
+            let mut file = Filesystem::remountable(grant);
             link.serve(|bytes| {
                 if let Some(reply) = file.exchange(bytes, |request, priority, capacity| {
                     let reply = dispatch(request, priority, capacity)?;
@@ -579,7 +579,7 @@ impl Target<'_> {
                     return Err(error("wrong paired grant generation"));
                 }
                 let mut block = Block::new(block_grant, serial);
-                let mut file = Filesystem::new(file_grant);
+                let mut file = Filesystem::remountable(file_grant);
                 Link::serve_pair([&links[0], &links[1]], |index, bytes| {
                     match (index, bytes) {
                         (0, Some(bytes)) => {

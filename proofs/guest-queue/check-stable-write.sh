@@ -30,6 +30,8 @@ Print Assumptions old_file_copy_refused.
 Print Assumptions successor_requires_return.
 Print Assumptions Handoff.grant_is_durable.
 Print Assumptions Handoff.unfinished_refuses.
+Print Assumptions FileRemount.remount_requires_drained_fresh_init.
+Print Assumptions FileRemount.previous_destroy_cannot_return_remounted_attachment.
 Print Assumptions Handoff.restarted_grant.
 Print Assumptions Handoff.recovered_grant.
 Print Assumptions Handoff.fenced_retirement_stays_busy.
@@ -66,7 +68,7 @@ Print Assumptions error_can_hide_commit.
 Print Assumptions lost_ring_cut_never_reenters.
 END
 rocq compile "$@" -output-directory . guest/Audit.v >audit.log
-[ "$(grep -cx 'Closed under the global context' audit.log)" = 45 ]
+[ "$(grep -cx 'Closed under the global context' audit.log)" = 47 ]
 for inc in write_address stable_reply; do
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$inc.out" > "$inc.inc"
     cmp "$inc.inc" "$here/../../crates/tidefs-guest-volume/src/$inc.inc"

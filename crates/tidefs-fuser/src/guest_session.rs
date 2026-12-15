@@ -12,6 +12,7 @@ pub struct GuestSession<FS: Filesystem> {
     state: DispatchState<FS>,
     frame: Vec<u8>,
     max: usize,
+    remount: bool,
 }
 
 impl<FS: Filesystem> GuestSession<FS> {
@@ -28,7 +29,15 @@ impl<FS: Filesystem> GuestSession<FS> {
             ),
             frame: Vec::new(),
             max: max_payload as usize,
+            remount: false,
         }
+    }
+
+    /// Allow a new INIT after a successful DESTROY. The carrier must have
+    /// drained both queues, and the filesystem must support reinitialization.
+    pub fn allow_remount(mut self) -> Self {
+        self.remount = true;
+        self
     }
 
     /// Run one checked request, returning the packed reply or an empty buffer
@@ -60,10 +69,13 @@ impl<FS: Filesystem> GuestSession<FS> {
         {
             return Err(bad());
         }
-        if !self.state.initialized && code != Op::FUSE_INIT as u32
-            || self.state.initialized && code == Op::FUSE_INIT as u32
-            || self.state.destroy_result.is_some()
-        {
+        let init = code == Op::FUSE_INIT as u32;
+        let reopening = self.state.destroy_result.is_some();
+        if reopening {
+            if !self.remount || !init || self.state.destroy_result != Some(Ok(())) {
+                return Err(bad());
+            }
+        } else if self.state.initialized == init {
             return Err(bad());
         }
         self.frame.resize(frame.len() + 7, 0);
@@ -73,7 +85,13 @@ impl<FS: Filesystem> GuestSession<FS> {
         let capture = CapturingSender::new();
         let request =
             Request::with_sender(RequestSender::Guest(capture.clone()), aligned).ok_or_else(bad)?;
+        if reopening {
+            self.state.restart_guest_mount();
+        }
         request.dispatch(&mut self.state);
+        if self.remount && matches!(self.state.destroy_result, Some(Err(_))) {
+            return Err(io::Error::other("guest filesystem destroy failed"));
+        }
         let reply = capture.take_data();
         if forget {
             return if reply.is_empty() {

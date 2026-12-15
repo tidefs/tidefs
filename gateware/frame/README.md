@@ -952,6 +952,13 @@ By default each port uses a separate Pool. In `file`, set `root_fd` to an
 inherited pipe containing exactly 32 root key bytes followed by EOF. Put
 no keys in the JSON.
 
+For a local filesystem, you can unmount it in Linux and mount the same tag
+again without detaching either virtio device. Keep the launcher running. The
+owner starts a fresh FUSE session only after a successful unmount and drained
+queues. Remounting does not return the Pool grant or reset either transport.
+To retire the attachment, still unbind the guest driver and fence the card
+before requesting handback. This does not apply to a quorum filesystem.
+
 For two datasets in one Pool, set top-level `shared_pool`
 to `true`. Both selections must name the same Pool UUID, name, and member
 roster, but use distinct datasets, ports, and enrolled histories. The

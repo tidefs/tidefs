@@ -17,20 +17,36 @@ pub fn run_named_guest(
         &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
     ) -> io::Result<()>,
 ) -> Result<u64, String> {
-    run_named_guest_with_owner(
+    serve_guest(
         config,
         persona,
+        false,
         false,
         |dataset, generation, _, dispatch| serve(dataset, generation, dispatch),
     )
 }
 
-/// The selected filesystem dispatcher and any additional dataset handles
-/// use the same mounted owner. The callback must release all handles on return.
+/// Serve successive Linux mounts on one LiteX attachment. The callback
+/// drains the lanes before each new INIT and releases its sibling handles on return.
 pub fn run_named_guest_with_owner(
+    config: MountConfig,
+    persona: (u32, u32),
+    writable_block_sibling: bool,
+    serve: impl FnOnce(
+        [u8; 16],
+        u64,
+        &SharedPoolDatasetOwner,
+        &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()>,
+) -> Result<u64, String> {
+    serve_guest(config, persona, writable_block_sibling, true, serve)
+}
+
+fn serve_guest(
     mut config: MountConfig,
     persona: (u32, u32),
     writable_block_sibling: bool,
+    remount: bool,
     serve: impl FnOnce(
         [u8; 16],
         u64,
@@ -105,6 +121,9 @@ pub fn run_named_guest_with_owner(
         persona.1,
         128 * 1024,
     );
+    if remount {
+        guest = guest.allow_remount();
+    }
     let mut barrier_failed = false;
     let identity = {
         let owner = shared_pool_owner.borrow();

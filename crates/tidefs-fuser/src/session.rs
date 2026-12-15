@@ -164,6 +164,20 @@ impl<FS: Filesystem> DispatchState<FS> {
         }
     }
 
+    pub(crate) fn restart_guest_mount(&mut self) {
+        debug_assert!(self.guest.is_some() && self.destroy_result == Some(Ok(())));
+        self.initialized = false;
+        self.proto_major = 0;
+        self.proto_minor = 0;
+        self.readiness = Arc::new(SessionReadiness::default());
+        self.abort_registry = AbortRegistry::default();
+        #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+        {
+            self.syncfs_requested = false;
+        }
+        self.destroy_result = None;
+    }
+
     /// Register a blocking operation and obtain an [`AbortHandle`].
     ///
     /// The caller should poll `handle.is_aborted()` inside any wait/retry
