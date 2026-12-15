@@ -56567,6 +56567,10 @@ the helper's exit status. The unused grant still returns, and a successor
 reads the unchanged bytes. Incomplete replies are refused and any excess
 descriptors are closed.
 
+**Taken — session 6952, verify a lost device after helper attachment.**
+Cut delivery after a real `fusermount3` attachment and check the original
+mount, exact grant return, and successor readback separately.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
