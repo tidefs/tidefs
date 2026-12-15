@@ -23881,8 +23881,10 @@ held `pwrite()` before dirty admission. A second Pool synced with two
 workers but waited with one. Worker and owner loss preserved the old
 bytes in the held Pool. All 24 reopens matched. The route only returns
 an exact packet to the receiver; dirty work still runs there. Keep the
-prototype off `master` and qualify useful shared work, cancellation, and
-matched performance before expanding it.
+prototype off `master`. The [interrupt follow-up](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#reply-to-an-interrupted-write-without-releasing-its-slot)
+returned `EINTR` before release and kept the slot charged. It covers
+cancellation before dirty admission, not during publication. Qualify
+useful shared work and matched performance before expanding the route.
 
 **Measured — experimental READ and close WRITE services run independently.**
 Across [six mounted trials](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#hold-one-service-while-the-other-completes-across-pools),

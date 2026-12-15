@@ -312,9 +312,12 @@ dirty admission, so it proves routing and custody but removes no storage
 work from the receiver. The next cut must carry useful, bounded write
 work without giving the worker authority over the predecessor, extent
 checksum, or selector. Keep native close and sync error boundaries.
-Test same-mount write progress and cancellation before widening the
-route, then price the complete persistence boundary against current FUSE
-and matched OpenZFS. Do not retain an extra copy or round trip solely to
+The [interrupt trial](../../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#reply-to-an-interrupted-write-without-releasing-its-slot)
+separates the kernel reply from slot release before dirty admission.
+Keep that distinction when introducing member work. Test same-mount
+write progress and interruption across the new dirty and publication
+boundaries. Price the complete persistence boundary against current
+FUSE and matched OpenZFS. Do not retain an extra copy or round trip solely to
 show that a host worker saw the request.
 
 The [on-demand read trial](../../validation/mounted-successor-ingress/README.md#measure-on-demand-read-handoff)

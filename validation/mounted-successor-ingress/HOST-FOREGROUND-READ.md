@@ -172,6 +172,38 @@ assumes the carrier establishes when the provider is done.
 | Rocq compile and kernel check | `ae0379f8bce0afc33ed6e08a0da8156cffdb082a72f0a790efb2b455e4811026` |
 | Linux | `7.0.0-44-generic` |
 
+## Reply to an interrupted WRITE without releasing its slot
+
+The Linux FUSE receiver replied `EINTR` to the exact pending `pwrite()`
+while the worker still held its request. A disjoint write on the same
+mount got `EAGAIN` until the terminal result arrived. After a successful
+drain, a fresh write to that disjoint file completed and synced. The
+canceled bytes never entered dirty admission. If the worker died after
+the interrupt, later writes got `EIO` and the owner kept the slot locked.
+In both cases the other Pool had already completed its own write and sync.
+
+The fixture calls libc `pwrite()` to avoid the language runtime restarting
+it after the signal. It tests interruption before dirty admission. It does
+not cover an interrupt racing with publication or arriving after a write
+has taken effect. The Rocq model checks that an exact interrupt retains
+the charge, a different tag does not change the request, and only exact
+terminal completion can free a canceled slot without dispatching it.
+
+Run the same `write-ingress.py` fixture from the branch below with
+`interrupt` or `interrupt-loss`. Three runs of each arm passed. The same
+build also passed three runs of each of the four original arms, for 18
+mounted runs and 36 byte-exact Pool reopens. The prototype still returns
+an exact packet without taking storage work off the receiver.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and model | `c4ceec6d378bf6e0ce37ff0e2365ccec457d255c` |
+| Mounted fixture | `1f38b8f0211fa72a82312e1ee28de6deb683aa20` |
+| Final mounted runs | `e41776456fabd21fcbd046c47b0ef22b4bac285dda401afd90388ed1ffdc4a0d` |
+| Binary and fixture manifest | `4bdf14eefadbf415302b16a8f8d8af373130f16278b4f6a4bc5221dd6d3c9945` |
+| Rocq compile and kernel check | `bb3ae8c8679ba73da55a3164d1bb86f68349cc2069076ac21363fd1eeb56806e` |
+| Linux | `7.0.0-44-generic` |
+
 ## Follow-up gate
 
 Make admission reliable for qualified reads, and test busy-owner and
