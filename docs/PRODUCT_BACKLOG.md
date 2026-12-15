@@ -31941,9 +31941,12 @@ verified partial admission and a one-page fallback in Pool and dataset
 activity. The text and JSON counters agree and reset on reimport.
 The cache still returns the same data and holds the same charges.
 
-**Taken — session 1550, fixed forward page reuse.**
-Count each extra page once on its first owner-cache hit while the original
-window remains intact. Keep the existing slot size and replacement policy.
+**Pool status counts first owner-cache hits on extra forward pages.**
+The [mounted check](../validation/local-read-progress/README.md#check-first-touches-on-forward-pages)
+counted three extra pages on their first hits and none on a repeat or
+one-page fallback. Both builds returned exact bytes and held the same
+cache charges. The count excludes kernel-only hits and stops when the
+original window changes layout.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

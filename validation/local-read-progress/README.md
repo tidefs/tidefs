@@ -310,6 +310,11 @@ three adjacent extra pages count once each, and a repeat on an extra page
 leaves the first-hit count unchanged. A one-page fallback adds no extra
 pages. Both builds must serve the same bytes and charge the same budget.
 
+On Linux 7.0.0-44, two rounds reversed build order. The Pool and dataset
+both reported three first hits and kept that total after the repeat.
+The one-page fallback stayed at zero. Each fresh import started at zero.
+The frame-boundary and eight-page fill checks still passed.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
