@@ -266,7 +266,7 @@ def measure(pool, body, offsets, instance, expected_payload=None):
 
 def main(args):
     require_private_runtime()
-    assert os.sysconf('SC_PAGE_SIZE') == PAGE and 1 <= args.rounds <= 8
+    assert os.sysconf('SC_PAGE_SIZE') == PAGE and 1 <= args.rounds <= 12
     configure('one')
     workers = Path('/run/tidefs/worker-slots')
     workers.mkdir(mode=0o755)
@@ -291,17 +291,23 @@ def main(args):
             pool.export()
             del pool.env['TIDEFS_CONTENT_CHUNK_SIZE']
             pools[width] = pool
-        # A fresh instance per traced batch prevents old requests from joining.
+        if args.compare:
+            # Both builds import the same media. Reverse the order every round.
+            arms = [('before', args.cli, False), ('after', args.compare, False)]
+        else:
+            # A fresh instance per traced batch prevents old requests from joining.
+            arms = [('plain', args.cli, False), ('traced', args.cli, True)]
         for seq in range(args.rounds):
             order = list(range(COUNT))
             random.Random(422 + seq).shuffle(order)
             offsets = [i * REGION + PAGE for i in order]
             for width in ((32, 128) if seq % 2 == 0 else (128, 32)):
-                for traced in ((False, True) if seq % 2 == 0 else (True, False)):
+                for label, cli, traced in (arms if seq % 2 == 0 else reversed(arms)):
                     pool = pools[width]
-                    pool.mount(f'{seq}-{traced}', '--read-only', '--active-worker-limit', '3')
+                    pool.cli = cli
+                    pool.mount(f'{seq}-{label}', '--read-only', '--active-worker-limit', '3')
                     try:
-                        with trace(args.cli, args.payload_stages) if traced else nullcontext() as instance:
+                        with trace(cli, args.payload_stages) if traced else nullcontext() as instance:
                             expected = width << 10 if args.payload_stages else None
                             result = measure(pool, body, offsets, instance, expected)
                     finally:
@@ -309,7 +315,8 @@ def main(args):
                     if not args.samples:
                         result['spans'] = {kind: {k: round(median(s[k] for s in spans), 2) for k in spans[0]}
                                            for kind, spans in result['spans'].items() if spans}
-                    print(json.dumps(dict(width_kib=width, traced=traced, round=seq, **result)), flush=True)
+                    arm = dict(build=label) if args.compare else {}
+                    print(json.dumps(dict(width_kib=width, traced=traced, round=seq, **arm, **result)), flush=True)
 
 
 if __name__ == '__main__':
@@ -318,9 +325,13 @@ if __name__ == '__main__':
     p.add_argument('scratch', type=Path)
     p.add_argument('--rounds', type=int, default=4)
     p.add_argument('--samples', action='store_true', help='report per-read times instead of medians')
-    p.add_argument('--payload-stages', action='store_true', help='split worker payload time by transfer and verification')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--payload-stages', action='store_true', help='split worker payload time by transfer and verification')
+    mode.add_argument('--compare', type=Path, help='run an untraced comparison on the same media')
     args = p.parse_args()
     args.cli = args.cli.resolve(strict=True)
+    if args.compare:
+        args.compare = args.compare.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     main(args)

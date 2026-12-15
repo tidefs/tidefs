@@ -32076,10 +32076,11 @@ intervals, not CPU profiles. Compare a verifier that retains all digest
 and receipt checks against the untraced mixed workload. No runtime
 policy changed.
 
-**Taken — session 1550, grouped frame digest inputs.**
-Test fewer hash updates for the same framed bytes. Preserve all digests,
-receipt checks, and durable bytes. Use matched untraced mixed reads as
-the performance gate.
+**Rejected — grouping small frame digest inputs did not establish a mounted gain.**
+The [untraced trial](../validation/local-read-progress/README.md#test-grouped-frame-digest-inputs)
+kept both digest inputs and read the same media in both directions. The
+mixed-read timing ranges overlapped at both widths. Keep the existing
+verifier and retain the same-media comparison for the next candidate.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

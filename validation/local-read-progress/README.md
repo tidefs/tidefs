@@ -411,6 +411,35 @@ elapsed intervals include any scheduling delays; syscall time is not
 physical I/O. Use the untraced workload to measure changes to the
 verifier and retain the independent frame and placement checks.
 
+### Test grouped frame digest inputs
+
+Run `mixed-read-stages.py WRITER SCRATCH --compare OTHER --rounds 12
+--samples` in a private mount namespace. `WRITER` seeds the two Pools;
+both builds then import the same media read-only. No trace probes run.
+Each batch verifies 128 scan reads, 128 warm reads, the file tail, and EOF.
+Reverse the binary arguments to check that the original can read media
+written by the candidate.
+
+The trial grouped the small framing fields passed to the production
+hasher. Both full digests still consumed their original ordered bytes,
+and the compact checksum and receipt checks stayed in place. The
+original binary used the local read path from `tidefs/tidefs@fcb014e3d9`.
+The candidate changed only the grouping on that path. The table shows
+batch elapsed time on Linux 7.0.0-44, including warm-reader coordination.
+
+| Media written by | Chunk width | Original, median (range), ms | Grouped inputs, median (range), ms |
+| --- | --- | ---: | ---: |
+| Original build | 32 KiB | 51.7 (45.3–64.4) | 49.5 (44.6–62.6) |
+| Original build | 128 KiB | 103.4 (98.6–123.8) | 101.8 (100.1–112.6) |
+| Grouped-input build | 32 KiB | 52.5 (48.2–56.0) | 51.6 (45.6–58.3) |
+| Grouped-input build | 128 KiB | 100.2 (93.7–152.8) | 102.8 (97.0–119.7) |
+
+The forced short-transfer fallback returned exact bytes. One 128 KiB
+batch on the original reader handled one request inline. The timing
+ranges overlapped, and the 32 KiB median moved in opposite directions
+when the other build wrote the media. The trial did not establish a
+repeatable mixed-read gain. No runtime change landed.
+
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
