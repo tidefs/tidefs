@@ -59996,6 +59996,12 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
+**Taken — FPGA gateware maintainer: remount the quorum LiteX filesystem export.**
+Check the same Linux unmount and second mount on the quorum file port. Keep
+the authenticated transport and exact writer grant through a clean remount;
+an unresolved edit must still prevent a new mount and grant return. Do not
+change the native `/dev/fuse` mount lifecycle.
+
 **Linux can remount a local LiteX virtio-fs export without resetting either device.**
 On the wide-DDR LiteX model with the installed TideFS launcher and owner,
 Linux 7.3.8 unmounted virtio-fs, read the unchanged sibling block payload,
