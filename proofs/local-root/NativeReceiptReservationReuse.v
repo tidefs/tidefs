@@ -138,3 +138,28 @@ Proof. exact (reopen_never_reuses_potentially_exposed_generations st a b p s out
 Print Assumptions reenter_keeps_exact_live_credit.
 Print Assumptions reentered_publish_does_not_refill_or_reuse.
 Print Assumptions reentry_does_not_carry_credit_across_a_cold_open.
+
+(* FUSE startup may move the existing refill before ingress. Neither
+   startup nor the reservation consumes a user receipt generation. *)
+Definition prepaid_start st through barrier readback : option custody :=
+  if live st && (durable st <? through) && barrier && readback
+  then Some (State (used st) through true) else None.
+
+Theorem prepaid_start_requires_verified_marker st through barrier readback next :
+  prepaid_start st through barrier readback = Some next ->
+  barrier = true /\ readback = true /\ used next = used st /\ durable next = through.
+Proof.
+  unfold prepaid_start. destruct (live st), (durable st <? through), barrier, readback;
+    simpl; intro H; try discriminate; inversion H; auto.
+Qed.
+
+Theorem prepaid_restart_skips_prior_ceiling st through next a b :
+  prepaid_start st through true true = Some next ->
+  can_stage (open_at (durable next)) a b -> through < a.
+Proof.
+  intros H Stage. apply prepaid_start_requires_verified_marker in H as [_ [_ [_ Bound]]].
+  unfold can_stage, open_at in Stage. simpl in Stage. rewrite Bound in Stage. lia.
+Qed.
+
+Print Assumptions prepaid_start_requires_verified_marker.
+Print Assumptions prepaid_restart_skips_prior_ceiling.

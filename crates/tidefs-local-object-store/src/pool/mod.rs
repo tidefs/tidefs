@@ -7658,6 +7658,19 @@ impl Pool {
         )
     }
 
+    /// Fund the first receipt on an ordinary writable singleton without
+    /// issuing any generation. The normal allocator still owns consumption.
+    pub fn prepay_local_mount_receipt(&mut self) -> Result<bool> {
+        if !self.raw_checkpoint_roster_ready() || !self.has_single_raw_checkpoint_inventory()
+            || self.next_placement_receipt_generation <= self.reserved_placement_receipt_generation_through
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("reserve first mounted receipt generation")?;
+        self.reserve_placement_receipt_generations(1)?;
+        Ok(true)
+    }
+
     /// Extend durable receipt-generation authority for a known batch before
     /// its raw append boundary starts. Individual allocations then cannot
     /// publish a high-water marker and sync a partially staged batch.

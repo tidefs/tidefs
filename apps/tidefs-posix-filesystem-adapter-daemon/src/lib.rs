@@ -2291,6 +2291,22 @@ fn start_mount(
         dataset_id,
         shared_pool_owner,
     } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root, false)?;
+    #[cfg(target_os = "linux")]
+    if mount && managed_root && !effective_mode.read_only
+        && std::env::var_os("TIDEFS_TEST_PREPAY_MOUNT_RECEIPT").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        let result = shared_pool_owner.borrow_mut()
+            .pool_runtime_mut("reserve first mounted receipt generation")
+            .and_then(|runtime| runtime.pool_mut().prepay_local_mount_receipt().map_err(Into::into));
+        if let Err(error) = result {
+            return Err(MountStartupError {
+                reason: format!("reserve first mounted receipt generation: {error}"),
+                // No session has started. Do not retry an uncertain marker
+                // write during close or advertise a clean export.
+                close_error: Some("first receipt reservation did not converge".into()),
+            });
+        }
+    }
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
     let live_owner_engine = adapter.engine_handle();
