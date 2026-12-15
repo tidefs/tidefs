@@ -627,10 +627,22 @@ passed a later sync hold. It refused earlier holds with the raw gate closed.
 The [next comparison](../../validation/local-read-progress/README.md#price-the-writable-read-completion-change)
 sampled receipt authorization closed at the two early sync holds, with the
 selector and transition bits clear. It did not qualify the candidate under
-unforced mixed load. Keep the early refusals. Before changing the protocol,
-trace the call that closed receipt authorization and show which authority
-an already-admitted read could retain across that call and its failure
-path. Do not infer this from the late completion alone.
+unforced mixed load. The [transition trace](../../validation/local-read-progress/README.md#trace-the-first-receipt-reservation-on-a-writable-import)
+identified the high-water reservation at both early holds. The first
+allocation after writable import starts above the prior owner's durable
+ceiling. A prior durable mutation moved its reservation ahead of one
+held read, but did not remove the write, barrier, or readback.
+
+Keep the guarded early path. The current pending state covers both an
+in-flight marker update and failure to finish that update. It grants no
+receipt issue in either case. An independent completion proposal needs
+its own evidence that the earlier selected view is still authorized:
+exact handle and view, live selector and layout authority, and an ordered
+way to stop admission on failure. Showing that one old file survived a
+failed reservation does not establish those conditions. If a separate
+proposal funds a reservation before foreground demand, charge that
+write, barrier, and readback to import or measured preparation. Refuse
+write admission if the earlier reservation cannot be verified.
 
 The first mounted gate must return the exact 256 KiB reply before releasing
 the sibling sync in all held pairs. Repeat the overwrite, truncate, rollback,

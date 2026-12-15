@@ -1954,6 +1954,47 @@ not physical media traffic. Batching needs a contiguous application
 range and does not change mutable kernel page retention or guarantee
 improvement for scattered loads.
 
+
+### Trace the first receipt reservation on a writable import
+
+The first receipt generation reservation after writable import closed
+receipt authorization at both early sync holds. A transition trace
+identified `extend_receipt_generation_reservation` as the caller that
+entered `ReservationPending`. In this fixture it extended the ceiling
+from 4,099 to 8,196. Writable import starts allocating above the previous
+durable ceiling. It does not reuse unspent numbers from the previous
+owner. The extension records and verifies a new marker before allowing
+new receipt issue.
+
+On the diagnostic branch, run `writable-read-reply.py CLI SCRATCH held`
+with `TIDEFS_TEST_TRACE_READ_GATE=1` and
+`TIDEFS_TEST_FIXED_REPLY_NTH_SYNC=1` or `2`. Use `independent` for hold `3`.
+Set the mode to `failed` to inject `EIO` at either early member barrier.
+For the warmed control, use `independent`, set the ordinal to `1`, and
+set `TIDEFS_TEST_PRIME_READ_RECEIPTS=1`. The primer creates and syncs a
+third file before the direct read opens. It is an ordinary mutation,
+not a runtime option or a way to avoid the reservation's cost.
+
+| Arm | Observed reply and recovery |
+| --- | --- |
+| First or second member sync held | The exact read finished its member transfers but waited. The reservation converged after release and reopened with the synced sibling. |
+| Third member sync held | The reservation had converged. The exact read replied before the sibling sync was released. Reopen kept the synced sibling. |
+| First or second member sync failed | The sync and the same-handle retry returned `EIO`. The previously admitted read returned exact bytes through the guarded path. Read-only reopen kept the sibling predecessor and the unchanged reader file. |
+| First member sync held after the primer | The trace showed one prior reservation and no new reservation during the measured request. The exact read replied before release and all three files matched after reopen. |
+
+The second ordinal was not isolated on the warmed route. It is not a
+second warmed data point. Ordinals in this fixture do not identify a
+stable storage interface. None of the runs measures production timing,
+power loss, or progress across Pool processes.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic source and mounted fixture | `b16b2b8c413b27018cdb9cf45781ebb99e3e6bd7` |
+| Initial mounted trace and failure runs | `0e544d26c2afcfb035607b4feaa19bb30ef3fa97c9edb03c72ecca1261181736` |
+| Final trace, retry, and primer runs | `74249491d0440425f25ac45291321869ea64be19762b429c1b31fca4e09058da` |
+| Binary and fixture manifest | `8d01e63209d37e7afc7e96ff0e6edf01e631dce220a23f5c58968bc0b2c330a5` |
+| Linux | `7.0.0-44-generic` |
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

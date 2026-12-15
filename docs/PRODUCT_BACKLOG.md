@@ -32604,10 +32604,13 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
-**Taken — Pavel Snajdr, mounted receipt authorization at early sync.**
-Trace the closing call and test a failed member barrier on the disposable
-writable direct READ fixture. Distinguish the existing selected read from
-a grant to issue a new receipt. Do not change runtime authority rules.
+**Measured — first writable receipt reservation blocks direct READ replies.**
+The [mounted transition trace](../validation/local-read-progress/README.md#trace-the-first-receipt-reservation-on-a-writable-import)
+identified the high-water reservation at both early sync holds. When
+we failed either barrier, the sibling's sync and retry returned `EIO`.
+Read-only reopen kept the predecessor. An earlier durable mutation moved
+that reservation out of one later held request. Keep the current fence
+and count the reservation cost wherever it runs.
 
 **Keep the writable direct READ completion change experimental.**
 The [held and unforced trials](../validation/local-read-progress/README.md#price-the-writable-read-completion-change)
