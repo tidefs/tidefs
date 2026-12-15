@@ -59989,12 +59989,16 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
-**Taken — FPGA gateware maintainer: remount the same local virtio-fs export.**
-Check ordinary Linux unmount and a fresh mount of the same installed card
-export without resetting PCI or retiring the Pool. Keep the paired
-virtio-blk device live, and preserve the distinction between an unmounted
-FUSE session and an attachment that can safely return its storage grant.
-This does not change the native clustered FUSE owner.
+**Linux can remount a local LiteX virtio-fs export without resetting either device.**
+On the wide-DDR LiteX model with the installed TideFS launcher and owner,
+Linux 7.3.8 unmounted virtio-fs, read the unchanged sibling block payload,
+and mounted the same tag again. It verified the previously linked temporary
+file, wrote and synced another file, and retired both attachments. A cold
+guest verified the files and block payload. The parent owner stopped at the
+second mount with `request after destroy`. The local owner now accepts only
+a fresh ordinary INIT after successful DESTROY and drained queues; it keeps
+the authenticated transport sequence and Pool grant. This does not change
+quorum filesystems or establish physical board acceptance.
 
 **A local Pool space refusal no longer stops the FPGA block attachment.**
 After the named Pool rejected a 64 KiB write before staging, Linux got
