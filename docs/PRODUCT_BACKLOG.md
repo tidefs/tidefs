@@ -31563,10 +31563,13 @@ cut worker read syscalls from six to three per 128 KiB request. The
 existing Pool and dataset report includes the charge and reuse; closing
 the file releases the entry. This does not establish a throughput gain.
 
-**Taken — session 1550, keep warm hits moving beside a fixed buffered page miss.**
-Use the existing pinned reader for an aligned full 4 KiB buffered request
-on the fixed local read-only mount. Check a held member read, cache fill,
-and the no-credit fallback. Keep the existing worker and reply limits.
+**Warm reads can finish beside a fixed buffered page miss.**
+The [mounted check](../validation/local-read-progress/README.md#check-progress-beside-a-fixed-buffered-page-miss)
+completed a warm hit while a cold 4 KiB read waited for its member.
+The baseline and the no-credit control waited for release. In three
+unstalled mixed batches per build, warm p95 fell from 1.12–1.13 ms to
+0.12–0.15 ms. The cold-only batches sent no reads to workers. The
+worker and reply limits did not change.
 
 **Warm reads can finish beside two fixed buffered misses.**
 In the [mounted check](../validation/local-read-progress/README.md#check-progress-beside-two-fixed-buffered-misses),

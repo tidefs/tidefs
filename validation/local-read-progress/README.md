@@ -119,6 +119,20 @@ release; the two controls must wait. Check the pending reply count and
 then verify the fill, the next cache hit, the short EOF, and a fresh
 reopen. The check does not apply to a writable or guest mount.
 
+On Linux 7.0.0-44 the warm hit took 0.69 ms while the member read
+was held. The baseline and the no-credit control took about 1 s,
+matching the time the test held the read. The existing two-request
+128 KiB fixture passed with the same build.
+
+For the unstalled comparison, each fresh read-only import read 96
+4 KiB pages, one per 128 KiB chunk, from the same file. The mixed
+batches paired each scan read with a warm read of another file after
+Linux page-cache advice. Across three batches per build, warm p95
+fell from 1.12–1.13 ms to 0.12–0.15 ms. Cold-only throughput ranged
+from 3.64–5.21 MiB/s before and 4.51–5.40 MiB/s after with zero worker
+handoffs on both builds. These ranges overlap. The mixed result
+measures overlap on one guest, not filesystem parity.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
