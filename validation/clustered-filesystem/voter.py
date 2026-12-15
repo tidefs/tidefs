@@ -232,6 +232,8 @@ def main():
                    help='fail the first unprivileged mount with a silent helper (pure FUSE CLI only)')
     p.add_argument('--lose-mount-channel', action='store_true',
                    help='drop the first real helper reply after attachment (pure FUSE CLI only)')
+    p.add_argument('--refuse-unmount-helper', action='store_true',
+                   help='fail the unprivileged SIGTERM holder detach helper (pure FUSE CLI only)')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
@@ -372,9 +374,10 @@ def main():
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--mount-identity-preflight'])
         if args != standalone:
             p.error('--mount-identity-preflight requires its own --mounted run')
-    if args.silent_mount_helper and args.lose_mount_channel:
+    helper_faults = (args.silent_mount_helper, args.lose_mount_channel, args.refuse_unmount_helper)
+    if sum(helper_faults) > 1:
         p.error('choose one mount helper failure')
-    if (args.silent_mount_helper or args.lose_mount_channel) and args.unprivileged_holder is None:
+    if any(helper_faults) and args.unprivileged_holder is None:
         p.error('mount helper failures require --unprivileged-holder')
     if args.byte_mount_path and args.unprivileged_holder is None:
         p.error('--byte-mount-path requires --unprivileged-holder')
@@ -382,6 +385,8 @@ def main():
         flags = ['--silent-mount-helper'] if args.silent_mount_helper else []
         if args.lose_mount_channel:
             flags.append('--lose-mount-channel')
+        if args.refuse_unmount_helper:
+            flags.append('--refuse-unmount-helper')
         if args.byte_mount_path:
             flags.append('--byte-mount-path')
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted',
@@ -1603,6 +1608,7 @@ def main():
                     shutil.copyfile(value, copy)
                     os.chown(copy, uid, gid)
                     argv[index] = copy
+                refuse_unmount = args.refuse_unmount_helper and action == 'signal'
                 env = None
                 if action == 'helper refusal':
                     bin_dir = args.work / 'refusing-helper'
@@ -1646,6 +1652,21 @@ sys.exit(42)
                     env = dict(os.environ, PATH=f'{bin_dir.resolve()}:{os.environ["PATH"]}')
                     if args.lose_mount_channel:
                         env['TIDEFS_TEST_REAL_MOUNT_HELPER'] = str(helper.resolve(strict=True))
+                elif refuse_unmount:
+                    bin_dir = args.work / 'refusing-unmount'
+                    bin_dir.mkdir()
+                    bin_dir.chmod(0o755)
+                    shim = bin_dir / 'fusermount3'
+                    shim.write_text('''#!/usr/bin/python3
+import os, sys
+if sys.argv[1:4] == ['-u', '-q', '-z']:
+    sys.exit(43)
+helper = os.environ['TIDEFS_TEST_REAL_MOUNT_HELPER']
+os.execv(helper, [helper, *sys.argv[1:]])
+''')
+                    shim.chmod(0o755)
+                    env = dict(os.environ, PATH=f'{bin_dir.resolve()}:{os.environ["PATH"]}',
+                               TIDEFS_TEST_REAL_MOUNT_HELPER=str(helper.resolve(strict=True)))
                 with mount_log.open('wb') as out:
                     holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env, **persona)
                 mounted.append((target, holder, mount_log))
@@ -1695,15 +1716,20 @@ finally:
 '''
                     sp.run([sys.executable, '-B', '-c', read_sync, target, DATA.hex()],
                            check=True, timeout=10, **persona)
+                    identity = mount_identity(target) if refuse_unmount else None
+                    if refuse_unmount:
+                        require(identity is not None, 'fixture did not observe the original mount')
                     if action == 'signal':
                         holder.terminate()
                     else:
                         sp.run([helper, '-u', '--', target], check=True, timeout=5, **persona)
                     status = holder.wait(timeout=15)
                     remaining = mount_identity(target)
-                    require(status == 0 and remaining is None,
-                            f'unprivileged mount exit {status}, remaining mount {remaining!r}: '
-                            f'{mount_log.read_text()}')
+                    require(status == 0 and remaining == identity,
+                            f'unprivileged mount exit {status}, expected remaining mount {identity!r}, '
+                            f'got {remaining!r}: {mount_log.read_text()}')
+                    if refuse_unmount:
+                        stranded = target, identity
                 leader, _ = current_leader()
                 rows = tuple(journal_commands(journal(leader), committed_only=True))
                 require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
@@ -1725,6 +1751,12 @@ finally:
                             f'wrong silent helper diagnostic: {mount_log.read_text()}')
                     outcome = 'disconnected mount still attached' if stranded else 'no attachment'
                     print(f'silent helper exit 42: {outcome}, grant {number} returned at {rows[-1][1]}', flush=True)
+                elif refuse_unmount:
+                    message = mount_log.read_text()
+                    require('FUSE unmount helper failed for ' in message and 'fusermount3: exit status: 43' in message,
+                            f'missing unmount helper failure after exact grant return: {message}')
+                    print(f'unmount helper exit 43 reported; original mount still attached, '
+                          f'grant {number} returned at {rows[-1][1]}', flush=True)
                 else:
                     description = 'signal at a non-UTF-8 path' if args.byte_mount_path and number == 2 else action
                     print(f'unprivileged {description}: exact bytes, file and directory fsync, '
@@ -1734,7 +1766,7 @@ finally:
                 require(mount_identity(target) == identity, 'successors changed the disconnected mount')
                 sp.run(['umount', '-c', target], check=True, timeout=5)
                 require(mount_identity(target) is None, 'fixture did not detach the disconnected mount')
-                print('original mount stayed attached through both successor handbacks; fixture detached it', flush=True)
+                print('original mount stayed attached through successor handback; fixture detached it', flush=True)
             return
         if args.observation_phase:
             target, holder, log = first = start_mount(1)

@@ -119,7 +119,8 @@ fn fuse_unmount_pure(mountpoint: &CStr) {
         }
     }
 
-    let mut builder = Command::new(detect_fusermount_bin());
+    let helper = detect_fusermount_bin();
+    let mut builder = Command::new(&helper);
     builder.stdout(Stdio::piped()).stderr(Stdio::piped());
     builder
         .arg("-u")
@@ -128,9 +129,20 @@ fn fuse_unmount_pure(mountpoint: &CStr) {
         .arg("--")
         .arg(OsStr::from_bytes(mountpoint.to_bytes()));
 
-    if let Ok(output) = builder.output() {
-        debug!("fusermount: {}", String::from_utf8_lossy(&output.stdout));
-        debug!("fusermount: {}", String::from_utf8_lossy(&output.stderr));
+    match builder.output() {
+        Ok(output) => {
+            if !output.status.success() {
+                tidefs_diagnostic_output::message(format_args!(
+                    "FUSE unmount helper failed for {mountpoint:?}: {helper}: {}",
+                    output.status
+                ));
+            }
+            debug!("fusermount: {}", String::from_utf8_lossy(&output.stdout));
+            debug!("fusermount: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Err(error) => tidefs_diagnostic_output::message(format_args!(
+            "FUSE unmount helper failed for {mountpoint:?}: {helper}: {error}"
+        )),
     }
 }
 

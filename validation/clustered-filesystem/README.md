@@ -2492,6 +2492,19 @@ at index 12. Voter journals agree and member bytes stay unchanged.
 
 This fixes pathname encoding, not mount identity after a move or replacement.
 
+### Check an unmount helper failure after stopping the writer
+
+With a pure Linux CLI built without libfuse, add `--refuse-unmount-helper`
+to `--mounted --unprivileged-holder UID` in a private Linux namespace.
+The second holder mounts through real `fusermount3`. After `SIGTERM`, its
+helper exits 43 without unmounting. The old holder returned its grant and
+reported no cleanup error. The fixed holder reports the failed helper and
+its exit status while still returning grant 2 at index 9. Its original
+mount stays attached. A successor reads and syncs the exact bytes and
+returns grant 3 at index 12. The fixture then removes the original mount
+at its unchanged path. The diagnostic does not retry detach or change
+the grant return rules.
+
 ### Check a mount helper that sends no descriptor
 
 With a pure Linux CLI built without libfuse, add `--silent-mount-helper`

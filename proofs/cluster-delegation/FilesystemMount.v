@@ -202,6 +202,14 @@ Theorem fusermount_unmount_uses_original_path (resolve : list nat -> option nat)
   resolve (fusermount_unmount_arg path) = resolve path.
 Proof. reflexivity. Qed.
 
+(* Helper failure is a diagnostic, not a change to the grant return gate. *)
+Definition fusermount_stop_outcome helper_succeeded state destroyed :=
+  (negb helper_succeeded, may_return state destroyed).
+
+Theorem fusermount_failure_reports_without_changing_return state destroyed :
+  fusermount_stop_outcome false state destroyed = (true, may_return state destroyed).
+Proof. reflexivity. Qed.
+
 (* The parent keeps close-on-exec set. Only the helper's pre-exec step
    clears the bit in that child's descriptor table. *)
 Definition fusermount_socket_for_child (socket : nat) (helper prepared : bool) :=
