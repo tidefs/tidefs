@@ -61188,11 +61188,13 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — snajpagent a9a267b5: order dual-quorum card admission.**
-Do not open a filesystem writer until the launcher has the exact prepared
-block grant. Check whether a refused block admission strands the otherwise
-healthy file side. Preserve the existing unused block return on file refusal
-and retain both reservations after an unacknowledged `BOOT`.
+**Dual-quorum card startup leaves the file side untouched on block refusal.**
+With two real TideFS quorums, the previous launcher reserved the file
+writer even though the block owner refused admission and no `BOOT` was sent.
+The launcher now receives the prepared block grant before starting the file
+owner. The same check verified that a later file refusal returned the exact
+unused block grant, and that an unacknowledged `BOOT` left both reservations
+intact. This checks launcher and voter behavior, not physical card startup.
 
 **Taken — snajpagent a9a267b5: install the read-only SUME PCI preflight.**
 Ship the existing two-function PCI check in the default Linux package so an
