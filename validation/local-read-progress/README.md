@@ -296,6 +296,11 @@ fixture checks one partial fill and one fallback with the same exact
 bytes and charges on both builds. It checks Pool and dataset counters
 in text and JSON, and confirms that a new import starts at zero.
 
+Both attempts offered 28 KiB beyond the requested page. With space for
+four pages, the cache retained 12 KiB extra and recorded no fallback.
+With space for one page, it retained no extra bytes and recorded one
+fallback. Both builds returned exact bytes and held the same charges.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
