@@ -638,6 +638,27 @@ Definition pending_sync live exact receipt barrier :=
 
 Inductive sync_failure := PendingEditFailure | BarrierFailure.
 
+Inductive native_sync_reply := SyncConfirmed | SyncInterrupted | SyncFailed (phase : sync_failure).
+
+Definition native_sync_result (pending exact confirmed stopped majority : bool) :=
+  let after_confirmation :=
+    if pending then resolve Pending exact confirmed else Idle in
+  (after_confirmation,
+   match after_confirmation with
+   | Pending => SyncFailed PendingEditFailure
+   | _ => if stopped then SyncInterrupted
+          else if majority then SyncConfirmed else SyncFailed BarrierFailure
+   end).
+
+Theorem stopped_sync_does_not_replace_exact_confirmation exact confirmed majority :
+  native_sync_result true exact confirmed true majority = (Idle, SyncInterrupted) <->
+  exact = true /\ confirmed = true.
+Proof. destruct exact, confirmed; simpl; intuition discriminate. Qed.
+
+Theorem stopped_sync_barrier_is_not_a_sync_receipt majority :
+  native_sync_result false false false true majority = (Idle, SyncInterrupted).
+Proof. reflexivity. Qed.
+
 (* Label the error where it occurred. A failed receipt cannot be confused
    with failure at the final barrier, even if both have the same errno. *)
 Definition sync_failure_phase (pending confirmed majority : bool) : option sync_failure :=

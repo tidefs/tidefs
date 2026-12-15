@@ -29,6 +29,7 @@ set -- "$@" stopped_capture_returns_no_handle stop_does_not_change_sync_only_ope
 set -- "$@" stopped_metadata_publishes_no_result_and_preserves_return_gate stopped_root_observation_preserves_fixed_recovery_attrs
 set -- "$@" stopped_write_inode_check_cannot_admit_overwrite
 set -- "$@" stopped_resize_inode_check_cannot_admit_resize stopped_name_check_cannot_admit_rename
+set -- "$@" stopped_sync_does_not_replace_exact_confirmation stopped_sync_barrier_is_not_a_sync_receipt
 set -- "$@" foreign_fuse_device_sends_no_writer_request
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return

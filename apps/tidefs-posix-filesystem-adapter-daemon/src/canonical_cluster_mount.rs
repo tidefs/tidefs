@@ -741,9 +741,21 @@ impl Adapter<'_, '_> {
     fn sync_queue(&mut self, operation: &str, reply: ReplyEmpty) {
         // A fenced mount cannot start another edit. A refusal here belongs
         // to that pending edit, never to a later request or a plain barrier.
-        let sync = self.queue.sync(|| self.report.writes_need_remount = false);
+        let stop_fd = self.stop;
+        let stop = async move {
+            if let Some(fd) = stop_fd {
+                // Leave the signal pending for the session loop.
+                fd.readable().await.map(|_| ())
+            } else {
+                std::future::pending().await
+            }
+        };
+        let sync = self
+            .queue
+            .sync_until_barrier_stop(|| self.report.writes_need_remount = false, stop);
         match self.runtime.block_on(sync) {
-            Ok(()) => reply.ok(),
+            Ok(true) => reply.ok(),
+            Ok(false) => reply.error(libc::EINTR),
             Err(error) => {
                 self.report.first_sync_failure.get_or_insert_with(|| {
                     let (phase, error) = match error {

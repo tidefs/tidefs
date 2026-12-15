@@ -99,6 +99,12 @@ submitting an edit. Stop does not interrupt an admitted edit or change
 recovery of a pending outcome. The holder follows the existing session
 teardown and exact grant-return path.
 
+Native sync confirms any saved edit before checking for a stop signal.
+A stop can interrupt the final read-only quorum check with `EINTR`, but
+does not undo a confirmed edit or count as a successful sync. Keep the
+retry budget shared between confirmation and the final check. Guest
+sync does not observe the native stop signal.
+
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after
 leader loss left both surviving voters with the old grant. The mount
 process tried each route once and exited after 106 ms. Even after the

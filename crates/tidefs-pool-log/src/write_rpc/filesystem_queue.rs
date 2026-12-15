@@ -309,6 +309,18 @@ impl FilesystemQueue<'_> {
     /// Report a definitive refusal before the independent barrier: even if
     /// that barrier fails, the rejected edit is no longer pending.
     pub async fn sync(&mut self, on_refused: impl FnOnce()) -> Result<(), FilesystemSyncError> {
+        self.sync_until_barrier_stop(on_refused, std::future::pending())
+            .await
+            .map(|_| ())
+    }
+
+    /// Confirm any saved edit first, then race only the read-only barrier
+    /// against stop. Return false on stop, not a successful sync receipt.
+    pub async fn sync_until_barrier_stop(
+        &mut self,
+        on_refused: impl FnOnce(),
+        stop: impl std::future::Future<Output = io::Result<()>>,
+    ) -> Result<bool, FilesystemSyncError> {
         let start = Instant::now();
         if self.pending.is_some() {
             let reply = self
@@ -325,10 +337,14 @@ impl FilesystemQueue<'_> {
                 on_refused();
             }
         }
-        self.observe_through_election(start, FilesystemObservation::Barrier, false)
-            .await
-            .map(|_| ())
-            .map_err(FilesystemSyncError::Barrier)
+        tokio::select! {
+            biased;
+            stopped = stop => stopped.map(|()| false),
+            result = self.observe_through_election(start, FilesystemObservation::Barrier, false) => {
+                result.map(|_| true)
+            }
+        }
+        .map_err(FilesystemSyncError::Barrier)
     }
 
     /// Retry a retained read only through a likely leader loss. Metadata
