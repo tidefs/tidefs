@@ -246,3 +246,21 @@ Proof. unfold retain_pinned_manifest. now rewrite Bool.andb_false_r. Qed.
 
 Print Assumptions retained_pinned_manifest_fits_budget.
 Print Assumptions stale_pinned_manifest_does_not_retain.
+
+(* The held index prices the entire request, including framing. Narrower
+   payloads use the same end bound and a complete transfer witness. *)
+Definition vectored_frame_ok start payload framing data_end received :=
+  ((32 * 1024 <=? payload) && (payload <=? 256 * 1024)
+    && (start + (framing + payload) <=? data_end)
+    && (received =? framing + payload))%bool.
+
+Theorem complete_vectored_frame_stays_within_index start payload framing data_end received :
+  vectored_frame_ok start payload framing data_end received = true ->
+  received = framing + payload /\ start + received <= data_end.
+Proof.
+  unfold vectored_frame_ok. rewrite !Bool.andb_true_iff.
+  intros [[[_ _] Bound] Received].
+  apply Nat.leb_le in Bound. apply Nat.eqb_eq in Received. lia.
+Qed.
+
+Print Assumptions complete_vectored_frame_stays_within_index.

@@ -41,7 +41,7 @@ def manifest_stats(pool, *, check_text=False):
     return stats
 
 
-def main(cli, scratch, reference, reference_rate, check_status, short_frame, buffered, large):
+def main(cli, scratch, reference, reference_rate, check_status, short_frame, buffered, large, narrow):
     require_private_runtime()
     configure('two' if check_status or large else 'one')
     workers = Path('/run/tidefs/worker-slots')
@@ -56,7 +56,7 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
     with tempfile.TemporaryDirectory(prefix='pinned-manifest-', dir=scratch) as work, ExitStack() as stack:
         pool = Pool(cli, Path(work) / 'pool', b's')
         stack.callback(pool.close)
-        if large:
+        if large or narrow:
             pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(32 << 10)
         pool.seed()
         pool.mount('seed-large')
@@ -66,7 +66,7 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                 assert writer.write(data[i:i + 4 * span]) == 4 * span
             os.fsync(writer.fileno())
         pool.export()
-        if large:
+        if large or narrow:
             del pool.env['TIDEFS_CONTENT_CHUNK_SIZE']
         if short_frame:
             probe = Path(work) / 'stall.so'
@@ -150,7 +150,8 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                 if reference_rate is not None:
                     assert rate < reference_rate, (rate, reference_rate, requests, deferred)
                 details = dict(worker_read_syscalls=requests, deferred=deferred, busy=busy,
-                               syscalls_per_worker_read=rate, short_frame=short_frame)
+                               syscalls_per_worker_read=rate, short_frame=short_frame,
+                               chunk_32k=narrow)
                 if buffered:
                     stats = manifest_stats(pool)
                     if reference_rate is None:
@@ -192,11 +193,15 @@ if __name__ == '__main__':
     mode.add_argument('--large', choices=('legacy', 'retained', 'oversize'),
                       help='check 32 KiB chunks and the chosen manifest retention case')
     parser.add_argument('--buffered', action='store_true', help='use buffered 128 KiB reads')
+    parser.add_argument('--chunk-32k', action='store_true', help='test a short payload transfer with 32 KiB chunks')
     args = parser.parse_args()
     assert __debug__
+    if args.chunk_32k and not args.short_frame:
+        parser.error('--chunk-32k requires --short-frame')
     if args.large and args.buffered:
         parser.error('--large uses direct reads; check buffered reads with fixed-read-chunk-width.py')
     if args.buffered and (args.short_frame or args.reference is not None):
         parser.error('--buffered supports --check-status and --reference-rate')
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-         args.reference, args.reference_rate, args.check_status, args.short_frame, args.buffered, args.large)
+         args.reference, args.reference_rate, args.check_status, args.short_frame, args.buffered,
+         args.large, args.chunk_32k)

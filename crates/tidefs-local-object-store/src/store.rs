@@ -13434,7 +13434,7 @@ impl LocalObjectStore {
         file: &File, path: &Path, location: ObjectLocation, data_end: u64,
     ) -> Option<Result<DecodedStoredRecord>> {
         // Bound both the allocation and the one transfer by the held index.
-        if !(64 * 1024..=256 * 1024).contains(&location.payload_len) {
+        if !(32 * 1024..=256 * 1024).contains(&location.payload_len) {
             return None;
         }
         let len = Self::checked_record_total_len_u64(location.payload_len);
@@ -16768,6 +16768,13 @@ mod block_device_open_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn vectored_raw_payload_checks_the_complete_indexed_frame() {
+        for size in [32 * 1024, 128 * 1024, 256 * 1024] {
+            check_vectored_raw_payload(size);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_vectored_raw_payload(size: usize) {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);
         let mut store = LocalObjectStore::open_block_device_writable_existing(
@@ -16776,7 +16783,7 @@ mod block_device_open_tests {
             block_test_identity(),
         ).unwrap();
         let key = ObjectKey::from_name(b"vectored raw data record");
-        let payload = vec![0x6a; 128 * 1024];
+        let payload = vec![0x6a; size];
         store.put_pool_internal(key, &payload).unwrap();
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
@@ -16788,6 +16795,10 @@ mod block_device_open_tests {
         assert_eq!(vectored(end).unwrap().unwrap(), (payload.clone(), 0));
         assert_eq!(split().unwrap(), (payload, 0));
         assert!(vectored(end - 1).is_none());
+        for payload_len in [32 * 1024 - 1, 256 * 1024 + 1] {
+            let outside = ObjectLocation { payload_len, ..location };
+            assert!(LocalObjectStore::try_read_vectored_raw_frame(file, &image, outside, u64::MAX).is_none());
+        }
         for offset in [location.record_offset, location.payload_offset, location.payload_offset + location.payload_len] {
             let mut original = [0];
             file.read_exact_at(&mut original, offset).unwrap();

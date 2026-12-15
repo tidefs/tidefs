@@ -928,8 +928,9 @@ from fewer member reads.
 ### Fetch a pinned chunk without moving its payload
 
 The contiguous trial reduced worker read syscalls but did not improve
-mixed reads; it also moved every verified payload. Keep the 64–256 KiB
-admission bound. Read a selected chunk's header and tail into two
+mixed reads; it also moved every verified payload. The pinned worker
+uses vectored transfers for indexed payloads of 32–256 KiB. Read a
+selected chunk's header and tail into two
 buffers, in one Linux positioned vectored transfer. Derive their lengths
 from the held index. Leave the verified payload in its original buffer.
 
