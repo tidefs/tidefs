@@ -105,7 +105,7 @@ left the member unchanged. Rocq checked the slot and order model in
 model. The held test isolates software admission, not physical storage
 service. Fresh open, writable FUSE under checkpoint pressure, mixed-load
 latency and OpenZFS parity were not measured in this slice. Leave the
-writable change off `master` pending mixed-load qualification.
+writable change off `master`: the mixed-load qualification below failed.
 
 Run `validation/local-read-progress/scrub-pin.py CLI SCRATCH shared`
 for the candidate and the same script with `exclusive` for the control.
@@ -121,6 +121,70 @@ The script compiles the member hold hook from the same directory.
 | Store tests | `0f1accf02746b02d0009d180058a7d6da6def5018be1333af45a610bf9eea6a3` |
 | Rocq compile and kernel check | `5b1570a987d643d85a6fd96fcabb0f6477e6d572f02d89664901edda6523a3e2` |
 | Binary and fixture manifest | `12e3c22d64eb8f915200b17effb71aeaf720e680c1bd6de1e4e0f65feaf25f78` |
+| Linux | `7.0.0-44-generic` |
+
+
+## Measure mixed service on writable imports
+
+Do not ship shared writable scrub admission from these results. The
+foreground-only controls missed deadlines at both offered loads. Guest
+CPU steal ranged from 23.46% to 37.28% across the matrix and varied even
+when scrub was absent. The mixed rows do not isolate the cost of the pin.
+
+Each two-second window used a fresh writable singleton on a 256 MiB file
+member. The foreground offered exact 256 KiB direct reads on a preopened
+handle at 5 or 10 ms intervals, with one syscall outstanding. The loop kept
+its original offer times when a read ran late. This measures a serial reader
+falling behind, not a population of kernel requests queued in parallel.
+Scrub ran complete `pool scrub --json` commands sequentially where selected.
+The fixture counted only bytes and scans completed within the window for
+throughput. It included late replies in deadline and latency calculations.
+The mounted content was 3 MiB and the backing filesystem was not forced
+cold; the comparison does not establish physical-device service times.
+
+Three rounds rotated read-only load, scrub-only load, and the mixed load,
+and alternated which pin policy ran first. All 36 rows matched every
+foreground read and reopened both files byte-exact after an owner kill.
+Each completed scrub reported 26 clean blocks without repair. The table
+reports medians across the three runs for each setting. A dash means the
+load did not issue that operation.
+
+| Offer period (ms) | Load | Pin | Missed reads | Read MiB/s | Offer-to-reply p95 (ms) | Complete scans in 2 s |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 5 | Read only | Exclusive | 305/400 | 49.75 | 220.34 | — |
+| 5 | Read only | Shared candidate | 278/400 | 48.50 | 158.86 | — |
+| 5 | Scrub only | Exclusive | — | — | — | 29 |
+| 5 | Scrub only | Shared candidate | — | — | — | 28 |
+| 5 | Mixed | Exclusive | 283/400 | 49.00 | 117.90 | 34 |
+| 5 | Mixed | Shared candidate | 400/400 | 39.38 | 550.01 | 27 |
+| 10 | Read only | Exclusive | 76/200 | 24.75 | 94.26 | — |
+| 10 | Read only | Shared candidate | 168/200 | 21.88 | 461.18 | — |
+| 10 | Scrub only | Exclusive | — | — | — | 24 |
+| 10 | Scrub only | Shared candidate | — | — | — | 29 |
+| 10 | Mixed | Exclusive | 141/200 | 24.62 | 153.99 | 27 |
+| 10 | Mixed | Shared candidate | 109/200 | 23.62 | 98.96 | 29 |
+
+The 10 ms mixed candidate cut observed misses and completed two more
+scans at the median, but it counted fewer read bytes within the window.
+The 5 ms mixed candidate lost both read and scrub throughput. Neither row
+qualifies mixed service. OpenZFS was not measured: this test compares two
+TideFS pin policies, and its mounted-content scrub does not match whole-Pool
+verification. Before revisiting this experiment, require a foreground-only
+load that meets its deadline on stable backing. Then compare a common
+verification scope and report read and verification work together.
+
+Run `validation/local-read-progress/scrub-service.py CLI SCRATCH LOAD PERIOD`
+from the experiment branch. `LOAD` is `read`, `scrub`, or `mixed`, and
+`PERIOD` is `5` or `10` in milliseconds. Use a disposable guest and a fresh
+private tmpfs at `/run` for each process.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime and service fixture | `77565fe4d01bb8aa2af18b89b389799fb50fe3f3` |
+| Control source | `c977545a72fa7ef456908b5002c3e499a9c4a8f5` |
+| Result log with per-operation samples | `9f4415df7428c93abf56c4ac7e8563d241fc6a1372d4faf42833e1c96f9369f2` |
+| Binary and fixture manifest | `2fd8a67c0a5137c673ea7246c00a131890e5579d4a8650c805709021bc0cdcb1` |
+| Guest runner | `060e7cb5612f4b20a99e37003de16d48320dccadfb20a901849f42d20795db86` |
 | Linux | `7.0.0-44-generic` |
 
 ## Measure read deadlines while scrub runs

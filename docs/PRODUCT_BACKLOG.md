@@ -29600,17 +29600,14 @@ when a scrub worker held the exclusive pin. Fresh admission waited in both
 arms. All six scrubs passed and both files reopened exactly. This isolates
 a software wait, not storage-queue interference. No runtime change.
 
-**Taken — Pavel Snajdr, writable singleton scrub service.** Compare
-ordinary preopened direct reads and complete mounted scrubs under paced
-mixes, with foreground-only and scrub-only controls. Compare the shared
-and exclusive pin policies with the same backing and exact reopen.
-
-**Verified on an experimental branch — writable singleton scrub pin.**
-In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-a-pin-on-a-quiet-writable-singleton),
-a preopened direct READ finished during a held scrub wave with a shared
-pin and waited with the control's exclusive pin. A Store test with real
-checkpoint pressure kept the exclusive pin. Leave the writable change
-off `master` until mixed foreground and scrub service is measured.
+**Keep the writable singleton scrub pin experimental.**
+[Held-wave pairs](../validation/mounted-scrub-workers/README.md#share-a-pin-on-a-quiet-writable-singleton)
+showed that one shared slot lets a preopened direct READ finish without
+waiting for scrub. The [paced comparison](../validation/mounted-scrub-workers/README.md#measure-mixed-service-on-writable-imports)
+did not qualify that change for release. Both foreground-only loads missed
+deadlines, and the shared pin delivered less foreground data in both mixed
+loads. Do not spend more work on pin policy without a stable baseline that
+meets the foreground deadline.
 
 **Read-only singleton scrub shares its member pin.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
