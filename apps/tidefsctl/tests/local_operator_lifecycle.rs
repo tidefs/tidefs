@@ -15909,6 +15909,24 @@ fn live_volume_destroy_receipt_names_the_removed_volume_and_preserves_its_siblin
     let sibling = format!("{}/sibling", pool.name);
     let created = json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
     let wanted = json(ctl().args(["volume", "create", &sibling, "--size", "4MiB"]));
+    let snapshot = format!("{volume}@retained");
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let inventory = || json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    let before = inventory();
+    let refusal = |flags: &[&str]| {
+        let output = ctl().args(["volume", "destroy", &volume, "--json"])
+            .args(flags).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("id").is_none() && report.get("reclaim").is_none(), "{report}");
+        report["error"].as_str().unwrap().to_owned()
+    };
+    let ordinary = refusal(&[]);
+    assert!(ordinary.contains("volume has snapshots; destroy them before destroying the volume"), "{ordinary}");
+    assert_eq!(refusal(&["--force"]), ordinary);
+    assert_eq!(inventory(), before);
+    success(ctl().args(["snapshot", "destroy", &snapshot]).output().unwrap());
     let receipt = json(ctl().args(["volume", "destroy", &volume]));
     assert_eq!(receipt["pool_uuid"], created["pool_uuid"], "{receipt}");
     assert_eq!(receipt["pool_name"], pool.name, "{receipt}");
