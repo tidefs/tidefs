@@ -70,7 +70,9 @@ static void stamp(int fd, const char *event)
 
 static void large(int dir, const char *phase, int arm)
 {
-    const off_t prior = arm == 3 ? 471040 : before_cut;
+    /* The 116th 4 KiB write still fits the genesis window. The next
+     * growth graph must rotate, not merely consume a new root receipt. */
+    const off_t prior = arm == 3 ? 116 * 4096 : before_cut;
     const size_t added = arm == 3 ? append_len : grain;
     char data[4096];
     if (!strcmp(phase, "growseed")) {

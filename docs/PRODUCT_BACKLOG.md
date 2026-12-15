@@ -15763,11 +15763,23 @@ and BusyBox were separate pinned test inputs, not x86 package outputs.
 | `m4-b851-current-guest.Uclhas` first matrix manifest | `004107947ef2b942b60fbc88328e5985d2d910d8459a532cf0d50e3abb23967b` |
 | `m4-b851-current-guest.96XBB2` virtiofs replay manifest | `883722fa884c804ec0643808f2d99d85f6bb81f35e39d8f0924a42f19edb02b3` |
 
-**Taken — session b851, installed native rollover-growth validation.**
-Restore a seed that provably forces the next growth across the native
-append window. Keep both interrupted span switches, exact old bytes after
-refusal, and the next write after the successful switch. Then resume the
-full native matrix on the already pinned package.
+The rollover-growth row now passes. A 475,136-byte seed left both span
+selectors at generation 1 and the next grow plus create selected generation
+2. Faulting either span-selector write refused the growth; FUSE reopened
+the old length and bytes. `m3-b851-rollover-faults.qjShEV` manifest SHA-256:
+`bc3ea0f94d1053d72593c684a2922dd0aeca22d77f95645bdecefe363df7a368`.
+The full native VFS run passed this row and stopped at a separate
+range-overwrite fault assertion. It expected the first changed bytes to
+be an appended record, but the witness now changes in the same barrier
+as the complete data, entry and head. `m3-b851-current-host-full.XdsmiI`
+retains the compressed media and console; stop log SHA-256:
+`4ca0a093ed59ff5c7146daa79f5f3cc1f0347e06d9952ed1fd359b88bc717e6d`.
+
+**Taken — session b851, installed native range selector fault and reopen.**
+Check the zero-write arm and the exact witness-only cut before either
+normal selector changes, with and without an acknowledged predecessor
+overwrite. Keep the mounted fencing, non-mutating reader and successful
+writable continuation checks; rerun the full native VFS matrix.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
