@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""The real ARM64 virtiofs client for the isolated three-voter process fixture."""
+"""The real Linux virtiofs client for the isolated three-voter process fixture."""
 import array
 import os
 from pathlib import Path
@@ -18,7 +18,9 @@ def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry
     patch = b'persisted by virtiofs'
     expected = (patch + DATA[len(patch):]).ljust(640, b'\0')
     reset = runpy.run_path(str(HERE.parent / 'guest-virtiofs/reset.py'))
-    with tempfile.TemporaryDirectory(prefix='tfs-cluster-fs.', dir='/tmp') as tmp, reset['guest_ram']() as ram:
+    x86 = opts.guest_x86_kvm
+    ram_bytes = 768 << 20 if x86 else reset['RAM']
+    with tempfile.TemporaryDirectory(prefix='tfs-cluster-fs.', dir='/tmp') as tmp, reset['guest_ram'](ram_bytes) as ram:
         work = Path(tmp)
         tree = work / 'initrd'
         for name in ('dev', 'mnt', 'sys', 'proc'):
@@ -29,17 +31,19 @@ def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry
         (tree / 'bin/sh').symlink_to('busybox')
         if opts.guest_module:
             install(tree, 'virtiofs.ko', opts.guest_module)
-        sp.run(['aarch64-linux-gnu-gcc', '-static', '-O2', '-Werror', '-Wall', '-Wextra',
+        sp.run(['cc' if x86 else 'aarch64-linux-gnu-gcc', '-static', '-O2', '-Werror', '-Wall', '-Wextra',
                 '-o', tree / 'bin/probe', HERE / 'virtiofs-probe.c'], check=True, timeout=15)
         initrd = reset['archive'](tree, work / 'guest.cpio')
-        ram_bytes = reset['RAM']
         path = work / 'qemu.sock'
-        cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram',
-               '-cpu', 'cortex-a57', '-m', '192M', '-smp', '1', '-nodefaults', '-nic', 'none',
+        cmd = (['qemu-system-x86_64', '-machine', 'q35,accel=kvm,memory-backend=ram', '-cpu', 'host'] if x86
+               else ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram', '-cpu', 'cortex-a57'])
+        boot = ('console=ttyS0,115200 quiet nokaslr rdinit=/init panic=-1'
+                if x86 else 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4')
+        cmd += ['-m', str(ram_bytes >> 20) + 'M', '-smp', '1', '-nodefaults', '-nic', 'none',
                '-nographic', '-monitor', 'none', '-serial', 'stdio',
                '-object', f'memory-backend-file,id=ram,share=on,size={ram_bytes},mem-path=/proc/{os.getpid()}/fd/{ram}',
                '-kernel', opts.guest_kernel, '-initrd', initrd,
-               '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
+               '-append', boot,
                '-chardev', f'socket,id=fs,path={path}',
                '-device', 'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-cluster']
         console, log = (opts.work / f'guest.{kind}' for kind in ('console', 'worker'))
@@ -52,8 +56,9 @@ def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry
                 with tx, rx, listen.accept()[0] as peer:
                     tx.sendmsg([b'TFS1'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
                                           array.array('i', [peer.fileno(), ram]))])
-                    worker = [opts.cli, *argv, '--vmm-pid', str(vm.pid), '--guest-base', str(0x40000000),
-                              '--ram-bytes', str(ram_bytes), '--linux-arm64']
+                    worker = [opts.cli, *argv, '--vmm-pid', str(vm.pid), '--guest-base',
+                              '0' if x86 else str(0x40000000), '--ram-bytes', str(ram_bytes),
+                              '--linux-x86-64' if x86 else '--linux-arm64']
                     with reset['child'](worker, log, stdin=rx) as wt:
                         peer.close()
                         tx.close()

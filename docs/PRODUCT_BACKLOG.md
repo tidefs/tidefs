@@ -55741,10 +55741,10 @@ bytes through host FUSE and returned its own grant. This run used three
 voter processes and a full-feature development CLI, not an installed
 release candidate or a power cut. `GuestFilesystem.v` checks the mapping,
 in-flight turn and grant-return ordering under its synchronous-turn model.
-**Taken — session 6952, verify x86 virtiofs to host FUSE handback.**
-Repeat on a kernel that reached userspace in an independent KVM boot.
-[x86 handback remains unverified](../validation/clustered-filesystem/README.md#x86-guest-boot-check):
-the guest did not reach attachment, and the worker acquired no grant.
+The [x86-64 KVM handback](../validation/clustered-filesystem/README.md#x86-guest-boot-check)
+passed with Linux `6.8.0-155-generic` and explicit x86-64 guest flags.
+All three voters agreed on the three edits and both grant returns. The
+host FUSE successor read the exact file after the guest shut down.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -176,6 +176,8 @@ def main():
     p.add_argument('--virtiofs-retry', action='store_true', help='resolve a lost edit reply with guest fsync')
     p.add_argument('--virtiofs-lost-reply', action='store_true', help='lose an edit reply, reset the guest and verify custody')
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
+    p.add_argument('--guest-x86-kvm', action='store_true',
+                   help='run the clustered virtiofs fixture with an x86-64 KVM guest')
     p.add_argument('--litex-card', type=lambda path: Path(path).resolve(strict=True), metavar='PROFILE',
                    help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
     p.add_argument('--litex-card-lost-edit', action='store_true',
@@ -365,6 +367,8 @@ def main():
             args.litex_card is not None)) > 1:
         p.error('select one virtiofs scenario')
     args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry or args.litex_card is not None
+    if args.guest_x86_kvm and (not args.virtiofs or args.litex_card):
+        p.error('--guest-x86-kvm requires a clustered virtiofs scenario')
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower

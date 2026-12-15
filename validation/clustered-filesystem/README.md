@@ -1168,14 +1168,26 @@ supervisor must stop or reset it before reusing that mount.
 
 #### x86 guest boot check
 
-The x86 KVM run with Linux `6.8.0-147-generic` and its matching virtiofs
-module did not reach guest attachment. The worker's setup deadline
-expired waiting for a control frame. All three journals ended at the
-initial commit, with no writer acquisition or edit. A separate boot
-without the virtiofs device also failed to reach the init marker. These
-runs do not establish whether the worker accepts the x86 memory layout
-or whether handback works on x86. Guest-memory and grant checks were
-unchanged.
+On an x86-64 Linux host with usable KVM, add `--guest-x86-kvm` to the
+handback command above. Supply an x86-64 kernel, static BusyBox, and its
+matching virtiofs module if needed. The fixture selects
+`cluster filesystem-guest --linux-x86-64` explicitly. This mode accepts
+`O_LARGEFILE` on regular files and `O_LARGEFILE` and `O_DIRECTORY` on the
+root directory. Strict and ARM64 flag handling are unchanged.
+
+A standalone boot of `6.8.0-155-generic` reached init. With quiet boot,
+the virtiofs guest also mounted, but the strict worker rejected the
+first regular-file open with `EOPNOTSUPP`. With x86-64 flags selected,
+the guest committed one overwrite, one resize, and one rename at
+indexes 5–7. Read, lookup, and sync refused with one voter. The same
+descriptor recovered when quorum returned. The guest returned grant 1
+at index 9, and a host FUSE writer read the exact resulting file and
+returned grant 2 at index 12. All three stopped journals agreed.
+
+Earlier boots with `6.8.0-147-generic` did not reach attachment. Verbose
+serial boot with `6.8.0-155-generic` also hit the setup deadline before
+admission. The passing run used nested KVM and three voter processes in
+one host VM; it does not qualify separate failure domains or power loss.
 
 ## Dedicated Linux block members
 

@@ -451,6 +451,23 @@ fn x86_largefile_does_not_admit_other_flags() {
 }
 
 #[test]
+fn x86_root_directory_accepts_only_directory_and_largefile_flags() {
+    let (t, _) = fixture();
+    let mut f = open(&t);
+    check(&mut f, 1, OWNER, Op::OpenDir(0x18000, 0), Err(95));
+    f.export = f
+        .export
+        .with_guest_open_abi(crate::GuestOpenAbi::LinuxX86_64);
+    for flags in [0x18400, 0x18200, 0x38000] {
+        check(&mut f, 1, OWNER, Op::OpenDir(flags, 0), Err(95));
+    }
+    check(&mut f, 1, OWNER, Op::OpenDir(0x18000, 1), Err(95));
+    check(&mut f, 1, OWNER, Op::OpenDir(0x18001, 0), Err(21));
+    check(&mut f, 1, OWNER, Op::OpenDir(0x18000, 0), Ok(1));
+    check(&mut f, 1, OWNER, Op::ReleaseDir(1), Ok(0));
+}
+
+#[test]
 fn sync_opcodes_refuse_a_reply_body() {
     let (t, node) = fixture();
     for op in [

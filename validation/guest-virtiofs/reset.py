@@ -186,10 +186,10 @@ def lose_worker(opts, member, console, log, vm, wt):
 
 
 @contextmanager
-def guest_ram():
+def guest_ram(size=RAM):
     ram = os.memfd_create('tidefs-virtiofs-reset', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
-        os.ftruncate(ram, RAM)
+        os.ftruncate(ram, size)
         fcntl.fcntl(ram, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)
         yield ram
     finally:

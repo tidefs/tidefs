@@ -4,6 +4,8 @@ set -eu
 bb=/bin/busybox
 $bb mount -t devtmpfs dev /dev
 exec </dev/console >/dev/console 2>&1
+# Keep the first probe marker on its own line after firmware console output.
+printf '\n'
 trap 'rc=$?; echo "clustered-virtiofs:init-exit=$rc"; $bb poweroff -f' EXIT
 if [ -f /virtiofs.ko ]; then $bb insmod /virtiofs.ko; fi
 $bb mount -t virtiofs tidefs-cluster /mnt

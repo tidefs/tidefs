@@ -37,8 +37,10 @@ int main(void)
 {
     char byte;
     struct stat renamed;
-    int fd = open("/mnt/source", O_RDWR), dir = open("/mnt", O_RDONLY | O_DIRECTORY);
-    check(fd >= 0 && dir >= 0);
+    int fd = open("/mnt/source", O_RDWR);
+    check(fd >= 0);
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    check(dir >= 0);
     check(pwrite(fd, change, sizeof(change) - 1, 0) == (ssize_t)(sizeof(change) - 1));
     check(!ftruncate(fd, 640) && !fsync(fd));
     check(!rename("/mnt/source", "/mnt/renamed") && !fsync(dir));
