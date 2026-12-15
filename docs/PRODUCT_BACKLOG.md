@@ -60079,11 +60079,16 @@ again verified 1,024 blocks each. Median TideFS throughput and p95 were
 The gate still fails. Rerun log SHA-256
 `ac0ba8bf017f008bf6d1114e1d1fd9f6fd56a6f36de041d630dc4300026a5e82`.
 
-**Taken — FPGA gateware maintainer: attribute the shared quorum block write cost.**
-Use the existing Linux ublk writer and real voters to separate setup,
-request transit, durable consensus and canonical Pool apply. The card and
-native ublk share this writer. Keep holder receipts, election, read authority
-and the write protocol unchanged during measurement.
+**Connection setup was not the main cost of a quorum block write in the traced run.**
+On Linux ublk, 32 complete holder RPCs spent a median 3.568 ms in TCP/TLS
+setup and peer verification, versus 124.682 ms on the serving voter from
+validated request to decision. The serving voter's two journal boundary
+publications took 29.442 ms combined at the median. Both runs recovered all
+32 blocks after all three voter kernels restarted. The traced run took 4.662 s
+to write and sync, versus 3.090 s without tracing. Use the
+[stage breakdown](design/locking-audit.md#where-a-quorum-block-write-spends-time)
+to guide journal and consensus work, not as a throughput result. The matched
+gate and richer card operations remain open.
 
 **The native quorum block reader misses the read-only zvol target.** The
 [read comparison](../validation/clustered-ublk-cut/README.md#compare-quorum-reads-against-an-openzfs-zvol)

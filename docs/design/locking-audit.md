@@ -429,6 +429,47 @@ drain; a timeout alone does not release its pin.
   It shares the media contract, not the holder, voters, or managed read path.
   Do not count local native flush/reset evidence as clustered native support.
 
+### Where a quorum block write spends time
+
+The Linux ublk and LiteX card writers both use `BlockQueue::write_routed`.
+On `tidefs/tidefs@6112edc830` plus private timing probes, the
+[existing recovery runner](../../validation/clustered-ublk-cut/README.md)
+issued 32 aligned 4 KiB writes through Linux ublk, then synced. It used
+Linux 7.3.8, three nested KVM voters and 192 MiB member images. With
+tracing off and on, the same binary returned the grant, refused an
+attachment to one voter after the cut, and recovered all 32 blocks after
+all three voter kernels restarted.
+
+| Interval on the traced run (32 matching writes) | Median ms | p95 ms |
+| --- | ---: | ---: |
+| Complete holder RPC | 144.632 | 157.736 |
+| TCP/TLS setup and peer verification | 3.568 | 5.203 |
+| Serving voter: validated request to committed decision | 124.682 | 139.908 |
+| Serving voter: canonical Pool publication and receipt | 23.998 | 29.965 |
+| Serving voter: journal payload sync | 7.221 | 10.372 |
+| Serving voter: append and commit boundary publications, summed per index | 29.442 | 34.434 |
+
+The voter intervals are nested in the holder RPC. The journal timings
+observe only the serving voter; they do not separate the time waiting for
+the replication quorum from scheduling or storage on a follower. Match by
+holder slot, RPC round and committed index rather than comparing wall
+clocks across guests. The write-and-sync phase took 4.662 s with probes and
+3.090 s without. This short run locates work, not its uninstrumented cost,
+and does not replace the matched zvol test or measure the physical card.
+
+Do not prioritize a per-write connection reuse change from this trace. The
+journal republishes its boundary once after appending durable bytes and
+again after Raft selects the committed prefix. Test whether a cheaper
+publication mechanism pays for itself at queue depth one, where batching
+cannot help an individual synchronous write. Preserve the same durable
+append, vote and commit facts and the separate Pool receipt. Reopen must
+ignore an unselected tail, retain every acknowledged index and refuse
+damaged selected history. A lost reply must still resolve only the exact
+operand; a minority must not complete a new write. Reject any proposal
+that changes these outcomes or fails to improve the matched Linux latency.
+Keep the remaining decision interval visible; cheaper local boundary
+updates alone are not a path to the full target.
+
 ### Parallelism to evaluate without changing guarantees
 
 - First remove false dependencies: keep bounded request buffers and exact
@@ -459,7 +500,8 @@ bounded control and data admission under overload, and exact receipts across
 a lost reply. Then verify fresh warm and cold reads at majority loss, recall
 with an open consumer or stalled provider, and an exact successor read after
 return. Match durability, replication, media, request mix and failure domain
-for latency/throughput comparisons. No new carrier run was made here.
+for latency/throughput comparisons. The write trace above does not test
+these parallelism proposals.
 
 ## Boundary to test, not a decision to implement
 
