@@ -597,9 +597,9 @@ def ordinary_first_publication(opts):
     boot(opts, 'fuse-first-recover', disk, expect=('M2:fuse-first-published-and-exact',))
 
 
-def ordinary_receipt_damage(opts):
-    # Reproduce the same body fault on a prepared-only and on an acknowledged
-    # receipt. Observe the surviving choices before changing either image.
+def ordinary_receipt_damage(opts, *, choice_loss=False):
+    # Observe the surviving choices before changing either image. Both fault
+    # modes compare captures from the same exported predecessor.
     dst = opts.artifacts
     seed = dst / 'seed.raw'
     with seed.open('xb') as image:
@@ -622,7 +622,7 @@ def ordinary_receipt_damage(opts):
             raise RuntimeError('client acknowledged before the observed receipt')
         receipt = dict(field.split('=') for field in line.removeprefix(receipt_marker).split())
         offset, generation = int(receipt['offset']), int(receipt['generation'])
-        if phase == 'ack':
+        if phase == 'ack' and not choice_loss:
             # The refusal arm must differ from a readable successor only by
             # the injected fault. Never let the control boot touch its image.
             control = dst / 'receipt-ack-control.raw'
@@ -653,15 +653,19 @@ def ordinary_receipt_damage(opts):
                                          struct.unpack_from('<Q', left, 8)[0] == birth)) or
                     (phase == 'ack' and left != witness)):
                 raise RuntimeError(f'{phase}: surviving selectors do not prove the observed boundary')
-            image.seek(offset + 76)
-            image.write(bytes((body_prefix[76] ^ 0x80,)))
-            image.flush()
-            os.fsync(image.fileno())
-            image.seek(offset)
-            modified = image.read(77)
-            if modified != body_prefix[:76] + bytes((body_prefix[76] ^ 0x80,)):
-                raise RuntimeError(f'{phase}: the exact receipt fault was not persisted')
-            print(f'M2-host: {phase} damaged receipt birth={birth} at payload offset={offset}', flush=True)
+            if not choice_loss:
+                image.seek(offset + 76)
+                image.write(bytes((body_prefix[76] ^ 0x80,)))
+                image.flush()
+                os.fsync(image.fileno())
+                image.seek(offset)
+                modified = image.read(77)
+                if modified != body_prefix[:76] + bytes((body_prefix[76] ^ 0x80,)):
+                    raise RuntimeError(f'{phase}: the exact receipt fault was not persisted')
+        if choice_loss:
+            check_ordinary_choice_loss(opts, disk, phase)
+            continue
+        print(f'M2-host: {phase} damaged receipt birth={birth} at payload offset={offset}', flush=True)
         lines = boot(opts, f'fuse-receipt-probe:{offset}:{phase}', disk)
         outcomes = [line for line in lines if line in (refused_marker, previous_marker)]
         if len(outcomes) != 1:
@@ -669,8 +673,52 @@ def ordinary_receipt_damage(opts):
         results.append(outcomes[0])
     if receipt_identities[0] != receipt_identities[1]:
         raise RuntimeError('the two cuts did not observe the same receipt identity and generation')
-    if results != [previous_marker, refused_marker]:
+    if not choice_loss and results != [previous_marker, refused_marker]:
         raise RuntimeError(f'receipt recovery contract not met: {results}')
+
+
+def check_ordinary_choice_loss(opts, capture, phase):
+    # Erase only the authenticated choice bytes. Verify all other bytes,
+    # including the receipt and its data dependencies, remain from capture.
+    offsets = (282624, 286720, 290816)
+    if phase == 'cut':
+        cases = [('cut-missing-first', (0,), 'predecessor'),
+                 ('cut-missing-second', (1,), 'predecessor')]
+    else:
+        cases = [('ack-intact', (), 'successor'),
+                 ('ack-witness-only', (0, 1), 'successor'),
+                 ('ack-first-only', (1, 2), 'successor'),
+                 ('ack-second-only', (0, 2), 'successor'),
+                 ('ack-no-choice', (0, 1, 2), 'refused')]
+    def media_digest(path):
+        with path.open('rb') as image:
+            return hashlib.file_digest(image, 'sha256').hexdigest()
+
+    for name, erase, outcome in cases:
+        arm = opts.artifacts / (name + '.raw')
+        shutil.copyfile(capture, arm)
+        with capture.open('rb') as original, arm.open('r+b') as image:
+            for i in erase:
+                if os.pwrite(image.fileno(), bytes(RAW_CHOICE_BYTES), offsets[i]) != RAW_CHOICE_BYTES:
+                    raise RuntimeError(f'{name}: short choice erasure')
+            image.flush()
+            os.fdatasync(image.fileno())
+            pos = 0
+            while block := original.read(1 << 20):
+                expected = bytearray(block)
+                for i in erase:
+                    offset = offsets[i] - pos
+                    if 0 <= offset < len(block):
+                        expected[offset:offset + RAW_CHOICE_BYTES] = bytes(RAW_CHOICE_BYTES)
+                if image.read(len(block)) != expected:
+                    raise RuntimeError(f'{name}: media differs outside requested erasures at {pos}')
+                pos += len(block)
+        before = media_digest(arm)
+        mode = f'fuse-choice-{outcome}'
+        boot(opts, mode, arm, console=name, expect=(f'M2:{mode}',))
+        if media_digest(arm) != before:
+            raise RuntimeError(f'{name}: cold read-only import changed the member')
+        print(f'M2-host: {name} {outcome} unchanged={before}', flush=True)
 
 
 def selected_span(disk, *, offset=0, member_bytes=None):
@@ -1695,6 +1743,8 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-fuse-choice-loss', action='store_true',
+                       help='erase receipt choices before and after ordinary FUSE acknowledgement')
     modes.add_argument('--ordinary-fuse-mixed-io', action='store_true',
                        help='cut after synced mixed buffered, direct, and mapped file edits')
     modes.add_argument('--ordinary-fuse-snapshots', action='store_true',
@@ -1841,7 +1891,7 @@ def main():
         p.error('--mixed-hold-pressure resize requires --mixed-pressure-mirror')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
-    opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
+    opts.ordinary_fuse |= (receipt_damage or opts.ordinary_fuse_choice_loss or opts.ordinary_first_publication or
                            opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or
                            bool(opts.ordinary_fuse_pressure))
     if opts.mirror_grant_rebuild and not opts.mirror_grant_cut:
@@ -2668,8 +2718,8 @@ def main():
     if opts.ordinary_fuse:
         if opts.ordinary_first_publication:
             ordinary_first_publication(opts)
-        elif receipt_damage:
-            ordinary_receipt_damage(opts)
+        elif receipt_damage or opts.ordinary_fuse_choice_loss:
+            ordinary_receipt_damage(opts, choice_loss=opts.ordinary_fuse_choice_loss)
         else:
             ordinary_fuse(opts)
         return

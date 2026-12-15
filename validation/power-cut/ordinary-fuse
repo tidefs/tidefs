@@ -133,6 +133,23 @@ fuse-receipt-successor)
     m2-consumer "$1" /mnt
     export_pool
     echo 'M2:fuse-receipt-successor-exact';;
+fuse-choice-predecessor|fuse-choice-successor)
+    mount_pool --read-only
+    if [ "$1" = fuse-choice-successor ]; then
+        m2-consumer fuse-receipt-successor /mnt
+    else
+        m2-consumer fuse-first-readonly /mnt
+    fi
+    export_pool
+    echo "M2:$1";;
+fuse-choice-refused)
+    if tidefsctl pool import "$pool" --foreground --no-mount --read-only --devices /dev/vda > /mount.log 2>&1; then
+        exit 1
+    fi
+    $bb cat /mount.log
+    $bb grep -q 'no authenticated raw receipt selector' /mount.log
+    if mounted; then exit 1; fi
+    echo 'M2:fuse-choice-refused';;
 fuse-receipt-probe:*)
     args=${1#*:}; offset=${args%:*}
     tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda > /mount.log 2>&1 &
