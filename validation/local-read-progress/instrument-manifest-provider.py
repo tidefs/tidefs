@@ -44,3 +44,29 @@ after = '''    for (index, (mut offset, mut left)) in ranges.into_iter().enumera
 '''
 assert source.count(before) == 1, "unexpected host provider source"
 path.write_text(source.replace(before, after))
+
+# Drop only status, retaining all passed descriptors and the copy below.
+source = path.read_text()
+before = "    let result = copy_request(request, files);"
+after = """    if matches!(&request[..4], b"TMR1") {
+        if let Some(marker) = std::env::var_os("TIDEFS_TEST_LOSE_STATUS") {
+            if std::fs::remove_file(marker).is_ok() {
+                stream.shutdown(std::net::Shutdown::Write)?;
+            }
+        }
+    }
+    let result = copy_request(request, files);"""
+assert source.count(before) == 1, "unexpected host custody source"
+path.write_text(source.replace(before, after))
+
+path = args.source / "apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs"
+source = path.read_text()
+before = "            Ok(Some(pending)) => hosted.pending = Some((request, HostedFsyncIo::Manifest(pending))),"
+after = """            Ok(Some(pending)) => {
+                if std::env::var_os("TIDEFS_TEST_TRACE_MANIFEST_POST").is_some() {
+                    eprintln!("QA_MANIFEST_POST {}", request.ino);
+                }
+                hosted.pending = Some((request, HostedFsyncIo::Manifest(pending)));
+            },"""
+assert source.count(before) == 1, "unexpected host manifest admission"
+path.write_text(source.replace(before, after))

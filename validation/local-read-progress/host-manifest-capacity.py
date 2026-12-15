@@ -40,6 +40,10 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
     assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt")
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
     env.pop("TIDEFS_EXPERIMENT_HOST_MANIFEST_READ", None)
+    early_status = same_mount == "status-loss"
+    env.pop("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY", None)
+    if early_status:
+        env["TIDEFS_EXPERIMENT_HOST_READ_CUSTODY"] = "1"
     env.pop("LD_PRELOAD", None)
     env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
 
@@ -52,6 +56,7 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
         sockets = row / "io"
         sockets.mkdir(mode=0o700)
         arm, held, release, peer_entered = (row / k for k in ("arm", "held", "release", "peer-entered"))
+        status_gate = row / "status-loss"
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
         layout = ("a",) if same_mount else ("a", "b")
@@ -69,6 +74,8 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
             config = dict(env)
             if use_provider:
                 config["TIDEFS_EXPERIMENT_HOST_MANIFEST_READ"] = str(sockets)
+                if early_status:
+                    config["TIDEFS_TEST_TRACE_MANIFEST_POST"] = "1"
             with (row / f"{stage}-{index}.log").open("xb") as log:
                 owner = sp.Popen([cli, "pool", "import", name, "--foreground", "--mountpoint", path,
                                   "--devices", member], env=config, stdout=log, stderr=sp.STDOUT)
@@ -120,16 +127,18 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                 export(i, owner)
             provider_env = dict(env, TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(held),
                                 TIDEFS_TEST_STALL_RELEASE=str(release), TIDEFS_TEST_STALL_MEMBER=str(members[0]))
+            if early_status:
+                provider_env["TIDEFS_TEST_LOSE_STATUS"] = str(status_gate)
             if not same_mount:
                 provider_env.update(TIDEFS_TEST_PEER_MEMBER=str(members[1]), TIDEFS_TEST_PEER_ENTERED=str(peer_entered))
             with (row / "provider.log").open("xb") as log:
                 provider = sp.Popen([provider_bin, sockets, str(width)], stdout=log, stderr=sp.STDOUT, env=provider_env)
-            until((sockets / "manifest-read").is_socket, provider)
+            until((sockets / ("manifest-read-custody" if early_status else "manifest-read")).is_socket, provider)
             owners_ab = [mount(i, "cold", True) for i in range(len(layout))]
             if not same_mount:
                 assert owners_ab[0].pid != owners_ab[1].pid
             second_mount = 0 if same_mount else 1
-            a = actor(0, "manifest-writer-eio" if same_mount == "failed-head" else "manifest-writer", writers[0])
+            a = actor(0, "manifest-writer-eio" if same_mount in ("failed-head", "status-loss") else "manifest-writer", writers[0])
             b = actor(second_mount, "manifest-writer-eagain" if same_mount == "control" else "manifest-writer", writers[1])
             reader = actor(second_mount, "read", "guard")
             # With A active and B queued, 31 more requests fit and one
@@ -139,9 +148,14 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                 command(writer)
                 expect(writer, b"staged\n")
             arm.touch(exist_ok=False)
+            if early_status:
+                status_gate.touch(exist_ok=False)
             command(a)
             until(held.is_file, a)
             assert not peer_entered.exists()
+            if early_status:
+                expect(a, b"EIO\n")
+                assert not status_gate.exists() and provider.poll() is None
             command(b)
             refused = None
             if cap_clients:
@@ -175,12 +189,19 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                 expect(b, b"verified\n")
                 print("two workers: B reached the shared worker and synced before A was released", flush=True)
             assert not select([a.stdout], [], [], 0)[0]
+            if early_status:
+                before_release = (row / "cold-0.log").read_text().count("QA_MANIFEST_POST ")
+                assert before_release == 1, ("successor posted before custody came back", before_release)
             if same_mount:
                 arm.unlink()
             os.write(gate, b"e" if same_mount == "failed-head" else b"g")
-            if same_mount == "failed-head":
-                expect(a, b"EIO\n")
+            if same_mount in ("failed-head", "status-loss"):
+                if not early_status:
+                    expect(a, b"EIO\n")
                 expect(b, b"verified\n")
+                if early_status:
+                    assert (row / "cold-0.log").read_text().count("QA_MANIFEST_POST ") == 2
+                    print("early status loss failed A once; B posted only after custody returned and synced before A retried", flush=True)
                 print("B synced before A retried its failed sync", flush=True)
                 command(a)
                 expect(a, b"verified\n")
@@ -244,7 +265,7 @@ if __name__ == "__main__":
     parser.add_argument("provider_probe", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("width", type=int, choices=(1, 2))
-    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head", "hard-cap"))
+    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head", "hard-cap", "status-loss"))
     args = parser.parse_args()
     if args.same_mount and args.width != 1:
         parser.error("same-mount rows use one host worker")

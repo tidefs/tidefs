@@ -652,6 +652,32 @@ mod tests {
     }
 
     #[test]
+    fn drain_needs_the_pipe_after_status_loss() {
+        let (mut pending, status, custody) = pending_custody();
+        drop(status);
+        assert_eq!(pending.drain(Duration::from_millis(5)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(!pending.has_terminal_status());
+        drop(custody);
+        pending.drain(Duration::ZERO).unwrap();
+        assert!(pending.has_terminal_status());
+    }
+
+    #[test]
+    fn untracked_eof_refuses_drain_but_a_terminal_error_releases() {
+        let (mut pending, status, _) = pending_custody();
+        pending.custody = None;
+        drop(status);
+        assert_eq!(pending.drain(Duration::ZERO).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert!(!pending.has_terminal_status());
+
+        let (mut pending, mut status, _) = pending_custody();
+        pending.custody = None;
+        status.write_all(&5_i32.to_le_bytes()).unwrap();
+        pending.drain(Duration::ZERO).unwrap();
+        assert!(pending.has_terminal_status());
+    }
+
+    #[test]
     fn status_eof_does_not_release_worker_custody() {
         let (mut pending, status, custody) = pending_custody();
         drop(status);
