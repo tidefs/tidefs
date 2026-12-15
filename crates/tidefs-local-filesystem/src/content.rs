@@ -1987,6 +1987,10 @@ pub(crate) struct MemberReadPlan {
 impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
 
+    pub(crate) fn fixed_buffered_page(offset: u64, len: usize, buffered: bool) -> bool {
+        buffered && len == 4096 && offset % 4096 == 0
+    }
+
     pub(crate) fn detached_request_size(len: usize) -> bool {
         len == Self::MIN_DETACHED_BYTES || (256 * 1024..=1024 * 1024).contains(&len)
     }
@@ -2020,7 +2024,7 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
-        Self::prepare_detached_with(reader, keyspace, file, offset, len, false, |reader, key, clipped| {
+        Self::prepare_detached_with(reader, keyspace, file, offset, len, false, false, |reader, key, clipped| {
             let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
             decode_detached_manifest_window(file, &bytes, offset, clipped)
         })
@@ -2033,8 +2037,10 @@ impl MemberReadPlan {
         stats: &std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>,
         offset: u64,
         len: usize,
+        buffered: bool,
     ) -> Result<Option<Self>> {
-        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, |reader, key, clipped| {
+        let small_page = Self::fixed_buffered_page(offset, len, buffered);
+        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, small_page, |reader, key, clipped| {
             view.with_pinned_manifest(reader, key, stats, |bytes| {
                 decode_detached_manifest_window(view.file, bytes, offset, clipped)
             })
@@ -2048,6 +2054,7 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
         pinned: bool,
+        small_page: bool,
         load: impl FnOnce(&tidefs_local_object_store::pool::DetachedMemberRead, ObjectKey, usize)
             -> Result<Option<ContentManifestObject>>,
     ) -> Result<Option<Self>> {
@@ -2056,7 +2063,7 @@ impl MemberReadPlan {
         // A shorter reply can still require two full payload reads. Keep
         // at least half the request useful on the short path.
         let min_reply = if short { Self::MIN_DETACHED_BYTES / 2 } else { 256 * 1024 };
-        if !Self::detached_request_size(len) || clipped < min_reply {
+        if if small_page { clipped != len } else { !Self::detached_request_size(len) || clipped < min_reply } {
             return Ok(None);
         }
         let key = keyspace.scope(content_object_key_for_version(file.inode, file.data_version));
@@ -2064,7 +2071,9 @@ impl MemberReadPlan {
             return Ok(None);
         };
         // A short request reads at most two payload rows, regardless of alignment.
-        if short && manifest.chunk_size as usize != len {
+        if (short && manifest.chunk_size as usize != len)
+            || (small_page && !(4096..=Self::MIN_DETACHED_BYTES as u32).contains(&manifest.chunk_size))
+        {
             return Ok(None);
         }
         Self::prepare_window(manifest, keyspace, file.inode, offset, clipped, |keys| {

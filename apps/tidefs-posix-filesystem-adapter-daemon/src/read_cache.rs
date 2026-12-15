@@ -386,6 +386,9 @@ impl HotScan {
 const FILL_TICKET_CAPACITY: usize = 16;
 // Exact invalidation drops the bytes and hints for the changed inode.
 const LIVE_HISTORY_TAG: u64 = 0;
+// Small misses use the fixed worker lane only when another cached page
+// is likely to need the FUSE dispatcher soon.
+const FIXED_PAGE_HOT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug)]
 struct PendingFill {
@@ -395,7 +398,11 @@ struct PendingFill {
 
 pub(super) enum ReadProbe<'a, T> {
     Hit(T, std::time::Duration),
-    Miss(Option<FillTicket<&'a Mutex<ReadCache>>>, Option<u32>),
+    Miss {
+        ticket: Option<FillTicket<&'a Mutex<ReadCache>>>,
+        window: Option<u32>,
+        recent_page_hit: bool,
+    },
 }
 
 /// Move-only custody of one slot. Revocation keeps the slot occupied until
@@ -514,6 +521,7 @@ impl Drop for PendingFixedRead {
 pub struct ReadCache {
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     fixed_reads_pending: u8,
+    fixed_page_hit: Option<std::time::Instant>,
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -1568,6 +1576,7 @@ impl ReadCache {
         Self {
             pending_fills: [None; FILL_TICKET_CAPACITY],
             fixed_reads_pending: 0,
+            fixed_page_hit: None,
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -2641,19 +2650,22 @@ impl ReadCache {
         (self.discard(oldest).expect("queue tracks resident entries"), limit)
     }
 
-    pub(super) fn probe<T>(
+    pub(super) fn probe<T: AsRef<[u8]>>(
         cache: &Mutex<Self>,
         ino: u64,
         offset: u64,
         size: u32,
         through_eof: bool,
         copy_hit: impl FnOnce(&[u8]) -> T,
-        elapsed: impl FnOnce() -> std::time::Duration,
+        sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
     ) -> Option<ReadProbe<'_, T>> {
-        let (slot, window) = {
+        let (slot, window, recent_page_hit) = {
             let mut state = cache.lock().ok()?;
             if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
-                let spent = elapsed();
+                let (spent, page_start) = sample();
+                if let Some(start) = page_start.filter(|_| !data.as_ref().is_empty()) {
+                    state.fixed_page_hit = Some(start);
+                }
                 state.record_probe_time(true, spent);
                 return Some(ReadProbe::Hit(data, spent));
             }
@@ -2668,10 +2680,18 @@ impl ReadCache {
             } else {
                 None
             };
-            state.record_probe_time(false, elapsed());
-            (slot, window)
+            let (spent, page_start) = sample();
+            state.record_probe_time(false, spent);
+            let recent_page_hit = page_start.zip(state.fixed_page_hit).is_some_and(|(start, hit)| {
+                start.checked_duration_since(hit).is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL)
+            });
+            (slot, window, recent_page_hit)
         };
-        Some(ReadProbe::Miss(slot.map(|slot| FillTicket { cache, slot: Some(slot) }), window))
+        Some(ReadProbe::Miss {
+            ticket: slot.map(|slot| FillTicket { cache, slot: Some(slot) }),
+            window,
+            recent_page_hit,
+        })
     }
 
     fn reserve_fill(&mut self, inode: u64) -> Option<usize> {
@@ -2741,6 +2761,7 @@ impl ReadCache {
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
         self.revoke_fills(None);
+        self.fixed_page_hit = None;
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
         if let Some(history) = &mut self.file_returns {

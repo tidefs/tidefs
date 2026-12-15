@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Hold a full 4 KiB fixed buffered miss while another file hits the owner cache."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import random
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission'))
+from run import Pool, configure, require_private_runtime
+
+PAGE = 4096
+CHUNK = 128 << 10
+OFFSET = 43 * PAGE
+
+
+def main(cli, scratch, mode):
+    require_private_runtime()
+    assert os.sysconf('SC_PAGE_SIZE') == PAGE
+    configure('one')
+    workers = Path('/run/tidefs/worker-slots')
+    workers.mkdir(mode=0o755)
+    (workers / 'limit').write_text('3\n')
+    for i in range(3):
+        (workers / f'slot-{i}').touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix='fixed-buffered-page-', dir=scratch) as root, ExitStack() as stack:
+        work = Path(root)
+        pool = Pool(cli, work / 'pool', b's')
+        stack.callback(pool.close)
+        pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(CHUNK)
+        pool.payload = b'The same Pool serves this warm file.' * 100
+        cold = pool.mnt / 'cold'
+        data = random.Random(42).randbytes(4 * CHUNK + 97)
+        pool.seed()
+        pool.mount('seed-cold')
+        with cold.open('xb', buffering=0) as writer:
+            assert writer.write(data) == len(data)
+            os.fsync(writer.fileno())
+        pool.export()
+        probe = work / 'stall.so'
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+                '-o', probe, Path(__file__).with_name('stall.c'), '-ldl'], check=True, timeout=30)
+        arm, ready, release = (work / name for name in ('arm', 'ready', 'release'))
+        os.mkfifo(release, 0o600)
+        pool.env.update(LD_PRELOAD=str(probe), TIDEFS_TEST_STALL_MEMBER=str(pool.member),
+                        TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(CHUNK),
+                        TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
+                        TIDEFS_TEST_STALL_RELEASE=str(release))
+        pool.mount('fixed', '--read-only', '--active-worker-limit', '1' if mode == 'no-credit' else '3')
+        assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
+        with ExitStack() as readers, ThreadPoolExecutor(max_workers=2) as clients:
+            hot = readers.enter_context(pool.file.open('rb', buffering=0)).fileno()
+            fd = readers.enter_context(cold.open('rb', buffering=0)).fileno()
+            for handle in (hot, fd):
+                os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_RANDOM)
+            assert os.pread(hot, PAGE, 0) == pool.payload
+            before = pool.activity(fills=1)
+            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+            gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+            readers.callback(os.close, gate)
+
+            def warm():
+                start = time.monotonic_ns()
+                assert os.pread(hot, PAGE, 0) == pool.payload
+                return time.monotonic_ns() - start
+
+            arm.touch(exist_ok=False)
+            # Refresh the page-hit signal before starting the slow read.
+            warm()
+            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+            miss = clients.submit(os.pread, fd, PAGE, OFFSET)
+            try:
+                until = time.monotonic() + 8
+                while not ready.exists():
+                    assert pool.owner.poll() is None and not miss.done()
+                    assert time.monotonic() < until, 'member read did not enter the gate'
+                    time.sleep(.005)
+                if mode == 'page':
+                    report = pool.status()['mounted_read_cache']
+                    assert report['history']['fixed_reads_pending'] == 1, report
+                hit = clients.submit(warm)
+                try:
+                    hit.result(timeout=1.0)
+                    hit_during_stall = True
+                except TimeoutError:
+                    hit_during_stall = False
+                assert not miss.done()
+            finally:
+                assert os.write(gate, b'g') == 1
+            assert miss.result(timeout=10) == data[OFFSET:OFFSET + PAGE]
+            elapsed = hit.result(timeout=10)
+            assert hit_during_stall == (mode == 'page'), (mode, elapsed)
+            # The negative controls held the read long enough to expire
+            # the signal, so renew it before testing the repeated fill.
+            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+            warm()
+            for _ in range(2):
+                os.posix_fadvise(fd, OFFSET, PAGE, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, PAGE, OFFSET) == data[OFFSET:OFFSET + PAGE]
+            after = pool.activity()
+            expected = {'hits': 4, 'misses': 2, 'window_fills': 1, 'window_hits': 1,
+                        'fixed_reads_deferred': 2 if mode == 'page' else 0}
+            if mode == 'no-credit':
+                expected['fixed_reads_inline_pool_credit'] = 2
+            assert all(after[k] - before[k] == v for k, v in expected.items()), (before, after, expected)
+            history = pool.status()['mounted_read_cache']['history']
+            assert history['fixed_reads_pending'] == history['pending_fills'] == 0, history
+            assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
+            assert os.pread(fd, PAGE, len(data)) == b''
+            final = pool.activity()
+            assert final['fixed_reads_deferred'] == after['fixed_reads_deferred'], (after, final)
+        pool.export()
+        pool.env.pop('LD_PRELOAD')
+        pool.mount('fresh', '--read-only')
+        assert cold.read_bytes() == data
+        pool.export()
+    print(json.dumps(dict(mode=mode, hit_during_stall=hit_during_stall, hit_ns=elapsed)), flush=True)
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('cli', type=Path)
+    p.add_argument('scratch', type=Path)
+    p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
+    a = p.parse_args()
+    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode)

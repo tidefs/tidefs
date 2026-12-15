@@ -182,6 +182,22 @@ separately held member requests and a concurrent warm hit, exact data
 after release, a one-credit control, and a matched ordinary stream. This
 is not an attempt to speed up an isolated warm request.
 
+### Keep warm hits moving beside small fixed reads
+
+A full, aligned buffered 4 KiB miss on a fixed local read-only mount
+can block later warm reads even though they need no member I/O. Use
+an existing worker only when a nonempty owner-cache page hit on the
+same mount started less than 25 ms earlier. This signal predicts reuse;
+it does not prove that a page is current or grant worker credit. Without
+recent hits, a cold-only stream stays inline.
+
+Keep the original reply slots, pinned view, Pool and host admission,
+file-close join, and fill ticket. Verify the whole frame before copying
+the requested page. The off-owner plan for this request accepts one
+covering 4–128 KiB chunk; other layouts use the existing fallback.
+An EOF tail stays inline. This leaves the FUSE round trip for an
+isolated warm read unchanged.
+
 ### Fixed local FUSE ring trial
 
 Do not adopt the single-dispatcher ring prototype. It registered two

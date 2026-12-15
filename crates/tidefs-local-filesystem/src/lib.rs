@@ -3448,9 +3448,9 @@ impl SharedPoolDatasetOwner {
     }
 
     fn pin_open_range(
-        &self, inode: InodeId, handle: u64, generation: u64, len: usize,
+        &self, inode: InodeId, handle: u64, generation: u64,
     ) -> Option<(Arc<OpenFileRead>, tidefs_local_object_store::pool::DetachedMemberRead)> {
-        if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
+        if !self.supports_open_read() {
             return None;
         }
         let views = self.open_file_reads.lock().unwrap();
@@ -3471,7 +3471,10 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        let Some((view, reader)) = self.pin_open_range(inode, handle, generation, len) else {
+        if !MemberReadPlan::detached_request_size(len) {
+            return Ok(None);
+        }
+        let Some((view, reader)) = self.pin_open_range(inode, handle, generation) else {
             return Ok(None);
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
@@ -3507,7 +3510,7 @@ impl SharedPoolDatasetOwner {
         if buffered && selected.filesystem.read_only_overwrites.contains_key(&inode) {
             return Err(FixedReadRefusal::Unavailable);
         }
-        let pin = || self.pin_open_range(inode, binding.0, binding.1, len);
+        let pin = || self.pin_open_range(inode, binding.0, binding.1);
         let (view, reader) = pin().or_else(|| {
             if read_only && !buffered {
                 return None;
@@ -3517,6 +3520,11 @@ impl SharedPoolDatasetOwner {
             self.publish_open_read_selected(&selected, inode, binding);
             pin()
         }).ok_or(FixedReadRefusal::Unavailable)?;
+        if MemberReadPlan::fixed_buffered_page(offset, len, buffered)
+            && view.file.size.saturating_sub(offset) < len as u64
+        {
+            return Err(FixedReadRefusal::Unavailable);
+        }
         drop(selected);
         self.member_read_worker_pool().ok_or(FixedReadRefusal::Unavailable)?;
         let owner = self.clone();
@@ -3525,7 +3533,7 @@ impl SharedPoolDatasetOwner {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len, buffered,
                 );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
@@ -24057,7 +24065,7 @@ mod orphan_index_integration_tests {
         let read = |inode, handle| child.read_open_range(inode, handle, 1, span as u64, span).unwrap();
         assert_eq!(read(edited, 1).as_deref(), Some(&original[span..]));
         assert_eq!(read(edited, 2).as_deref(), Some(&original[span..]));
-        let (predecessor, lease) = child.pin_open_range(edited, 1, 1, span).unwrap();
+        let (predecessor, lease) = child.pin_open_range(edited, 1, 1).unwrap();
         drop(lease);
         assert_eq!(child.complete_mutable_open_read(
             &predecessor, (1, 1), span as u64, span, Ok(None),
@@ -24104,7 +24112,7 @@ mod orphan_index_integration_tests {
         let manifest_stats = &primary.direct_manifest_stats;
         for _ in 0..2 {
             let plan = MemberReadPlan::prepare_for_open(
-                held.source.pin().unwrap(), keyspace, &held, manifest_stats, span as u64, span,
+                held.source.pin().unwrap(), keyspace, &held, manifest_stats, span as u64, span, false,
             ).unwrap().unwrap();
             assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
         }

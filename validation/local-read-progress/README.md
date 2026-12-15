@@ -109,6 +109,16 @@ With a concurrent warm reader, throughput was 122 MiB/s before and
 112–123 MiB/s after. The test does not establish a mixed-load gain or
 compare other filesystems.
 
+### Check progress beside a fixed buffered page miss
+
+Run `fixed-buffered-page.py TIDEFSCTL SCRATCH MODE` in a private runtime.
+Use `baseline` with `tidefs/tidefs@5adc070cb5`. With the candidate, use
+`page` and `no-credit`. Warm one file and hold the member read for a full
+4 KiB page in another. The `page` run must finish a warm owner hit before
+release; the two controls must wait. Check the pending reply count and
+then verify the fill, the next cache hit, the short EOF, and a fresh
+reopen. The check does not apply to a writable or guest mount.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

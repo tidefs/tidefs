@@ -61,3 +61,53 @@ Qed.
 Print Assumptions fixed_replies_remain_bounded.
 Print Assumptions fixed_direct_reply_is_exclusive.
 Print Assumptions closing_joins_only_own_fixed_replies.
+
+(* Reuse the fixed carrier's existing reply and worker bounds. The small
+   request may only project a complete page from its pinned view. A wider
+   verified frame is still read whole; narrow requests cannot widen that work. *)
+Definition fixed_buffered_page fixed buffered aligned full_page :=
+  fixed && buffered && aligned && full_page.
+
+Definition fixed_page_plan fixed buffered aligned full_page chunk :=
+  fixed_buffered_page fixed buffered aligned full_page &&
+  (4096 <=? chunk) && (chunk <=? 131072).
+
+Theorem small_fixed_reply_requires_full_buffered_page fixed buffered aligned full_page chunk :
+  fixed_page_plan fixed buffered aligned full_page chunk = true ->
+  fixed = true /\ buffered = true /\ aligned = true /\ full_page = true /\
+  4096 <= chunk /\ chunk <= 131072.
+Proof.
+  unfold fixed_page_plan, fixed_buffered_page.
+  repeat rewrite andb_true_iff. repeat rewrite Nat.leb_le. tauto.
+Qed.
+
+Theorem small_fixed_reply_cannot_spend_third_slot pending :
+  length pending >= 2 -> accepts_fixed_reply true pending = false.
+Proof.
+  unfold accepts_fixed_reply. intro Full.
+  apply Nat.ltb_ge in Full. now rewrite Full.
+Qed.
+
+Print Assumptions small_fixed_reply_requires_full_buffered_page.
+Print Assumptions small_fixed_reply_cannot_spend_third_slot.
+
+(* This signal is only a worker scheduling hint, not a byte or view proof.
+   Times are monotonically sampled in milliseconds in this model. *)
+Definition recent_fixed_page_hit (hit : option nat) now :=
+  match hit with
+  | Some then_ => (then_ <=? now) && (now - then_ <? 25)
+  | None => false
+  end.
+
+Theorem no_fixed_page_hit_runs_inline now : recent_fixed_page_hit None now = false.
+Proof. reflexivity. Qed.
+
+Theorem expired_fixed_page_hit_runs_inline hit now :
+  hit + 25 <= now -> recent_fixed_page_hit (Some hit) now = false.
+Proof.
+  intro Expired. assert (Old : 25 <= now - hit) by lia.
+  apply Nat.ltb_ge in Old. simpl. rewrite Old. now destruct (hit <=? now).
+Qed.
+
+Print Assumptions no_fixed_page_hit_runs_inline.
+Print Assumptions expired_fixed_page_hit_runs_inline.

@@ -687,6 +687,10 @@ impl<'a> LatencyTimer<'a> {
         }
     }
 
+    pub(crate) fn started(&self) -> std::time::Instant {
+        self.start
+    }
+
     /// Sample a dispatch boundary without stopping the handler histogram.
     pub(crate) fn elapsed(&self) -> Duration {
         self.start.elapsed()

@@ -6144,15 +6144,17 @@ impl FuseVfsAdapter {
             && !writeback_write_only_cache_fill;
         let through_eof = retain
             && self.retains_local_buffered_read(resolved_engine_fh.open_flags, fuse_flags);
+        let fixed_page = reply.is_some() && retain && plan.size == 4096
+            && plan.offset % 4096 == 0 && self.fixed_host_reader();
         let probe = if retain {
             ReadCache::probe(
                 &self.page_cache, ino, plan.offset, plan.size, through_eof, copy_hit,
-                || timer.elapsed(),
+                || (timer.elapsed(), fixed_page.then(|| timer.started())),
             )
         } else {
             None
         };
-        let (fill_ticket, repeated_window) = match probe {
+        let (fill_ticket, repeated_window, recent_page_hit) = match probe {
             Some(ReadProbe::Hit(data, elapsed)) => {
                 if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
@@ -6161,13 +6163,14 @@ impl FuseVfsAdapter {
                 }
                 return Ok(Some(data));
             }
-            Some(ReadProbe::Miss(ticket, window)) => (ticket, window),
-            None => (None, None),
+            Some(ReadProbe::Miss { ticket, window, recent_page_hit }) => (ticket, window, recent_page_hit),
+            None => (None, None, false),
         };
 
         if let Some(reply) = reply.filter(|_| {
             !fuse_direct_io && !posix_direct_io && resolved_allows_read && !resolved_allows_write
-                && (plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size))
+                && (recent_page_hit
+                    || plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size))
                 && self.fixed_host_reader()
                 && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
         }) {

@@ -8207,7 +8207,8 @@ impl VfsEngine for VfsLocalFileSystem {
     ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
         use tidefs_vfs_engine::FixedReadRefusal;
         if self.timestamp_policy != TimestampPolicy::Noatime
-            || !crate::content::MemberReadPlan::detached_request_size(size as usize)
+            || !(crate::content::MemberReadPlan::detached_request_size(size as usize)
+                || crate::content::MemberReadPlan::fixed_buffered_page(offset, size as usize, buffered))
         {
             return Err(FixedReadRefusal::Unavailable);
         }
