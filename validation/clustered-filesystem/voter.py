@@ -18,6 +18,7 @@ import signal
 import socket
 import struct
 import subprocess as sp
+import sys
 import tempfile
 import time
 from threading import Event
@@ -184,6 +185,8 @@ def main():
                    help='withhold an edit reply and check retained card and quorum custody')
     p.add_argument('--litex-card-unused', action='store_true',
                    help='reject a grant below the required index and let a new holder take over without a guest boot')
+    p.add_argument('--litex-card-both', action='store_true',
+                   help='boot both quorum-backed devices and hand each grant to a different holder')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -383,6 +386,9 @@ def main():
         p.error('card fault scenarios require --litex-card')
     if args.litex_card_lost_edit and args.litex_card_unused:
         p.error('select one card fault scenario')
+    if args.litex_card_both and (not args.litex_card or args.litex_card_lost_edit or args.litex_card_unused
+                                 or args.guest_module):
+        p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1710,23 +1716,35 @@ def main():
             carrier = Path(__file__).resolve().parents[2] / 'gateware/frame/linux/check.sh'
             with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as holder_dir:
                 private = Path(holder_dir)
-                flags = holder_options(1)
-                state = private / 'state'
-                state.mkdir(mode=0o700)
-                flags[flags.index('--state-dir') + 1] = state
-                for n, arg in enumerate(flags):
-                    if not isinstance(arg, Path) or arg == state:
-                        continue
-                    copy = private / arg.name
-                    shutil.copyfile(arg, copy)
-                    flags[n] = copy
+                owners = []
+                for holder in ((1, 2) if args.litex_card_both else (1,)):
+                    flags = holder_options(holder)
+                    state = private / f'state{holder}'
+                    state.mkdir(mode=0o700)
+                    flags[flags.index('--state-dir') + 1] = state
+                    for n, arg in enumerate(flags):
+                        if not isinstance(arg, Path) or arg == state:
+                            continue
+                        copy = private / arg.name
+                        if not copy.exists():
+                            shutil.copyfile(arg, copy)
+                        flags[n] = copy
+                    owners.append(list(map(str, flags)))
                 spec = private / 'selection.json'
                 spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
                                                 lost_edit=args.litex_card_lost_edit,
-                                                holder_args=list(map(str, flags)))))
+                                                holder_args=owners if args.litex_card_both else owners[0])))
                 for entry in private.iterdir():
                     os.chown(entry, uid, gid)
                 os.chown(private, uid, gid)
+                if args.litex_card_both:
+                    block = Path(__file__).resolve().parents[1] / 'guest-block/cluster.py'
+                    sp.run([sys.executable, '-B', block, '--litex-card', args.litex_card,
+                            '--litex-card-file', spec, args.cli, args.guest_kernel, args.work / 'dual-card'],
+                           stdin=sp.DEVNULL, check=True)
+                    print('cluster LiteX card: distinct successor holders read both datasets after cold handback',
+                          flush=True)
+                    return
                 if args.litex_card_lost_edit:
                     cutting.set()  # The relay matches edits, not startup/observations.
                 if args.litex_card_unused:

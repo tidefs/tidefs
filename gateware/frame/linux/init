@@ -45,22 +45,42 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux saw quorum block EIO and synced local virtio-fs'
     exit 0 ;;
-*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *)
+*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
     [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
     [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]
     [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 0 ]
     [ "$( $bb cat /sys/block/vda/queue/write_zeroes_max_bytes )" = 0 ]
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
-    if $bb grep -qw tidefs-quorum-block-write /proc/cmdline; then
+    case " $cmdline " in
+    *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+            printf 'canonical filesystem seed contents'
+        done >/expected-file
+        printf 'persisted by the LiteX card' >/patch
+        $bb dd if=/patch of=/expected-file conv=notrunc
+        if $bb grep -qw tidefs-quorum-both-write /proc/cmdline; then
+            $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 oflag=direct conv=notrunc,fsync &
+            writing=$!
+            $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
+            $bb mv /mnt/source /mnt/renamed
+            $bb sync /mnt
+            wait "$writing"
+            mark='PASSED Linux synced both quorum-backed devices'
+        else
+            mark='PASSED Linux read both quorum-backed devices after cold handback'
+        fi
+        [ ! -e /mnt/source ]
+        $bb cmp /expected-file /mnt/renamed ;;
+    *\ tidefs-quorum-block-write\ *)
         $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
         $bb dd if=/payload of=/mnt/quorum-block-witness bs=4096 count=1 conv=fsync
         $bb sync /mnt
-        mark='PASSED Linux synced quorum virtio-blk and local virtio-fs'
-    else
+        mark='PASSED Linux synced quorum virtio-blk and local virtio-fs' ;;
+    *)
         $bb cmp /payload /mnt/quorum-block-witness
-        mark='PASSED Linux read both ports after quorum block handback'
-    fi
+        mark='PASSED Linux read both ports after quorum block handback' ;;
+    esac
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /payload /observed
     $bb dd if=/dev/vda of=/hole bs=4096 skip=2 count=1 iflag=direct

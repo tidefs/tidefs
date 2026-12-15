@@ -130,6 +130,8 @@ def run(opts, base):
                                     '--holder', WRITERS[n-1], '--private-key', str(key), '--state-dir', str(state)])
             spec = path / 'selection.json'
             spec.write_text(json.dumps(dict(pool=report['pool_id'], dataset=report['dataset_id'],
+                                            filesystem=(json.loads(opts.litex_card_file.read_bytes())
+                                                        if opts.litex_card_file else None),
                                             lost_commit=opts.litex_card_lost_commit,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
@@ -240,6 +242,8 @@ def main():
                        help='test the packaged LiteX card owner instead of vhost-user-blk; kernel has built-in virtio-fs')
     p.add_argument('--litex-card-lost-commit', action='store_true',
                    help='withhold the committed block reply and refuse a successor after cold voter restart')
+    p.add_argument('--litex-card-file', type=Path,
+                   help='use two already enrolled filesystem card owners in the block roundtrip')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
@@ -247,6 +251,8 @@ def main():
     opts = p.parse_args()
     if opts.litex_card_lost_commit and not opts.litex_card:
         p.error('--litex-card-lost-commit requires --litex-card')
+    if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit):
+        p.error('--litex-card-file requires a clean --litex-card roundtrip')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:

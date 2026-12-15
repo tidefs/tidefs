@@ -723,7 +723,13 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
 
 def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
-    file, root, _ = provision(cli, work, True)
+    files = selected.get('filesystem')
+    if files is None:
+        file, root, _ = provision(cli, work, True)
+    else:
+        require(len(files['holder_args']) == 2, 'expected two quorum filesystem holders')
+        file, root = quorum_selection(files), b''
+    require(len(selected['holder_args']) == 2, 'expected two quorum block holders')
     block = dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
                  minimum_generation=1, card=[2, 0, 0, 0, 0, 1], owner=[2, 0, 0, 0, 0, 2], attachment=0x42,
                  export={'QuorumVolume': dict(authority=list(bytes.fromhex(selected['roster_seal'])))})
@@ -734,7 +740,10 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # Keep the forced timeout within the simulator budget, while allowing
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
+    require(not lost_commit or files is None, 'block loss fixture requires an independent local file port')
     config['block']['timeout'] = 262_144 if lost_commit else 1_000_000_000
+    if files is not None:
+        config['file']['timeout'] = 1_000_000_000
     raw = json.dumps(config).encode()
     if lost_commit:
         run_guest(kernel, initrd, card, peer, live, 'quorum-block-loss', 1,
@@ -745,18 +754,31 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             require(session == 1 and opened >= 1 and busy, 'ambiguous write cleared the block history')
         print('PASSED ambiguous quorum block write retained the card history', flush=True)
         return
-    for session, (mode, args) in enumerate(zip(('quorum-block-write', 'quorum-block-read'),
-                                               selected['holder_args'], strict=True), 1):
-        expected = b'PASSED Linux synced quorum virtio-blk and local virtio-fs' if session == 1 else \
-                   b'PASSED Linux read both ports after quorum block handback'
-        reports = run_guest(kernel, initrd, card, peer, live, mode, session, expected,
-                            board_map=raw, configured=True, quorum={'block': (cli, args)})
-        returned = reports[1]
-        with live[0][2].open('rb') as state:
-            require(returned['closed'] > returned['opened']
-                    and load_history(state.fileno(), binding(block)) == (session, returned['closed'], False),
-                    'committed quorum return did not clear the exact block session')
-        print(f"PASSED quorum block handback at committed index {returned['closed']}", flush=True)
+    if files is None:
+        prefix = 'quorum-block'
+        markers = (b'PASSED Linux synced quorum virtio-blk and local virtio-fs',
+                   b'PASSED Linux read both ports after quorum block handback')
+    else:
+        prefix = 'quorum-both'
+        markers = (b'PASSED Linux synced both quorum-backed devices',
+                   b'PASSED Linux read both quorum-backed devices after cold handback')
+    for session, (phase, args, expected) in enumerate(zip(('write', 'read'), selected['holder_args'],
+                                                          markers, strict=True), 1):
+        quorum = {'block': (cli, args)}
+        if files is not None:
+            quorum['file'] = (cli, files['holder_args'][session - 1])
+        reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
+                            board_map=raw, configured=True, quorum=quorum)
+        for n, device in enumerate(('block', 'file')):
+            if device not in quorum:
+                continue
+            selection, _, history, _ = live[n]
+            returned = reports[n + 1]
+            with history.open('rb') as state:
+                require(returned['closed'] > returned['opened'] and
+                        load_history(state.fileno(), binding(selection)) == (session, returned['closed'], False),
+                        f'committed quorum return did not clear the exact {device} session')
+            print(f"PASSED quorum {device} handback at committed index {returned['closed']}", flush=True)
 
 
 def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
