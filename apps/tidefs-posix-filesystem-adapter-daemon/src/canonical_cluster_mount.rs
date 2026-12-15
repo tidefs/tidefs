@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Canonical quorum attachment. No local member is opened and file I/O is direct.
+use super::HandoffSignals;
 use fuser::{
     FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
     ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request,
@@ -9,7 +10,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     num::NonZeroU64 as Nz,
-    os::fd::BorrowedFd,
+    os::fd::AsFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -787,14 +788,14 @@ fn check_fuse_identity(device: &fs::Metadata) -> io::Result<()> {
 /// Caller retains the queue and can then perform an authenticated return.
 pub fn run_quorum_mount(
     path: &Path,
+    original: &fs::File,
     queue: &mut FilesystemQueue<'_>,
     runtime: &tokio::runtime::Runtime,
     report: &mut QuorumMountReport,
-    stop: BorrowedFd<'_>,
+    signals: &HandoffSignals,
 ) -> io::Result<()> {
     *report = QuorumMountReport::default();
-    let path = path.canonicalize()?;
-    if fs::read_dir(&path)?.next().is_some() {
+    if fs::read_dir(path)?.next().transpose()?.is_some() {
         return Err(io::Error::other("need an empty mount directory"));
     }
     // The device or mount directory may have changed during handoff.
@@ -802,6 +803,22 @@ pub fn run_quorum_mount(
     runtime
         .block_on(queue.check_mounted_view())
         .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
+    if signals.take_pending()? {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "mount interrupted before attachment",
+        ));
+    }
+    // The quorum check can wait through an election. Compare the pathname
+    // with the directory pinned before acquisition, not an earlier match.
+    let expected = original.metadata()?;
+    let current = fs::symlink_metadata(path)?;
+    if !current.is_dir() || (expected.dev(), expected.ino()) != (current.dev(), current.ino()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount directory changed before attachment",
+        ));
+    }
     let adapter = Adapter::new(
         queue,
         runtime,
@@ -813,7 +830,7 @@ pub fn run_quorum_mount(
     );
     fuser::Session::new(
         adapter,
-        &path,
+        path,
         &[
             MountOption::RW,
             MountOption::NoDev,
@@ -824,7 +841,7 @@ pub fn run_quorum_mount(
             MountOption::FSName("tidefs-cluster".into()),
         ],
     )?
-    .run_until_readable(stop)
+    .run_until_readable(signals.fd().as_fd())
 }
 
 /// Dispatch the same canonical filesystem operations over guest FUSE frames.

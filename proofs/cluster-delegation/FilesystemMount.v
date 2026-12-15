@@ -106,6 +106,16 @@ Theorem replaced_mountpoint_refuses_attachment_and_permits_idle_return selected 
   mountpoint_admits selected false = false /\ may_return Idle true = true.
 Proof. destruct selected; split; reflexivity. Qed.
 
+(* The directory observation used for native attachment comes after the
+   verified-view wait. An earlier match does not authorize attachment. *)
+Definition native_mount_admits view_ready same_directory_after_wait signal_pending :=
+  mountpoint_admits view_ready same_directory_after_wait && negb signal_pending.
+
+Theorem native_mount_needs_post_view_directory_and_clear_stop ready same stopped :
+  native_mount_admits ready same stopped = true ->
+  ready = true /\ same = true /\ stopped = false.
+Proof. destruct ready, same, stopped; simpl; intuition discriminate. Qed.
+
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only
    committed events; seeing a recall is not a release. *)

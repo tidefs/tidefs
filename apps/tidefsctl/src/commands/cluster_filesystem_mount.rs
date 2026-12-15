@@ -11,7 +11,6 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     num::NonZeroU64 as Nz,
-    os::fd::AsFd,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -161,19 +160,13 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                         "mount interrupted before attachment",
                     ));
                 }
-                let expected = target.metadata()?;
-                let current = std::fs::symlink_metadata(&path)?;
-                if !current.is_dir()
-                    || (expected.dev(), expected.ino()) != (current.dev(), current.ino())
-                {
-                    return Err(invalid("mount directory changed before attachment"));
-                }
                 tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(
                     &path,
+                    &target,
                     &mut queue,
                     rt,
                     &mut report,
-                    signals.fd().as_fd(),
+                    &signals,
                 )
             })();
             // The blocking session has either stopped or failed before it attached.
