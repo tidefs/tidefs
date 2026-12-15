@@ -24047,6 +24047,12 @@ and trailed OpenZFS at both sizes. Keep the runtime experimental. Any
 wider trial must fund pressure and cross-Pool overlay limits; this result
 does not qualify ordinary raw mounts or a new replay format.
 
+**Taken — Pavel Snajdr, compact checkpoint readback span.** Compare one
+bounded exact readback of the prepared compact bank against one read per
+page, on the disposable mounted overwrite branch. Preserve both durability
+barriers and reject damage in any selected page, retained view or body.
+This does not change ordinary raw mount publication or replay.
+
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
 credit. [The reservation model](design/local-fuse-concurrency.md#budget-the-whole-request-in-each-reserved-slot)
