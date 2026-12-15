@@ -22,10 +22,17 @@ parser.add_argument('provider', type=lambda path: Path(path).resolve(strict=True
 parser.add_argument('zfs_root', type=lambda path: Path(path).resolve(strict=True))
 parser.add_argument('mode', choices=('selector', 'detached', 'buffered', 'zfs'))
 parser.add_argument('clients', type=int, choices=(1, 4))
+parser.add_argument('--scratch', type=lambda path: Path(path).resolve(strict=True),
+                    default=Path('/var/tmp'), help='existing disposable directory visible outside the mount namespace')
+parser.add_argument('--datasync', action='store_true', help='use fdatasync for each file')
+parser.add_argument('--defer-datasync', action='store_true', help='use the private data sync continuation')
 parser.add_argument('--routing', action='store_true', help='record routing separately from timing rows')
 parser.add_argument('--phase-trace', type=lambda path: Path(path).resolve(),
                     help='write FUSE and raw-member boundary records to a new directory')
 args = parser.parse_args()
+
+if args.defer_datasync and not (args.datasync and args.mode == 'selector'):
+    parser.error('--defer-datasync requires selector mode and --datasync')
 
 if args.phase_trace and args.mode == 'zfs':
     parser.error('--phase-trace is for the TideFS roles')
@@ -46,6 +53,9 @@ for flag in ('TIDEFS_TEST_DETACHED_FILE_WRITES', 'TIDEFS_TEST_DEFER_FILE_BARRIER
     if args.mode in ('selector', 'detached'):
         tide_env[flag] = '1'
 tide_env.pop('TIDEFS_TEST_DEFER_SELECTOR', None)
+tide_env.pop('TIDEFS_TEST_DEFER_DATA_SELECTOR', None)
+if args.defer_datasync:
+    tide_env['TIDEFS_TEST_DEFER_DATA_SELECTOR'] = '1'
 tide_env.pop('TIDEFS_FUSE_OP_DIAGNOSTICS', None)
 if args.mode == 'selector':
     tide_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
@@ -143,7 +153,7 @@ def timed(work, rows, after=lambda: None):
               'p95_ms': p95([wall for wall, _ in latencies]),
               'steal_pct': 100 * ticks[7] / max(1, sum(ticks)), 'operations': len(latencies)}
     if latencies[0][1] is not None:
-        result['stage_p95_ms'] = dict(zip(('open', 'write', 'fsync', 'close'),
+        result['stage_p95_ms'] = dict(zip(('open', 'write', sync_name, 'close'),
                                           [p95([(stop - start) / 1e9 for start, stop in column])
                                            for column in zip(*(sample[1] for _, sample in latencies))]))
         result['directory_sync_ms'] = drain_ms
@@ -155,6 +165,10 @@ def timed(work, rows, after=lambda: None):
     return result
 
 
+sync_name = 'fdatasync' if args.datasync else 'fsync'
+sync_file = os.fdatasync if args.datasync else os.fsync
+
+
 def write(path, data):
     start = time.monotonic_ns()
     stage = 'open'
@@ -164,8 +178,8 @@ def write(path, data):
             stage = 'write'
             assert handle.write(data) == len(data)
             written = time.monotonic_ns()
-            stage = 'fsync'
-            os.fsync(handle.fileno())
+            stage = sync_name
+            sync_file(handle.fileno())
             synced = time.monotonic_ns()
             stage = 'close'
         return path, [(start, opened), (opened, written), (written, synced), (synced, time.monotonic_ns())]
@@ -179,7 +193,7 @@ def exact(path, expected):
     assert path.read_bytes() == expected, str(path)
 
 
-root = Path(tempfile.mkdtemp(prefix='qa-singleton-foreground-', dir='/var/tmp'))
+root = Path(tempfile.mkdtemp(prefix='qa-singleton-foreground-', dir=args.scratch))
 point = root / 'mount'
 point.mkdir()
 images = [root / f'member-{n}' for n in range(1)]
@@ -242,6 +256,7 @@ try:
     log = root / 'owner.log'
     log_start = log.stat().st_size if args.routing and log.exists() else 0
     result = {'mode': args.mode, 'clients': args.clients, 'routing': args.routing,
+              'file_sync': sync_name, 'defer_datasync': args.defer_datasync,
               'durable_write': timed(write, rows, lambda: directory_sync(point))}
     if args.mode != 'zfs' and args.routing:
         with log.open('rb') as handle:
@@ -257,7 +272,10 @@ try:
                 'body_stable_while_selector_pending': b'body stable before selector completion',
             }.items()
         }
-        if 'TIDEFS_TEST_DEFER_SELECTOR' not in tide_env:
+        if args.datasync:
+            pending = result['routing_counts']['selector_pending']
+            assert (0 < pending <= len(rows)) if args.defer_datasync else pending == 0, result
+        elif 'TIDEFS_TEST_DEFER_SELECTOR' not in tide_env:
             assert result['routing_counts']['selector_pending'] == 0
     if args.mode == 'zfs':
         export_reference(name, point)
