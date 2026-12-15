@@ -42675,13 +42675,28 @@ from 257,556,480 to 215,875,584 bytes. On `blob-000`, `open(O_TRUNC)`
 returned `ENOSPC`; `cp -f` then unlinked and recreated the file. The ACL
 and mode were unchanged. Trace archive SHA-256:
 `d3f7c6e135b5d189f4704c9c10a1f4380558bbb2790b64bed4870dd41512c35e`.
-The named volume refused a new `pwrite` rather than an accepted write's
-flush. Isolate whether the truncate refuses while draining previous
-writes or while selecting the empty successor, then fix its Pool funding
-on the existing public path. Preserve the inode, prior acknowledged data,
-peer claims and recovery reserve. Session five retains mounted write
-admission and session eight retains manifest construction. Require the
-unchanged mixed gate and cold recovery for a full refill claim.
+The named volume refused a new `pwrite`, not a flush after accepting it.
+The truncate failed before editing the inode: Pool refused the checkpoint
+for earlier accepted work. The exact plan priced 148 fresh dependencies
+(461,286 framed bytes) and 569,407 bytes total. The peer held another
+9,190 bytes; only 147,665 bytes were available above the recovery floor.
+VM 104 attribution archive SHA-256:
+`31c87236b1ec014bca363f76c794ba1fe358a1b08680f9f06312322c704bf0ed`.
+
+A private trial asked the existing inventory planner for one larger
+append window on that exact refusal, then repriced the same closure.
+It did not change the trace, second-copy count, or first failure. No cold
+recovery was reached. Do not ship it or add another late retry. Trial
+archive SHA-256:
+`b39762fbf7a92eac37cbdf9fefd928f2d37792ba84f4445723c2834f37205b47`.
+
+The useful handoff is before accepting work: session five owns mounted
+admission and session eight owns reducing the manifest closure. Session
+three owns the Pool's ordered checkpoint budget and raw placement. Price
+those together with the existing reserve and peer promises. In particular,
+a quote for the next file's body is not a bound on the drain for earlier
+writes. Require the unchanged mixed gate and cold recovery for a full
+refill claim.
 
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
