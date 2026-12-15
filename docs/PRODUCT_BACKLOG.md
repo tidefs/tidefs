@@ -6785,6 +6785,13 @@ marker and its receipt are absent. Refusal kept the selected roots and
 the member write cursor unchanged. Writable recovery removed the inode,
 and the next destroy removed only the requested filesystem.
 
+**Detached destroy checks the selected intent even when the raw head is absent.**
+On a Linux file-backed singleton, a later tombstone hid the raw head but
+did not clear the selected intent. Destroy preflight refused without
+advancing the write cursor or changing either filesystem root. Writable
+reopen replayed the exact overwrite, and the next destroy removed only
+the victim. This changes neither intent selection nor reclaim capacity.
+
 **Taken — snajpagent a013, recover space after destroying a named filesystem.**
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes

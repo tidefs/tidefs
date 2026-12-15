@@ -19445,6 +19445,158 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
 }
 
 #[test]
+fn detached_filesystem_destroy_refuses_a_held_intent_after_its_head_is_shadowed() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    std::fs::File::create(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let members = [member];
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let key = RootAuthenticationKey::demo_key();
+    let id = DatasetId::from_bytes([0x83; 16]);
+    let sibling_id = DatasetId::from_bytes([0x84; 16]);
+    let open = || {
+        PoolRuntime::open_block_devices(work.path(), &members, "tidefs", policy, &options).unwrap()
+    };
+    {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(),
+            &members,
+            "tidefs",
+            policy,
+            options.clone(),
+            key,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        for (path, dataset) in [("victim", id), ("sibling", sibling_id)] {
+            fs.create_filesystem_dataset(
+                path,
+                dataset,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+            )
+            .unwrap();
+        }
+    }
+    let inode = {
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            open().into_pool(),
+            "victim",
+            options.clone(),
+            Default::default(),
+            key,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+        fs.write_file("/file", 0, b"base").unwrap();
+        fs.fsync_all().unwrap();
+        inode
+    };
+    let payload = b"next";
+    let head = FilesystemObjectKeyspace::new(id).intent_log_head();
+    let dataset = *id.as_bytes();
+    let (victim, sibling, held) = {
+        let mut runtime = open();
+        check_detached_filesystem_destroy(&runtime, id, key).unwrap();
+        let (state, root) =
+            recovery::load_canonical_committed_state_for_dataset(&runtime, id, key).unwrap();
+        let authentication = validate_root_authentication_record(&root, key).unwrap();
+        let summary = root.summary();
+        let generation = state
+            .inodes
+            .values()
+            .map(|inode| inode.data_version)
+            .max()
+            .unwrap_or(0)
+            .max(summary.generation)
+            + 1;
+        let entry = root_authentication_wire::sync_range_intent(
+            0,
+            0,
+            [
+                summary.transaction_id,
+                summary.generation,
+                summary.manifest_checksum.0,
+            ],
+            [inode.get(), 0, payload.len() as u64, checksum64(payload).0],
+            [state.inodes[&inode].data_version, generation],
+        );
+        let raw = runtime.pool_mut().raw_primary_store_mut();
+        assert!(
+            raw.select_filesystem_overwrite(
+                dataset,
+                authentication.authentication_code.as_bytes32(),
+                payload,
+                &entry,
+                1,
+                8192,
+            )
+            .unwrap()
+        );
+        let held = raw.filesystem_intent_authority(dataset).unwrap();
+        raw.retire_raw_objects([head]).unwrap();
+        (
+            *runtime.dataset_root(id).unwrap(),
+            *runtime.dataset_root(sibling_id).unwrap(),
+            held,
+        )
+    };
+
+    let runtime = PoolRuntime::open_block_devices_read_only(
+        work.path(),
+        &members,
+        "tidefs",
+        policy,
+        &options,
+    )
+    .unwrap();
+    let raw = runtime.pool().raw_primary_store();
+    assert!(raw.location_of(head).is_none());
+    assert_eq!(raw.filesystem_intent_authority(dataset), Some(held));
+    assert_eq!(
+        raw.get_filesystem_intent_object(dataset, head)
+            .unwrap()
+            .as_deref(),
+        Some(1u64.to_le_bytes().as_slice())
+    );
+    let before = runtime.pool().raw_member_next_records();
+    assert!(matches!(
+        check_detached_filesystem_destroy(&runtime, id, key),
+        Err(FileSystemError::CorruptState {
+            reason: "filesystem destroy requires an empty intent log and orphan index; recover the target first",
+        })
+    ));
+    assert_eq!(runtime.pool().raw_member_next_records(), before);
+    assert_eq!(runtime.dataset_root(id), Some(&victim));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    drop(runtime);
+
+    let fs = LocalFileSystem::open_mounted_on_pool(
+        open().into_pool(),
+        "victim",
+        options.clone(),
+        Default::default(),
+        key,
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(fs.read_file("/file").unwrap(), payload);
+    drop(fs);
+    let mut runtime = open();
+    check_detached_filesystem_destroy(&runtime, id, key).unwrap();
+    assert_eq!(runtime.destroy_filesystem("victim").unwrap(), id);
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+}
+
+#[test]
 fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
     let dir = tempfile::tempdir().unwrap();
     let key = RootAuthenticationKey::demo_key();
