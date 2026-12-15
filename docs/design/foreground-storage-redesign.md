@@ -3614,26 +3614,65 @@ three new body grains with the same one-grain scratch buffer and check
 five metadata pages including the retained view. These are counts at
 the file interface, not device traffic or measured time.
 
-The private branch contains the candidate and the mounted cut fixture.
-Rocq checked ten closed results for the abstract admission, cut and
-collection rules. The cut model assumes existing selector ordering and
-readable old or exact-new normal copies. It does not prove the Rust
-path or the physical device. The native build and mounted fixtures have
-not run for this candidate.
+Rocq checked ten closed results for abstract admission, cuts and
+collection. The model assumes selector ordering and readable old or
+exact-new normal copies. The mounted Linux fixture passed 12 group cases,
+including a held tail, both barrier errors, damaged selected data and
+checkpoint reuse. At the first normal copy, the grouped arm recovered
+both writes; the separate arm recovered only the head. These were
+process cuts on disposable file-backed media, not power-loss tests.
 
-Before a performance claim, run the mounted cuts with one member body
-held, then with both bodies ready. Test exact singleton progress, both
-barrier errors, damaged selected data, and reuse across a subsequent
-fold. In a separate unforced workload, record the group count, requests
-per group, bytes, flushes, wall time and per-client tails through the
-same durable endpoint. Use matched member length, report usable
-occupancy, and reopen exact live and retained contents in every arm.
-Rotate the unhinted, grouped and OpenZFS standard arms on the same
-qualified backing. Add a burst that supplies independent ready writes,
-but report it apart from the previous mixed workload, which almost
-never supplied a pair. Reject the candidate if it delays a singleton
-or if cheaper group turns do not improve the complete workload. Keep
-runtime off `master` until the native and matched gates pass.
+##### Ready pairs were too rare to improve the workload
+
+All 72 unforced samples completed with exact live and retained readback.
+The compact arms also preserved each full selector frame across reopen.
+On the same dedicated ext4 scratch device, each arm ran 384 timed writes
+across two clients. The clients wrote 256 KiB and 128 KiB respectively.
+`sync` issued an `fsync` after each write. `burst-sync` issued one after
+every eight writes per client and timed the final closes. The runner
+rotated the three arms over three rounds per workload and member size.
+
+In `group-matched`, TideFS used application `O_DIRECT` and OpenZFS used
+ordinary opens. In `group-direct`, all arms requested `O_DIRECT`, and
+each OpenZFS sample accounted for all 75,497,472 timed bytes in its
+per-Pool direct-write counter. This checks logical WRITE routing, not
+identical caching or device durability.
+
+| Mode | Grains | Workload | Separate MiB/s | Grouped MiB/s | OpenZFS MiB/s | Median ready pairs |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| `group-matched` | 64 | `sync` | 65.47 | 62.82 | 82.79 | 0 |
+| `group-matched` | 64 | `burst-sync` | 56.89 | 61.16 | 363.57 | 1 |
+| `group-matched` | 256 | `sync` | 64.73 | 64.14 | 74.65 | 2 |
+| `group-matched` | 256 | `burst-sync` | 63.29 | 64.44 | 509.66 | 0 |
+| `group-direct` | 64 | `sync` | 70.49 | 71.18 | 46.47 | 1 |
+| `group-direct` | 64 | `burst-sync` | 63.56 | 63.63 | 49.24 | 2 |
+| `group-direct` | 256 | `sync` | 64.49 | 64.93 | 51.37 | 1 |
+| `group-direct` | 256 | `burst-sync` | 65.90 | 63.38 | 67.73 | 2 |
+
+The grouped arm found at most six pairs in any sample. Median flushes
+fell from 768 to no less than 764. Grouping did not improve throughput
+consistently against the separate TideFS arm. The buffered OpenZFS burst
+was faster at both sizes. All-direct results favored compact in three
+of four comparisons against OpenZFS, but apply only to this backing.
+Keep the runtime off `master`. Do not add a wait to gather pairs. The
+next prototype needs to reduce singleton WRITE work or prove a cheaper
+recoverable representation before acknowledgement. Keep the existing
+`fsync` contract.
+
+The separate startup-grant trial passed 14 mounted scenarios across two
+Pools. It checked listener saturation, queued import custody, successful
+publication after broker and owner death, and refusal after damage to a
+staged grain. That trial does not measure throughput or qualify ordinary
+mount routing.
+
+| Run detail | Pin |
+| --- | --- |
+| Compact runtime parent | `0317a09b6e588cf5d035a0678bcc53a3a5fb194b` |
+| Runtime and validation harness used | `be519b616130433fabe06551985184b2ffef8d78` |
+| Linux and OpenZFS | Linux `7.0.0-44-generic`, OpenZFS module `2.4.1-1ubuntu5.1`, userspace `2.2.2-0ubuntu9.5` |
+| Build and backing | Rust 1.88 x86-64 Linux release for timing; six guest CPUs; one dedicated ext4 file-member device |
+| Mounted correctness log SHA-256 | `eddaedebbc2a46c2641a4bfebf012c23d201c3c50fe38263e37a4d21632292d4` |
+| Complete comparison log SHA-256 | `46b4797033a9274917d7cec3785a354b697a80100cc391bdf7e1478ebbdf5b7a` |
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |

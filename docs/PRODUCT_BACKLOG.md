@@ -23992,23 +23992,15 @@ showed that advisory writeback issued the body earlier but lowered
 median throughput at both capacities. Leave the hint disabled and use
 the unhinted two-barrier control. The next [checkpoint group trial](design/foreground-storage-redesign.md#test-one-checkpoint-for-two-ready-writes)
 uses that pair of barriers for two ready writes without gathering at idle.
-The model passed; the candidate needs a native build, mounted recovery
-checks, and a matched comparison. Keep the runtime off `master`.
+The model and mounted recovery checks passed. Keep the runtime off
+`master`: the comparison below did not show a consistent gain.
 
-The experimental comparison runner now reports medians only when all
-three arms pass in all three rounds for that workload and member size.
-Local runner tests cover a missing OpenZFS round and missing grouped
-rounds. The mounted comparison remains unrun.
-
-**Taken — Pavel Snajdr, compact comparison reopen check.** Require the
-compact arm to reopen the exact selector frames sampled after timing.
-Keep this validation change off master until mounted QA.
-
-The experimental runner keeps the standard OpenZFS control and adds a
-separate `group-direct` mode. It asks for direct writes in all three
-arms. The OpenZFS arm must account for the full timed payload in its
-native direct-write byte counter. Local tests reject a simulated cache
-fallback; neither mode has run on the mounted candidate.
+The [mounted checkpoint comparison](design/foreground-storage-redesign.md#ready-pairs-were-too-rare-to-improve-the-workload)
+passed all 72 samples with exact live and retained readback. The compact
+arms preserved the full timed selector across reopen. Grouping found a
+median of zero to two ready pairs across 384 writes and did not improve
+compact throughput consistently. Keep grouping off `master` and keep
+the buffered and all-direct OpenZFS results separate.
 
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
@@ -24018,15 +24010,12 @@ reservation or a fairness guarantee. Qualify the unreserved control and
 a width-funded profile through real mounted contention before changing
 the runtime. The [prepaid offer design](design/local-fuse-concurrency.md#charge-before-staging-a-broker-offer)
 separates provider credit from bytes queued before authentication and
-results retained by the owner. Its model passed. Linux transport and
-same-contract performance are unqualified.
-
-**Taken — Pavel Snajdr, compact WRITE queue restart test.** Check that an
-unread mounted offer holds the exact import record across owner death,
-and that discarding the old broker queue lets a replacement recover.
-Keep this fixture on the experimental compact branch until Linux QA. Extend the same
-trial with startup registration on that branch. Keep the existing WRITE
-packet format and check both owner and broker turnover before qualifying it.
+results retained by the owner. The experimental Linux startup-grant
+trial passed with both Pool roles: unread offers retained the import
+record, stale grants refused new work, and a replacement recovered the
+exact acknowledged bytes after broker and owner death. A damaged staged
+grain refused publication. Same-contract performance for startup grants
+and ordinary mount routing remain unqualified.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
@@ -24182,7 +24171,9 @@ chunk's expected identity before decoding its payload. Keep dedup lookup
 and fingerprint checks with the caller. Test decoding Zstd directly into
 the bounded manifest output without a separate streaming history buffer.
 Use the same exact length in allocation receipt checks that already have a
-chunk reference. Leave replacement-key checks without a reference unchanged.
+chunk reference. Leave replacement-key checks without a reference
+unchanged. Ten focused native Linux checks passed. Mounted cross-build
+recovery and concurrent memory qualification remain open.
 This does not add a worker or change the wire format.
 
 **The private hosted checkpoint did not select a later unsynced write.**
