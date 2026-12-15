@@ -207,6 +207,15 @@ check that a fill covers only the two remaining pages. The next frame
 must miss. An isolated page gets no fill. The test samples the live
 Pool charge and checks the short tail and EOF after a fresh import.
 
+On Linux 7.0.0-44, the baseline (`tidefs/tidefs@a2f634dfe4`) missed on
+216 requests per 24-file nearby round. The candidate missed on 48 and
+served 168 from the owner cache. Window data grew from 96 to 768 KiB per
+round. The median sum of timed `pread` calls fell from 154 to
+74 ms over four alternating rounds. Isolated reads filled no
+windows on either build, with overlapping times (22–27 ms before and
+26–33 ms after). The miss counts describe the owner cache,
+not physical device reads. These runs do not compare other filesystems.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
