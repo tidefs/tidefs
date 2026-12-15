@@ -958,9 +958,10 @@ admit directory captures.
 If the file owner reports an unresolved edit or the launcher loses the
 handback receipt, do not erase or re-enroll its history. The local
 `approved_root` recovery procedure does not apply to a quorum attachment.
-Keep the old card fenced and inspect the quorum reservation for its exact
-holder and grant. This path does not reconcile a lost return receipt with
-card history or resume the old guest after recall.
+Keep the old card fenced. If the file port drained cleanly, use
+[receipt recovery](#recover-a-lost-quorum-handback-receipt). Inspect the
+quorum reservation if the edit remains unresolved. Do not resume the old
+guest after recall.
 
 For a quorum-backed block port, use `QuorumVolume` under `block.selection.export`.
 Set its `authority` to the 32 bytes of `roster_seal` from a confirmed
@@ -981,28 +982,36 @@ retirement receipt is not a clean export. Keep the old card fenced and its
 history intact; inspect the exact reservation with `volume-status`. Do not
 use local root approval on this port.
 
-#### Recover a lost quorum block handback receipt
+#### Recover a lost quorum handback receipt
 
 If you lost the receipt after a clean drain, keep the old card fenced.
 Stop its supervisor and keep the original private history, deployment,
 holder key, and holder state. Use the same non-root service account and
-the original block port configuration, before changing it for a successor:
+the original port configuration, before changing it for a successor. For
+the block port, run:
 
 ```sh
 tidefs-sume-launch --recover-block-return "$SESSION" /etc/tidefs/sume.json
 ```
 
-`SESSION` is the block session from the launcher's `admitted` event. This
-command does not open the card, start a storage owner, or acquire a grant.
+For the file port, run:
+
+```sh
+tidefs-sume-launch --recover-file-return "$SESSION" /etc/tidefs/sume.json
+```
+
+`SESSION` is the session for that port from the launcher's `admitted`
+event. Recover each port separately. Neither command opens the card,
+starts a storage owner, or acquires a grant.
 It uses the original holder's authenticated drain checkpoint to confirm
 the exact recorded return with quorum. A `recovered-handback` event reports
 the closing index after the card history is synced. You can then configure
 the next holder and boot the card normally.
 
 If the command refuses, keep the history intact. It cannot resolve an
-uncertain write, a missing drain checkpoint, or a busy history written by
-an older launcher that did not record the quorum grant. This command does
-not recover the filesystem port or accept a local `approved_root`.
+uncertain write or edit, a missing drain checkpoint, or a busy history
+written by an older launcher that did not record the quorum grant. Neither
+command accepts a local `approved_root`.
 
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
