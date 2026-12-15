@@ -5,7 +5,7 @@
 use std::fs::{File, Permissions};
 use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -339,18 +339,40 @@ pub(crate) fn post(
     Ok(PendingReadFrames { status: HostStatus::new(stream), output, len, verification: None, custody })
 }
 
-fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>) -> io::Result<()> {
-    let (pipe_in, pipe_out) = pipe_with(PipeFlags::CLOEXEC)?;
+#[derive(Default)]
+struct ReadCopyPipe {
+    idle: Option<(OwnedFd, OwnedFd)>,
+    reuse: bool,
+}
+
+impl ReadCopyPipe {
+    fn copy(&mut self, member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>) -> io::Result<()> {
+        let pipe = match self.idle.take() {
+            Some(pipe) => pipe,
+            None => pipe_with(PipeFlags::CLOEXEC)?,
+        };
+        // A short or failed copy can leave pages in the pipe. Owning it
+        // locally until success drops both ends on every error path.
+        copy_frames(member, output, ranges, &pipe)?;
+        if self.reuse {
+            self.idle = Some(pipe);
+        }
+        Ok(())
+    }
+}
+
+fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>,
+               (pipe_in, pipe_out): &(OwnedFd, OwnedFd)) -> io::Result<()> {
     let mut dest = 0;
     for (mut offset, mut left) in ranges {
         while left > 0 {
-            let count = splice(member, Some(&mut offset), &pipe_out, None, left, SpliceFlags::empty())?;
+            let count = splice(member, Some(&mut offset), pipe_out, None, left, SpliceFlags::empty())?;
             if count == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
             let mut pipe_bytes = count;
             while pipe_bytes > 0 {
-                let written = splice(&pipe_in, None, output, Some(&mut dest), pipe_bytes, SpliceFlags::empty())?;
+                let written = splice(pipe_in, None, output, Some(&mut dest), pipe_bytes, SpliceFlags::empty())?;
                 if written == 0 {
                     return Err(io::ErrorKind::WriteZero.into());
                 }
@@ -394,21 +416,21 @@ fn receive_request<const SIZE: usize>(stream: &mut UnixStream, tracked: bool) ->
     Ok(ReadOffer { request, files: [member, fence, output], custody })
 }
 
-fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
+fn serve_request(stream: &mut UnixStream, pipe: &mut ReadCopyPipe) -> io::Result<()> {
     let ReadOffer { request, files, .. } = receive_request::<REQUEST_BYTES>(stream, false)?;
-    copy_request(request, files)
+    copy_request(request, files, pipe)
 }
 
-fn serve_with_custody(stream: &mut UnixStream) -> io::Result<()> {
+fn serve_with_custody(stream: &mut UnixStream, pipe: &mut ReadCopyPipe) -> io::Result<()> {
     let ReadOffer { request, files, custody } = receive_request::<REQUEST_BYTES>(stream, true)?;
     // The per-request writer is never copied or written to. The synchronous
     // copy and its member, fence and output descriptors must end first.
-    let result = copy_request(request, files);
+    let result = copy_request(request, files, pipe);
     drop(custody);
     result
 }
 
-fn copy_request(request: [u8; REQUEST_BYTES], [member, _fence, output]: [File; 3]) -> io::Result<()> {
+fn copy_request(request: [u8; REQUEST_BYTES], [member, _fence, output]: [File; 3], pipe: &mut ReadCopyPipe) -> io::Result<()> {
     let kind = match request[..4].try_into().unwrap() {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
@@ -431,26 +453,35 @@ fn copy_request(request: [u8; REQUEST_BYTES], [member, _fence, output]: [File; 3
     {
         return Err(invalid("unexpected host read descriptor rights"));
     }
-    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_ranges(ranges)?.into_iter().flatten()))
+    pipe.copy(&member, &output, ranges.into_iter().chain(kind.unit_ranges(ranges)?.into_iter().flatten()))
 }
 
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
-    if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY").is_some_and(|value| value == "1") {
-        run_lane(directory, CUSTODY_LANE, workers, serve_with_custody)
+    type Handler = fn(&mut UnixStream, &mut ReadCopyPipe) -> io::Result<()>;
+    let (lane, serve): (_, Handler) = if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY").is_some_and(|value| value == "1") {
+        (CUSTODY_LANE, serve_with_custody)
     } else {
-        run_lane(directory, READ_LANE, workers, serve_request)
-    }
+        (READ_LANE, serve_request)
+    };
+    let reuse = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_SPLICE_REUSE").is_some_and(|value| value == "1");
+    run_lane(directory, lane, workers, || {
+        let mut pipe = ReadCopyPipe { idle: None, reuse };
+        move |stream: &mut UnixStream| serve(stream, &mut pipe)
+    })
 }
 
 /// The append transfer has its own listener and workers, never the host read queue.
 pub fn run_append(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, "append-write", workers, serve_append)
+    run_lane(directory, "append-write", workers, || serve_append)
 }
 
-fn run_lane(directory: &Path, lane: &str, workers: usize,
-            serve: fn(&mut UnixStream) -> io::Result<()>) -> io::Result<()> {
+fn run_lane<F>(directory: &Path, lane: &str, workers: usize,
+               start_worker: impl Fn() -> F + Sync) -> io::Result<()>
+where
+    F: FnMut(&mut UnixStream) -> io::Result<()>,
+{
     private_directory(directory)?;
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "host I/O needs root and 1..=16 workers"));
@@ -462,6 +493,7 @@ fn run_lane(directory: &Path, lane: &str, workers: usize,
         let mut lanes = Vec::with_capacity(workers);
         for _ in 0..workers {
             lanes.push(scope.spawn(|| -> io::Result<()> {
+                let mut serve = start_worker();
                 loop {
                     let (mut stream, _) = match listener.accept() {
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
