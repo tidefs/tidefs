@@ -1506,12 +1506,13 @@ replying successfully. Require stable on the final write, flush, discard or zero
 even when the driver declines flush. Releasing a logical mapping does not
 erase physical media contents. `net_generation` tracks the accepted
 version. A read uses one snapshot. A write prefix cannot advance it.
-Only a final write reply can replace `stable` with `refused`. The named
-Pool sends this reply when space admission failed before staging the
-edit. The reply must echo the request's generation. The card returns
-virtio-blk I/O error for that write and keeps the attachment usable. An
-error during publication is not a refusal. Update the named owner and
-the card together; old card logic will reject the refusal frame.
+Only a terminal write, discard, or write-zeroes reply can replace `stable`
+with `refused`. The named Pool sends this reply when space admission
+fails before staging the edit. The reply must echo the request's generation.
+The card returns a virtio-blk I/O error for that operation and keeps the
+attachment usable. An error during publication still fences the session.
+Update the named owner and card together; older card logic rejects range
+refusals.
 The link authenticates data but does not encrypt it or implement cluster
 membership. It is a private attachment, not a node transport protocol.
 
@@ -1538,11 +1539,12 @@ TIDEFS_TEST_SPACE_POOL="$scratch/space.json" \
   --profile "$profile" "$kernel" builtin
 ```
 
-Supply absolute paths. The test checks a terminal refusal at the old
-generation, the unchanged block range, release of the file reservation,
-and a stable write on the same attachment. It checks both devices again
-after a clean handback and cold reopen. Delete the disposable Pool and
-key when finished. Do not pass an existing Pool to this test.
+Supply absolute paths. The test checks terminal write and write-zeroes
+refusals at the old generation, exact unchanged bytes, and a successful
+flush. It releases the file reservation and retries the refused write
+on the same attachment. After a clean handback, a fresh guest checks
+both devices. Delete the disposable Pool and key when finished. Do not
+pass an existing Pool to this test.
 
 ### Connect the filesystem MAC
 

@@ -3,7 +3,7 @@
 //! manager supplies identity, persona, session material and descriptors.
 //! It must reserve the link before opening storage and positively confirm
 //! drain. No control request or root selection is accepted over Ethernet.
-use super::{block::WriteNotAdmitted, io, link::Link, Block, Filesystem, Grant, Volume};
+use super::{block::EditNotAdmitted, io, link::Link, Block, Filesystem, Grant, Volume};
 use std::path::{Path, PathBuf};
 use tidefs_guest_volume::{volume_serial, StableIo};
 use tidefs_local_filesystem::{
@@ -44,6 +44,14 @@ pub struct Geometry {
 
 fn error(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
+}
+
+// Only map failure to reserve the edit, never an error from flush.
+fn block_admission(error: PoolRuntimeError) -> io::Error {
+    match error {
+        PoolRuntimeError::PhysicalNoSpace { .. } => io::Error::other(EditNotAdmitted),
+        other => io::Error::other(other),
+    }
 }
 
 enum Runtime<'a> {
@@ -105,7 +113,7 @@ impl Volume for Disk<'_> {
             volume
                 .plan_bounded_local_zero(first, blocks, false)
                 .stage_under_owner(runtime)
-                .map_err(io::Error::other)
+                .map_err(block_admission)
         })?;
         self.flush()
     }
@@ -117,7 +125,7 @@ impl Volume for Disk<'_> {
                 volume
                     .plan_bounded_local_zero(first, (len / BLOCK) as u64, true)
                     .stage_under_owner(runtime)
-                    .map_err(io::Error::other)?;
+                    .map_err(block_admission)?;
             } else {
                 let mut window = volume
                     .read_blocks(runtime, first, (skip + len).div_ceil(BLOCK) as u64)
@@ -125,7 +133,7 @@ impl Volume for Disk<'_> {
                 window[skip..skip + len].fill(0);
                 volume
                     .write_blocks_preserving_zero_mappings(runtime, first, &window)
-                    .map_err(io::Error::other)?;
+                    .map_err(block_admission)?;
             }
             Ok(())
         })?;
@@ -165,11 +173,7 @@ impl StableIo for Disk<'_> {
                 window[skip..skip + data.len()].copy_from_slice(data);
                 &window
             };
-            volume.write_blocks(runtime, first, payload).map_err(|error| match error {
-                // A failed claim leaves private edits and the shared ledger unchanged.
-                PoolRuntimeError::PhysicalNoSpace { .. } => io::Error::other(WriteNotAdmitted),
-                other => io::Error::other(other),
-            })
+            volume.write_blocks(runtime, first, payload).map_err(block_admission)
         })?;
         self.flush()
     }

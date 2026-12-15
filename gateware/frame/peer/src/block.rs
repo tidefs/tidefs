@@ -13,14 +13,14 @@ const REFUSED: u8 = 8;
 /// Only an OUT rejected before staging bytes may use this result. A failed
 /// publication or an unknown outcome is an ordinary error and fences the link.
 #[derive(Debug)]
-pub(crate) struct WriteNotAdmitted;
+pub(crate) struct EditNotAdmitted;
 
-impl std::fmt::Display for WriteNotAdmitted {
+impl std::fmt::Display for EditNotAdmitted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("named Pool refused the write before staging")
+        f.write_str("named Pool refused the block edit before staging")
     }
 }
-impl std::error::Error for WriteNotAdmitted {}
+impl std::error::Error for EditNotAdmitted {}
 
 /// Exclusive pin. `write_at` includes publication, even without FLUSH.
 pub trait Volume: StableIo {
@@ -175,14 +175,27 @@ impl Block {
         let terminal = range_edit || part + 1 >= count;
         let mut operation = None;
         if (op == 0 && part == 0) || (op != 0 && terminal) {
-            let data = if op == 1 {
+            let data = if op == 1 || range_edit {
                 // The complete sector range is already validated above.
-                if let Err(error) = disk.write_at(sector * SECTOR as u64, &self.data) {
-                    if !error.get_ref().is_some_and(|cause| cause.is::<WriteNotAdmitted>()) {
+                let result = match op {
+                    DISCARD => disk.discard(
+                        sector / DISCARD_ALIGNMENT,
+                        count as u64 / DISCARD_ALIGNMENT,
+                    ),
+                    WRITE_ZEROES => {
+                        let offset = sector
+                            .checked_mul(SECTOR as u64)
+                            .ok_or_else(|| io::Error::other("zero range offset overflow"))?;
+                        disk.write_zeroes(offset, length)
+                    }
+                    _ => disk.write_at(sector * SECTOR as u64, &self.data),
+                };
+                if let Err(error) = result {
+                    if !error.get_ref().is_some_and(|cause| cause.is::<EditNotAdmitted>()) {
                         return Err(error);
                     }
                     if disk.generation() != self.grant.generation {
-                        return Err(io::Error::other("refused write changed the volume generation"));
+                        return Err(io::Error::other("refused block edit changed the volume generation"));
                     }
                     self.data.clear();
                     self.next = 0;
@@ -190,15 +203,6 @@ impl Block {
                     self.cache.sign(&self.grant);
                     return Ok(None);
                 }
-                Vec::new()
-            } else if op == DISCARD {
-                disk.discard(sector / DISCARD_ALIGNMENT, count as u64 / DISCARD_ALIGNMENT)?;
-                Vec::new()
-            } else if op == WRITE_ZEROES {
-                let offset = sector
-                    .checked_mul(SECTOR as u64)
-                    .ok_or_else(|| io::Error::other("zero range offset overflow"))?;
-                disk.write_zeroes(offset, length)?;
                 Vec::new()
             } else {
                 let request = Request {

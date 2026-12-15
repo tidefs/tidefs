@@ -8,6 +8,10 @@ from block import DISCARD, READ, WRITE, WRITE_ZEROES, FLUSH
 from frame import IV, one_round
 
 
+def block_edit(kind):
+    return (kind == WRITE) | (kind == DISCARD) | (kind == WRITE_ZEROES)
+
+
 class Attachment(LiteXModule):
     """Trusted local owner. A guest reset never grants a replacement session."""
 
@@ -58,7 +62,7 @@ class LinkControl(LiteXModule):
                     ((self.op < FLUSH) | range_edit) & (self.count != 0) &
                     (self.count <= Mux(self.file_frame, 264, 256)))
         writing = self.kind == WRITE
-        may_refuse = ~self.file_frame & self.terminal & writing
+        may_refuse = ~self.file_frame & self.terminal & block_edit(self.kind)
         ack = self.listen & self.accepted & ~self.expired & (~self.refused | may_refuse)
         finished = self.source_valid & self.take & (self.beat == 31)
         self.comb += [
@@ -278,12 +282,13 @@ class StorageLink(LiteXModule):
                           Mux(rx.position == 12, self.rx_data == self.generation, self.rx_data == expected))
             self.sync += If(rx.store & (rx.position == 15), self.response.eq(self.rx_data[32:]))
         else:
-            # Byte 63 is the high lane of word 7. A terminal OUT refusal
+            # Byte 63 is the high lane of word 7. A terminal edit refusal
             # replaces STABLE with REFUSED; neither bit can be inferred.
             reject = self.rx_data[56:] == Cat(C(1, 1), C(0, 1), flush, C(1, 1), C(0, 4))
             normal = self.rx_data[56:] == Cat(C(1, 1), ctrl.terminal & ~reading, flush, C(0, 5))
             matches = Mux(rx.position == 7,
-                          (self.rx_data[:56] == expected[:56]) & (normal | (writable & ctrl.terminal & reject)),
+                          (self.rx_data[:56] == expected[:56]) &
+                          (normal | (block_edit(ctrl.kind) & ctrl.terminal & reject)),
                           Mux(rx.position == 12, version_ok & (~refused | (self.rx_data == self.generation)),
                               self.rx_data == expected))
             self.sync += If(rx.store & (rx.position == 7), refused.eq(reject))
