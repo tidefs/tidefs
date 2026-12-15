@@ -42675,12 +42675,19 @@ It selected the exact leaf and parent receipt generations with the root,
 refused a quote that fit staging but would have spent the successor reserve,
 and fenced on an injected pre-selection verification error. Reopening kept
 the old root and no tentative objects. The new owner skipped the old
-receipt reservation, rejected the stale plan, and selected a freshly
-signed candidate whose data and generations matched on read-only reopen.
+receipt reservation, rejected the stale plan, and selected a fresh
+candidate whose data and generations matched on read-only reopen.
 Log SHA-256 `67cc28c1713ef00d6730bf45c5f8c071d6daa515d8b50d38ba47307216c4915a`.
-This verifies Pool selection, not the mounted file writer. The next test
-must supply the actual filesystem content manifest, signed transaction,
-and peer claims through the mounted owner. No runtime change shipped.
+The next private test used the real filesystem manifest and signed
+transaction on a 256 MiB Linux loop device. A wrong proposed receipt
+generation was rejected; the old file remained readable. The valid plan
+selected the new file and exact transaction, both verified after read-only
+reopen. Log SHA-256
+`f8804f4cd56085bd5385f1e3d9441e5dd13315caa1660a90dc61845de0227413`.
+Next: check retained chunk references against the signed predecessor and
+protect the other writers' claims before trying the mounted refill path.
+Session five still owns write admission and session eight owns manifest
+construction and optimization. No runtime change shipped.
 
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
