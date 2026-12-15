@@ -32909,6 +32909,10 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
+**Taken — session 1550, owner progress during an inline direct read.**
+Hold the inline fallback and distinguish kernel-resident reads from
+requests that still need the same Pool owner.
+
 **Measured — overlapping buffered reads share one FUSE request.**
 The [mounted overlap test](../validation/local-read-progress/README.md#check-overlapping-fixed-reads)
 saw one request for two buffered reads of the same range. Two direct
