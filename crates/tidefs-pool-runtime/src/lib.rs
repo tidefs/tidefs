@@ -7847,6 +7847,7 @@ impl PoolVolume {
                     self.committed_reference,
                     &encode_volume_root(&self.root),
                     write,
+                    &[],
                 )?;
                 self.claim.clear();
             } else {
@@ -7869,7 +7870,10 @@ impl PoolVolume {
                 || (runtime.pool.properties().low_watermark_bytes == 0
                     && objects.iter().try_fold(bytes.len(), |sum, (_, bytes)| sum.checked_add(bytes.len()))
                         .is_some_and(|len| len as u64 <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)));
-        if batch || mirror_batch {
+        if let Some(write) = replicated {
+            before_unscoped();
+            runtime.publish_replicated_volume_root(reference, &bytes, write, &objects)?;
+        } else if batch || mirror_batch {
             // Pool can decline a shared barrier and still admit the ordinary
             // coupled plan. Do not stage a bounded mounted mirror graph
             // piecemeal, even if it precedes the first file reservation.
@@ -7897,13 +7901,9 @@ impl PoolVolume {
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
-            if let Some(write) = replicated {
-                runtime.publish_replicated_volume_root(reference, &bytes, write)?;
-            } else {
-                runtime.publish_dataset_root_with_ref(
-                    self.dataset_id, DatasetRootKind::Volume, &bytes, || reference,
-                )?;
-            }
+            runtime.publish_dataset_root_with_ref(
+                self.dataset_id, DatasetRootKind::Volume, &bytes, || reference,
+            )?;
         }
         self.accept_dirty_successor(root, reference);
         Ok(())

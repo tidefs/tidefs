@@ -294,7 +294,9 @@ impl PoolRuntime {
         reference: DatasetRootRef,
         root_bytes: &[u8],
         write: CommittedVolumeWrite,
+        objects: &[(ObjectKey, Vec<u8>)],
     ) -> Result<()> {
+        self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
             return Err(bad());
         }
@@ -306,10 +308,24 @@ impl PoolRuntime {
         }
         let receipt = encode(binding.head, write, reference.digest);
         binding.head = *blake3::hash(&receipt).as_bytes();
-        self.stage_immutable_dependencies(&[
+        let pair: [(ObjectKey, &[u8]); 2] = [
             (reference.object_key, root_bytes),
             (object_key(binding.head), &receipt),
-        ])?;
+        ];
+        // The ordinary aligned write has one changed leaf and its map path.
+        // Borrow their bytes and seal the entire graph and receipt before
+        // attempting to select the successor. This uses only Data credit.
+        let entries = objects.iter().map(|(key, bytes)| (*key, bytes.as_slice())).chain(pair);
+        let count = objects.len() + pair.len();
+        let mut inline = [(ObjectKey::default(), &[][..]); 32];
+        if count <= inline.len() {
+            for (slot, entry) in inline.iter_mut().zip(entries) {
+                *slot = entry;
+            }
+            self.stage_immutable_dependencies(&inline[..count])?;
+        } else {
+            self.stage_immutable_dependencies(&entries.collect::<Vec<_>>())?;
+        }
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         next.dataset_roots.insert(binding.dataset, reference);
