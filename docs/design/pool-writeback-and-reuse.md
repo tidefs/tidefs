@@ -2418,6 +2418,11 @@ A fit is a staging bound, not a reservation or an acknowledgment for the
 next operation; its actual prepared records and retirements still have to
 pass the selecting write's checks. No change to the wire, FUSE dispatch,
 ublk scheduling, or opaque capacity returned to non-mapped callers.
+The matched 256 MiB trial passed the idle named test but used no loaned
+sector and left the same three files short in each mixed refill. Keep the
+loan out of the allocator. A usable continuation must reduce what remains
+live across selections or combine the exact body and closure in a single
+selection; making more control addresses eligible is not enough on its own.
 
 **Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
 selection. Durable but unselected staging still recovers the predecessor.

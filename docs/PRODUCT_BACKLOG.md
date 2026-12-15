@@ -46792,6 +46792,18 @@ These runs do not qualify native handoff, physical power loss or the
 required latency comparison. VM driver SHA-256:
 `4249de00360922a0312f9a7bcaa3fa0abbf622754537c762bb103014f9fae847`.
 
+**Not shipped — lending unused sectors in the mapped control lane.**
+On VM 104, the same private CLI with the loan on or off kept the
+257,687,552-byte first fill and passed all 192 idle named overwrites in
+both profiles. All five mixed refills in each arm left three files short.
+Each refill completed 241–250 overlapping named flushes, and all arms
+recovered the exact acknowledged file tree and named volume after owner
+loss. No publication used a loaned sector. The loan neither qualified a
+changed allocation path nor increased usable capacity. The recovery floor
+was unchanged. The Rocq check covers abstract sector exclusion and choice,
+not the Rust allocator or durable I/O. Driver log SHA-256:
+`03837c2abe5b276e1d4537c3ac14fac43f95ad9dc6f129a73592293b0aeb2325`.
+
 **The demand-priced retry did not admit the fuller overwrite.** On matched
 `89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
 with 61 complete files on 256 MiB Linux loop members. Stock and the retry
