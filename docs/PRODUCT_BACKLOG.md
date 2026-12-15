@@ -62016,11 +62016,23 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
-**Taken — session b851, M2 software–circuit correspondence for `87b283948`.**
-Use the exact source and archived vendor input of the already installed
-local recovery package. Repeat the checked rotation, acknowledgement
-floor, producer/receipt histories and clocked circuit replay; distinguish
-source correspondence from physical NVMe or real FPGA evidence.
+**M2 source and circuit replay on the local recovery package `87b283948`.**
+The disconnected proof runner used the exact source tree and verified
+vendor closure of the package recorded under the
+[offline install prerequisite](#m7-prerequisite-install-the-runtime-closure-into-an-empty-offline-store).
+Disk rotation and the acknowledgement floor checked. Nine closed producer
+and receipt theorems matched the checked software write, batch, receipt
+and Join blocks. The Kôika replay passed with file-backed receipts;
+clocked simulation checked 186 frame cases, 24 complete hashes, 29
+LiteDRAM transactions and 2,189 clock edges.
+
+Guest b851 `m2-b851-current-package.cbXGO8/correspondence` retains the log
+and evidence. Proof log SHA-256:
+`82f704194316e7e5a80529c1650a8b8a4f3ad0e769bcccdfb158f0d171d75f97`.
+Evidence manifest SHA-256:
+`ed6625d4b0cbffdbe6acef18af7dad03b9707ffdfbe02a35aeb41712fc4cd820`.
+This covers the named replay, not all release proofs, a physical cut,
+or on-board verification.
 
 **M2 recovery and software–circuit correspondence on `tidefs/tidefs@928cef72c`.**
 The retained signed bundle reinstalled into an empty disconnected store.
