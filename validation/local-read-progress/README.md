@@ -805,6 +805,39 @@ to one to two, with neither retention policy enabled. Detaching the
 child returns the count to one. Status from the exported device omits
 the live policy section.
 
+### Attribute strict directory stat requests
+
+Run `strict-stat-attribution.py TIDEFSCTL SCRATCH` in the private Linux
+mount namespace with tracefs and `strace` access to the disposable
+owner. Both cases use `scandir` and stat each child without following
+symlinks. One passes a pathname; the other opens a directory descriptor
+for each listing and passes it to `scandir`. The timed region includes
+that open and close. A separate trace joins requests from the test
+process to the owner-side FUSE headers by request ID and attributes them
+using the target inode and, for lookup, the name.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@258a6c39cc`, six paired rounds
+measured five warm listings per case. Including eight separate traced
+listings, the fixture checked 69,632 entries. The trace counts below
+matched on both strict imports. The buffered controls issued only one
+`OPENDIR` and one `RELEASEDIR` with either call form.
+
+| Strict listing, 1,024 children | Pathname | Directory descriptor |
+| --- | ---: | ---: |
+| Mount-root `GETATTR` | 1,025 | 1 |
+| Listing directory `LOOKUP` | 1,025 | 1 |
+| Listing directory `GETATTR` | 1,026 | 1,026 |
+| Child `LOOKUP` | 1,024 | 1,024 |
+| Child `GETATTR` | 1,024 | 1,024 |
+| Total lookup and attribute requests | 5,124 | 3,076 |
+| Median of batch medians (ms) | 627.50 | 415.49 |
+| Median of batch p95s (ms) | 795.84 | 555.87 |
+
+The descriptor avoids resolving the full pathname for each child, but
+does not remove the remaining directory and child revalidation. The
+batch timings varied across rounds; use the trace to attribute requests,
+not to infer owner processing time. No runtime policy changed.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

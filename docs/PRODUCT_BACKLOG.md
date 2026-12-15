@@ -32892,9 +32892,12 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
-**Taken — session 1550, strict directory stat attribution.**
-Attribute owner revalidation to the parent or child. Compare pathname
-and descriptor-relative stats without changing strict coherence.
+**Measured — a directory descriptor removes repeated path walks in strict listings.**
+The [mounted trace](../validation/local-read-progress/README.md#attribute-strict-directory-stat-requests)
+removed 2,048 of 5,124 lookup and attribute requests for a warm listing
+of 1,024 children. Every child still had a lookup and an attribute
+request; the directory itself still had 1,026 attribute requests.
+This changes the caller's traversal, not the strict mount policy.
 
 **Measured — fixed buffered TideFS leads the first attribute listing in the matched reference.**
 The [mounted rerun](../validation/local-read-progress/README.md#repeat-the-directory-reference-after-plus-retention)
