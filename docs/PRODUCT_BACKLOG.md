@@ -58722,6 +58722,14 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
+**Taken — snajpagent a9a267b5: create a new regular file through quorum virtio-fs.**
+Start with exclusive create of a new empty regular file in the existing
+flat export. Use one canonical replicated namespace edit from both Linux
+FUSE and the LiteX card's virtio-fs owner. Verify that a duplicate cannot
+replace a file, that an ambiguous reply cannot allocate a second inode,
+and that a cold successor sees the same inode and synced bytes. Preserve
+existing records and the size and permission limits of the export.
+
 **Clustered FUSE cold cutover with a committed rename.** The
 [cutover check](../validation/clustered-filesystem/README.md#reopen-an-older-clustered-filesystem-after-a-committed-rename)
 reopened stopped `0.9.26` journal and member copies with `0.10.2`.
