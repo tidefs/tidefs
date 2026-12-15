@@ -838,8 +838,9 @@ pub fn check_detached_filesystem_destroy(
         || raw.pending_filesystem_intent_repair_dataset() == Some(dataset)
         || raw.location_of(keys.intent_log_head()).is_some()
         || raw.location_of(orphan).is_some()
-        // A primary-only deletion can leave the replicated marker selected.
-        || (matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
+        // A primary-only deletion can leave the Pool receipt selected.
+        || ((pool.has_single_raw_filesystem_intent_lane()
+            || matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1))
             && pool.get_with_current_receipt(DeviceIoClass::Data, orphan)?.is_some())
     {
         return Err(FileSystemError::CorruptState {
@@ -8044,16 +8045,16 @@ impl PoolDatasetOwner {
                 self.do_commit()?;
                 self.store.pool_mut().sync_all()?;
             }
-            self.clear_stranded_mirror_orphan_receipt()?;
+            self.clear_stranded_orphan_receipt()?;
         }
 
         Ok(())
     }
 
-    fn clear_stranded_mirror_orphan_receipt(&mut self) -> Result<()> {
+    fn clear_stranded_orphan_receipt(&mut self) -> Result<()> {
         let pool = self.store.pool();
         let marker = self.object_keyspace().orphan_index();
-        if !pool.has_complete_raw_protection_mirror()
+        if !(pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror())
             || pool.raw_primary_store().location_of(marker).is_some()
             || !self.filesystem.orphan_index.lock().unwrap().is_empty()
             || self.mounted_mutation_quiescence_failure().is_some()
@@ -8064,7 +8065,7 @@ impl PoolDatasetOwner {
         // The signed inode state has already been reconciled and any
         // changes selected. The lookup only discovers work; Pool deletion
         // checks the current receipt and selects its durable removal.
-        self.ensure_mutation_allowed("clear stranded mirror orphan receipt")?;
+        self.ensure_mutation_allowed("clear stranded orphan receipt")?;
         self.store.pool_mut().delete(DeviceIoClass::Data, marker)?;
         Ok(())
     }

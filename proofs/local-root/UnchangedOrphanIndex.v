@@ -72,9 +72,10 @@ Theorem empty_receipted_orphan_marker_uses_pool_deletion :
 Proof. reflexivity. Qed.
 
 (* Reopen can find a selected receipt without a primary marker payload.
-   Reconciled means the selected root no longer requires orphan cleanup,
-   post-replay state is clean, and no intent remains. Pool deletion, not
-   the discovery hint, verifies and selects the receipt's handoff. *)
+   Complete covers a settled ordinary raw singleton or a complete raw
+   mirror. Reconciled means the selected root no longer requires orphan
+   cleanup, post-replay state is clean, and no intent remains. Pool deletion,
+   not the discovery hint, verifies and selects the receipt's handoff. *)
 Definition clear_stranded_on_reopen writable complete reconciled primary present :=
   if writable && complete && reconciled && negb primary && present
   then DeletePoolReceipt else KeepMarker.
