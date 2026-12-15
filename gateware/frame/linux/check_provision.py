@@ -843,6 +843,22 @@ def quorum_preboot(spec, profile):
                 frame.extend(part)
             return frame[:4] == MAGIC and frame[12] == BOOT and frame[-4:] == checksum(frame[:-4])
 
+        serial, args, fds = launch_inputs(0, 1)
+        block_before = live[0][2].read_bytes()
+        damaged = file_before[:-1]
+        live[1][2].write_bytes(damaged)
+        try:
+            refused = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
+            require(not select.select([serial], [], [], 0)[0], 'damaged history attempted BOOT')
+            require(live[0][2].read_bytes() == block_before and live[1][2].read_bytes() == damaged,
+                    'damaged history advanced a session')
+            require(refused.returncode == 1 and not refused.stdout and
+                    b'file quorum history is not available for a new attachment' in refused.stderr,
+                    'damaged file history did not refuse before either owner started')
+        finally:
+            live[1][2].write_bytes(file_before)
+        print('PASSED damaged quorum file history refused before either owner or BOOT', flush=True)
+
         serial, args, fds = launch_inputs(0, (1 << 64) - 1)
         result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=60)
         require(result.returncode == 1 and b'regressed quorum grant' in result.stderr and

@@ -1100,6 +1100,13 @@ retirement receipt is not a clean export. Keep the old card fenced and its
 history intact; inspect the exact reservation with `volume-status`. Do not
 use local root approval on this port.
 
+When both ports use quorum storage, the launcher checks both enrolled
+histories before starting either owner. If it reports that a history is
+unavailable, keep the history intact, stop any old launcher using it, and
+resolve any recorded handback before retrying. This check does not reserve
+either history or authorize a grant; each owner still checks it under its
+own lock.
+
 If the file owner refuses while the launcher is collecting the two grants,
 the launcher can return a prepared quorum block grant without sending
 `BOOT`. An `unused-return` event reports the exact committed return; the
