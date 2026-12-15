@@ -15990,21 +15990,26 @@ to an absent name and sync. It does not fall back to FUSE or open local members.
 FUSE remains the default. Directory iteration, general mutation and mmap are
 not supported by this slice.
 
-Guest b851 `m5-b851-vfs-quorum-rerun.fgsNCM` validated the attachment on a
-locked Linux 7.3.8 workspace build before integration. The native mount
-acknowledged one rename, kept the original inode readable across cuts, drained
-and handed off to a FUSE successor. In a separate run the controller died
-before delivery of a committed rename reply; the still-mounted kernel refused
-stale names, held-file I/O and sync, a second writer was refused, and all
-three recovered members contained exactly one committed rename. Evidence
-manifests for handback and controller loss, respectively:
-`ef3274c9713c394bf8b0d05b1e44c8ebe5f3bddd12af65c25992f579f9634491` and
-`4b7479c0660d9ddb83d3ccbd83f0f192eba2aa8efdeb561cf96af3c605e2e37d`.
-The stop test withheld the wire reply; it did not test a staged kernel reply
-racing publication or perform fenced re-admission. Still open: that race,
-minority and directory-cursor coverage, verified settlement and recovery,
-and the full M5 operations and performance gates. Nested VMs on one physical
-host do not supply independent fencing or release acceptance.
+Guest b851 built and checked `f9eea6fd4` from a locked archive in private,
+offline build namespaces. On Linux 7.3.8 the native mount acknowledged one
+rename, kept the original inode readable across cuts, drained, and handed
+back to a FUSE successor. In a separate run the controller died before
+receiving the committed rename reply; the still-mounted kernel refused stale
+names, held-file I/O and sync, and voters refused a second writer. A third
+run used the same binaries and the minority fixture: cold quorum restored the
+same descriptor after warm names, held read and stat, and both syncs had
+failed with only one voter alive. All three rows verified exactly one rename
+on each reopened member. Evidence manifests, in that order:
+
+- `36a51d04f82c5299a0b18777d4ccb3a331577357ae780b0a0292b73a055133aa`
+- `2a0c20682f6ea8a8818a018c4ffd91bc67c7cb3c63c3419be5de837299130a16`
+- `93ca74fdeecacc7e82579a3ce1e135dfda0a531154f193fe6270b251743005db`
+
+The stop test withheld the wire reply. It did not test a staged kernel reply
+racing publication, or perform fenced re-admission. Still open: that race,
+directory cursors, verified settlement and recovery, and the full M5
+operations and performance gates. Nested VMs on one physical host do not
+supply independent fencing or release acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4

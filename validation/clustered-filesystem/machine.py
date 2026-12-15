@@ -1022,9 +1022,12 @@ def workload(opts):
                 m.stop(slot, cut=True)
             require(set(m.active) == {leader, 4}, 'minority did not isolate one voter')
             m.send(4, 'MINORITY')
-            m.wait('minority read, write, file sync and directory sync refusal',
-                   lambda: m.heard(4, 'FS-MINORITY-REFUSED'), 65)
-            print(f'Linux refused read, write and both syncs with only voter {leader} alive', flush=True)
+            if opts.native_holder:
+                label = 'warm positive and negative names, held read and stat, and both syncs'
+            else:
+                label = 'read, write and both syncs'
+            m.wait(f'minority {label} refusal', lambda: m.heard(4, 'FS-MINORITY-REFUSED'), 65)
+            print(f'Linux refused {label} with only voter {leader} alive', flush=True)
             m.stop(leader, cut=True)
             for slot in VOTERS:
                 m.start(slot, 'cold')
@@ -1160,7 +1163,7 @@ def main():
     if args.native_owner_loss and not args.native_holder:
         p.error('--native-owner-loss needs --native-holder')
     if args.native_holder and (args.operation != 'rename' or args.reply_cut or args.replay_cut
-                               or args.minority or args.holder_return_cut or args.passive_status):
+                               or args.holder_return_cut or args.passive_status):
         p.error('--native-holder initially covers acknowledged rename, voter cuts and cold FUSE handback')
     if (args.measure_raw_frontier or args.abandoned_frame or args.expect_foreign_window_refusal
             or args.member_mib != 8) and not args.raw_members:
@@ -1171,9 +1174,10 @@ def main():
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.warm_reply_cut and (not args.reply_cut or args.operation != 'overwrite'):
         p.error('--warm-reply-cut requires --reply-cut --overwrite')
-    if args.minority and (args.operation != 'overwrite' or args.reply_cut or args.replay_cut
-                          or args.measure_raw_frontier):
-        p.error('--minority requires --overwrite and its own cut scenario')
+    if args.minority and (args.operation != ('rename' if args.native_holder else 'overwrite')
+                          or args.reply_cut or args.replay_cut or args.measure_raw_frontier
+                          or args.native_owner_loss):
+        p.error('--minority needs its own native rename or FUSE overwrite scenario')
     if args.replay_voter and not args.replay_cut:
         p.error('--replay-voter requires --replay-cut')
     if args.replay_cut and (not args.raw_members or args.measure_raw_frontier):

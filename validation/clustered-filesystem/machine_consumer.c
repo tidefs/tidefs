@@ -139,12 +139,14 @@ int main(int argc, char **argv)
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
                                       && strcmp(argv[3], "split")
                                       && strcmp(argv[3], "warm-reply")
-                                      && strcmp(argv[3], "minority")))
+                                      && strcmp(argv[3], "minority")
+                                      && strcmp(argv[3], "native-minority")))
         return 2;
     int reuse = argc == 4 && !strcmp(argv[3], "reuse");
     int split = argc == 4 && !strcmp(argv[3], "split");
     int warm_reply = argc == 4 && !strcmp(argv[3], "warm-reply");
     int minority = argc == 4 && !strcmp(argv[3], "minority");
+    int native_minority = argc == 4 && !strcmp(argv[3], "native-minority");
     enum edit operation = RENAME;
     if (argc >= 3 && !strcmp(argv[2], "overwrite"))
         operation = OVERWRITE;
@@ -169,6 +171,8 @@ int main(int argc, char **argv)
         return 5;
     int syncfd = operation == RENAME ? open("/mnt", O_RDONLY | O_DIRECTORY) : fd;
     if (syncfd < 0 || (minority && (operation != OVERWRITE || lost)))
+        return 5;
+    if (native_minority && (operation != RENAME || lost))
         return 5;
     int dir = minority ? open("/mnt", O_RDONLY | O_DIRECTORY) : -1;
     if (minority && dir < 0)
@@ -217,7 +221,22 @@ int main(int argc, char **argv)
     } else {
         if (result != (operation == OVERWRITE ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(syncfd))
             return 6;
+        if (native_minority && after_edit(fd, operation))
+            return 6;
         marker("FS-ACKED-EDIT");
+    }
+    if (native_minority) {
+        char byte = 'X';
+        struct stat attr;
+        if (require_command("MINORITY\n")
+            || rejected("warm positive name", stat(DEST, &attr))
+            || rejected("warm negative name", stat(SOURCE, &attr))
+            || rejected("held pread", pread(fd, &byte, 1, AT)) || byte != 'X'
+            || rejected("held fstat", fstat(fd, &attr))
+            || rejected("held file fsync", fsync(fd))
+            || rejected("held directory fsync", fsync(syncfd)))
+            return 13;
+        marker("FS-MINORITY-REFUSED");
     }
     if (minority) {
         char byte = 'X';

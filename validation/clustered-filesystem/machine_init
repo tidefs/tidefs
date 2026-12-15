@@ -198,7 +198,7 @@ elif [ "$split" = 1 ] && [ "$mode" != replacement ]; then
 elif [ "$warm_reply" = 1 ] && [ "$mode" = lost ]; then
     set -- warm-reply
 elif [ "$minority" = 1 ] && [ "$mode" = first ]; then
-    set -- minority
+    if [ "$native" = 1 ]; then set -- native-minority; else set -- minority; fi
 else
     set --
 fi
