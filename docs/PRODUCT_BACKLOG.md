@@ -24061,6 +24061,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — Pavel Snajdr, mounted data sync phase attribution.** Join
+per-file `fdatasync` latency with synchronous preparation, selector wait,
+commit tail, and final Store sync. Measure remaining owner work before
+choosing another handoff or a change to the publication path.
+
 **Measured — hosted data-only sync is still experimental.** The
 [paired benchmark](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#data-only-sync-cost)
 confirmed real selector and disjoint body overlap. The continuation lost
