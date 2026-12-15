@@ -31992,9 +31992,12 @@ At 32 KiB, the larger manifest exceeded the pinned cache limit and the
 mixed-read trace fetched it again for each page. Keep the default and
 measure the cost of retaining larger manifests separately.
 
-**Taken — session 1550, larger pinned manifests.**
-Test retaining verified manifests up to 32 KiB in the existing pinned
-cache and dataset budget. Check worker traffic, close and Pool isolation.
+**Pinned reads retain verified manifests up to 32 KiB.**
+The [mounted comparison](../validation/local-read-progress/README.md#check-larger-pinned-manifests)
+reduced member calls from 896 to 515 for a mixed batch with 32 KiB chunks.
+The existing slot charged 20,660 bytes in the direct-read check and
+released them on close. Larger manifests still use the fetch path.
+The Pool budget and chunk default stay unchanged.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

@@ -483,7 +483,7 @@ returned bytes do not measure physical device I/O.
 Narrower chunks reduced member bytes and elapsed time on the sparse
 scan. The 64 KiB and 32 KiB mixed rates overlapped, and their warm p95
 ranges overlapped the default. The 32 KiB layout produced a 20,700-byte
-manifest read, above the pinned manifest cache's 16 KiB limit. The
+manifest read, above the tested pinned manifest cache's 16 KiB limit. The
 mixed trace contained 128 such reads, compared with one manifest read
 at each larger width. The default had the highest median full-file
 scan rate and the fewest member calls in that scan. This comparison
@@ -609,6 +609,39 @@ Check that the first Pool records one miss, one fill, and one hit.
 Closing the descriptor must release the entry and bytes without clearing
 activity. The second Pool's sample stays empty. Export and reimport the
 first Pool to check that its counters reset.
+
+### Check larger pinned manifests
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH --large retained` in a private
+mount namespace. It writes a 16 MiB file with 32 KiB chunks and reads
+exact ranges with `O_DIRECT`. The first read retains 20,660 bytes in
+one slot; the next read hits it. Pool and dataset status agree in text
+and JSON. Closing the descriptor releases the charge, reimport resets
+the counters, and the second Pool stays unchanged. Use `--large legacy`
+with the 16 KiB limit as a control. Use `--large oversize` to check a
+32 MiB file whose manifest still exceeds the new limit. Both refusal
+cases return exact bytes and leave nothing resident.
+
+For buffered reads, run `fixed-read-chunk-width.py TIDEFSCTL SCRATCH
+--mode mixed --rounds 1` four times per build, alternating build order
+between pairs. The baseline uses the local read path from
+`tidefs/tidefs@2bf890cc11`. On Linux 7.0.0-44, each batch read 128 cold
+pages beside a warm reader. Run again with `--mode mixed --trace` to
+count member calls without timing. For 32 KiB chunks, the trace recorded
+128 manifest-frame fetches before and one after. Total member calls fell
+from 896 to 515 and returned bytes from 6.75 to 4.17 MiB. The trace
+counts for 64 and 128 KiB chunks did not change.
+
+| Chunk width | 16 KiB cap, batch time median (range), ms | 32 KiB cap, batch time median (range), ms |
+| --- | ---: | ---: |
+| 32 KiB | 61 (57–82) | 51 (44–54) |
+| 64 KiB | 61 (58–62) | 62 (60–86) |
+| 128 KiB | 98 (87–115) | 104 (94–154) |
+
+The 32 KiB workload took less time in these runs; warm-read p95 ranges
+overlapped. The sample is small and the trace measures calls and bytes
+returned from the file-backed member, not physical I/O. The larger
+slot limit does not raise the Pool or dataset memory budget.
 
 ### Check plain member reply assembly
 
