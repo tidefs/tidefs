@@ -63215,6 +63215,16 @@ VM evidence SHA-256:
 (mixed selector faults). This does not qualify continual sibling updates
 or the OpenZFS performance target.
 
+**Taken — session three, fund the ordinary native blocking write before rollover.**
+The append path detects that the exact update exceeds the record or
+physical limit, then drops its quote before attempting a rollover. Carry
+that update's exact quote into rollover, including its receipt marker,
+stop and next record budget. With no suitable successor, return `ENOSPC`
+without writing a descriptor or selectors. Verify that boundary and the
+funded retry on the native block device. This is the write-triggered span
+transition, not session b851's durability-cost work, explicit checkpoint
+policy, or the mounted refill caller.
+
 **Landed — explicit native checkpoint before repeated FUSE handoffs.**
 Quiesce I/O and run `tidefsctl block checkpoint-native` before unloading the
 ordinary raw singleton writer. The command retires only verified obsolete

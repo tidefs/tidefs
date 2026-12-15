@@ -70,6 +70,18 @@ second empty checkpoint that leaves the member unchanged, and fenced cuts
 at both selector writes. This is a capacity and recovery gate, not a
 performance result. See the [carrier fixture](../../validation/ublk-to-native/README.md).
 
+## Fund a native write before rollover
+
+The ordinary native writer may build a new span when the current append
+window cannot hold a prepared block edit. Pass that edit's exact framing
+and record count to the existing span planner. Check both the retaining
+and retiring plans before staging; a retaining copy of too many rows is
+not a place to write this edit. `ENOSPC` before any I/O leaves the old
+span selected. The successful rollover changes the span, not the selected
+volume graph or its receipt-generation frontier. Retry the same edit
+under the same owner, and keep the existing barriers and fencing. Do not
+change idle or explicit maintenance rollover to serve this write request.
+
 ## Ordinary volume checkpoint prepare
 
 A healthy direct singleton can append new immutable Data objects, their
