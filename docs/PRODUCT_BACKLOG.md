@@ -58817,11 +58817,15 @@ fixture dropped the write completion instead, recovery left the history
 unchanged and the restarted voters refused a new writer. These tests used
 the wide-DDR LiteX model, not a physical board.
 
-**Taken — FPGA gateware maintainer: recover the quorum virtio-fs card's
-lost clean handback receipt.** Reuse the block card recovery boundary
-for the exact filesystem grant. Prove that a lost edit still keeps the
-old writer fenced and that a successor reads the exact file after a
-clean return.
+Linux 7.3.8 synced and renamed a quorum file through the wide-DDR LiteX
+card model. After the fixture dropped the clean handback receipt at
+committed index 8, the launcher rejected the wrong session, holder, and
+logical seed. It recovered the original receipt without opening the card.
+A different holder booted a fresh guest and card model, read the exact
+renamed file and the independent block payload, and returned at index 11.
+In a separate run, losing the edit reply returned `EIO` without stopping
+virtio-blk. Recovery left the file history unchanged, and the restarted
+voters refused a new writer. These tests do not qualify physical I/O.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
