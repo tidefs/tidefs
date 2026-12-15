@@ -193,7 +193,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if cut_block_return:
                     cli, holder_args = quorum['block']
                     env = dict(os.environ, TIDEFS_TEST_CUT_BLOCK_CLI=str(cli))
-                    quorum = dict(quorum, block=(Path(__file__).with_name('cut_block_return.py'), holder_args))
+                    shim = Path(__file__).resolve().with_name('cut_block_return.py')
+                    quorum = dict(quorum, block=(str(shim), holder_args))
                 args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links,
                                           frame_kind, open_ports, paired, quorum)
                 if replace_pair:
