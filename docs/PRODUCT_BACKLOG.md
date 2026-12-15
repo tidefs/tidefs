@@ -38034,14 +38034,30 @@ power-loss or comparative performance acceptance. Rocq checked six
 abstract pin/retirement properties in `NativeSymlinkUnlink.v` (manifest
 `b233b601c7028c21cf9786b5022c2dd5a2655d6ec67f8da3aea4f0a74006ff98`).
 
-**Taken — session b851, ordinary native explicit regular-file times.**
-Fix `generic/005`'s `touch` failure through the actual Linux `setattr`
-path. Use Linux permission checks and the existing signed publisher; a
-successful update must survive a cold native mount and FUSE handback.
-Check explicit nanoseconds, `UTIME_NOW`, `UTIME_OMIT`, and a selector
-fault. Preserve inode identity, data placement and read-atime policy.
-Size, ownership, mode, clustered custody and other inode kinds are
-out of scope. Do not equate handling `touch` with full POSIX setattr.
+**Native ordinary VFS publishes explicit regular-file times.** Linux
+checks ownership and resolves `UTIME_NOW`; TideFS changes only the
+requested times, ctime and inode metadata revision in the existing
+signed filesystem graph. The selected data and directory rows are
+unchanged. A 128 MiB FUSE-seeded member preserved signed nanoseconds
+(including a pre-epoch atime), inode identity and data across a VM
+process cut and cold native and FUSE handback. The mounted check also
+exercised `UTIME_OMIT`, `touch`-style NOW, a non-owner refusal, and wire
+range overflow. A first-normal lower write failure fenced the mount;
+read-only recovered the exact predecessor. Writable recovery sealed
+the intact prepared graph and refused a damaged inode without any
+member change. The symlink-unlink regression passed on the same module.
+
+Guest b851 `m3-b851-native-utimens-gate.YWeLnY` (12 time and 12 unlink
+boots), checkset `ba124760d7e8775c3feca90a8145a23deb66bcdea41803f159903489b00c3d19`.
+Module source `f59922cfa9c3cd39b1823b5adb591acabb192657`, build manifest
+`bbe5df286bdf2ee479e66f37fa7e93cabe41781b66ee1253307d182f3e0a644b`.
+Rocq checked seven abstract time-update properties in `NativeExplicitTimes.v`
+(`53a1891fe9dcf69aba39933745a2a1ffd9bb86c35543436ab31eb7ae659716b8`).
+The native signed inline path still refuses an outstanding selected
+range prefix, detached inodes and other inode kinds. No size, mode,
+ownership, automatic read-atime or clustered behavior is added. Neither
+physical power-loss acceptance nor `generic/005` qualification follows.
+
 
 Private source `f58e49e82fddd0169534faf480f3af855b1f6b8a`;
 module input `0e23ec8699f67317571ec73743797517ee029caf`.

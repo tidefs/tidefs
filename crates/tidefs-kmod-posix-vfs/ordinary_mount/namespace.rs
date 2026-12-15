@@ -32,7 +32,7 @@ pub(super) const CTIME_OFFSET: usize = 96;
 pub(super) struct Namespace(RBTree<u64, Inode>);
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Attr {
     mode: u32,
     uid: u32,
@@ -55,6 +55,15 @@ impl Attr {
     pub(super) fn detach(&mut self, changed: i64) {
         self.links = 0;
         self.times[2] = changed.max(self.times[2].saturating_add(1));
+    }
+
+    pub(super) fn matches_set_times(
+        mut self, expected: &Self, atime: Option<i64>, mtime: Option<i64>, ctime: i64,
+    ) -> bool {
+        self.times[0] = atime.unwrap_or(self.times[0]);
+        self.times[1] = mtime.unwrap_or(self.times[1]);
+        self.times[2] = ctime;
+        self == *expected
     }
 
     pub(super) fn set_write_times(&mut self, timestamp: u64) {

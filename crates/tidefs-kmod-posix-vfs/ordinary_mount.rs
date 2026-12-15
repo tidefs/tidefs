@@ -11,6 +11,7 @@ mod growth_map;
 mod namespace;
 mod rename;
 mod retirement;
+mod times;
 mod unlink;
 mod write;
 
@@ -196,6 +197,7 @@ enum Mutation<'a> {
     Grow(&'a growth::Extend<'a>),
     Rename(&'a rename::Rename<'a>),
     Unlink(&'a unlink::Unlink<'a>),
+    Times(&'a times::Times),
 }
 
 struct MutationPlan {
@@ -280,6 +282,7 @@ fn plan_mutation(
             unlink::plan(&held, reference, &root, &state, r, key, None)?,
             None,
         ),
+        Mutation::Times(r) => (times::plan(&held, reference, &root, &state, r, key, None)?, None),
     };
     let base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
     if let Some(birth) = placement {
@@ -455,7 +458,9 @@ fn recover_selected(selected: &SelectedMount<'_>, key: &[u8; 32], started: &mut 
     if ranges.is_empty() {
         let next = prepared_commit(held, row, reference)?;
         if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
-            if !rename::recover(held, row, reference, root, &next, state, key, started, None)? {
+            if !times::recover(held, row, reference, root, &next, state, key, started)?
+                && !rename::recover(held, row, reference, root, &next, state, key, started, None)?
+            {
                 growth::recover(held, row, reference, root, &next, state, key, started)?;
             }
         } else if next.next_inode == root.next_inode
@@ -1288,6 +1293,55 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                 live.writer = writer;
                 Ok(())
             })();
+            if operation.is_err() && started {
+                live.frontier = None;
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_set_times(
+    mount: *const c_void, inode: u64, fields: u8, atime: i64, mtime: i64, ctime: i64,
+    out: *mut namespace::Attr,
+) -> i32 {
+    // SAFETY: C pins the inode and mount, owns its I/O mutex and supplies
+    // private storage for the result. It has already checked setattr rights.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            if fields == 0 || fields & !3 != 0 || live.detached.get(&inode).is_some() {
+                return Err(ordinary::unsupported());
+            }
+            let resident = live.current.as_ref().unwrap_or(&state.namespace);
+            let old = resident.attr(inode)?;
+            let request = times::Times {
+                inode, atime: (fields & 1 != 0).then_some(atime),
+                mtime: (fields & 2 != 0).then_some(mtime), ctime,
+            };
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let mut started = false;
+            let operation = mutate(
+                member, target, &live.key, Mutation::Times(&request), &mut started,
+                &mut live.frontier, resident,
+            ).and_then(|(ns, writer)| {
+                let attr = ns.attr(inode)?;
+                if !old.matches_set_times(&attr, request.atime, request.mtime, ctime) {
+                    return Err(ordinary::dirty());
+                }
+                *out = attr;
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            });
             if operation.is_err() && started {
                 live.frontier = None;
                 live.writer.fence();

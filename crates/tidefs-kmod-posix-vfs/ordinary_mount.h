@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /* Linux projection of a checked ordinary Pool namespace. */
+#include <linux/overflow.h>
 #include <linux/security.h>
 
 struct tidefs_ordinary_attr {
@@ -30,6 +31,8 @@ int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, si
 			 u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 int tidefs_ordinary_namespace_ready(const void *mount);
+int tidefs_ordinary_set_times(const void *mount, u64 ino, u8 fields, s64 atime,
+                              s64 mtime, s64 ctime, struct tidefs_ordinary_attr *out);
 int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t len,
 			 bool directory, u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
 			 struct tidefs_ordinary_attr *child_attr,
@@ -481,6 +484,68 @@ static int tidefs_ordinary_refuse_setattr(struct mnt_idmap *idmap,
 	return -EOPNOTSUPP;
 }
 
+/* notify_change has resolved NOW using the filesystem clock and kept an
+ * omitted field out of ia_valid. Check the signed nanosecond wire range. */
+static bool tidefs_ordinary_ns(struct timespec64 ts, s64 *ns)
+{
+	s64 seconds = ts.tv_sec;
+	s64 remainder = ts.tv_nsec;
+	s64 base;
+
+	/* Normalize toward zero before multiplication so S64_MIN also fits. */
+	if (seconds < 0) {
+		seconds++;
+		remainder -= NSEC_PER_SEC;
+	}
+	return !check_mul_overflow(seconds, (s64)NSEC_PER_SEC, &base) &&
+	       !check_add_overflow(base, remainder, ns);
+}
+
+static int tidefs_ordinary_set_file_times(struct mnt_idmap *idmap,
+                                           struct dentry *dentry, struct iattr *attrs)
+{
+	const unsigned int allowed = ATTR_ATIME | ATTR_MTIME | ATTR_CTIME |
+		ATTR_ATIME_SET | ATTR_MTIME_SET | ATTR_TIMES_SET | ATTR_TOUCH | ATTR_FILE;
+	struct inode *inode = d_inode(dentry);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
+	struct tidefs_ordinary_attr applied;
+	s64 atime = 0, mtime = 0, ctime;
+	u8 fields = 0;
+	int rc;
+
+	if (sb_rdonly(inode->i_sb))
+		return -EROFS;
+	if ((attrs->ia_valid & ~allowed) || !(attrs->ia_valid & ATTR_CTIME) ||
+	    !(attrs->ia_valid & (ATTR_ATIME | ATTR_MTIME)) ||
+	    !(attrs->ia_valid & (ATTR_TOUCH | ATTR_TIMES_SET)))
+		return -EOPNOTSUPP;
+	rc = setattr_prepare(idmap, dentry, attrs);
+	if (rc)
+		return rc;
+	if (attrs->ia_valid & ATTR_ATIME) {
+		if (!tidefs_ordinary_ns(attrs->ia_atime, &atime))
+			return -EOVERFLOW;
+		fields |= 1;
+	}
+	if (attrs->ia_valid & ATTR_MTIME) {
+		if (!tidefs_ordinary_ns(attrs->ia_mtime, &mtime))
+			return -EOVERFLOW;
+		fields |= 2;
+	}
+	if (!tidefs_ordinary_ns(attrs->ia_ctime, &ctime))
+		return -EOVERFLOW;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_set_times(view->state, inode->i_ino, fields,
+	                               atime, mtime, ctime, &applied);
+	if (!rc) {
+		inode_set_atime_to_ts(inode, ns_to_timespec64(applied.times[0]));
+		inode_set_mtime_to_ts(inode, ns_to_timespec64(applied.times[1]));
+		inode_set_ctime_to_ts(inode, ns_to_timespec64(applied.times[2]));
+	}
+	mutex_unlock(&view->io);
+	return rc;
+}
+
 static int tidefs_ordinary_refuse_security_xattrs(struct inode *inode,
 						   const struct xattr *xattrs, void *data)
 {
@@ -738,7 +803,7 @@ static const struct inode_operations ordinary_dir_iops = {
 };
 static const struct inode_operations ordinary_file_iops = {
 	.getattr = tidefs_ordinary_stat,
-	.setattr = tidefs_ordinary_refuse_setattr,
+	.setattr = tidefs_ordinary_set_file_times,
 };
 static const struct file_operations ordinary_dir_fops = {
 	.owner = THIS_MODULE,

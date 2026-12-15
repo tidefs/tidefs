@@ -12,7 +12,7 @@ exec </dev/console >/dev/console 2>&1
 signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
-        M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-growfault-cut|\
+        M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
@@ -153,6 +153,43 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
         esac
         tidefsctl pool export "$p" --owner kernel;;
     esac
+    echo "M3:ordinary-named-$phase-verified";;
+timewrite|timefault|timeold|timerepair|timenative|timenow|timefuse|timedamage)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb dmesg -n 1
+    if [ "$phase" = timefuse ]; then
+        tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+        pid=$!
+        i=0
+        until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+            i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 93; fi
+            $bb sleep 0.05
+        done
+        tidefsctl filesystem mount "$target" /child --read-only
+        /bin/check-times timefuse
+        export_pool
+    else
+        $bb insmod /vfs.ko
+        access=range-writes
+        case "$phase" in timeold|timenative) access=read-only;; esac
+        tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+        if [ "$phase" = timedamage ]; then
+            if tidefsctl filesystem mount "$target" /child --owner kernel "--$access" >/refusal 2>&1; then exit 90; fi
+            $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
+            ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            $bb dmesg | $bb grep -F 'payload checksum mismatch'
+        else
+            tidefsctl filesystem mount "$target" /child --owner kernel "--$access"
+            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            /bin/check-times "$phase"
+            case "$phase" in
+            timewrite) signal M3:ordinary-times-ack; while :; do $bb sleep 1; done;;
+            timefault) signal M3:ordinary-times-fenced; while :; do $bb sleep 1; done;;
+            esac
+            $bb umount /child
+        fi
+        tidefsctl pool export "$p" --owner kernel
+    fi
     echo "M3:ordinary-named-$phase-verified";;
 crossseed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"

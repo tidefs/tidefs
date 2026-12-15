@@ -72,6 +72,13 @@ graph readable. Writable recovery seals the exact prepared unlink, but
 must refuse a damaged parent table without any member change. A separate
 copy with a constructed one-normal prefix checks that recovery boundary.
 
+Pass `--explicit-times-only` to compare live, cold native and cold FUSE
+regular-file timestamps on the same signed member. The fixture checks
+explicit signed nanoseconds, NOW, OMIT, permissions and range overflow;
+it cuts the VM after an acknowledged timestamp update and separately
+faults the first normal selector. It verifies exact writable recovery and
+refusal of a damaged staged inode without changing the member.
+
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
 absent names on the live named inline mount. It checks the applied umask,
 parent link count and timestamps, duplicate and non-UTF-8 name refusal, and
