@@ -2035,6 +2035,9 @@ impl VfsLocalFileSystem {
         }
 
         let mut fs = self.fs.borrow_mut();
+        if object_label == "filesystem" && fs.store.pool().is_read_only() {
+            return live_admin_error(1, "filesystem destroy: imported Pool is read-only");
+        }
         if !fs.dataset_catalog().contains(name) {
             return live_admin_error(
                 1,

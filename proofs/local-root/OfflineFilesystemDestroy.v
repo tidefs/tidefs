@@ -29,6 +29,15 @@ Theorem live_owner_still_requires_detached_authentication quiet leaf admitted re
   select_destroy true false quiet leaf admitted recovered = false.
 Proof. reflexivity. Qed.
 
+(* An imported read-only Pool can find the filesystem, but cannot select
+   its deletion. Report the admission refusal instead of attempting it. *)
+Definition live_destroy_disposition (writable admitted : bool) : option bool :=
+  if writable then Some admitted else None.
+
+Theorem read_only_live_destroy_refuses_before_selection admitted :
+  live_destroy_disposition false admitted = None.
+Proof. reflexivity. Qed.
+
 (* A newer raw tombstone can hide the head from the ordinary lookup
    without clearing the selected prefix or a pending selector repair. *)
 Definition admits_intent_absence raw_head held repair :=
