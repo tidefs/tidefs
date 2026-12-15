@@ -2376,6 +2376,18 @@ its cover. Do not use either approach to retire an exact mount on this
 profile. The late-cover trace has SHA-256
 `ae8ef12834b963e32b3428c5c58992630a5249d0cc3e46d48254ac3d6e875c9f`.
 
+Two tmpfs controls on the same kernel rule out other teardown shortcuts.
+With the working directory pinned to the original mount root,
+`umount2(".", MNT_DETACH)` removed the cover and left the original in
+place. With one-way mount propagation from a staging mount, detaching
+the staged original removed its public peer while preserving a cover.
+But after an ordinary unmount removed the public peer, the same staged
+detach removed the unrelated replacement. The test identified that
+replacement by source and device, not by a numeric mount ID that Linux
+could reuse. Neither approach is safe for exact retirement. These probes
+used tmpfs in a private namespace; they did not exercise grant return.
+Log SHA-256: `ecd29ec3808491ccdd7955b63ba207dc88d932e210ee7ade51bf311c88eb20b7`.
+
 ### Unmount during a leader election
 
 ```sh

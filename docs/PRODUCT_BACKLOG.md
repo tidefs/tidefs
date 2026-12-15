@@ -55662,7 +55662,7 @@ confirmed the original release after leader loss, both with the holder
 still running and by replaying its saved checkpoint after it was killed.
 Neither run duplicated the release, and both successors read exact bytes.
 
-**Taken — session 6952, verify the Linux lookup boundary for exact clustered FUSE teardown.** The
+**Open — clustered FUSE stop after a parent directory moves.** The
 [Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
 left the intended mount attached and detached a replacement at the old
 pathname. Retire the exact mount without preventing ordinary `umount`.
@@ -55672,7 +55672,9 @@ path, and a pending edit. Keep the existing grant fencing rules.
 Recording a mount ID without keeping a descriptor open preserved ordinary
 `umount`, but did not make shutdown safe: a cover inserted after the ID
 check was detached instead of the verified mount. Moving the verified
-mount by descriptor moved its cover too. No product change landed.
+mount by descriptor moved its cover too. A pinned working directory
+still detached the cover. One-way mount propagation removed an unrelated
+replacement after ordinary public unmount. No product change landed.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
