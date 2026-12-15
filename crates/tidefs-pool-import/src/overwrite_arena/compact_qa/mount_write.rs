@@ -41,6 +41,7 @@ pub(super) struct Writer {
     publisher: Option<Publisher>,
     closure: Option<Closure>,
     replay_verification: bool,
+    bank_readback: bool,
     revalidate_fold: bool,
 }
 
@@ -140,6 +141,7 @@ pub struct Publication {
     closure: Closure,
     checkpoint: bool,
     replay_verification: bool,
+    bank_readback: bool,
 }
 
 // Only the ordered publisher owns this bounded transcript while a turn is
@@ -187,6 +189,31 @@ impl Closure {
         }
         for (i, frame) in self.base.iter().enumerate() {
             Self::expect(file, self.bank + i as u64, frame)?;
+        }
+        Self::expect(file, retained_slot, &self.retained)
+    }
+
+    fn verify_bank(
+        &self,
+        file: &File,
+        next: Choice,
+        retained_slot: u64,
+    ) -> std::result::Result<(), SelectorError> {
+        let depth = self.deltas.len();
+        let count = CHECKPOINT_PAGES + depth;
+        let expected_tip = if depth == 0 { self.bank } else { self.bank + count as u64 - 1 };
+        if depth > DELTAS || next.root.slot != expected_tip {
+            return Err(SelectorError::UnverifiedClosure);
+        }
+        let mut observed = [0; BANK_PAGES * FRAME_BYTES];
+        let received = &mut observed[..count * FRAME_BYTES];
+        file.read_exact_at(received, Geometry::page_offset(self.bank)
+            .ok_or(SelectorError::UnverifiedClosure)?)?;
+        let expected = self.base.iter().chain(self.deltas.iter().map(Box::as_ref));
+        for (page, frame) in received.chunks_exact(FRAME_BYTES).zip(expected) {
+            if page != frame {
+                return Err(SelectorError::UnverifiedClosure);
+            }
         }
         Self::expect(file, retained_slot, &self.retained)
     }
@@ -272,6 +299,7 @@ impl Reader {
                 closure: Some(closure),
                 replay_verification: std::env::var_os("TIDEFS_COMPACT_QA_REPLAY_PUBLICATION")
                     .is_some(),
+                bank_readback: std::env::var_os("TIDEFS_COMPACT_QA_BANK_READBACK").is_some(),
                 revalidate_fold: std::env::var_os("TIDEFS_COMPACT_QA_REVALIDATE_FOLD").is_some(),
             }),
         })
@@ -569,6 +597,7 @@ impl Reader {
             closure: w.closure.take().expect("unique compact closure"),
             checkpoint,
             replay_verification: w.replay_verification,
+            bank_readback: w.bank_readback,
         })
     }
 
@@ -615,9 +644,10 @@ impl Publication {
                     {
                         return Err(SelectorError::UnverifiedClosure);
                     }
+                } else if self.bank_readback {
+                    self.closure.verify_bank(&self.source, candidate, self.state.view.slot)?;
                 } else {
-                    self.closure
-                        .verify(&self.source, candidate, self.state.view.slot)?;
+                    self.closure.verify(&self.source, candidate, self.state.view.slot)?;
                 }
                 let mut body = vec![0; GRAIN_BYTES as usize];
                 for locator in self.turn.grants().flat_map(|grant| grant.births.iter()) {
