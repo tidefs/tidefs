@@ -798,7 +798,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             with live[0][2].open('rb') as state:
                 recorded, opened, busy = load_history(state.fileno(), binding(block))
                 require(recorded == session and busy, 'lost receipt reported a clean history')
-            reconcile(args, session + 1, b'no recorded quorum block grant')
+            reconcile(args, session + 1, b'SUME launcher stopped (ValueError)')
             reconcile(selected['holder_args'][1], session, b'does not match the recorded owner or roster')
             closed = reconcile(args, session)
             require(closed > opened, 'regressed recovered quorum return')
