@@ -62719,6 +62719,21 @@ VM evidence SHA-256:
 (mixed selector faults). This does not qualify continual sibling updates
 or the OpenZFS performance target.
 
+**Taken — session three, sustained native block reuse across repeated FUSE handoffs.**
+On VM 104, rewriting and syncing the 128 KiB FUSE sibling between every
+512 native overwrites on the 64 MiB mixed Pool reached `ENOSPC` after
+6,500 acknowledged overwrites. After a QEMU cut at that refusal, cold
+native and ublk verified all 2,048 volume blocks; read-only FUSE verified
+the last synced file, and ublk verified both retained views. Console and
+input hashes: `631af508b408fc18942990fac68e80e63f2456ba77ce2210b92bb7e2456bdfd0`.
+
+Restore progress without treating a changed sibling as unchanged. Scope:
+ordinary raw singleton retirement at the clean FUSE/native block handoff,
+not mounted data-sync performance, general native VFS, or mirrors. Require
+12,288 acknowledged overwrites across 24 attachments, exact changing
+sibling bytes at every handoff, the same independent cold views, and both
+span-selector failure controls.
+
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
 while authenticating a valid Pool record. The kernel BLAKE3 path now
