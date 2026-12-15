@@ -62417,6 +62417,14 @@ reuse, physical power loss or OpenZFS parity. VM evidence SHA-256:
 `46087925ab92087747c0a0aeebf2247118b8cf72b740c325f0d556bdc6fbcd5f`
 (old saturation control).
 
+**Taken — session three, native block reuse across clean reattachments.**
+Use the same 64 MiB mixed Pool with a filesystem and retained volume
+views. Exercise short native sessions on the same target, then cut and
+verify the exact acknowledged bytes and untouched siblings. Work only on
+historical authority for ordinary native block rollover. Do not broaden
+filesystem reachability, persist an advisory claim as authority, or
+change mounted overwrite admission or per-write durability.
+
 **M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
 while authenticating a valid Pool record. The kernel BLAKE3 path now
