@@ -818,6 +818,88 @@ restart budgets, not by the number of datasets. Keep the existing publisher
 if the trial cannot fund those checks and still win through drain and replay.
 Do not extend this local rule to a mirror or a remote quorum.
 
+### Fold selected native block overwrites as one volume graph update
+
+**Candidate, not yet implemented.** The matched Linux ordinary-block
+comparison in the [backlog](../PRODUCT_BACKLOG.md#m3m7-native-block-versus-openzfs-on-the-same-linux-kernel)
+failed at 3.20 versus 5.61 MiB/s and 1.205 versus 0.891 ms p95. Changing
+QEMU's backing cache and reversing run order did not remove the gap.
+Across the diagnostic windows, 12,288 acknowledged overwrites caused
+605,088 lower sectors written and 24,609 flushes. Native already
+persists before completing `pwrite`; it cannot recover the needed
+seconds by making `fdatasync` a cheaper no-op. The controlling question
+is whether a smaller mandatory transaction saves enough work even after
+charging every fold, verification, release and recovery.
+
+Keep the current raw-member custody, two-phase receipt choice, and
+independently selected mandatory boundary. Change what is prepared. An
+eligible aligned 4 KiB overwrite of allocated bytes on a raw singleton
+would append only the exact block, a volume-typed range entry, and the
+next authenticated intent head. Bind the entry to the volume UUID,
+covered base, span birth, ordinal, and exact predecessor. Each complete
+append still prepares and verifies its frames and witness before normal
+selection, and acknowledges only after both normals persist and verify.
+Do not treat a complete data record, an unwritten slot, or a cache hit as
+selection. Failed I/O after effects fences the owner. Successful plain
+writes stay durable; FUA and FLUSH do not acquire a new meaning.
+
+Admit at most 32 entries behind one covered root and only one selected
+prefix under the existing Pool owner. Price records, placement, memory,
+rollover and the **largest possible** covering checkpoint and cleanup
+before adding an entry; refuse cleanly if the reserve cannot be held.
+Reads use the newest applicable entry; recovery verifies every selected
+entry, even an overwritten one. Fold using the ordinary immutable volume
+map and allocator. Under exclusive custody select a volume root that
+binds the exact complete coverage, then retire only that bound. The
+old root plus valid prefix and the exact folded root plus still-held
+prefix must expose identical bytes. Reuse starts only after exact
+retirement and the existing retained-view checks. A different or
+unreadable prefix is not an older clean view. No new worker or allocator
+is needed. Count memory for the installed index and outstanding work, not
+just the 128 KiB maximum logical prefix data.
+
+Use the existing raw intent selection rules, but do not reinterpret a
+filesystem entry or assume that old consumers refuse a new volume entry.
+Before new writes are enabled, check all ordinary admissions (mounted,
+native, offline, and administrative) against a mandatory typed format
+capability that an unsupported reader cannot disregard. Keep original
+media readable by new software; do not activate the new format by merely
+writing a previously unused value into an otherwise accepted selector. The
+first experiment can format fresh disposable media with a distinct
+mandatory [raw Store header version](../../crates/tidefs-local-object-store/src/store/raw_member_wire.rs);
+legacy normal reads must reject that header before selecting any root.
+Do not add an in-place conversion or change automatic initialization.
+The version change is an interoperability dependency, not permission to
+ship a native-only recovery decoder.
+An exact-root request must not confuse a covered base with the effective
+view. Resize, snapshot, clone, destroy, and custody transfer need an
+exact fold first or a pre-mutation refusal. A read-only reopen is not a
+writer and must not require repairing or folding the member.
+
+Reject the candidate unless a full installed singleton run can:
+
+- Write and sync through native block, cross repeated prefix exhaustion
+  and physical reuse, and reopen through **both** native and ublk after
+  loss with the entire volume exact. Check disjoint and overlapping blocks,
+  holes, and an unchanged retained snapshot. Kill before selection,
+  after acknowledgment, during the fold, and during cold recovery.
+- Refuse a damaged older selected frame even after a later overwrite,
+  a missing selected tail, a wrong dataset/span/base, and insufficient
+  fold credit. A prepared-but-unselected append must not replace the
+  predecessor. Check held I/O failure and no mutation by read-only or
+  unsupported readers. Do not copy the failed shared-owner inline shortcut.
+- Meet the same matched OpenZFS gate on fresh equal-sized media with
+  the same durability calls: spread at most 5%, throughput at least
+  95%, p95 at most 105%. Report total work through verified fold and
+  drain too; a faster first window or a special cache setting is not a
+  result. Test wider working sets and pressure before extending scope.
+
+[`OrdinaryVolumePrefix.v`](../../proofs/local-root/OrdinaryVolumePrefix.v)
+models the visibility and credit properties after exact media admission.
+[`OrdinaryIntentBound.v`](../../proofs/local-root/OrdinaryIntentBound.v)
+models the independently selected obligation. Neither proves decoder
+correspondence, device ordering, upper Linux completion, or performance.
+
 ### Fold at most two acknowledged mounted overwrites together
 
 The rolling singleton experiment uses one barrier but still writes two

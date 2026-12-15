@@ -37380,6 +37380,14 @@ does not establish any new guarantee about physical device caches.
 Changing the benchmark's cache setting is not a fix. Manifest SHA-256:
 `c9ec1364d50c6837edd27b859021a9b8ed46b28844ba03aa3136748c9d038819`.
 
+**Selected next experiment: [fold a bounded native overwrite prefix](design/transaction-writeback.md#fold-selected-native-block-overwrites-as-one-volume-graph-update).**
+Try a smaller selected transaction before changing barriers. Rocq 9.1.1
+checked the new volume visibility model and the existing independent
+intent-bound model (29 closed obligations). Manifest SHA-256:
+`d333cc009d8d2433b96b2db1f059e511b346f86474b91b503c2efd807065b24c`.
+This does not implement a codec, carrier or format upgrade, or qualify
+performance or physical power loss.
+
 Native block missed the OpenZFS target on a same-kernel QD1 direct,
 flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
 Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
