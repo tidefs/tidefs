@@ -2336,8 +2336,15 @@ In a separate work directory, add `--overwrite --reply-cut abandon`.
 The fixture withholds the reply to a committed edit. After `SIGTERM`,
 the mount stops but returns an error, and the cold voters still refuse
 the successor on the outstanding grant. The signal does not resolve a
-pending edit or replace the quorum check. A dispatched edit still waits
-for its result. A native range read can stop without waiting for its reply.
+pending edit or replace the quorum check. Once the holder submits an
+edit, it still waits for the result. A native range read can stop without
+waiting for its reply.
+
+Run `--mounted --stop-before-write` to hold the inode-check reply after
+FUSE receives `WRITE`. The baseline left `pwrite` blocked after `SIGTERM`.
+The fixed holder returned `EINTR` and released grant 1 at index 6 while the
+reply was still held. The voter journals contained no edit, and a
+successor read the unchanged file.
 
 Run `--mounted --stop-during-edit` to pause a committed overwrite reply
 and send `SIGTERM` before delivering it. The signal stays pending while

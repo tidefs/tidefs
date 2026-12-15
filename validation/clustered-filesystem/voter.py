@@ -296,6 +296,8 @@ def main():
                    help='send SIGTERM while OPENDIR waits for the directory capture')
     p.add_argument('--stop-during-metadata', choices=('lookup', 'inode', 'root', 'open'),
                    help='send SIGTERM while a mounted metadata observation waits for quorum')
+    p.add_argument('--stop-before-write', action='store_true',
+                   help='send SIGTERM while WRITE waits for the read-only inode check')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -500,10 +502,15 @@ def main():
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
     metadata = args.stop_during_metadata
-    gate_opcode = ({'lookup': 'LOOKUP', 'inode': 'GETATTR', 'root': 'GETATTR', 'open': 'OPEN'}[metadata]
-                   if metadata else 'OPENDIR' if args.stop_during_opendir else None)
+    gate_opcode = None
+    if metadata:
+        gate_opcode = {'lookup': 'LOOKUP', 'inode': 'GETATTR', 'root': 'GETATTR', 'open': 'OPEN'}[metadata]
+    if args.stop_during_opendir:
+        gate_opcode = 'OPENDIR'
+    if args.stop_before_write:
+        gate_opcode = 'WRITE'
     observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir,
-                         metadata is not None)
+                         metadata is not None, args.stop_before_write)
     stop_observation = any(observation_stops)
     if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
@@ -1530,9 +1537,19 @@ def main():
                     status = statx(fd, b'', 0x3000, 0x7ff, result)
                     return status, ctypes.get_errno() if status < 0 else None
 
+                def write_once(fd):
+                    pwrite = libc.pwrite
+                    pwrite.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int64]
+                    pwrite.restype = ctypes.c_ssize_t
+                    patch = b'QUORUM'
+                    count = pwrite(fd, patch, len(patch), 7)
+                    return count, ctypes.get_errno() if count < 0 else None
+
                 fd = None
                 if gate_opcode == 'GETATTR':
                     fd = os.open(target if metadata == 'root' else target / 'source', os.O_PATH)
+                elif gate_opcode == 'WRITE':
+                    fd = os.open(target / 'source', os.O_RDWR)
                 elif not gate_opcode:
                     fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
                           else os.open(target / 'source', os.O_RDONLY))
@@ -1540,10 +1557,15 @@ def main():
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         if gate_opcode:
                             arm.touch()
-                            reading = pool.submit(stat_once, fd) if gate_opcode == 'GETATTR' else pool.submit(open_once)
+                            if gate_opcode == 'GETATTR':
+                                calling = pool.submit(stat_once, fd)
+                            elif gate_opcode == 'WRITE':
+                                calling = pool.submit(write_once, fd)
+                            else:
+                                calling = pool.submit(open_once)
                         else:
                             cutting.set()
-                            reading = pool.submit(read_once, fd)
+                            calling = pool.submit(read_once, fd)
                         try:
                             if gate_opcode:
                                 wait_for(lambda: held.exists() and held.stat().st_size != 0,
@@ -1554,10 +1576,10 @@ def main():
                                 cutting.set()
                                 resume.touch()
                             _, size = dropped.get(timeout=5)
-                            require(size > 0 and not reading.done() and proc.poll() is None, f'no mounted {operation} reply held')
+                            require(size > 0 and not calling.done() and proc.poll() is None, f'no mounted {operation} reply held')
                             proc.terminate()
                             try:
-                                result = reading.result(timeout=1.5)
+                                result = calling.result(timeout=1.5)
                             except TimeoutError:
                                 raise RuntimeError(f'mounted {operation} kept waiting after SIGTERM') from None
                             require(result == (-1, errno.EINTR), f'wrong mounted stop result: {result}')

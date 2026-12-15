@@ -55843,9 +55843,11 @@ All four calls returned `EINTR` on `SIGTERM`, and the holder returned its
 grant while the reply was still held. Truncation, edits, guest operations,
 and exact grant return are unchanged.
 
-**Taken — session 6952, stop a native clustered FUSE write before submission.**
-Hold the read-only inode check after the kernel sends `WRITE`. Verify that
-stop starts no edit and that a submitted write still waits for its result.
+**Stop a native clustered FUSE write before submission.** With the
+[inode-check reply held](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),
+`pwrite` returned `EINTR` on `SIGTERM`. No voter recorded an edit, and a
+successor read the unchanged file. A write that had already committed
+still completed before the holder returned its grant.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called

@@ -46,6 +46,8 @@ ssize_t read(int fd, void *buf, size_t count)
         opcode = FUSE_LOOKUP;
     if (getenv("TIDEFS_TEST_FUSE_GETATTR"))
         opcode = FUSE_GETATTR;
+    if (getenv("TIDEFS_TEST_FUSE_WRITE"))
+        opcode = FUSE_WRITE;
     int match = rename ? header.opcode == FUSE_RENAME || header.opcode == FUSE_RENAME2
                        : header.opcode == opcode;
     if (!match || header.len != (size_t)n ||
