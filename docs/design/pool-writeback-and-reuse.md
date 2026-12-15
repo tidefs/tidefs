@@ -1569,6 +1569,34 @@ birth is covered by the exact published manifest or reclaim queue, or keep
 its debt. Initial create, payload and queue publication still use the old
 paths. Legacy import and receipt relocation also remain unqualified.
 
+A Linux file-backed singleton test at `a90675676d` synced a real overwrite's
+payload through the Pool, then failed the filesystem checkpoint before root
+selection. Cold reopen returned the predecessor's exact file. The attempted
+descriptor and two chunks were still receipted but absent from the signed
+manifest, selected reclaim queue, and owned-receipt index. The detached worker
+retired a known descriptor and finished its scan, yet all three attempted
+records survived the next reopen. This is a fault-injected ordering test,
+not a power cut or evidence of physically reusable capacity.
+
+Do not treat reaching the end of those three sources as proof of completion.
+The next trial must account for fresh payload at the first barrier that can
+make its receipt durable. At that point the filesystem root may not exist
+yet. Test ownership keyed by the dataset and exact write birth; the later
+root or queue can cover that birth, but must not clear other attempts. Reuse
+the existing payload barrier rather than add a foreground sync or a whole-Pool
+scan. Require bounded discovery on a small member and one selecting owner per
+Pool; otherwise accumulated failed writes or concurrent writers can turn
+bounded retirement into unbounded work. Do not infer the ownership of old
+unindexed records from the raw key or widen this to mapped placement.
+
+Repeat the cut with the same committed predecessor, both before and after
+selection. Before selection, exact candidates must survive restart without
+authorizing retirement of the predecessor. After selection, each settled
+receipt must be accounted for by the new graph or queue before it leaves
+the pending index. Preserve a same-named replacement in both cases. Reject
+the mechanism if a receipt becomes durable without custody, a retry can
+settle the wrong birth, or the mounted refill and latency gate below fails.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

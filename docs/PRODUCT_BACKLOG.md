@@ -6935,11 +6935,15 @@ selected, and the same-named replacement's file bytes were exact. The code
 remains opt-in at `5775b4f2d8` and `d821ed6e82`. This does not establish
 refill capacity or permit dropping detached custody.
 
-**Taken — snajpagent a013, check durable payload before detached custody selection.**
-On the opt-in file-backed singleton, interrupt a real overwrite before
-filesystem root selection. Check whether the prior root and queue, plus the
-owned-receipt index, account for the surviving payload receipts after reopen
-and destroy. No change to production allocation or admission.
+**An unselected overwrite leaves payload outside the detached worker's custody.**
+On a Linux file-backed singleton in the opt-in trial, a failed filesystem
+checkpoint left the predecessor selected. The attempted descriptor and two
+chunks survived with exact receipts but were absent from the signed manifest,
+selected queue, and owned-receipt index. Destroy and a full nomination scan
+retired the selected predecessor's descriptor, not the three untracked
+records. A second cold reopen confirmed the distinction. The fixture is on
+the trial branch at `a90675676d`. Keep detached custody selected; a complete
+scan does not establish that all writes were accounted for.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
