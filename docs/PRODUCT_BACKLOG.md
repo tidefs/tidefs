@@ -42481,6 +42481,33 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Measured — selecting the zero truncate is necessary but not sufficient.**
+On a private port of the mapped singleton, a full 256 MiB Strict loop
+mount refused `ftruncate(0)` before reaching the file retirement path.
+The preceding drain needed a 5,055-byte record; the available ranges
+held 4,736 bytes total, with a largest range of 3,540 bytes. The mapped
+Data credit had not withheld the ordinary raw Data margin.
+
+Restoring that margin let the truncate succeed, but the next 128 KiB
+write still refused until the truncate selected its exact file release
+before returning. With both changes, the first 128 KiB direct write and
+reopen passed. Both mount modes initially filled 258,080,768 bytes.
+In the six-copy test both then stopped on copy two at 256,507,904 bytes,
+with seven shorter paths. Retiring the old reclaim index in the same
+selection improved that to 256,638,976 bytes and six shorter paths, still
+short of the first fill. The upstream `generic/077` row finished in both
+modes, but the pinned companion could not flush the accepted tree before
+the recovery cut. Neither implementation landed.
+
+The next implementation must quote accepted file bodies and the signed
+filesystem closure in the same selecting publication. The current drain
+selects the immutable content dependencies separately; the later signed
+checkpoint first encounters them as already-written objects. Start with
+the existing bounded plain-content group and do not spend a retired range
+until its selection settles. Keep the first-copy floor and recovery reserve.
+Uniform-copy log SHA-256:
+`06e98d3d990cecd8f69fb7d69a8a03806c3f4560f8518f23ead5bc6fee857116`.
+
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
 plan returning `ENOSPC` from `open(O_TRUNC)` before the first replacement
