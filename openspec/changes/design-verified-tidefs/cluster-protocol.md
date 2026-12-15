@@ -93,10 +93,10 @@ without publishing data, names, attributes, or a handle. Leave the signal
 pending so the session stops before dispatching more work. Live listings
 still need a fresh majority to serve captured names. Guest operations,
 fixed root attributes during pending-edit recovery, and sync-only
-directory opens are unchanged. A native write interrupted while waiting
-for its read-only inode check returns `EINTR` without submitting an edit.
-After the check admits the overwrite, stop does not interrupt the edit
-or resolve a pending outcome. The holder follows the existing session
+directory opens are unchanged. A native write, resize, truncating open,
+or rename interrupted during its read-only check returns `EINTR` without
+submitting an edit. Stop does not interrupt an admitted edit or change
+recovery of a pending outcome. The holder follows the existing session
 teardown and exact grant-return path.
 
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after

@@ -713,6 +713,13 @@ Qed.
 Definition rename_check_after_cut s (refused : bool) trace (pair : option (option nat * option nat)) :=
   if may_observe s && barrier_ok (if refused then 3 else 0) trace then pair else None.
 
+Definition native_rename_check (stopped : bool) s refused trace pair :=
+  if stopped then None else rename_check_after_cut s refused trace pair.
+
+Theorem stopped_name_check_cannot_admit_rename s refused trace pair :
+  native_rename_check true s refused trace pair = None.
+Proof. reflexivity. Qed.
+
 Theorem rename_check_needs_fresh_pair s refused trace pair result :
   rename_check_after_cut s refused trace pair = Some result ->
   s = Idle /\ final_answer trace = true /\ sweeps trace <= 4 /\
@@ -820,6 +827,14 @@ Proof. split; reflexivity. Qed.
 Definition resize_preflight s live fenced wanted trace reply target :=
   option_map (fun current => negb (Nat.eqb current target))
     (overwrite_preflight s (live && negb fenced) wanted trace reply).
+
+Definition native_resize_preflight stopped s live fenced wanted trace reply target :=
+  option_map (fun current => negb (Nat.eqb current target))
+    (native_overwrite_preflight stopped s (live && negb fenced) wanted trace reply).
+
+Theorem stopped_resize_inode_check_cannot_admit_resize s live fenced wanted trace reply target :
+  native_resize_preflight true s live fenced wanted trace reply target = None.
+Proof. reflexivity. Qed.
 
 Theorem resize_requires_fresh_inode s live fenced wanted trace reply target changed :
   resize_preflight s live fenced wanted trace reply target = Some changed ->

@@ -290,9 +290,10 @@ impl<'q, 'h> Adapter<'q, 'h> {
             return Err(libc::EFBIG);
         }
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
-        let mut file = match self.runtime.block_on(self.queue.inode_before_edit(inode)) {
-            Ok(Some(file)) => file,
-            Ok(None) => return Err(libc::ENOENT),
+        let mut file = match observe_until_stop(self.runtime, self.stop, self.queue.inode_before_edit(inode)) {
+            Ok(Some(Some(file))) => file,
+            Ok(Some(None)) => return Err(libc::ENOENT),
+            Ok(None) => return Err(libc::EINTR),
             Err(error) => {
                 if !self.queue.pending() {
                     self.remember_resize_failure(
@@ -613,9 +614,13 @@ impl Filesystem for Adapter<'_, '_> {
         if !self.queue.pending() {
             // Read both bindings from one verified root. The edit still
             // checks the exact predecessor at the voter.
-            let [source, target] = match self.runtime.block_on(self.queue.rename_operands(from, to))
-            {
-                Ok(pair) => pair,
+            let [source, target] = match observe_until_stop(
+                self.runtime,
+                self.stop,
+                self.queue.rename_operands(from, to),
+            ) {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return reply.error(libc::EINTR),
                 Err(error) => {
                     self.remember_rename_failure("name check; edit not submitted", error.kind());
                     return reply.error(libc::EIO);
