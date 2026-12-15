@@ -6825,9 +6825,12 @@ custody before growing the tree, not during a large checkpoint. The trial
 also reclaims abandoned directory pages absent from the complete selected
 manifest. After reopen it retired the exact page and receipt in the old
 identity, but preserved a second page whose receipt named the old identity
-and whose key belonged to another. Other abandoned objects, larger
-manifests, deletion contention, and native admission remain open. No
-production reclaim behavior has changed.
+and whose key belonged to another. The same check now reclaims abandoned
+inline extent maps. After cold reopen, the fixture retired the inline map
+and its receipt but retained the paged descriptor and every leaf. It did
+not retire allocator entries or mapped data. Other abandoned objects,
+larger manifests, deletion contention, and native admission remain open.
+No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
