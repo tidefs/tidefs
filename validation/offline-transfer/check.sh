@@ -155,13 +155,14 @@ cli=$(readlink -e "$profile/bin/tidefsctl")
 worker=$(readlink -e "$profile/bin/tidefs-virtiofs-worker")
 card_owner=$(readlink -e "$profile/bin/tidefs-card-owner")
 card_launcher=$(readlink -e "$profile/bin/tidefs-sume-launch")
+card_preflight=$(readlink -e "$profile/bin/tidefs-sume-pci-preflight")
 "$profile/bin/tidefs-sume-launch" --help > "$evidence/receiver-sume-launcher-help.txt"
 kernel=$(readlink -e "$profile/bzImage")
 release=$(python3 -IB "$here/kernel-release.py" "$kernel")
 module_dir="lib/modules/$release/extra"
 vfs=$(readlink -e "$profile/$module_dir/tidefs_posix_vfs.ko")
 block=$(readlink -e "$profile/$module_dir/tidefs_block_kmod.ko")
-sha256sum "$cli" "$worker" "$card_owner" "$card_launcher" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
+sha256sum "$cli" "$worker" "$card_owner" "$card_launcher" "$card_preflight" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
 printf 'verified closure paths: %s\n' "${#closure[@]}"
 cd "$src"
 base="$scratch/transfer-cases"
