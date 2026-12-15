@@ -55752,6 +55752,10 @@ still blocked a successor. With the guest still running, `fsync`
 confirmed the same edit without republishing it, and the host FUSE
 successor read the exact file after handback.
 
+**Taken — session 6952, verify live virtiofs recall on x86-64.**
+Check that a waiting host FUSE holder can mount after recall and that
+the still-running guest cannot publish another edit.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Full-feature development CLI | `39f4f800c8f6bfd9f33a1d66f26d986817f346a3c2bf1768c760248eb24f5216` |
