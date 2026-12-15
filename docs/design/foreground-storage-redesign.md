@@ -152,6 +152,37 @@ receipt write did not remove the need for the old and new placement trees
 to coexist until selection. Do not carry the new leaf layout into the
 replacement design or claim native recovery from the successful build.
 
+#### Repack the selected placement tree during an existing truncate turn
+
+A whole-sector census of the private mapped singleton on VM 104 verified
+that a full truncate normally returns about 4 MiB. The selected tree
+nevertheless grew from about 160 to about 290 occupied sectors as files
+were replaced. Small objects hold about another half MiB of unused bytes
+inside their sectors. Removing only a local pair of leaves returned much
+less space. First try rewriting the bounded small tree of placement pages
+as a dense set in the existing truncate publication. Do not copy data or
+receipts. Keep every surviving route and value, including exact serial
+omissions, and apply the same authorized edits. Use the existing page
+codec, selector, barriers, and native admission. Verify predecessor pages
+and inherited fences before quoting the rewrite.
+
+This is a trial for the small raw singleton, not a foreground whole-Pool
+scan. Bound traversal, scratch and prepared writes. Require a meaningful
+whole-sector reduction and reject the new plan without writes if it cannot
+fund both the exact staging work and the unchanged recovery-plus-peer floor.
+Retain ordinary publication on a clean no-fit only. No repack may change
+logical bytes, object births, the discard of old claims, or read-pin custody.
+At scale the work would need an incremental bounded owner; do not extend
+this scan to larger members. On small hardware the cost is extra page I/O
+and one longer owner turn, not new payload reads or a third barrier.
+
+Reject this as a refill fix if the uncapped Strict and Writeback Linux
+FUSE/ublk copies do not preserve first-fill capacity and file lengths,
+make repeated named progress, and recover all bytes exactly. If it passes,
+measure the extra owner time and compare full equal-durability runs against
+the ordinary publisher and OpenZFS, and cut on both sides of selection.
+Do not treat faster repetition of a smaller first fill as progress.
+
 #### One complete file as one placement
 
 The complete-file checkpoint already owns a bounded contiguous image of a
