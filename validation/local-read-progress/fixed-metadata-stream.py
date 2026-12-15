@@ -27,7 +27,14 @@ def percentile(samples, p):
     return sorted(samples)[(p * len(samples) - 1) // 100]
 
 
-def measure(pool, body, offsets):
+def measure(pool, body, offsets, rate):
+    period = 1_000_000_000 // rate if rate else None
+    epoch = scan_end = None
+
+    def set_epoch():
+        nonlocal epoch
+        epoch = time.monotonic_ns()
+
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     with ExitStack() as stack:
         cold = stack.enter_context((pool.mnt / 'cold').open('rb', buffering=0)).fileno()
@@ -36,11 +43,12 @@ def measure(pool, body, offsets):
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
         assert os.pread(hot, PAGE, 0) == pool.payload
         before = pool.activity()
-        start = threading.Barrier(2, timeout=15)
+        start = threading.Barrier(2, action=set_epoch, timeout=15)
         finished = threading.Event()
-        scan_samples, metadata_samples = [], []
+        scan_samples, metadata_samples, scheduled_samples = [], [], []
 
         def scan():
+            nonlocal scan_end
             start.wait()
             began = time.monotonic_ns()
             try:
@@ -49,9 +57,10 @@ def measure(pool, body, offsets):
                     data = os.pread(cold, PAGE, offset)
                     scan_samples.append(time.monotonic_ns() - tick)
                     assert data == body[offset:offset + PAGE]
-                return time.monotonic_ns() - began
             finally:
+                scan_end = time.monotonic_ns()
                 finished.set()
+            return scan_end - began
 
         def metadata():
             try:
@@ -60,11 +69,25 @@ def measure(pool, body, offsets):
                 assert os.getxattr(hot, ATTR_NAME) == ATTR_VALUE
                 start.wait()
                 began = time.monotonic_ns()
+                slot = epoch
                 while not finished.is_set():
                     tick = time.monotonic_ns()
+                    if period:
+                        if tick < slot:
+                            finished.wait((slot - tick) / 1e9)
+                            continue
+                        # Keep at most one synchronous request in flight.
+                        # Skip elapsed slots rather than issuing a burst.
+                        slot += ((tick - slot) // period) * period
+                    if scan_end is not None:
+                        break
                     value = os.getxattr(hot, ATTR_NAME)
-                    metadata_samples.append(time.monotonic_ns() - tick)
+                    done = time.monotonic_ns()
                     assert value == ATTR_VALUE
+                    metadata_samples.append(done - tick)
+                    if period:
+                        scheduled_samples.append(done - slot)
+                        slot += period
                 return time.monotonic_ns() - began
             except BaseException:
                 start.abort()
@@ -92,11 +115,18 @@ def measure(pool, body, offsets):
         assert os.pread(cold, PAGE, len(body) - 97) == body[-97:]
         assert os.pread(cold, PAGE, len(body)) == b''
     assert pool.status()['mounted_direct_manifest_cache']['pool']['retained_entries'] == 0
-    return dict(scan_ms=scan_ns / 1e6, scan_mib_s=len(offsets) * PAGE * 1e9 / (scan_ns * (1 << 20)),
-                scan_p95_us=percentile(scan_samples, 95) / 1000, metadata_count=len(metadata_samples),
-                metadata_per_s=len(metadata_samples) * 1e9 / metadata_ns,
-                metadata_p95_us=percentile(metadata_samples, 95) / 1000,
-                metadata_p99_us=percentile(metadata_samples, 99) / 1000, deferred=deferred)
+    result = dict(scan_ms=scan_ns / 1e6, scan_mib_s=len(offsets) * PAGE * 1e9 / (scan_ns * (1 << 20)),
+                  scan_p95_us=percentile(scan_samples, 95) / 1000, metadata_count=len(metadata_samples),
+                  metadata_per_s=len(metadata_samples) * 1e9 / metadata_ns,
+                  metadata_p95_us=percentile(metadata_samples, 95) / 1000,
+                  metadata_p99_us=percentile(metadata_samples, 99) / 1000, deferred=deferred)
+    if period:
+        offered = (scan_end - epoch + period - 1) // period
+        assert 0 < len(scheduled_samples) == len(metadata_samples) <= offered
+        result.update(metadata_rate=rate, offered_slots=offered, missed_slots=offered - len(metadata_samples),
+                      within_slot=sum(delay <= period for delay in scheduled_samples),
+                      scheduled_p95_us=percentile(scheduled_samples, 95) / 1000)
+    return result
 
 
 def main(args):
@@ -140,7 +170,7 @@ def main(args):
                     pool.cli = cli
                     pool.mount(f'{trial}-{label}', '--read-only', '--active-worker-limit', '3')
                     try:
-                        result = measure(pool, body, offsets)
+                        result = measure(pool, body, offsets, args.rate)
                     finally:
                         pool.export()
                     print(json.dumps(dict(width_kib=width, build=label, round=trial, **result)), flush=True)
@@ -151,9 +181,12 @@ if __name__ == '__main__':
     p.add_argument('original', type=Path)
     p.add_argument('candidate', type=Path)
     p.add_argument('scratch', type=Path)
+    p.add_argument('--rate', type=int, help='scheduled metadata requests per second (default: closed loop)')
     p.add_argument('--rounds', type=int, default=8)
     p.add_argument('--reverse', action='store_true', help='start each width with the candidate in the first round')
     args = p.parse_args()
+    if args.rate is not None and not 100 <= args.rate <= 10000:
+        p.error('--rate must be between 100 and 10000 requests/s')
     for name in ('original', 'candidate', 'scratch'):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     assert __debug__

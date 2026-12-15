@@ -506,6 +506,46 @@ of metadata requests. This test measures contention with a saturated
 metadata reader. It does not isolate worker cost, measure a fixed
 arrival rate, or compare other filesystems. No runtime policy changed.
 
+### Put the metadata stream on a schedule
+
+In the same private mount runtime, run `fixed-metadata-stream.py
+ORIGINAL CANDIDATE SCRATCH --rounds 12 --rate 4000`. Repeat with
+`--reverse` to change the starting build, and at rates of 250 and 1,000
+slots/s. Use the same binaries and exact reads as in the closed-loop
+comparison. Both builds receive the same slot spacing at each rate;
+a scan that takes longer exposes more slots.
+
+The client has one synchronous metadata request in flight. If a reply
+or a scheduler delay carries it past a slot, it skips elapsed slots
+and issues at most one request in the current slot. `missed_slots`
+counts the slots that did not issue a request. `within_slot` counts
+replies received by the end of their issue slot. The denominator for
+both is `offered_slots`, from the shared start through scan completion.
+The scheduled p95 includes the issue delay for requests that ran; it
+excludes unissued slots. Read it alongside the on-time and missed
+shares. A missed slot is not a filesystem error.
+
+On Linux 7.0.0-44, all 288 batches returned exact values, data, tail,
+and EOF. Each rate and width had 24 pairs. The original ran all scans
+inline; the hint dispatched all 128 scan reads in each batch. The table
+shows medians across batches, before to after. Percentages use all
+offered slots in each batch.
+
+| Slots/s | Chunk width | Scheduled metadata p95 (µs) | On time | Unissued | Scan (MiB/s) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 250 | 32 KiB | 398 → 219 | 100.0% → 100.0% | 0.0% → 0.0% | 14.97 → 11.49 |
+| 250 | 128 KiB | 783 → 237 | 100.0% → 100.0% | 0.0% → 0.0% | 5.72 → 5.42 |
+| 1,000 | 32 KiB | 395 → 225 | 100.0% → 100.0% | 0.0% → 0.0% | 14.26 → 10.35 |
+| 1,000 | 128 KiB | 853 → 218 | 98.9% → 100.0% | 0.0% → 0.0% | 5.21 → 5.06 |
+| 4,000 | 32 KiB | 561 → 238 | 11.5% → 94.1% | 16.7% → 1.7% | 11.77 → 8.19 |
+| 4,000 | 128 KiB | 1171 → 227 | 4.7% → 97.7% | 63.4% → 0.8% | 4.58 → 4.32 |
+
+At 250 slots/s both builds met every deadline in the median batch.
+The hint lowered median scheduled latency but still reduced the 32 KiB
+scan rate. At 4,000 slots/s it also reduced the share of unissued slots
+at both widths. This test measures one client and one sparse scanner.
+It does not set a production latency target or isolate worker overhead.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run
