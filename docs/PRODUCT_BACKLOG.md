@@ -31970,6 +31970,11 @@ still missed on all 160. The half-nearby run lost 42 hits. No runtime
 change landed. Test keeping enough room for demanded fills before
 spending it on more speculative pages.
 
+**Taken — session 1550, preserve demand headroom for forward fills.**
+Limit speculative admission to room left after an allowance for demanded
+4 KiB pages and table growth. Verify the previously resident working set
+and nearby reuse before replacing the shipped policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
