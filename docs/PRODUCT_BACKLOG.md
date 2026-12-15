@@ -24321,6 +24321,14 @@ The [joint-queue comparison](../validation/performance/hosted-singleton/HOST-SEL
 removed member syscalls but did not lower measured commit time. Current
 `master` already selects paged queues with qualified canonical roots.
 
+**Not landed — compare the singleton checkpoint without copying the root.**
+The [borrowed readback trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-the-singleton-checkpoint-inside-its-readback-buffer)
+kept exact root and receipt checks. The mounted process cuts recovered all
+synced files, but did not count use of the changed check. The comparison
+against the unchanged parent was unstable and OpenZFS remained ahead.
+Keep the current publisher. Favor redesigns that remove a serialized
+media operation over changes that only shorten its in-memory comparison.
+
 **Measured — pre-selector commit dominates continued `fdatasync`.**
 [Joined mounted traces](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#where-data-sync-still-spends-time)
 put 54–56% of dirty continuation latency in the synchronous commit

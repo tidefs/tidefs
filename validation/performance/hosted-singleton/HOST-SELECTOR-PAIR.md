@@ -477,3 +477,55 @@ rows with `TIDEFS_TEST_HOSTED_RECLAIM_ACCOUNTING=1` for the counter checks.
 | Four process-loss and acknowledgement arms | `502de7bb8a929a3c4ba48f934bde5c07525a93dbd3f4b5ded7e3506fe922975e` |
 | Cut binary and fixture manifest | `98bf4c6f2fa964f0bd648161a030b61a0ac50ac71f6f7cf5ea4493a47c2e5882` |
 | Rocq compile and kernel check | `ea52d35b58f6a714c42aadcd64fd4e266673576c50309e644a6c6cccb1a78b53` |
+
+## Compare the singleton checkpoint inside its readback buffer
+
+The shared singleton prepare already authenticates the append prefix
+before selection. The trial compares the root in that buffer instead of
+copying it into a new vector. It requires the current indexed root at the
+birth immediately before the prepared receipt and an untransformed frame.
+It retains the configured read checksum, exact byte comparison, and
+independent receipt and selector observations. If the buffer does not
+contain that frame, the publisher uses the existing device read. This
+saves an allocation and copy where the check is admitted; it removes no
+barrier and adds no worker.
+
+Six focused Linux tests passed, including wrong birth, wrong bytes,
+missing buffer and injected prefix-read failure. On a failed prefix read,
+the previous root was still selected after read-only reopen. Rocq checked
+that the modeled borrowed comparison agrees with the copy when admitted
+and that a successful comparison requires the exact verified bytes. The
+proof does not establish Rust correspondence or media durability.
+
+Both TideFS builds passed 24 file syncs in the traced four-client workload
+and recovered every file and guard after killing the owner without export.
+That trace counts selector writes; it does not count how many mounted
+calls used the borrowed comparison. The separate mounted inventory fault
+fixture stopped before injection: the kernel refused the loop device lock
+on the unchanged control. Treat that gate as unrun, not passed.
+
+The timing workload used 16 ordinary 64 KiB writes into precreated files,
+with per-file `fsync()` and close, a directory sync, and two byte-exact
+1 MiB read passes after read-only reopen. All 18 untraced rows passed on
+the same disposable ext4 backing. Each cell below is the median of three
+interleaved runs. Guest CPU steal ranged from 24.2% to 37.9%. At four
+clients the candidate was both faster and slower than the parent across
+rounds. Its one-client p95 worsened. Keep the candidate off `master`:
+these runs do not establish a repeatable benefit or close the OpenZFS gap.
+
+| Clients | TideFS parent MiB/s / p95 ms | TideFS trial MiB/s / p95 ms | OpenZFS MiB/s / p95 ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.888 / 226.404 | 1.208 / 233.740 | 4.679 / 80.412 |
+| 4 | 1.421 / 292.792 | 3.282 / 125.342 | 23.054 / 12.241 |
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged control | `74af2ffab7c83972d448564fa4e6abdf2d272969` |
+| Trial and model | `b904edd824037ff64fb216ed0c3c986c0502a87e` |
+| Matched timing | `187f4472ac1a10791cc00f7027bdd13d87bfa5aa428301a3aa946ab99a9594df` |
+| Timing runner using stock `pool import` and the scratch mount | `1438129cb5ad75a5df62b0e6c7812edc174566d653db4154fae0512a5281aaa1` |
+| Mounted selector and process-cut log, with subsequent setup refusal | `383f5f4d8d9911458f67be98de19730981e6145e04603f5d90acb92093a59e81` |
+| Binary and mounted fixture manifest | `83eaf8743d04908e5484b6cc357e405562b8a68078838700e41f4764115b74ea` |
+| Focused Linux tests | `b98b82ed0baf3538af2cb55c7584d824f07d88180980053de4550e5b8a873d2a` |
+| Rocq compile and kernel check | `f2dca3400756c62a6715283abc29a7cbc9706ee5c2997af1d03b17b15ef9a584` |
+| Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
