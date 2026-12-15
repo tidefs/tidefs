@@ -58853,10 +58853,13 @@ In a separate run, losing the edit reply returned `EIO` without stopping
 virtio-blk. Recovery left the file history unchanged, and the restarted
 voters refused a new writer. These tests do not qualify physical I/O.
 
-**Taken — FPGA gateware maintainer: verify quorum file resize on the
-LiteX card.** Exercise Linux truncate, zero-fill growth, and the 4,032-byte
-write boundary. Verify exact bytes through a different holder after cold
-handback. This covers the card carrier, not the quorum file format.
+Linux 7.3.8 grew and truncated a quorum file through the wide-DDR LiteX
+card model. Writes ending at 4,032 bytes succeeded. A write crossing the
+limit and a larger `ftruncate` returned `EFBIG` without changing the file.
+All three voters recorded only the five intended edits. After handback at
+index 11, a different holder booted a fresh guest and card model, read
+the exact resized file and independent block payload, and returned at
+index 14. The test did not change the file format or qualify physical I/O.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The

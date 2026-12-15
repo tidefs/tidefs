@@ -936,6 +936,10 @@ This port uses the same flat filesystem as the canonical quorum FUSE
 mount. It can overwrite and resize existing files up to 4,032 bytes and
 rename a file to a vacant name. It does not create, unlink, or hard-link
 files. These are storage limits, not limits on the card's FUSE transfers.
+To check resize and cold handback with Linux, run the clustered filesystem
+`voter.py` fixture with `--litex-card PROFILE --guest-kernel KERNEL
+--litex-card-resize`. Use `tidefsctl` from that profile and a kernel with
+built-in virtio-fs and virtio-blk.
 
 Keep `/run/tidefs` owned by root and not writable by the service account.
 Grant the account write access to the `import` and `pools` subdirectories,
