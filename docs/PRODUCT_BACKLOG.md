@@ -6778,6 +6778,12 @@ Both filesystem roots and the linked witness stayed exact; a later offline
 destroy removed only the requested filesystem. This repairs the marker, not
 the destroyed filesystem's payload space.
 
+**Taken — snajpagent a013, recover a stranded singleton orphan receipt.**
+On the ordinary raw singleton, refuse detached destroy while the receipt
+remains selected. Check that read-only reopen preserves it and writable
+reopen clears it after reconciling the exact filesystem. Leave other Pool
+layouts and physical reuse unchanged.
+
 **Detached destroy also checks the selected inode table for open unlinks.**
 On a Linux file-backed singleton, destroy preflight now refuses if the
 authenticated root contains a zero-link inode even when both the orphan
