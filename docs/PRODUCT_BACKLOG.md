@@ -31583,10 +31583,11 @@ The [mounted comparison](design/local-fuse-concurrency.md#fixed-local-fuse-ring-
 found no repeatable one-reader gain. Four readers lost throughput in all
 three comparisons. TideFS keeps the existing transport.
 
-**Taken — session 1550, read the governor quiescent state without locking.**
-Let FUSE admission skip the budget mutex when the Pool has no pressure.
-Keep byte custody and all active-pressure/prune decisions under the existing lock.
-Compare exact mounted cache hits and check pressure transitions.
+**Not shipped: lock-free governor checks did not improve warm FUSE throughput.**
+The [mounted comparison](../validation/mounted-ram-admission/README.md#skip-the-governor-lock-when-there-is-no-pressure)
+showed no repeatable improvement with one or four readers. The prototype
+could answer a no-pressure query while the mutex was held. The owner
+keeps the existing locked snapshot; the FUSE round trip remains.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

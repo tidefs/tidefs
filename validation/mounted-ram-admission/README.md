@@ -685,6 +685,30 @@ p95 from 7.73× to 12.92×. Ordinary warm reads bypassed the owner.
 | After, advised | TideFS FUSE | 9222.0 | 135.4995 | 536.026, 558.553, 696.169, 954.319, 365.422, 350.580, 355.483, 379.161 | 7641, 7333, 5884, 4292, 11209, 11683, 11522, 10803 | 168.867, 179.947, 215.053, 446.078, 102.132, 89.875, 95.879, 96.882 |
 | After, advised | OpenZFS | 89561.5 | 10.4845 | 107.757, 49.276, 55.712, 71.357, 41.929, 42.667, 42.296, 41.088 | 38011, 83123, 73521, 57401, 97689, 96000, 96842, 99688 | 42.893, 11.634, 20.513, 30.279, 9.085, 9.335, 8.914, 8.204 |
 
+### Skip the governor lock when there is no pressure
+
+Do not adopt the prototype that bypasses the governor mutex on a
+no-pressure FUSE admission check. It published one summary bit under
+the mutex, after the full budget update. Active pressure, reclaim, and
+byte allocations kept their original locked paths.
+
+Compare the prototype with `tidefs/tidefs@9dba62a3c0` on Linux 7.0.0-44
+using two read-only Pools. Warm two 4 KiB windows per file, use a
+separate file per reader, and advise away the requested page before
+each read. In eight rounds per reader count, alternate the order of the
+builds. Each batch checks 4,096 timed reads and 64 warmups per reader
+against the exact file bytes and the Pool hit counters. Neither build
+had a miss or fill during a batch.
+
+| Readers | Median reads/s, baseline | Median reads/s, prototype | Pairs where prototype was faster |
+| --- | ---: | ---: | ---: |
+| 1 | 11,738 | 11,803 | 3 of 8 |
+| 4 | 46,389 | 45,808 | 6 of 8 |
+
+The governor and FUSE admission tests passed. The mounted sibling refill
+also kept the same grant and returned exact bytes. This limited hot-path
+change did not justify adding a second representation of Pool pressure.
+
 ### Governor pressure snapshot
 
 The adapter takes one governor lock instead of three when it admits a
