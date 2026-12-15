@@ -7598,6 +7598,191 @@ fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
 }
 
 #[test]
+fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_dataset_catalog::SyncGuarantee;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{DatasetRootUpdate, PoolRuntime};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-missing-snapshot");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let victim = format!("{}/victim", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    for path in [&victim, &sibling] {
+        json(
+            ctl()
+                .args(["filesystem", "create", path, "--no-mount", "--devices"])
+                .arg(&pool.member),
+        );
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let open = || {
+        PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options).unwrap()
+    };
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let open_victim = |runtime: PoolRuntime| {
+        LocalFileSystem::open_mounted_on_pool(
+            runtime.into_pool(),
+            "victim",
+            options.clone(),
+            LocalStorageAllocatorPolicy::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::default(),
+        )
+        .unwrap()
+    };
+    {
+        let mut fs = open_victim(open());
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.write_file("/payload", 0, b"retained snapshot bytes")
+            .unwrap();
+        fs.create_snapshot("saved").unwrap();
+        fs.create_bookmark("anchor", "saved").unwrap();
+        fs.replace_file("/payload", b"live bytes").unwrap();
+        fs.close_mounted().unwrap();
+    }
+
+    let snapshot_name = "victim@saved";
+    let (
+        victim_id,
+        victim_root,
+        sibling_id,
+        sibling_root,
+        snapshot_root,
+        snapshot_bytes,
+        snapshot_type,
+        txg,
+        flags,
+    ) = {
+        let mut runtime = open();
+        let catalog = runtime.dataset_catalog();
+        let victim_id = catalog.lookup("victim").unwrap();
+        let sibling_id = catalog.lookup("sibling").unwrap();
+        let saved_id = catalog.lookup(snapshot_name).unwrap();
+        let (_, _, snapshot_type, txg, flags, _) = catalog.get_by_id(&saved_id).unwrap();
+        let victim_root = *runtime.dataset_root(victim_id).unwrap();
+        let sibling_root = *runtime.dataset_root(sibling_id).unwrap();
+        let snapshot_root = *runtime.dataset_root(saved_id).unwrap();
+        let snapshot_bytes = runtime
+            .load_dataset_root(saved_id, snapshot_root.kind)
+            .unwrap();
+        // Change only the selected Pool catalog and its typed-root table.
+        // Leave the exact authenticated filesystem root and snapshot data in place.
+        runtime
+            .dataset_catalog_mut()
+            .unwrap()
+            .destroy(snapshot_name)
+            .unwrap();
+        runtime.publish_metadata().unwrap();
+        (
+            victim_id,
+            victim_root,
+            sibling_id,
+            sibling_root,
+            snapshot_root,
+            snapshot_bytes,
+            snapshot_type,
+            txg,
+            flags,
+        )
+    };
+    {
+        let runtime = inspect();
+        assert!(!runtime.dataset_catalog().contains(snapshot_name));
+        assert_eq!(runtime.dataset_root(victim_id), Some(&victim_root));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+    }
+
+    let destroy = || {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "destroy", &victim, "--force", "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let refused = destroy().arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let reply: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("authenticated filesystem still retains snapshots or clones"),
+        "{reply}"
+    );
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert!(matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    ));
+    {
+        let runtime = inspect();
+        assert_eq!(runtime.dataset_root(victim_id), Some(&victim_root));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+        assert!(!runtime.dataset_catalog().contains(snapshot_name));
+    }
+
+    let mut runtime = open();
+    let catalog = runtime.dataset_catalog_mut().unwrap();
+    catalog
+        .create(
+            snapshot_name,
+            snapshot_root.dataset_id,
+            snapshot_type,
+            txg,
+            vec![],
+            flags,
+            SyncGuarantee::default(),
+        )
+        .unwrap();
+    catalog
+        .set_lineage_parent(snapshot_name, victim_id)
+        .unwrap();
+    runtime
+        .publish_metadata_with_roots(&[DatasetRootUpdate {
+            dataset_id: snapshot_root.dataset_id,
+            kind: snapshot_root.kind,
+            semantic_generation: snapshot_root.semantic_generation,
+            bytes: &snapshot_bytes,
+            unwritten_bytes: 0,
+        }])
+        .unwrap();
+    {
+        let mut fs = open_victim(runtime);
+        assert_eq!(fs.read_file("/payload").unwrap(), b"live bytes");
+        assert_eq!(
+            fs.extract_snapshot_file_from_open_pool("saved", "/payload")
+                .unwrap(),
+            b"retained snapshot bytes"
+        );
+        fs.delete_snapshot("saved").unwrap();
+        assert!(
+            fs.list_bookmarks()
+                .iter()
+                .any(|bookmark| bookmark.name == "anchor")
+        );
+        fs.close_mounted().unwrap();
+    }
+    assert_eq!(json(&mut destroy())["id"], victim_id.to_string());
+    let runtime = inspect();
+    assert!(runtime.dataset_root(victim_id).is_none());
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+}
+
+#[test]
 fn offline_filesystem_destroy_checks_legacy_reclaim_only_without_a_selected_index() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use tidefs_local_object_store::store::FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME;
