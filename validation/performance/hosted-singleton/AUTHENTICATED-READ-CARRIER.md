@@ -1464,6 +1464,60 @@ and require a quieter paired bracket before promotion.
 | Uninstrumented worker | `47d78b33f6c76e004a155c51a6723d023aacf7f9000810fa995937fd50211d50` |
 
 
+### Reuse the worker's empty copy pipe
+
+The worker can retain one scratch pipe after a complete copy. It takes
+both ends out of the idle slot before copying and returns them only after
+all queued bytes have moved to the output and the output is sealed.
+Any copy error closes both ends. The scratch pipe never leaves the
+worker. Each read still has its own output file and custody pipe; the
+owner can retire one read without waiting for any other request.
+
+Separate Linux traces counted **4 instead of 16 copy-pipe allocations**
+for sixteen exact mounted reads at both one and four clients, with four
+shared workers. Two mounted fault runs sealed a result before the output
+splice, forcing the worker to discard its scratch pipe. The caller got
+`EIO`. The same worker then returned exact bytes for a different Pool
+and for a retry on the original Pool while three peers remained held.
+Two switch-off custody controls covered early status loss and worker exit.
+All eight traced or fault arms reopened byte-exact. Four focused Linux
+tests checked copy reuse, stale-byte isolation after a failed output,
+and the independent custody boundary. The [Rocq model](../../../proofs/local-root/HostedReadCopyPipe.v)
+checks the scratch state transition assuming a successful splice loop
+has drained the bytes it queued. It does not model Linux syscalls.
+
+The 36 uninstrumented arms used one binary, with identical per-request
+custody in both TideFS configurations. All completed sixteen exact,
+preopened 128 KiB direct reads with no refusals, exported, and checked
+16 MiB on read-only reopen. The OpenZFS reference matched backing,
+member size, and application access, not usable occupancy or the
+TideFS authentication contract.
+
+| Clients | Arm | Median MiB/s | Median run p95 `pread` (ms) | Median export (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Fresh worker pipe | 81.5 | 2.84 | 768 |
+| 1 | Reused worker pipe | 56.6 | 10.07 | 763 |
+| 1 | OpenZFS | 39.6 | 11.25 | 323 |
+| 4 | Fresh worker pipe | 202.3 | 2.77 | 882 |
+| 4 | Reused worker pipe | 205.0 | 2.98 | 797 |
+| 4 | OpenZFS | 229.1 | 3.53 | 217 |
+
+Each cell contains six rotated runs. Guest CPU steal ranged from 19%
+to 44%, and paired throughput differences changed sign at both client
+counts. The traces establish the allocation saving, not a latency or
+throughput gain. Keep the runtime experimental rather than adding
+persistent descriptors to the default worker for an unproven benefit.
+
+| Copy pipe evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment and fixtures | `4c49c426f599511bf50d4966fcf78d243715d564` |
+| Traced worker allocations | `788fbfeaa6d91b99df6d565f7476d956c6802bde1e96ad3e81d0720d999c7603` |
+| Mounted failed outputs and custody controls | `a26bb7ceb3b822cc0d4d7861d414c7005d301592aad11fe15c01b3c5ea1c31a9` |
+| Complete timed arms | `93a6e7fc9010212fa9ad23677873b64ffd4cb572961a30a44b035f13837930dd` |
+| Focused Linux tests | `fbce0a29fcd11210cfccedc6d413eadabc728ce0962587110df0f47b264654d0` |
+| Rocq compile and kernel check | `c1f163b89789820ecaf0836f173d14928e87216e6f71480f3555fcdd94e03be3` |
+
+
 ## Protected reclaim at depth four
 
 In six disposable Linux trials, the Pool owner joined four hosted reads
