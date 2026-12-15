@@ -31948,6 +31948,11 @@ one-page fallback. Both builds returned exact bytes and held the same
 cache charges. The count excludes kernel-only hits and stops when the
 original window changes layout.
 
+**Taken — session 1550, forward fill workload.**
+Pair the mounted forward policy with a one-page control on many files.
+Vary nearby reuse and occupied cache space, then measure first touches,
+resident bytes, evictions, and read time. No runtime change planned.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
