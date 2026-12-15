@@ -4,6 +4,7 @@
 import json
 import os
 import pty
+import select
 import signal
 import socket
 import subprocess as sp
@@ -91,7 +92,7 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
               configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False,
-              replace_pair=False, pair_fault=None, quorum=None, cut_return=None):
+              replace_pair=False, pair_fault=None, quorum=None, cut_return=None, election=None):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
@@ -240,11 +241,12 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             check_unprivileged(broker)
             print('PASSED raw Ethernet launcher and storage workers dropped startup capabilities', flush=True)
         guest_input = sp.DEVNULL
-        if replace_pair or replace is not None:
+        interactive = replace_pair or replace is not None or election is not None
+        if interactive:
             guest_input, guest_output = pair()
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
                                   ' tidefs-' + mode, guest_input)
-        if replace_pair or replace is not None:
+        if interactive:
             guest_input.close()
         if replace is not None:
             steps = replace(stack, peer, attachments, owners, links, ctl, request, guest_output)
@@ -264,9 +266,17 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
 
         try:
             replaced = False
+            election_steps = iter((b'QUORUM: block synced before cut', b'QUORUM: file synced during outage'))
+            next_step = next(election_steps) if election is not None else None
             until = time.monotonic() + 600
             while True:
                 data = os.pread(serial.fileno(), 1 << 20, 0).splitlines()
+                if next_step is not None and next_step in data:
+                    print(next_step.decode(), flush=True)
+                    require(select.select([election], [], [], 90)[0] and election.readline() == 'go\n',
+                            'voter fixture did not confirm the requested boundary')
+                    guest_output.sendall(b'go\n')
+                    next_step = next(election_steps, None)
                 if replace_pair and not replaced and b'SERIAL: pair unbound' in data:
                     for device in (b'B', b'F'):
                         request.sendall(device)

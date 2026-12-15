@@ -193,6 +193,8 @@ def main():
                    help='boot both quorum-backed devices and hand each grant to a different holder')
     p.add_argument('--litex-card-packet', action='store_true',
                    help='open two raw Ethernet ports for the dual quorum card run')
+    p.add_argument('--litex-card-failover', action='store_true',
+                   help='sync the file during block majority loss, then restore a block majority')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -401,8 +403,8 @@ def main():
     if args.litex_card_both and (not args.litex_card or any(card_scenarios)
                                  or args.guest_module):
         p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
-    if args.litex_card_packet and not args.litex_card_both:
-        p.error('--litex-card-packet requires --litex-card-both')
+    if (args.litex_card_packet or args.litex_card_failover) and not args.litex_card_both:
+        p.error('raw ports and live failover require --litex-card-both')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1833,9 +1835,10 @@ def main():
                 os.chown(private, uid, gid)
                 if args.litex_card_both:
                     block = Path(__file__).resolve().parents[1] / 'guest-block/cluster.py'
-                    packet = ['--litex-card-packet'] if args.litex_card_packet else []
+                    options = [flag for enabled, flag in ((args.litex_card_packet, '--litex-card-packet'),
+                                                          (args.litex_card_failover, '--litex-card-failover')) if enabled]
                     sp.run([sys.executable, '-B', block, '--litex-card', args.litex_card,
-                            '--litex-card-file', spec, *packet, args.cli, args.guest_kernel, args.work / 'dual-card'],
+                            '--litex-card-file', spec, *options, args.cli, args.guest_kernel, args.work / 'dual-card'],
                            stdin=sp.DEVNULL, check=True)
                     print('cluster LiteX card: distinct successor holders read both datasets after cold handback',
                           flush=True)

@@ -783,6 +783,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
     files = selected.get('filesystem')
     open_ports = selected.get('open_ports', False)
+    failover = selected.get('failover', False)
     if files is None:
         file, root, _ = provision(cli, work, True)
     else:
@@ -800,6 +801,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
     lost_return = selected.get('lost_return', False)
+    require(not failover or (files is not None and not lost_commit and not lost_return),
+            'live failover requires both quorum-backed devices and clean handback')
     require(not open_ports or (files is not None and not lost_commit and not lost_return),
             'packet startup requires both quorum-backed devices and clean handback')
     require(not (lost_commit and lost_return) and (files is None or not (lost_commit or lost_return)),
@@ -824,6 +827,10 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         prefix = 'quorum-block'
         markers = (b'PASSED Linux synced quorum virtio-blk and local virtio-fs',
                    b'PASSED Linux read both ports after quorum block handback')
+    elif failover:
+        prefix = 'quorum-failover'
+        markers = (b'PASSED Linux synced block through the new leader without reattaching',
+                   b'PASSED Linux read both block writes and the file synced during outage after cold boot')
     else:
         prefix = 'quorum-both'
         markers = (b'PASSED Linux synced both quorum-backed devices',
@@ -838,7 +845,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         cut_return = lost_return and session == 1
         reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
                             board_map=raw, configured=True, quorum=quorum,
-                            cut_return='block' if cut_return else None, open_ports=open_ports)
+                            cut_return='block' if cut_return else None, open_ports=open_ports,
+                            election=sys.stdin if failover and session == 1 else None)
         if cut_return:
             with live[0][2].open('rb') as state:
                 recorded, opened, busy = load_history(state.fileno(), binding(block))

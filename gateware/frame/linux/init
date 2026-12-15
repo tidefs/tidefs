@@ -54,7 +54,7 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux saw quorum block EIO and synced local virtio-fs'
     exit 0 ;;
-*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
+*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *)
     [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
     [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]
     [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 0 ]
@@ -62,6 +62,27 @@ case " $cmdline " in
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
     case " $cmdline " in
+    *\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *)
+        $bb dd if=/bin/busybox of=/second bs=4096 skip=1 count=1
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+            printf 'canonical filesystem seed contents'
+        done >/expected-file
+        printf 'file synced with no block quorum' >/patch
+        $bb dd if=/patch of=/expected-file conv=notrunc
+        if $bb grep -qw tidefs-quorum-failover-write /proc/cmdline; then
+            $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 oflag=direct conv=notrunc,fsync
+            step 'QUORUM: block synced before cut'
+            $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
+            $bb sync /mnt
+            step 'QUORUM: file synced during outage'
+            $bb dd if=/second of=/dev/vda bs=4096 seek=3 count=1 oflag=direct conv=notrunc,fsync
+            mark='PASSED Linux synced block through the new leader without reattaching'
+        else
+            mark='PASSED Linux read both block writes and the file synced during outage after cold boot'
+        fi
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=3 count=1 iflag=direct
+        $bb cmp /second /observed
+        $bb cmp /expected-file /mnt/source ;;
     *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
         if $bb grep -qw tidefs-quorum-both-write /proc/cmdline; then
             printf 'persisted by the LiteX card' >/patch

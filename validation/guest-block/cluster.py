@@ -114,7 +114,7 @@ def run(opts, base):
             time.sleep(.025)
         raise RuntimeError('did not observe a ready block leader')
 
-    def card_roundtrip(voters):
+    def card_roundtrip(voters, elected):
         uid, gid = (int(os.environ[name]) for name in ('SUDO_UID', 'SUDO_GID'))
         before = grant_status(1)
         require(not before['grants'], 'volume is not initially available')
@@ -135,6 +135,7 @@ def run(opts, base):
                                             lost_commit=opts.litex_card_lost_commit,
                                             lost_return=opts.litex_card_lost_return,
                                             open_ports=opts.litex_card_packet,
+                                            failover=opts.litex_card_failover,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
@@ -145,6 +146,33 @@ def run(opts, base):
                 '--kill-child', '--mount-proc', '--', 'setpriv', f'--reuid={uid}', f'--regid={gid}',
                 '--init-groups', '--no-new-privs', *caps, HERE.parents[1] / 'gateware/frame/linux/check.sh',
                 '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card, opts.kernel, 'builtin'])
+            if opts.litex_card_failover:
+                wait(guest, 'QUORUM: block synced before cut', seconds=330)
+                live = grant_status(1)
+                grants = live['grants']
+                require(len(grants) == 1 and grants[0]['holder'] == WRITERS[0] and grants[0]['mode'] == 'write',
+                        'block writer was not active at the cut')
+                # Only one block voter remains while the guest syncs the file.
+                offline = next(i for i in voters if i != elected)
+                for i in (elected, offline):
+                    voter_process, _ = voters[i]
+                    require(voter_process.poll() is None, 'voter stopped before its scheduled cut')
+                    voter_process.kill()
+                    require(voter_process.wait(timeout=5) == -signal.SIGKILL, 'block voter did not stop')
+                print(f'cluster LiteX block: stopped leader {elected} and voter {offline}, leaving one voter',
+                      flush=True)
+                send(guest, 'go')
+                wait(guest, 'QUORUM: file synced during outage', seconds=90)
+                require(all(voters[i][0].poll() == -signal.SIGKILL for i in (elected, offline)),
+                        'file did not sync during the block outage')
+                print('cluster LiteX block: file synced before block majority was restored', flush=True)
+                voters[offline] = voter(offline, create=False)
+                new_leader = wait_ready({i: job for i, job in voters.items() if i != elected})
+                restored = grant_status(1)
+                require(restored['grants'] == grants and restored['applied_index'] > live['applied_index'],
+                        'new majority did not retain the exact block writer')
+                print(f'cluster LiteX block: new leader {new_leader} confirmed the original writer', flush=True)
+                send(guest, 'go')
             require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
         if opts.litex_card_lost_commit:
             old = grant_status(2)
@@ -172,7 +200,7 @@ def run(opts, base):
         voters = {i: voter(i) for i in peers}
         elected = wait_ready(voters)
         if opts.litex_card:
-            card_roundtrip(voters)
+            card_roundtrip(voters, elected)
             return
         for n in (1, 2):
             if n == 2 and opts.socket_refusal:
@@ -253,6 +281,8 @@ def main():
                    help='use two already enrolled filesystem card owners in the block roundtrip')
     p.add_argument('--litex-card-packet', action='store_true',
                    help='open two raw Ethernet ports for the dual quorum card run')
+    p.add_argument('--litex-card-failover', action='store_true',
+                   help='sync the file during block majority loss, then restore a block majority')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
@@ -262,8 +292,8 @@ def main():
         p.error('card faults require --litex-card')
     if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
-    if opts.litex_card_packet and not opts.litex_card_file:
-        p.error('--litex-card-packet requires --litex-card-file')
+    if (opts.litex_card_packet or opts.litex_card_failover) and not opts.litex_card_file:
+        p.error('raw ports and live failover require --litex-card-file')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:
