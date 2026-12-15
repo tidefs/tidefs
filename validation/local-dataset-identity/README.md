@@ -431,5 +431,11 @@ name. Both arms sync a witness in the new filesystem. After export and cold
 reopen, the test fills the root filesystem to `ENOSPC` and counts only files
 that completed `fsync`. The destroy arm must accept at least 8 MiB more than
 the keep arm, with the control file and the new filesystem's witness intact.
-`statvfs` values are diagnostic. The current carrier fails the capacity check;
-this comparison does not inject a selector or power cut.
+`statvfs` values are diagnostic. The current carrier fails the capacity check.
+
+Use `--owner-loss` to kill both import owners with `SIGKILL` after their new
+witnesses are synced and unmounted. The test detaches the dead FUSE mounts
+and reimports without exporting or repairing the Pools. Use `--idle-seconds`
+to give both arms the same wait before the fill (default: 3). The test
+retries only the explicit owner-busy refusal before filesystem unmount
+starts, and reports any retries. It does not inject a selector or power cut.

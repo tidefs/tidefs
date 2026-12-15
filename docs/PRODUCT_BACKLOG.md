@@ -6800,8 +6800,14 @@ from inline manifests. In matched FUSE runs after reopen, keep and destroy
 synced 98 and 101 MiB after three seconds idle, and 98 and 108 MiB after
 30 seconds. Both witnesses survived. The shorter window missed the 8 MiB
 target; an earlier run hit a retryable unmount refusal while the worker held
-the owner. Crash cuts, owner contention, remaining object types, and native
-admission are still open. No production reclaim behavior has changed.
+the owner. The detached handoff fixture interrupted the real raw writer
+after each verified phase. Read-only reopen kept the old object after
+Prepared and hid it after Committed; writable reopen resolved the handoff
+without changing the replacement witness. A separate FUSE run killed both
+owners after the new witness was synced, then reopened without export:
+keep and destroy synced 98 and 109 MiB after 30 seconds idle. This was not a
+power cut. Owner contention, remaining object types, and native admission
+are still open. No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

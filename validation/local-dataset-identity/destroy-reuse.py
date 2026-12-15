@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess as sp
 import tempfile
 import time
@@ -37,7 +38,7 @@ def sync_file(path, data):
         os.fsync(f.fileno())
 
 
-def history(cli, row, destroy):
+def history(cli, row, destroy, idle_seconds, owner_loss):
     pool = 'destroyreuse' + secrets.token_hex(4)
     member = row / 'member'
     with member.open('xb') as f:
@@ -52,9 +53,20 @@ def history(cli, row, destroy):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
 
     def ok(*args):
-        result = ctl(*args)
-        assert result.returncode == 0, result
-        return result.stdout
+        deadline = time.monotonic() + 3
+        retries = 0
+        while True:
+            result = ctl(*args)
+            if result.returncode == 0:
+                if retries:
+                    print(f'{row.name}: unmount owner busy retries={retries}', flush=True)
+                return result.stdout
+            # This refusal precedes teardown; never retry an uncertain unmount.
+            assert (args[:2] == ('filesystem', 'umount')
+                    and 'live Pool owner busy; retry filesystem unmount' in result.stderr
+                    and time.monotonic() < deadline), result
+            retries += 1
+            time.sleep(.025)
 
     def start(phase):
         nonlocal owner
@@ -74,6 +86,16 @@ def history(cli, row, destroy):
         nonlocal owner
         ok('pool', 'export', pool)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(root)
+        owner = None
+
+    def kill_owner():
+        nonlocal owner
+        assert owner.poll() is None and not os.path.ismount(child)
+        owner.kill()
+        assert owner.wait(timeout=15) == -signal.SIGKILL
+        # Detach the dead FUSE carrier, not the Pool. Do not repair or export.
+        sp.run(['umount', root], check=True, timeout=15)
+        assert not os.path.ismount(root)
         owner = None
 
     def create(name):
@@ -111,7 +133,10 @@ def history(cli, row, destroy):
         assert list(child.iterdir()) == []
         sync_file(child / 'witness', SUCCESSOR)
         ok('filesystem', 'umount', successor)
-        stop()
+        if owner_loss:
+            kill_owner()
+        else:
+            stop()
         start('reopen')
         assert (root / 'control').read_bytes() == CONTROL
         if not destroy:
@@ -119,7 +144,7 @@ def history(cli, row, destroy):
         verify_named(successor, 'witness', SUCCESSOR)
         # Leave time for the mounted owner to run retirement turns before
         # the fill. Available bytes are diagnostic; only real writes count.
-        time.sleep(3)
+        time.sleep(idle_seconds)
         after = available()
         synced = fill_mount(root)
         assert (root / 'control').read_bytes() == CONTROL
@@ -139,13 +164,19 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Check capacity after named filesystem destruction.')
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--idle-seconds', type=int, default=3,
+                        help='equal idle time before fill in each arm (default: 3)')
+    parser.add_argument('--owner-loss', action='store_true',
+                        help='kill the mounted owner instead of exporting before reopen')
     args = parser.parse_args()
+    if args.idle_seconds < 0:
+        parser.error('--idle-seconds must be nonnegative')
     cli = args.cli.resolve(strict=True)
     run = Path(tempfile.mkdtemp(prefix='destroy-reuse-', dir=args.scratch.resolve(strict=True)))
     print(f'fixture: {run}', flush=True)
     keep, destroy = run / 'keep', run / 'destroy'
     keep.mkdir()
     destroy.mkdir()
-    kept = history(cli, keep, False)
-    released = history(cli, destroy, True)
+    kept = history(cli, keep, False, args.idle_seconds, args.owner_loss)
+    released = history(cli, destroy, True, args.idle_seconds, args.owner_loss)
     assert released >= kept + 8 * MIB, f'expected at least 8 MiB of new synced data: {kept=} {released=}'
