@@ -55781,13 +55781,15 @@ edit still waits for its result, and pending edits still block return.
 held the quorum reply for a retained directory handle across `SIGTERM`.
 The listing returned `EINTR` without publishing names, and the holder
 returned its grant before the reply arrived. A successor listed and read
-the exact file. Directory opens, guest listings, and grant fencing are
-unchanged.
+the exact file. Guest listings and grant fencing are unchanged.
 
-**Taken — session 6952, stop a native clustered FUSE directory open.**
-Hold the directory-capture reply after the kernel sends `OPENDIR` and
-test that stop returns without publishing a handle. Preserve sync-only
-opens, directory retention accounting, and guest behavior.
+**Stop during a clustered FUSE directory open.** The
+[mounted stop test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm)
+held the capture reply after `OPENDIR`. The native caller received
+`EINTR` without a handle, and the holder returned its grant before the
+reply arrived. A fresh sync-only directory handle still recovered a
+lost truncate reply. Directory retention accounting and guest behavior
+are unchanged.
 
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called

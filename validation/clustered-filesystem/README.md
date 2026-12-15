@@ -2361,6 +2361,15 @@ reply was still held. All three voters recorded the release without an
 edit. The successor listed `source`, read its exact bytes, and returned
 its own grant. Member bytes stayed unchanged.
 
+Run `--mounted --stop-during-opendir` to hold the capture reply after
+the kernel sends `OPENDIR`. The old CLI left the open blocked after
+`SIGTERM`. The new CLI returned `EINTR` without giving the caller a
+directory handle, detached the mount, and returned grant 1 at index 6
+while the reply was still held. A successor listed `source`, read its
+exact bytes, and returned its own grant. In the lost-truncate recovery
+test, a fresh sync-only directory handle still let `fsync` confirm
+the original edit without publishing it again.
+
 #### Interrupt setup before attachment
 
 In a disposable Linux 6.8.0-147 run, the setup gate held the writer

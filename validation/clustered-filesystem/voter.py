@@ -292,6 +292,8 @@ def main():
                    help='send SIGTERM while a mounted range reply is held')
     p.add_argument('--stop-during-listing', action='store_true',
                    help='send SIGTERM while a retained directory listing waits for quorum')
+    p.add_argument('--stop-during-opendir', action='store_true',
+                   help='send SIGTERM while OPENDIR waits for the directory capture')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
@@ -495,15 +497,16 @@ def main():
                                   or args.delay_edit_reply or args.cut_edit_connect
                                   or args.stall_edit_followers or args.fuse_device_preflight):
         p.error('--stop-during-setup requires its own --mounted run')
-    stop_observation = args.stop_during_read or args.stop_during_listing
-    if args.stop_during_read and args.stop_during_listing:
+    observation_stops = (args.stop_during_read, args.stop_during_listing, args.stop_during_opendir)
+    stop_observation = any(observation_stops)
+    if sum(observation_stops) > 1:
         p.error('choose one mounted observation stop test')
     if stop_observation and (not args.mounted or args.signal_stop or args.stop_during_edit
                                  or args.stop_during_setup or waiter or cut_leader or args.mount_election
                                  or args.reply_cut or args.observe_stream or args.delay_read_reply
                                  or args.delay_edit_reply or args.cut_edit_connect
                                  or args.stall_edit_followers or args.fuse_device_preflight or args.mount_refused):
-        p.error('--stop-during-read and --stop-during-listing each require a separate --mounted run')
+        p.error('a mounted observation stop test requires its own --mounted run')
     if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
                                       or waiter or args.reply_cut or args.abort_full_stderr):
         p.error('--fuse-device-preflight requires a separate --mounted run')
@@ -1443,7 +1446,12 @@ def main():
                     proc = sp.Popen([args.cli, *argv], env=env, stdout=out, stderr=out)
                 mounted.append((target, proc, log))
             else:
-                target, proc, log = first = start_mount(1)
+                env = None
+                if args.stop_during_opendir:
+                    arm, held, resume = (args.work / name for name in ('opendir-arm', 'opendir-held', 'opendir-resume'))
+                    env = gate_environment(arm, held, resume)
+                    env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
+                target, proc, log = first = start_mount(1, env=env)
                 mounted.append(first)
                 require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
             expected = DATA
@@ -1478,7 +1486,7 @@ def main():
                         if exc.errno != errno.ENOTCONN:
                             raise
             if stop_observation:
-                operation = 'listing' if args.stop_during_listing else 'read'
+                operation = 'OPENDIR' if args.stop_during_opendir else 'listing' if args.stop_during_listing else 'read'
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 libc = ctypes.CDLL(None, use_errno=True)
                 read = libc.getdents64 if args.stop_during_listing else libc.read
@@ -1491,13 +1499,32 @@ def main():
                     count = read(fd, buf, len(buf))
                     return count, ctypes.get_errno() if count < 0 else None
 
-                fd = (os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
+                def open_once():
+                    open_dir = libc.open
+                    open_dir.argtypes = [ctypes.c_char_p, ctypes.c_int]
+                    open_dir.restype = ctypes.c_int
+                    fd = open_dir(os.fsencode(target), os.O_RDONLY | os.O_DIRECTORY)
+                    if fd < 0:
+                        return fd, ctypes.get_errno()
+                    os.close(fd)
+                    return fd, None
+
+                fd = (None if args.stop_during_opendir else
+                      os.open(target, os.O_RDONLY | os.O_DIRECTORY) if args.stop_during_listing
                       else os.open(target / 'source', os.O_RDONLY))
                 try:
                     with ThreadPoolExecutor(max_workers=1) as pool:
-                        cutting.set()
-                        reading = pool.submit(read_once, fd)
+                        if args.stop_during_opendir:
+                            arm.touch()
+                            reading = pool.submit(open_once)
+                        else:
+                            cutting.set()
+                            reading = pool.submit(read_once, fd)
                         try:
+                            if args.stop_during_opendir:
+                                wait_for(held.exists, 'kernel did not send OPENDIR', seconds=5)
+                                cutting.set()
+                                resume.touch()
                             _, size = dropped.get(timeout=5)
                             require(size > 0 and not reading.done() and proc.poll() is None, f'no mounted {operation} reply held')
                             proc.terminate()
@@ -1511,9 +1538,12 @@ def main():
                         finally:
                             hold.resume.set()
                             cutting.clear()
+                            if args.stop_during_opendir:
+                                resume.touch(exist_ok=True)
                 finally:
                     try:
-                        os.close(fd)
+                        if fd is not None:
+                            os.close(fd)
                     except OSError as error:
                         if error.errno != errno.ENOTCONN:
                             raise
@@ -1557,7 +1587,7 @@ def main():
                         'SIGTERM changed the committed edit history')
             successor = start_mount(2)
             mounted.append(successor)
-            if args.stop_during_listing:
+            if args.stop_during_listing or args.stop_during_opendir:
                 require(os.listdir(successor[0]) == ['source'], 'successor listed different names')
             require((successor[0] / 'source').read_bytes() == expected, 'successor read different bytes')
             sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
