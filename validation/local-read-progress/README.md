@@ -274,7 +274,7 @@ not physical device reads. These runs do not compare other filesystems.
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
-It fills the read cache with verified whole files and leaves room for
+Use `tidefs/tidefs@98271e9625` for `AFTER`. The fixture fills the read cache with verified whole files and leaves room for
 four pages in the root dataset. Repeat an aligned 4 KiB read and check
 that the fill stays within that room. Verify the following seven reads,
 exact Pool charges, EOF, and unchanged eviction and sibling counters.
@@ -291,8 +291,8 @@ With spare room, the existing eight-page fill still passed.
 ### Check live forward-fill counters
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH --forward-stats --rounds 1`
-in a private runtime. Use `tidefs/tidefs@98271e9625` for `BEFORE`. The
-fixture checks one partial fill and one fallback with the same exact
+in a private runtime. Use `tidefs/tidefs@98271e9625` for `BEFORE` and
+`tidefs/tidefs@8d3a55811f` for `AFTER`. The fixture checks one partial fill and one fallback with the same exact
 bytes and charges on both builds. It checks Pool and dataset counters
 in text and JSON, and confirms that a new import starts at zero.
 
@@ -304,8 +304,8 @@ fallback. Both builds returned exact bytes and held the same charges.
 ### Check first touches on forward pages
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH --forward-first-hits --rounds 1`
-in a private runtime. Use `tidefs/tidefs@8d3a55811f` for `BEFORE`. Check
-Pool and dataset reports in text and JSON: the fill itself counts no hits,
+in a private runtime. Use `tidefs/tidefs@8d3a55811f` for `BEFORE` and
+`tidefs/tidefs@39f607c2e1` for `AFTER`. Check Pool and dataset reports in text and JSON: the fill itself counts no hits,
 three adjacent extra pages count once each, and a repeat on an extra page
 leaves the first-hit count unchanged. A one-page fallback adds no extra
 pages. Both builds must serve the same bytes and charge the same budget.
@@ -402,6 +402,43 @@ it removed only pages that had not been used at the time. The prototype
 also failed the unit check that expected a one-page trim to preserve the
 existing files when the refill extended the cache tables. No runtime
 change landed.
+
+### Preserve demand headroom for forward fills
+
+Run `fixed-forward-workload.py FORWARD ONE_PAGE SCRATCH --headroom HEADROOM`
+in a private runtime. Use the original forward policy and its one-page
+control described above. The headroom build leaves an allowance for one
+4 KiB page per remaining base slot and for table growth. The allowance
+comes from the existing limits. It does not reserve memory or protect
+against unbounded churn or larger demanded fills.
+
+Four rounds on Linux 7.0.0-44 rotated build and workload order across
+72 fresh read-only imports. The pressured sets started with 1,032,416
+bytes spare. The fixture read 64 target files, then reread the 160
+preloaded files in the original order. It checked the bytes and EOF in
+both phases. The timing column sums the target reads and rereads. It
+excludes setup, warm-file probes, page advice, and status sampling.
+
+| Following reads | Build | First hits on extra pages | Initial file evictions | Reread misses / 160 | Target + reread time, median (range), ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| All nearby | One-page control | 0 | 0 | 0 | 435 (416–589) |
+| All nearby | Original forward | 380 | 8 | 160 | 340 (294–431) |
+| All nearby | Demand headroom | 154 | 0 | 0 | 408 (351–490) |
+| Half nearby | One-page control | 0 | 0 | 0 | 494 (454–823) |
+| Half nearby | Original forward | 168 | 8 | 160 | 481 (418–545) |
+| Half nearby | Demand headroom | 77 | 0 | 0 | 432 (388–485) |
+| None nearby | One-page control | 0 | 0 | 0 | 505 (485–569) |
+| None nearby | Original forward | 0 | 8 | 160 | 625 (595–723) |
+| None nearby | Demand headroom | 0 | 0 | 0 | 590 (550–680) |
+
+Headroom preserved the reread working set but reduced speculative hits
+under pressure. The original forward policy still had the lowest median
+combined time when all follow-up reads were nearby. The headroom build
+had the lowest median when half were nearby, with overlapping ranges.
+With none nearby, the one-page control led. Without pressure, both
+forward builds served the same number of first hits. These are owner
+cache results for the tested sequences, not physical I/O or general
+throughput claims.
 
 ### Revalidate direct reads on a writable mount
 
