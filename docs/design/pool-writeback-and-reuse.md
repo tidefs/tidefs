@@ -1515,6 +1515,33 @@ filesystem must get a different identity. This is custody evidence only, not a
 reclaim pass. The mounted fill still has to sync additional data and preserve
 the control and successor files before reporting any reuse.
 
+A separate-barrier custody trial recorded only fresh receipt identities. On
+reopen it retired abandoned receipts if the predecessor remained selected,
+or retired only the marker if the exact typed successor was selected. It
+could resume named writes without a priming write after funding its own
+receipt-generation renewal. The marker trial is not a supported format.
+
+Two matched Linux FUSE comparisons used one `63fc80b79`-based trial binary
+and fresh 128 MiB regular-file Pools. Each arm synced 24 distinct 4 KiB files,
+verified their contents after export and reopen, and synced a new named
+file. All four arms then synced 116 MiB of refill writes before `ENOSPC`
+and retained both witnesses. Control-first median fsync rose from 14.96 ms
+without the marker to 23.23 ms with it. Marker-first medians were 33.58 ms
+with the marker and 12.12 ms without it. These short runs measure the whole
+trial, including prior-marker retirement, not one barrier or a general
+latency bound. Do not enable that design.
+
+Next test custody within the raw replay unit, not just another object in
+the same write. The ordinary scan validates Put framing before indexing;
+selected inventories can also restore entries without replaying the old
+prefix. Prove that a torn custody body with intact framing and valid later
+receipt bytes cannot expose those births. Test both recovery paths, and
+reject the mechanism if a selected later root can become readable without
+its exact dependencies or if the new path needs another foreground barrier.
+A format that cannot carry required custody must refuse writable import;
+legacy births still need separate accounting. Repeat the matched mounted
+latency and refill check before enabling the new path.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote

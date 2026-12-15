@@ -6784,7 +6784,10 @@ for the ordinary singleton before extending to other modes. A Linux
 regular-file test failed the shared checkpoint after its prefix was synced.
 Reopen kept the predecessor root but exposed the new dependency's receipt.
 Reusing the shared checkpoint alone cannot account for all births during
-retirement. No reclaim behavior has changed.
+retirement. An opt-in marker trial worked after cold reopen but materially
+slowed named-file fsync without improving refill capacity. Keep it off
+and evaluate custody within the raw replay unit. No reclaim behavior has
+changed on `master`.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
