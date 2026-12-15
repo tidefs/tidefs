@@ -2444,6 +2444,31 @@ arrived, `fsync` returned `EINTR` and the holder released grant 1 at
 index 7. The successor saw the renamed file, and the journals contained
 only the original edit.
 
+#### Stop after confirming a lost space refusal
+
+In a private Linux mount and network namespace, run:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --exhaust-overwrite --exhaust-reply-cut \
+    --stop-after-refusal-confirmation
+```
+
+The fixture loses the reply to a committed `ENOSPC` refusal for an
+extending write. The original descriptor cannot read while the outcome
+is pending. During `fsync`, the relay allows exact confirmation of that
+refusal but holds the final quorum reply. On Linux `6.8.0-147-generic`,
+`fsync` returned `EINTR` on `SIGTERM` before that reply was delivered. The holder
+returned grant 1 at index 14, with no stale-size warning. All three
+reopened journals retained the refusal at index 12 without another edit
+or refusal. A successor read the exact bytes and returned its own grant.
+The member bytes did not change after the refusal.
+
+The lost-refusal control without a signal, the pending-rename stop, and
+the file sync stop with no pending edit passed on the same build.
+The interrupted sync log SHA-256 was
+`d2625101a2a34d2f988f90463f44c74a89ec37f612bcaadfd3a07b979d0715bb`.
+
 Run `--mounted --stop-during-read` to hold a range reply after opening
 the file, then send `SIGTERM`. The old CLI left the read blocked. The
 new CLI returned `EINTR` to the reader, detached the mount, and returned

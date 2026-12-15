@@ -336,6 +336,8 @@ def main():
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
+    p.add_argument('--stop-after-refusal-confirmation', action='store_true',
+                   help='stop native fsync at the barrier after confirming the exact capacity refusal')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
     p.add_argument('--offline-writes', type=int, choices=(0, 24, 96),
@@ -541,6 +543,10 @@ def main():
                          metadata is not None, args.stop_before_write, preflight is not None,
                          sync_stop is not None, confirm_stop)
     stop_observation = any(observation_stops)
+    if args.stop_after_refusal_confirmation and (not args.exhaust_reply_cut or args.small_follower
+            or args.truncate_open or args.return_cut or stop_observation or args.signal_stop
+            or args.stop_during_edit or args.stop_during_setup or args.mount_election or cut_leader or waiter):
+        p.error('--stop-after-refusal-confirmation needs its own --mounted --exhaust-overwrite --exhaust-reply-cut run')
     canceled_receive = args.stop_after_canceled_receive
     if canceled_receive and (not args.signal_stop or stop_observation or args.reply_cut
                              or args.stop_during_edit or args.stop_during_setup):
@@ -1191,6 +1197,9 @@ def main():
     if confirm_stop:
         hold = PausedReply(EDIT, 5, armed_only=True, pause_result=Queue())
         hold.resume.set()  # Drop edit replies during rename; pause the retry's reply later.
+    if args.stop_after_refusal_confirmation:
+        hold = PausedReply(OBSERVE, 5, pause_result=Queue(), cut_protocol=EDIT)
+        hold.resume.set()  # Drop the edit reply first; hold only the later observation reply.
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -3024,6 +3033,60 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 return (kind + prior[8:72] + op.to_bytes(8, 'little') + prior[80:112]
                         + prior[144:176] * 2 + prior[176:184] + offset.to_bytes(8, 'little') + data)
 
+            def stop_at_refusal_barrier(opened, index, decisions, images, expected):
+                fd = opened.fileno()
+
+                def sync_once():
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    result = libc.fsync(fd)
+                    return result, ctypes.get_errno()
+
+                leader, _ = current_leader()
+                baseline = tuple(journal_commands(journal(leader), committed_only=True))
+                for slot in SLOTS:
+                    check_retry_commands(journal(slot), baseline)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    hold.resume.clear()
+                    synced = pool.submit(sync_once)
+                    try:
+                        slot, size = hold.pause_result.get(timeout=3)
+                        require(slot == leader and size > 68 and not synced.done(),
+                                'did not hold the final observation reply from the leader')
+                        client.terminate()
+                        require(synced.result(timeout=1.5) == (-1, errno.EINTR), 'fsync did not return EINTR')
+                        require(client.wait(timeout=2) == 0 and not mount.is_mount(),
+                                f'holder did not detach and return its grant: {log.read_text()}')
+                    finally:
+                        hold.resume.set()
+                # The sync used a live descriptor. Its close can reach the
+                # disconnected FUSE device after the holder has detached.
+                try:
+                    opened.close()
+                except OSError as error:
+                    if error.errno != errno.ENOTCONN:
+                        raise
+                check_size_warning(log)
+                wait_for(lambda: all(committed_index(slot) == index + 2 for slot in SLOTS),
+                         'voters did not record the exact return after refusal')
+                history = return_history(leader, index)
+                require([payload[5] for _, _, payload in history] == [5, 6], 'wrong original grant return')
+                stop()
+                for slot in SLOTS:
+                    start('refusal-stop-cold', slot)
+                wait_for(lambda: ready(0), 'no fresh majority after interrupted sync')
+                for slot in SLOTS:
+                    check_retry_commands(journal(slot), baseline + tuple(history))
+                    require(filesystem_decisions(journal(slot), committed_only=True) == decisions,
+                            'interrupted sync changed the exact refusal')
+                successor = start_mount(2)
+                mounted.append(successor)
+                require((successor[0] / 'source').read_bytes() == expected, 'cold refusal lost acknowledged bytes')
+                sp.run(['umount', '-c', successor[0]], check=True, timeout=10)
+                require(successor[1].wait(timeout=15) == 0, 'cold successor did not return')
+                require(all(fingerprint(seeded[i][1][0]) == images[i] for i in SLOTS), 'refusal changed member bytes')
+                print(f'SIGTERM interrupted fsync after confirming refusal {index}; '
+                      f'grant 1 returned at {history[-1][1]}; cold successor read exact bytes', flush=True)
+
             def resolve_write(fd, leader, pair, term):
                 replicated = args.journal_cut == 'replicated'
                 count = 36 if replicated else 39
@@ -3218,6 +3281,9 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         require(all(filesystem_decisions(journal(s), committed_only=True) == decisions for s in live),
                                 'cut did not commit the exact size refusal')
                         fail_with(errno.EIO, probe, 'unknown refusal did not keep the holder pinned')
+                        if args.stop_after_refusal_confirmation:
+                            stop_at_refusal_barrier(opened, previous + 1, decisions, images, expected)
+                            return
                         if not offline:
                             # Keep the old leader down through the next two decisions.
                             live = tuple(s for s in SLOTS if s != leader)

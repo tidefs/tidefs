@@ -20,8 +20,9 @@ class HeldReply:
 
 
 class PausedReply:
-    def __init__(self, protocol, seconds, *, armed_only=False, pause_result=None):
+    def __init__(self, protocol, seconds, *, armed_only=False, pause_result=None, cut_protocol=None):
         self.protocol = protocol
+        self.cut_protocol = cut_protocol or protocol
         self.seconds = seconds
         self.armed_only = armed_only
         self.pause_result = pause_result
@@ -205,9 +206,13 @@ class Exchange(BaseRequestHandler):
                 stream = relay.streams
                 if not stream.accept(relay.slot, client):
                     return
-            protocol = relay.hold.protocol if relay.hold else EDIT
+            hold = relay.hold
+            protocol = hold.protocol if hold else EDIT
+            if isinstance(hold, PausedReply):
+                protocol = hold.cut_protocol
             selected = relay.offers_alpn(hello, protocol)
-            pause_reply = selected and isinstance(relay.hold, PausedReply)
+            pause_reply = isinstance(hold, PausedReply) and (
+                selected if hold.protocol == protocol else relay.offers_alpn(hello, hold.protocol))
             if selected and isinstance(relay.hold, EditConnectCut) and relay.hold.blocked.is_set():
                 # Drop the ClientHello before opening the voter connection.
                 relay.result.put(relay.slot)

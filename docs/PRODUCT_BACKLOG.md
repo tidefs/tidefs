@@ -56302,10 +56302,10 @@ budget. A [Linux 7.4-rc6 repeat](../validation/clustered-filesystem/README.md#st
 also traced the mount-wide `SYNCFS` request and its `EINTR` reply before
 grant return. A successor read the unchanged file.
 
-**Taken — session 6952, verify native sync stop after a confirmed space refusal.**
-Lose an extending write's committed `ENOSPC` reply, hold the final `fsync`
-barrier after exact confirmation, and verify `EINTR`, unchanged bytes,
-and exact grant return.
+The [lost-space-refusal test](../validation/clustered-filesystem/README.md#stop-after-confirming-a-lost-space-refusal)
+confirmed the exact refusal before `SIGTERM` interrupted the final sync
+barrier. The holder returned its original grant. A cold successor read
+the unchanged bytes. No runtime behavior changed.
 
 **Stop native clustered FUSE after a queued request is canceled.** The
 [Linux receive test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm)
