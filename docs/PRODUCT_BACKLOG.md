@@ -7084,6 +7084,11 @@ bounded check now settles all 18, and a cold reopen returns the exact
 file bytes. The abandoned-write control still retains uncovered receipts.
 Private commits `b4178c32d4` and `1d41d84896` leave stock publication unchanged.
 
+**Taken — snajpagent a013, retire exact inline content for a detached filesystem.**
+On the private singleton, recognize a verified inline content record from
+the signed manifest or selected decrement queue. Keep the scope and exact
+receipt checks; leave Store placement and production reclaim unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
