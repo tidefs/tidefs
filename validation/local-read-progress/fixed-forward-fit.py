@@ -42,16 +42,19 @@ def check_forward_stats(pool, cache, expected):
                 assert row[key] == value and fields[key] == str(value), (row, fields, expected)
 
 
-def run(pool, name, candidate, padding, *, check_stats=False, pages=4):
+def run(pool, name, candidate, padding, *, check_stats=False, check_first_hits=False, pages=4):
     pool.mount(name, '--read-only', '--active-worker-limit', '3')
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     fresh = {
         'forward_fill_attempts': 0, 'forward_fill_fallbacks': 0,
         'forward_extra_offered_bytes': 0, 'forward_extra_retained_bytes': 0,
     }
-    if check_stats:
-        check_forward_stats(pool, pool.status()['mounted_read_cache'],
-                            fresh if candidate else dict.fromkeys(fresh))
+    if check_stats or check_first_hits:
+        if check_stats and not candidate:
+            fresh = dict.fromkeys(fresh)
+        if check_first_hits:
+            fresh['forward_extra_pages_first_hit'] = 0 if candidate else None
+        check_forward_stats(pool, pool.status()['mounted_read_cache'], fresh)
     with ExitStack() as stack:
         hot = stack.enter_context(pool.file.open('rb', buffering=0)).fileno()
         target = stack.enter_context((pool.mnt / 'target').open('rb', buffering=0)).fileno()
@@ -90,10 +93,12 @@ def run(pool, name, candidate, padding, *, check_stats=False, pages=4):
             read(0, hot, pool.payload)
             read(OFFSET, target, PAYLOAD[OFFSET:OFFSET + PAGE])
         filled = snapshot()
-        want = funded if candidate or check_stats else 1
+        want = funded if candidate or check_stats or check_first_hits else 1
         assert filled['residency']['window_bytes'] == want * PAGE, (room, want, filled)
         assert filled['retained_bytes'] == before['retained_bytes'] + want * PAGE, (before, filled)
         assert filled['retained_bytes'] <= before['dataset_limit_bytes'], filled
+        if check_first_hits:
+            check_forward_stats(pool, filled, {'forward_extra_pages_first_hit': 0 if candidate else None})
         elapsed = sum(read(at, target, PAYLOAD[at:at + PAGE])
                       for at in range(OFFSET + PAGE, OFFSET + 8 * PAGE, PAGE))
         after = snapshot()
@@ -111,6 +116,18 @@ def run(pool, name, candidate, padding, *, check_stats=False, pages=4):
                 'forward_extra_offered_bytes': 7 * PAGE, 'forward_extra_retained_bytes': (want - 1) * PAGE,
             }
             check_forward_stats(pool, after, expected if candidate else dict.fromkeys(expected))
+        if check_first_hits:
+            first = {'forward_extra_pages_first_hit': want - 1 if candidate else None}
+            assert any(row['dataset_id'] == ROOT for row in after['datasets']), after
+            check_forward_stats(pool, after, first)
+            # Repeat an extra page through the owner. A second hit on it
+            # must not accrue another first touch.
+            if want > 1:
+                at = OFFSET + PAGE
+                read(at, target, PAYLOAD[at:at + PAGE])
+                repeated = snapshot()
+                assert repeated['activity']['window_hits'] == after['activity']['window_hits'] + 1, repeated
+                check_forward_stats(pool, repeated, first)
         assert os.pread(target, PAGE, len(PAYLOAD) - 97) == PAYLOAD[-97:]
         assert os.pread(target, PAGE, len(PAYLOAD)) == b''
     pool.export()
@@ -146,9 +163,10 @@ def main(args):
             for label, cli in choices if trial % 2 == 0 else reversed(choices):
                 if cli is not None:
                     pool.cli = cli
-                    for pages in ((4, 1) if args.forward_stats else (4,)):
+                    for pages in ((4, 1) if args.forward_stats or args.forward_first_hits else (4,)):
                         result = run(pool, f'{trial}-{label}-{pages}', label == 'after', padding,
-                                     check_stats=args.forward_stats, pages=pages)
+                                     check_stats=args.forward_stats, check_first_hits=args.forward_first_hits,
+                                     pages=pages)
                         print(json.dumps(dict(build=label, round=trial, **result)), flush=True)
 
 
@@ -157,7 +175,9 @@ if __name__ == '__main__':
     for name in ('before', 'after', 'scratch'):
         p.add_argument(name, type=Path)
     p.add_argument('--rounds', type=int, default=4)
-    p.add_argument('--forward-stats', action='store_true', help='check live counters, using the prefix-fill build as BEFORE')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--forward-stats', action='store_true', help='use the prefix-fill build as BEFORE')
+    mode.add_argument('--forward-first-hits', action='store_true', help='use the forward-fill activity build as BEFORE')
     args = p.parse_args()
     args.before = args.before.resolve(strict=True)
     args.after = None if args.after == Path('-') else args.after.resolve(strict=True)

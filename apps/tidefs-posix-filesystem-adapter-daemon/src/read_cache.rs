@@ -416,6 +416,7 @@ pub(super) struct FillTicket<C: Borrow<Mutex<ReadCache>>> {
 enum FillShape {
     Complete,
     Window(u32),
+    Forward(u32),
     EofTail(u32),
 }
 
@@ -423,7 +424,7 @@ impl FillShape {
     fn page(self) -> Option<u32> {
         match self {
             Self::Complete => None,
-            Self::Window(page) | Self::EofTail(page) => Some(page),
+            Self::Window(page) | Self::Forward(page) | Self::EofTail(page) => Some(page),
         }
     }
 }
@@ -450,7 +451,7 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
             let shape = FillShape::Window(page);
-            let len = cache.try_insert_forward(pending.inode, shape, data);
+            let len = cache.try_insert_forward(pending.inode, page, data);
             let stats = &mut cache.stats;
             stats.forward_fill_attempts = stats.forward_fill_attempts.saturating_add(1);
             stats.forward_extra_offered_bytes = stats.forward_extra_offered_bytes
@@ -610,6 +611,7 @@ pub(crate) struct ReadCacheStats {
     forward_fill_fallbacks: u64,
     forward_extra_offered_bytes: u64,
     forward_extra_retained_bytes: u64,
+    forward_extra_pages_first_hit: u64,
     // Misses that found demand history, and fills that replaced a
     // distinct third window. A history match supplies no payload.
     window_history_misses: u64,
@@ -663,6 +665,7 @@ impl ReadCacheStats {
             forward_fill_fallbacks: self.forward_fill_fallbacks.saturating_add(other.forward_fill_fallbacks),
             forward_extra_offered_bytes: self.forward_extra_offered_bytes.saturating_add(other.forward_extra_offered_bytes),
             forward_extra_retained_bytes: self.forward_extra_retained_bytes.saturating_add(other.forward_extra_retained_bytes),
+            forward_extra_pages_first_hit: self.forward_extra_pages_first_hit.saturating_add(other.forward_extra_pages_first_hit),
             window_history_misses: self.window_history_misses.saturating_add(other.window_history_misses),
             window_displacements: self.window_displacements.saturating_add(other.window_displacements),
             window_summary_repeats: self.window_summary_repeats.saturating_add(other.window_summary_repeats),
@@ -684,6 +687,7 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " forward_fill_attempts={} forward_fill_fallbacks={} forward_extra_offered_bytes={} forward_extra_retained_bytes={}",
             self.forward_fill_attempts, self.forward_fill_fallbacks,
             self.forward_extra_offered_bytes, self.forward_extra_retained_bytes)?;
+        write!(f, " forward_extra_pages_first_hit={}", self.forward_extra_pages_first_hit)?;
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
         write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
@@ -1223,6 +1227,9 @@ struct ReadCacheEntry {
     // Pairs store [lower | higher] in file order. Keep the higher page
     // and the distance back to the lower one in the original slot.
     page: u32,
+    // In a single Window, zero means untracked. Otherwise the low bits
+    // mark untouched extra pages of a forward fill. Layout changes write
+    // their own distances or positions over these bits.
     back_pages: u16,
     layout: CopyLayout,
     chances: u8,
@@ -1608,6 +1615,15 @@ impl ReadCacheEntry {
         Some(true)
     }
 
+    fn touch_forward_pages(&mut self, start: usize, end: usize) -> u64 {
+        // Called only for a nonempty hit in this intact, at most eight-page window.
+        debug_assert!(start < end && end <= 8 * PAGE_BYTES);
+        let covered = (1_u16 << end.div_ceil(PAGE_BYTES)) - (1_u16 << (start / PAGE_BYTES));
+        let touched = self.back_pages & covered;
+        self.back_pages &= !touched;
+        u64::from(touched.count_ones())
+    }
+
     fn record_hit(&mut self) {
         self.chances = (self.chances + 1).min(MAX_CHANCES);
     }
@@ -1990,8 +2006,13 @@ impl ReadCache {
                     if slot < u128::BITS as usize && slot != usize::from(hot) {
                         entry.back_pages = u16::from_be_bytes([slot as u8, hot]);
                     }
+                } else if entry.layout == CopyLayout::Window {
+                    if entry.back_pages != 0 {
+                        self.stats.forward_extra_pages_first_hit = self.stats.forward_extra_pages_first_hit
+                            .saturating_add(entry.touch_forward_pages(start, end));
+                    }
                 } else if !matches!(entry.layout,
-                    CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail
+                    CopyLayout::Complete | CopyLayout::EofTail
                         | CopyLayout::PageAndBody | CopyLayout::PageAndEofTail)
                 {
                     entry.layout = entry.layout.promote(slot);
@@ -2165,7 +2186,7 @@ impl ReadCache {
         }
     }
 
-    fn try_insert_forward(&mut self, ino: u64, shape: FillShape, data: &[u8]) -> Option<usize> {
+    fn try_insert_forward(&mut self, ino: u64, page: u32, data: &[u8]) -> Option<usize> {
         if self.data.contains_key(&ino) || self.data.len() >= self.entry_limit() {
             return None;
         }
@@ -2181,7 +2202,7 @@ impl ReadCache {
         )?;
         let len = (ticket.size - overhead) as usize;
         self.recent_fills = 0;
-        self.install_copy(ino, shape, &data[..len], LIVE_HISTORY_TAG, Some(tables));
+        self.install_copy(ino, FillShape::Forward(page), &data[..len], LIVE_HISTORY_TAG, Some(tables));
         Some(len)
     }
 
@@ -2500,7 +2521,9 @@ impl ReadCache {
             return None;
         }
         let extension = match shape {
-            FillShape::Complete => Ok(None),
+            // The forward caller installs only into a vacant slot, so it
+            // never reaches the ordinary extension or replacement policy.
+            FillShape::Complete | FillShape::Forward(_) => Ok(None),
             FillShape::Window(page) => self.try_extend_windows(ino, page, data, generation),
             FillShape::EofTail(_) => local_extension(self.try_pair_eof_tail(ino, shape, data, generation)),
         };
@@ -2631,10 +2654,14 @@ impl ReadCache {
             ReadCacheEntry {
                 bytes: data.into(),
                 page: shape.page().unwrap_or(0),
-                back_pages: 0,
+                back_pages: if matches!(shape, FillShape::Forward(_)) {
+                    (1_u16 << (data.len() / PAGE_BYTES)) - 2
+                } else {
+                    0
+                },
                 layout: match shape {
                     FillShape::Complete => CopyLayout::Complete,
-                    FillShape::Window(_) => CopyLayout::Window,
+                    FillShape::Window(_) | FillShape::Forward(_) => CopyLayout::Window,
                     FillShape::EofTail(_) => CopyLayout::EofTail,
                 },
                 generation,
@@ -3028,6 +3055,39 @@ mod tests {
             state.invalidate(7);
             assert_eq!(governor.total_used(), 0);
         }
+    }
+
+    #[test]
+    fn forward_first_hits_count_each_extra_page_until_its_layout_changes() {
+        let budget = Governor::mounted_read_cache();
+        let mut state = ReadCache::new(4);
+        assert!(state.set_budget(budget, [1; 16].into()));
+        let cache = Mutex::new(state);
+        let data = [13; 4 * PAGE_BYTES];
+        FillTicket::reserve(&cache, 7).unwrap().install_forward(4, &data);
+        let mut state = cache.into_inner().unwrap();
+        let demand = 4 * WINDOW_UNIT;
+        assert_eq!(size_of::<ReadCacheEntry>(), 32);
+        let mut read = |offset, size, first_hits| {
+            assert_eq!(state.get_through_eof(7, offset, size, 0), Some(vec![13; size as usize]));
+            assert_eq!(state.stats.forward_extra_pages_first_hit, first_hits);
+        };
+        read(demand, PAGE_BYTES as u32, 0);
+        read(demand + WINDOW_UNIT, 0, 0);
+        read(demand + WINDOW_UNIT - 1, 2, 1);
+        read(demand + 2 * WINDOW_UNIT - 1, 2, 2);
+        read(demand + WINDOW_UNIT, PAGE_BYTES as u32, 2);
+        assert!(state.get_through_eof(7, demand + 3 * WINDOW_UNIT, PAGE_BYTES as u32 + 1, 0).is_none());
+        // The independently demanded header changes the layout to PageAndBody.
+        state.fill(7, Some(0), &[13; PAGE_BYTES], LIVE_HISTORY_TAG);
+        assert_eq!(state.data[&7].layout, CopyLayout::PageAndBody);
+        assert_eq!(state.get_through_eof(7, demand + 3 * WINDOW_UNIT, 1, 0), Some(vec![13]));
+        assert_eq!(state.stats.forward_extra_pages_first_hit, 2);
+        assert_eq!(state.stats.plus(state.stats).forward_extra_pages_first_hit, 4);
+        state.invalidate(7);
+        state.fill(7, Some(4), &data, LIVE_HISTORY_TAG);
+        assert_eq!(state.get_through_eof(7, demand + WINDOW_UNIT, 1, 0), Some(vec![13]));
+        assert_eq!(state.stats.forward_extra_pages_first_hit, 2);
     }
 
     #[test]

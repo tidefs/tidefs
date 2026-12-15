@@ -1338,7 +1338,14 @@ as neither.
 `forward_extra_offered_bytes` and `forward_extra_retained_bytes` count
 only bytes after the requested page. Partial admission increases the
 retained counter by the extra bytes installed. These counters accumulate
-since import. They do not measure current residency, reuse, or disk I/O.
+since import. They do not measure current residency or disk I/O.
+
+`forward_extra_pages_first_hit` counts each extra page once per intact
+forward fill, on the first owner-cache hit that overlaps the page. A hit
+can touch more than one page. Reads served by the kernel without asking
+the owner, and hits after a window joins another layout, do not count.
+Compare this lower bound with extra bytes retained, not offered, to
+estimate how much of the admitted data readers use through the owner.
 
 ### Show the buffered manifest charge
 

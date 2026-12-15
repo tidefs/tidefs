@@ -203,3 +203,17 @@ Proof. intros. destruct live; simpl; lia. Qed.
 
 Print Assumptions revoked_forward_fill_records_nothing.
 Print Assumptions forward_activity_sum_bounds_retention.
+
+(* The mask carries only untouched pages of an intact forward window. *)
+Definition touch_forward_page untouched hit := untouched && negb hit.
+
+Theorem first_forward_touch_is_counted_once untouched :
+  touch_forward_page untouched true = false.
+Proof. now destruct untouched. Qed.
+
+Theorem forward_touch_cannot_restore_an_accounted_page hit :
+  touch_forward_page false hit = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions first_forward_touch_is_counted_once.
+Print Assumptions forward_touch_cannot_restore_an_accounted_page.

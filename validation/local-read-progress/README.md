@@ -301,6 +301,15 @@ four pages, the cache retained 12 KiB extra and recorded no fallback.
 With space for one page, it retained no extra bytes and recorded one
 fallback. Both builds returned exact bytes and held the same charges.
 
+### Check first touches on forward pages
+
+Run `fixed-forward-fit.py BEFORE AFTER SCRATCH --forward-first-hits --rounds 1`
+in a private runtime. Use `tidefs/tidefs@8d3a55811f` for `BEFORE`. Check
+Pool and dataset reports in text and JSON: the fill itself counts no hits,
+three adjacent extra pages count once each, and a repeat on an extra page
+leaves the first-hit count unchanged. A one-page fallback adds no extra
+pages. Both builds must serve the same bytes and charge the same budget.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
