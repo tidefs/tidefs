@@ -239,6 +239,29 @@ completion models together. The seven admission theorems are closed.
 Manifest SHA-256: `70369b9e0d468b44c3debb06fda8ca1aacbea80acbfa4475bcbe34818dd9479c`.
 No Linux hook or clustered disk changed in this model check.
 
+A private Linux 7.3.8 test then exercised a candidate origin gate on the
+ordinary **local** native block carrier, without a lower ublk device.
+With the gate off, buffered read and mmap worked as before. With it on,
+Linux refused buffered opens (including an alternate node), operations
+through a duplicated description after clearing `O_DIRECT`, mmap, splice,
+fallocate, mutable ioctls, a loop using the passed description, a
+device-mapper holder open, and sysfs write-cache disable. It also refused
+out-of-range, unaligned and two-block direct reads. The test read and
+wrote exact 4 KiB blocks, observed a successful ordered flush in the
+actual driver queue, killed QEMU, and read all 2,048 expected blocks on a
+fresh native boot without changing the cut member during verification.
+
+The test used matching kernel and module builds from private
+`70e07695429c5c610c4082a7db185e595ccfd26a`. Build manifest:
+`0242181d3473c4de9d6736c16e63ce586df51d38182a745e9119c8946af5a957`.
+Carrier manifest: `b615e0c0cade1b6a382a6d4c9943e15e8449c47886321d6c2a837e0918ed7ea6`.
+The patch remains private. This does not test compat or io_uring
+entry points, a short-result fault, recall, or clustered authority.
+The normal file flush path needs care: Linux can suppress an empty flush
+both at bio submission and at blk-mq flush insertion when the queue lacks
+write-back cache. A qualified clustered gate cannot accept that no-op as
+an ordered-cluster completion.
+
 A successful write requires its exact committed receipt. Flush requires an
 ordered, settled queue under a still-open attachment, not an empty kernel
 work list. On daemon death or an ambiguous write, stop new dispatch and

@@ -16323,6 +16323,29 @@ in a parity comparison. Do not compare it with a merely visible rename
 or use a cache-only shortcut. Counter run manifest:
 `fa1a8ab351203fdb5ed3153f138a1fc70fdba9e716c0801d64e72bc1b9e83d2f`.
 
+**Native rename stage attribution.** A private timing-only module
+(`9a718a319e6b3e3c4c9b5c927d653db0f59d8bec`) repeated the same three pairs
+and cold checks. Native reached 229.289 ops/s and 4.501 ms p95, within
+1% of the uninstrumented matched medians. These medians are accumulated
+wall times over 544 calls, not exclusive CPU time:
+
+| Native stage | Median time (s) |
+| --- | ---: |
+| Warm admission | 0.016 |
+| Plan mutation and verify predecessor filesystem | 0.801 |
+| Publish graph and settle selectors | 0.798 |
+| Verify published filesystem before returning | 0.750 |
+
+Within publication, predecessor/stop rechecks and reservation refill took
+0.225 s; append plus witness write and sync took 0.283 s; normal-selector
+settlement took 0.191 s. Source review explains the per-call refill:
+warm re-entry restores the used generation from the durable ceiling,
+not the last selecting receipt. Retaining verified unused credit is a
+candidate for that portion only; it cannot remedy the two filesystem
+verification passes. Preserve cold skipping, both publication barriers
+and exact readback. Attribution manifest:
+`8dd4a82d3283c2a6dbd6e8a86c9f36df9d217dfb8b0cd3443498234cae848dd4`.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
