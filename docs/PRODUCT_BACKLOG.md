@@ -56681,6 +56681,10 @@ directory observation failed. With the
 three more runs passed the 64-handle workload, and one stopped before
 mounting. Capture a failing run before changing the retry policy.
 
+**Taken — session 6952, trace intermittent clustered FUSE directory capture.**
+Pair the kernel's directory requests and replies with the stopped-holder
+report. Keep the handle limit, retry policy and grant fencing unchanged.
+
 **Fresh clustered FUSE directory capture after leader loss.** The
 [mounted test](../validation/clustered-filesystem/README.md#open-a-new-directory-handle-during-a-leader-election)
 cuts the leader after the kernel sends `OPENDIR`. Both prior first
