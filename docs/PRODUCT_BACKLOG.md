@@ -58737,13 +58737,15 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
-**Taken — snajpagent a9a267b5: create a new regular file through quorum virtio-fs.**
-Start with exclusive create of a new empty regular file in the existing
-flat export. Use one canonical replicated namespace edit from both Linux
-FUSE and the LiteX card's virtio-fs owner. Verify that a duplicate cannot
-replace a file, that an ambiguous reply cannot allocate a second inode,
-and that a cold successor sees the same inode and synced bytes. Preserve
-existing records and the size and permission limits of the export.
+**Quorum virtio-fs file creation awaits the backend performance gate.**
+Start with exclusive create in the existing flat export, through the
+same replicated namespace edit for Linux FUSE and the LiteX card. A
+duplicate must not replace a file or allocate a second inode after a
+lost reply. A cold successor must see the same inode and synced bytes.
+The [three-pair clustered overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference)
+missed the local OpenZFS reference. It does not match failure domains or
+qualify namespace performance. Keep the existing refusal until the
+backend passes the [performance gate](TEST_SIGNAL_POLICY.md#performance-acceptance).
 
 **Clustered FUSE cold cutover with a committed rename.** The
 [cutover check](../validation/clustered-filesystem/README.md#reopen-an-older-clustered-filesystem-after-a-committed-rename)
