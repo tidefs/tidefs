@@ -60275,6 +60275,12 @@ both histories busy. Linux also synced and cold-read both quorum devices
 over raw Ethernet in the wide-DDR LiteX model, and recovered a separate
 lost block handback receipt. See the [startup and handback instructions](../gateware/frame/README.md#attach-virtio-fs-to-a-quorum-filesystem).
 
+**Taken — FPGA gateware maintainer: qualify the external PCIe shell contract.**
+Check candidate endpoint IP against standard capability placement, two
+functions, independent reset and the existing interrupt contract. Keep
+NetFPGA-SUME's LiteX/LiteDRAM target; do not implement an endpoint or claim
+physical support without a working shell.
+
 **PCI enumeration preflight available.** The [read-only Linux check](../gateware/frame/README.md#check-pci-function-enumeration-before-storage-io)
 passed for both functions on two guest boots using the wide-DDR LiteX
 model. Linux then synced and cold-read both quorum-backed devices. The
