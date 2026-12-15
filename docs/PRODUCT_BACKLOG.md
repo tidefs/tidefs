@@ -7098,6 +7098,11 @@ snapshot first. The catalog stayed unchanged. After snapshot removal, the
 destroy receipt named the exact volume, and the sibling kept its identity
 across export. Offline destroy, block-export exclusion, and reclaim are unchanged.
 
+**Taken — snajpagent a013, refuse live volume destroy before read-only release planning.**
+On ordinary Linux FUSE, report the imported Pool's read-only mode for a
+named volume before checking release candidates. Verify an unchanged
+member and a later writable retry. Leave offline and standalone block paths alone.
+
 **Offline volume destroy checks the target before opening a writer.** With
 explicit devices, `volume destroy` resolves the volume on the retained
 read-only roster, then rechecks its identity after writable recovery. The
