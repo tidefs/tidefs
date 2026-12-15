@@ -1421,6 +1421,49 @@ restart during an active reclaim, or a write-side use of pipe custody.
 | Rocq compile and kernel check | `d7e8966dee3e783b9f7af07b8d45afc614b38ea32059cf1accf4698df0d62035` |
 
 
+### Measure clean reads with and without the custody pipe
+
+The cost comparison used one uninstrumented binary, with the pipe on or
+off, and an OpenZFS file-vdev reference on the same disposable ext4
+backing. On each mount, one or four clients read sixteen preopened
+128 KiB ranges with `O_DIRECT`. The two TideFS arms used the same
+published views, sealed output mapping, four host workers, and four
+owner slots. The OpenZFS reference used `sync=standard` and `blake3`;
+this matches member length and the application workload, not usable
+capacity, layout, or the TideFS authentication contract.
+
+All 36 timed arms returned all sixteen exact reads without `EAGAIN`.
+Every arm exported and verified all 16 MiB on read-only reopen. Four
+separate traced controls counted sixteen worker requests and sixteen
+sealed results each, without a strict or manifest request. The OpenZFS
+counters recorded sixteen direct reads per arm.
+
+| Clients | Arm | Median MiB/s | Median run p95 `pread` (ms) | Median export (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | No pipe | 28.0 | 15.86 | 826 |
+| 1 | Pipe | 87.5 | 2.62 | 732 |
+| 1 | OpenZFS | 69.5 | 5.35 | 253 |
+| 4 | No pipe | 195.8 | 3.27 | 761 |
+| 4 | Pipe | 206.2 | 2.80 | 809 |
+| 4 | OpenZFS | 222.8 | 3.66 | 158 |
+
+Each cell contains six rotated runs. Guest CPU steal ranged from 25%
+to 50% in the short timing windows. The paired throughput differences
+changed sign at both client counts. At four clients they ranged from
+−41% to +208%. The apparent gain in the medians does not establish a
+speedup or bound the cost of the extra descriptors. Export is a separate
+end-to-end measure and includes daemon shutdown. Keep the pipe opt-in
+and require a quieter paired bracket before promotion.
+
+| Timing evidence | Revision or SHA-256 |
+| --- | --- |
+| Comparison runner | `21e93dac4fa36c54e4b7a5472c6e8d65f4c22998` |
+| Complete timed arms | `14473ca5fddab834ed4ea5d4a18765a1dba4338d86dbeea4999106126ddbcd2d` |
+| Separate route traces | `e41b0bff1d345cfbf5b27d8367a63a876e696a11434b75cccabb7358922c15f3` |
+| Uninstrumented CLI | `cca70e9f57dd36ade8d7f5d60490596bb7af0f6a8c89a1ca732a585bd6814675` |
+| Uninstrumented worker | `47d78b33f6c76e004a155c51a6723d023aacf7f9000810fa995937fd50211d50` |
+
+
 ## Protected reclaim at depth four
 
 In six disposable Linux trials, the Pool owner joined four hosted reads

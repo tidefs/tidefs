@@ -23604,8 +23604,10 @@ remains a constraint on any independent physical placement.
 [disposable Linux trials](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#retire-a-hosted-read-after-losing-its-status-connection)
 kept the slot charged after early socket close and reused it only after
 separate evidence of worker release. Both Pools reopened byte-exact.
-The runtime stays experimental pending handoff cost and wider lifetime
-checks. This does not change ordinary default READ or WRITE admission.
+The [paired cost trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#measure-clean-reads-with-and-without-the-custody-pipe)
+verified exact reads and reopen in 36 arms. High guest CPU steal left
+handoff cost inconclusive. Keep the runtime experimental. This does not
+change default READ or WRITE admission.
 
 The [shared codec write trial](../validation/mounted-successor-ingress/README.md#measure-shared-write-handoff)
 recovered exact bytes but found no consistent gain for one mounted
