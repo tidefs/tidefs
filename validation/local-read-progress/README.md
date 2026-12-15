@@ -508,6 +508,30 @@ reuse across requests. No allocation maps contributed to these charges.
 The results expose a TideFS admission problem for this workload; they do
 not establish performance at equal residency or across clusters.
 
+### Attribute inode probes to FUSE requests
+
+In the same disposable private mount runtime, enable tracefs at
+`/sys/kernel/tracing` with the `fuse_request_send` event. Run
+`inode-probe-trace.py TIDEFSCTL SCRATCH`. It creates a separate tracing
+instance, filters events to the caller PID, and pairs requests with
+Pool inode ARC counters. It checks exact attribute bytes and removes
+the instance on exit. Do not compare timings with tracing enabled.
+
+Use `--check-baseline` with TideFS `tidefs/tidefs@4e2445d9c7` on
+Linux 7.0.0-44 to verify the observed request order and counter changes.
+Two runs at the 4 MiB limit gave these results:
+
+| Application action | FUSE requests in order | Inode ARC effect |
+| --- | --- | --- |
+| Open an untouched path with `O_PATH`, then `fstat` | `LOOKUP`, `GETATTR` | Two misses and one pressure replacement |
+| Read the xattr on that path | `GETXATTR` | One hit in the recent lane (T1) |
+| Read the xattr on a different untouched path | `LOOKUP`, `GETATTR`, `GETXATTR` | Two misses, one pressure replacement, and one T1 hit |
+| Read the xattr on a warm descriptor | `GETXATTR` | One hit in the frequent lane (T2) |
+
+A cold pathname call can replace and promote an inode in one syscall.
+The trace separates these requests without assuming the owner has access
+to the original syscall boundary.
+
 ### Check cached allocation-map charges
 
 Run `allocation-map-residency.py TIDEFSCTL SCRATCH` in the same private

@@ -32697,9 +32697,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, inode probe trace for mounted xattrs.**
-Check which FUSE requests fill and promote a new inode under pressure.
-Compare the pathname sequence with a warm descriptor read.
+**Measured — pathname resolution can prime its own inode refill.**
+The [mounted trace](../validation/local-read-progress/README.md#attribute-inode-probes-to-fuse-requests)
+shows that a first `LOOKUP` plus `GETATTR` can replace a resident before
+`GETXATTR` runs. The following xattr hit promotes the new record. A warm
+file descriptor sends only `GETXATTR`. No admission policy changed.
 
 **Measured — a scan displaces the warm inode set.**
 In the [mounted xattr comparison](../validation/local-read-progress/README.md#measure-inode-cache-pressure-with-extended-attributes),
