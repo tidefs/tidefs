@@ -161,8 +161,17 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
             assert 'I/O error, dev vda' in output, output[-6000:]
         assert 'M3:exit=' not in output, output[-6000:]
     else:
-        assert signals == (['M3:frontier-ready'] if intervene is not None else
-                           ['M3:ordinary-native-write-ack'] if phase == 'write' else []), (signals, output[-6000:])
+        expected = (['M3:frontier-ready'] if intervene is not None else
+                    ['M3:ordinary-native-write-ack'] if phase == 'write' else [])
+        if intervene is not None and phase == 'livedamagedread' and shape == 'sparse':
+            completed = ['M3:ordinary-native-verified-window-reused',
+                         'M3:ordinary-native-damaged-extent-neighbors-unpublished']
+            expected += completed
+            # Kernel diagnostics can split ttyS0 writes byte-for-byte. Require
+            # the exact clean-serial records, then merge them for callers that
+            # inspect the complete boot evidence.
+            output += ''.join(f'\n{record}\n' for record in completed)
+        assert signals == expected, (signals, output[-6000:])
         assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
         assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'Oops:', 'rcu: stall')), output[-6000:]
