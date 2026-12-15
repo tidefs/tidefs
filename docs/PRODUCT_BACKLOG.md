@@ -44353,13 +44353,20 @@ than the current tail in both idle and loaded runs. The first accepted
 quotes needed bounded relocation. This is a separate 128 MiB owner-loss
 fixture; use it to check destroy-to-refill progress without relaxing the
 floor or changing retirement ownership.
-Test a bounded Store relocation when verified retirements leave a direct
-successor shorter than the predecessor tail. Budget copies from the bytes
-of exact births the inventory actually omits, not from a queue count or
-hypothetical free space. Preserve the existing append floor, whole frame
-staging, held locations and selector protocol. Require the loaded
-destroy-to-refill capacity and owner-loss checks before shipping this
-separately from mounted write admission.
+**Not shipped — retirement-funded relocation alone.** On VM 104, the
+matched ordinary singleton builds both synced 87 MiB in every keep and
+destroy arm after 120 paced foreground syncs. With the private detached
+worker (`b5692312d0`) on both sides, the control refilled 87/100 MiB and
+the Store change reached 87/102 MiB in both arm orders. All synced refill
+files and the surviving filesystem witnesses matched after a second owner
+kill. The first fitting destroy-arm quote came earlier, but copied about
+2,400 retained records for only 110–152 KiB of immediate tail growth.
+Rocq checked exact copy funding and tail monotonicity, not Rust or I/O.
+Do not enable this on the stock path or trade that copy work for a small
+private-only gain. The detached worker must supply verified retirements;
+geometry must then preserve usable room for a following publication.
+VM trial log SHA-256:
+`e8fa6e5d513a56584856e3dcfa181f7fbae22b29d6cad753a6017792cb9f9f1b`.
 
 The [abandoned-write variant](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
 also gives this geometry work a smaller control: neither arm installed an
