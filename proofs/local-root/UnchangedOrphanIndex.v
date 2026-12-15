@@ -71,6 +71,16 @@ Theorem empty_receipted_orphan_marker_uses_pool_deletion :
   clear_marker true true true true = DeletePoolReceipt.
 Proof. reflexivity. Qed.
 
+(* Erasure stores shards, not the logical key on the primary. Exact Pool
+   evidence is required after selected inode reconciliation. *)
+Definition clear_erasure_orphan writable reconciled verified :=
+  if writable && reconciled && verified then DeletePoolReceipt else KeepMarker.
+
+Theorem erasure_orphan_cleanup_requires_exact_selected_authority writable reconciled verified :
+  clear_erasure_orphan writable reconciled verified = DeletePoolReceipt ->
+  writable = true /\ reconciled = true /\ verified = true.
+Proof. destruct writable, reconciled, verified; simpl; intuition discriminate. Qed.
+
 (* Reconciled means the selected root no longer requires orphan cleanup,
    post-replay state is clean, and no intent remains. A settled singleton
    may also delete a present marker, but only after its receipted payload
