@@ -55739,6 +55739,8 @@ bytes through host FUSE and returned its own grant. This run used three
 voter processes and a full-feature development CLI, not an installed
 release candidate or a power cut. `GuestFilesystem.v` checks the mapping,
 in-flight turn and grant-return ordering under its synchronous-turn model.
+**Taken — session 6952, verify x86 virtiofs to host FUSE handback.**
+Repeat on a kernel that reached userspace in an independent KVM boot.
 [x86 handback remains unverified](../validation/clustered-filesystem/README.md#x86-guest-boot-check):
 the guest did not reach attachment, and the worker acquired no grant.
 
