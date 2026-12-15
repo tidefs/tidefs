@@ -32829,6 +32829,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, post-refill xattr reference and warm FUSE trace.**
+Repeat the mounted OpenZFS and CephFS comparison with the shipped refill
+policy. Bound attribution with separate warm syscall and FUSE timestamps.
+
 **Fixed-root inode refills keep a reused working set through a scan.**
 The [mounted check](../validation/local-read-progress/README.md#verify-confirmed-inode-refill-placement)
 keeps all 32 warm records and hits all 32 shifted records on their
