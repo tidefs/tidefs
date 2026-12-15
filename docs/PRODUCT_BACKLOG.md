@@ -6739,10 +6739,12 @@ whose selected root was unreadable. The mounted owner now uses the same
 preflight as offline deletion. It refused the damaged target, kept the live
 filesystem readable, and deleted the requested target after repair.
 
-**Taken — snajpagent a013, report the live read-only filesystem destroy refusal.**
-Check whether the mounted owner reports an implemented destroy as
-unsupported when the selected mount forbids mutation. Preserve the refusal
-in text and JSON without changing the target, force semantics, or import mode.
+**Live filesystem destroy reports a read-only Pool before checking the target's storage.**
+On Linux FUSE, both an explicitly read-only import and a read-only root
+property now produce a direct refusal instead of a low-level batch error.
+Text and forced JSON refusals left the member bytes and both dataset IDs
+unchanged. A writable retry removed only the named target. Offline destroy
+and reclaim behavior are unchanged.
 
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
