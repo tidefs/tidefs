@@ -426,6 +426,49 @@ ordinary metadata latency or of a physical disk stall. The preceding
 credit comparison still applies: dispatch can add cost on an isolated
 scan. No runtime policy changed.
 
+### Check a fixed read after a metadata reply
+
+Run `fixed-buffered-page.py TIDEFSCTL SCRATCH page --metadata foreign`
+in the same private mount runtime. This arm reads an extended attribute
+on the warm descriptor before the sparse read. The page stays resident.
+After the member transfer reaches the gate, a second attribute read
+must finish before release. On Linux 7.0.0-44 it did so in all four
+trials, without a prior owner payload hit. The replies took 95–125 µs
+while the transfer was held. Treat these times as a progress check,
+not as a distribution of ordinary metadata latency.
+
+Use `resident`, `same`, `aged`, `failed`, and `no-credit` to check the
+inline controls. `same` reads the attribute on the sparse file itself;
+`aged` waits 50 ms; `failed` reads a missing attribute. `no-credit`
+records the ordinary Pool credit refusal. `primed` checks that the
+original payload-hit path still works. Each arm checks both file data
+and the exact attribute value after a fresh import.
+
+For the timing comparison, run `mixed-read-stages.py ORIGINAL SCRATCH
+--compare CANDIDATE --rounds 12 --samples` with and without `--isolated`.
+The original came from `tidefs/tidefs@dc45e05c6d` and matched the
+binary used for the earlier progress checks byte for byte. Both builds
+used the same media and the same advice within each batch. Each of the
+three comparisons below ran 12 alternating pairs per width. The isolated
+rerun also reversed the starting build. The table shows batch medians
+and ranges in milliseconds.
+
+| Workload | Chunk width | Original | Candidate |
+| --- | ---: | ---: | ---: |
+| Isolated | 32 KiB | 33.59 (32.28–52.74) | 33.98 (31.69–50.97) |
+| Isolated | 128 KiB | 86.40 (82.88–102.72) | 86.36 (83.90–113.42) |
+| Isolated, reversed | 32 KiB | 36.19 (32.35–49.94) | 33.33 (32.17–57.64) |
+| Isolated, reversed | 128 KiB | 86.19 (84.01–110.18) | 87.58 (84.99–107.51) |
+| Mixed | 32 KiB | 47.92 (44.11–60.54) | 48.65 (44.44–61.71) |
+| Mixed | 128 KiB | 100.73 (91.97–121.23) | 99.11 (92.32–117.82) |
+
+The first timing pass raised an isolated 128 KiB slowdown concern
+(93.28 to 103.60 ms). It did not repeat after rebuilding the baseline
+or after reversing the starting order. Isolated scans stayed inline;
+the ranges overlap in every comparison. The mixed comparison has no
+metadata stream. It checks the existing warm-hit path, not throughput
+under repeated attribute reads.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run

@@ -386,8 +386,8 @@ impl HotScan {
 const FILL_TICKET_CAPACITY: usize = 16;
 // Exact invalidation drops the bytes and hints for the changed inode.
 const LIVE_HISTORY_TAG: u64 = 0;
-// Small misses use the fixed worker lane only when another cached page
-// is likely to need the FUSE dispatcher soon.
+// Small misses share the fixed worker lane when recent owner demand
+// suggests another request may need the dispatcher soon.
 const FIXED_PAGE_HOT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug)]
@@ -401,7 +401,7 @@ pub(super) enum ReadProbe<'a, T> {
     Miss {
         ticket: Option<FillTicket<&'a Mutex<ReadCache>>>,
         window: Option<u32>,
-        recent_page_hit: bool,
+        recent_fixed_demand: bool,
     },
 }
 
@@ -546,6 +546,7 @@ pub struct ReadCache {
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     fixed_reads_pending: u8,
     fixed_page_hit: Option<std::time::Instant>,
+    fixed_metadata_reply: Option<(u64, std::time::Instant)>,
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -1644,6 +1645,7 @@ impl ReadCache {
             pending_fills: [None; FILL_TICKET_CAPACITY],
             fixed_reads_pending: 0,
             fixed_page_hit: None,
+            fixed_metadata_reply: None,
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -2762,6 +2764,17 @@ impl ReadCache {
         (self.discard(oldest).expect("queue tracks resident entries"), limit)
     }
 
+    pub(super) fn note_fixed_metadata_reply(&mut self, ino: u64, now: std::time::Instant) {
+        self.fixed_metadata_reply = Some((ino, now));
+    }
+
+    fn recent_fixed_demand(&self, ino: u64, start: std::time::Instant) -> bool {
+        let recent = |seen| start.checked_duration_since(seen)
+            .is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL);
+        self.fixed_page_hit.is_some_and(recent)
+            || self.fixed_metadata_reply.is_some_and(|(other, seen)| other != ino && recent(seen))
+    }
+
     pub(super) fn probe<T: AsRef<[u8]>>(
         cache: &Mutex<Self>,
         ino: u64,
@@ -2771,7 +2784,7 @@ impl ReadCache {
         copy_hit: impl FnOnce(&[u8]) -> T,
         sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
     ) -> Option<ReadProbe<'_, T>> {
-        let (slot, window, recent_page_hit) = {
+        let (slot, window, recent_fixed_demand) = {
             let mut state = cache.lock().ok()?;
             if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
                 let (spent, page_start) = sample();
@@ -2794,15 +2807,13 @@ impl ReadCache {
             };
             let (spent, page_start) = sample();
             state.record_probe_time(false, spent);
-            let recent_page_hit = page_start.zip(state.fixed_page_hit).is_some_and(|(start, hit)| {
-                start.checked_duration_since(hit).is_some_and(|age| age < FIXED_PAGE_HOT_INTERVAL)
-            });
-            (slot, window, recent_page_hit)
+            let recent_fixed_demand = page_start.is_some_and(|start| state.recent_fixed_demand(ino, start));
+            (slot, window, recent_fixed_demand)
         };
         Some(ReadProbe::Miss {
             ticket: slot.map(|slot| FillTicket { cache, slot: Some(slot) }),
             window,
-            recent_page_hit,
+            recent_fixed_demand,
         })
     }
 
@@ -2874,6 +2885,7 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.revoke_fills(None);
         self.fixed_page_hit = None;
+        self.fixed_metadata_reply = None;
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
         if let Some(history) = &mut self.file_returns {
@@ -3024,6 +3036,19 @@ mod tests {
         assert_eq!(state.sample().history.pending_fills, 0);
         assert!(!state.data.contains_key(&1));
         assert!(state.data.contains_key(&2));
+    }
+
+    #[test]
+    fn metadata_reply_only_signals_recent_demand_for_another_inode() {
+        let mut cache = ReadCache::new(4);
+        let now = std::time::Instant::now();
+        cache.note_fixed_metadata_reply(8, now);
+        assert!(cache.recent_fixed_demand(7, now));
+        assert!(!cache.recent_fixed_demand(8, now));
+        assert!(!cache.recent_fixed_demand(7, now - std::time::Duration::from_millis(1)));
+        assert!(!cache.recent_fixed_demand(7, now + FIXED_PAGE_HOT_INTERVAL));
+        cache.clear();
+        assert!(!cache.recent_fixed_demand(7, now));
     }
 
     #[test]

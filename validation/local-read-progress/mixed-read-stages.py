@@ -196,10 +196,10 @@ def attribute(rows, requests, member_fds=(), expected_payload=None):
     return output
 
 
-def measure(pool, body, offsets, instance, expected_payload=None, *, deny_credit=False):
+def measure(pool, body, offsets, instance, expected_payload=None, *, deny_credit=False, isolated=False):
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     requests = {'warm': [], 'scan': []}
-    turn = threading.Barrier(2, timeout=15)
+    turn = None if isolated else threading.Barrier(2, timeout=15)
     with ExitStack() as stack:
         cold = stack.enter_context((pool.mnt / 'cold').open('rb', buffering=0)).fileno()
         hot = stack.enter_context(pool.file.open('rb', buffering=0)).fileno()
@@ -214,14 +214,16 @@ def measure(pool, body, offsets, instance, expected_payload=None, *, deny_credit
                 for at in offsets:
                     if kind == 'warm':
                         os.posix_fadvise(fd, 0, PAGE, os.POSIX_FADV_DONTNEED)
-                    turn.wait()
+                    if turn:
+                        turn.wait()
                     begin = time.monotonic_ns()
                     got = os.pread(fd, PAGE, at)
                     end = time.monotonic_ns()
                     assert got == data[at:at + PAGE]
                     requests[kind].append((tid, ino, begin, end))
             except BaseException:
-                turn.abort()
+                if turn:
+                    turn.abort()
                 raise
 
         if instance:
@@ -229,21 +231,27 @@ def measure(pool, body, offsets, instance, expected_payload=None, *, deny_credit
             (instance / 'tracing_on').write_text('1\n')
         try:
             started = time.monotonic_ns()
-            with ThreadPoolExecutor(max_workers=2) as threads:
-                jobs = (threads.submit(reads, 'scan', cold, offsets, body),
-                        threads.submit(reads, 'warm', hot, [0] * len(offsets), pool.payload))
-                for job in jobs:
-                    job.result()
+            if isolated:
+                reads('scan', cold, offsets, body)
+            else:
+                with ThreadPoolExecutor(max_workers=2) as threads:
+                    jobs = (threads.submit(reads, 'scan', cold, offsets, body),
+                            threads.submit(reads, 'warm', hot, [0] * len(offsets), pool.payload))
+                    for job in jobs:
+                        job.result()
             elapsed = time.monotonic_ns() - started
         finally:
             if instance:
                 (instance / 'tracing_on').write_text('0\n')
         after = pool.status()
         activity = after['mounted_read_cache']['activity']
-        assert all(activity[k] - before[k] == len(offsets) for k in ('hits', 'misses')), activity
+        assert activity['hits'] - before['hits'] == (0 if isolated else len(offsets)), activity
+        assert activity['misses'] - before['misses'] == len(offsets), activity
         deferred = activity['fixed_reads_deferred'] - before['fixed_reads_deferred']
         refusals = activity['fixed_reads_inline_pool_credit'] - before['fixed_reads_inline_pool_credit']
-        if deny_credit:
+        if isolated:
+            assert not (deferred or refusals), activity
+        elif deny_credit:
             assert not deferred and 0 < refusals <= len(offsets), activity
         else:
             assert not refusals and 0 < deferred <= len(offsets), activity
@@ -321,7 +329,8 @@ def main(args):
                     try:
                         with trace(cli, args.payload_stages) if traced else nullcontext() as instance:
                             expected = width << 10 if args.payload_stages else None
-                            result = measure(pool, body, offsets, instance, expected, deny_credit=deny_credit)
+                            result = measure(pool, body, offsets, instance, expected,
+                                             deny_credit=deny_credit, isolated=args.isolated)
                     finally:
                         pool.export()
                     if not args.samples:
@@ -343,7 +352,10 @@ if __name__ == '__main__':
     mode.add_argument('--payload-stages', action='store_true', help='split worker payload time by transfer and verification')
     mode.add_argument('--compare', type=Path, help='run an untraced comparison on the same media')
     mode.add_argument('--worker-credit', action='store_true', help='compare optional worker credit without tracing')
+    p.add_argument('--isolated', action='store_true', help='compare scans without an owner warm reader')
     args = p.parse_args()
+    if args.isolated and not args.compare:
+        p.error('--isolated requires --compare')
     args.cli = args.cli.resolve(strict=True)
     if args.compare:
         args.compare = args.compare.resolve(strict=True)

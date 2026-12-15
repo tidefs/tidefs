@@ -282,3 +282,18 @@ Proof.
 Qed.
 
 Print Assumptions manifest_retention_reasons_disjoint.
+
+Definition fresh_foreign_xattr fixed value_reply inode other age :=
+  fixed && value_reply && negb (inode =? other) && (age <? 25).
+
+Theorem foreign_xattr_can_only_request_existing_credit fixed value_reply inode other age room :
+  fresh_foreign_xattr fixed value_reply inode other age && room = true ->
+  fixed = true /\ value_reply = true /\ inode <> other /\ age < 25 /\ room = true.
+Proof.
+  unfold fresh_foreign_xattr. rewrite !Bool.andb_true_iff.
+  intros [[[[F V] Other] Age] Room].
+  apply Bool.negb_true_iff in Other. apply Nat.eqb_neq in Other.
+  apply Nat.ltb_lt in Age. tauto.
+Qed.
+
+Print Assumptions foreign_xattr_can_only_request_existing_credit.

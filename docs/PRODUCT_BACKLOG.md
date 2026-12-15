@@ -32229,10 +32229,11 @@ One owner hit before the scan let the metadata request finish while
 the worker held the read. Keep runtime policy unchanged. Compare any
 new admission signal with isolated scans as well as this hold.
 
-**Taken — session 1550, metadata signal for fixed reads.**
-Test whether a recent successful xattr value reply on another inode can
-protect owner progress without extending worker admission to isolated
-sparse scans. Keep the existing worker, view and reply bounds.
+**Fixed reads can leave the owner free for active metadata readers.**
+A successful extended attribute value reply can signal worker demand
+on another inode for 25 ms. In the [held-read check](../validation/local-read-progress/README.md#check-a-fixed-read-after-a-metadata-reply),
+four metadata requests finished before release without a prior payload
+hit. Isolated scans and the existing credit bounds stayed unchanged.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

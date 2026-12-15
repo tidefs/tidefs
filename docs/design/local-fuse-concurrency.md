@@ -199,23 +199,22 @@ Clip the reply to the pinned file size. The worker needs at least 2 KiB
 of data; shorter tails and reads at EOF stay inline. This leaves the
 FUSE round trip for an isolated warm read unchanged.
 
-### Trial: protect active metadata readers on a fixed import
+### Protect active metadata readers on a fixed import
 
 A resident kernel page does not announce a competing owner workload.
-Before an aligned fixed-page miss might block the dispatcher, use a
-recent successful xattr value reply for another inode as evidence of
-metadata demand. Keep one mount-local witness, under the existing cache
-lock, with the same 25 ms horizon as the warm page signal. A failed or
-size-only request does not refresh it. The signal does not predict the
-first later request, grant credit, or attest to any data.
+Before an aligned fixed-page miss might block the dispatcher, a recent
+extended attribute value reply for another inode can signal metadata
+demand. The read cache keeps one mount-local witness with the same
+25 ms horizon as the warm page signal. Failed and size-only requests
+leave it unchanged. Clearing the read cache drops the witness. The
+signal cannot predict the first metadata request, grant credit, or
+attest to data.
 
-Do not change the FUSE dispatcher, read authority, worker count, or
-close and export joins. Reject the trial if it fails to let the next
-xattr finish during a held member read, defers scans with no qualifying
-signal, or regresses isolated scans. Test aged and same-file signals,
-credit refusal, existing warm hits, and exact bytes after fresh import.
-Avoid sending every miss to a worker: the matched credit control found
-higher batch cost at 32 KiB. No disk or migration change is needed.
+The dispatcher, read authority, worker limits, and close and export
+joins stay the same. In the [mounted comparison](../../validation/local-read-progress/README.md#check-a-fixed-read-after-a-metadata-reply),
+metadata finished during the hold after a recent reply. The test kept
+isolated scans inline and verified the same-inode, expired, failed, and
+no-credit controls. No disk format or migration change is needed.
 
 ### Keep fixed reads moving when retained views fill
 

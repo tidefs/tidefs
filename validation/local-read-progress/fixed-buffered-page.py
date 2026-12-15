@@ -3,6 +3,7 @@
 """Hold an aligned fixed buffered miss while another file hits the owner cache."""
 
 import argparse
+import errno
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack
 import json
@@ -25,8 +26,6 @@ ATTR_VALUE = b'resident-page metadata control'
 
 
 def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metadata, arm, ready, gate):
-    assert os.getxattr(hot, ATTR_NAME) == ATTR_VALUE
-
     def warm():
         start = time.monotonic_ns()
         assert os.pread(hot, PAGE, 0) == pool.payload
@@ -38,9 +37,21 @@ def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metad
         return time.monotonic_ns() - start
 
     primed = metadata == 'primed'
+    deferred = primed or metadata == 'foreign'
     if primed:
         os.posix_fadvise(hot, 0, PAGE, os.POSIX_FADV_DONTNEED)
         warm()
+    elif metadata in ('foreign', 'same', 'aged', 'no-credit'):
+        assert os.getxattr(fd if metadata == 'same' else hot, ATTR_NAME) == ATTR_VALUE
+        if metadata == 'aged':
+            time.sleep(.05)
+    elif metadata == 'failed':
+        try:
+            os.getxattr(hot, ATTR_NAME + '-missing')
+        except OSError as error:
+            assert error.errno == errno.ENODATA, error
+        else:
+            raise AssertionError('missing attribute was returned')
     arm.touch(exist_ok=False)
     cold = clients.submit(os.pread, fd, PAGE, offset)
     try:
@@ -55,20 +66,21 @@ def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metad
         except TimeoutError:
             completed = False
         assert not cold.done()
-        if primed:
+        if deferred:
             status = pool.status()
             assert status['mounted_read_cache']['history']['fixed_reads_pending'] == 1, status
     finally:
         assert os.write(gate, b'g') == 1
     assert cold.result(timeout=10) == expected
     metadata_ns = attr.result(timeout=10)
-    assert completed == primed, (metadata, metadata_ns)
+    assert completed == deferred, (metadata, metadata_ns)
     after = pool.status()
     report = after['mounted_read_cache']
     activity = report['activity']
     expected_delta = {'hits': int(primed), 'misses': 1, 'fills': 0,
-                      'fixed_reads_deferred': int(primed), 'fixed_reads_inline_busy': 0,
-                      'fixed_reads_inline_unavailable': 0}
+                      'fixed_reads_deferred': int(deferred), 'fixed_reads_inline_busy': 0,
+                      'fixed_reads_inline_pool_credit': int(metadata == 'no-credit'),
+                      'fixed_reads_inline_unavailable': int(metadata == 'no-credit')}
     assert all(activity[k] - before[k] == v for k, v in expected_delta.items()), (before, activity, expected_delta)
     assert report['history']['fixed_reads_pending'] == report['history']['pending_fills'] == 0, report
     return dict(signal=metadata, resident_read_ns=warm_ns, metadata_ns=metadata_ns,
@@ -112,6 +124,8 @@ def main(cli, scratch, mode, tail, overflow, metadata):
         with cold.open('xb', buffering=0) as writer:
             assert writer.write(data) == len(data)
             os.fsync(writer.fileno())
+        if metadata:
+            os.setxattr(cold, ATTR_NAME, ATTR_VALUE)
         if tail:
             with with_tiny_tail.open('xb', buffering=0) as writer:
                 assert writer.write(data[:4 * CHUNK + 2047]) == 4 * CHUNK + 2047
@@ -130,7 +144,8 @@ def main(cli, scratch, mode, tail, overflow, metadata):
                         TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(2048 if tail else CHUNK),
                         TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                         TIDEFS_TEST_STALL_RELEASE=str(release))
-        pool.mount('fixed', '--read-only', '--active-worker-limit', '1' if mode == 'no-credit' else '3')
+        worker_limit = '1' if mode == 'no-credit' or metadata == 'no-credit' else '3'
+        pool.mount('fixed', '--read-only', '--active-worker-limit', worker_limit)
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
         with ExitStack() as readers, ThreadPoolExecutor(max_workers=2) as clients:
             hot = readers.enter_context(pool.file.open('rb', buffering=0)).fileno()
@@ -247,7 +262,7 @@ if __name__ == '__main__':
     p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
     p.add_argument('--tail', action='store_true', help='read exactly 2 KiB at EOF from a 4 KiB request')
     p.add_argument('--overflow', action='store_true', help='occupy both retained views before the held read')
-    p.add_argument('--metadata', choices=('resident', 'primed'),
+    p.add_argument('--metadata', choices=('resident', 'primed', 'foreign', 'same', 'aged', 'failed', 'no-credit'),
                    help='test owner metadata while the warm page stays resident')
     a = p.parse_args()
     if a.overflow and a.mode == 'no-credit':
