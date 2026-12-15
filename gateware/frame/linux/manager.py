@@ -63,7 +63,7 @@ def binding(selection):
     # imports. Never move a history to a different dataset or attachment.
     kind, = selection['export']
     fields = [selection[k] for k in ('card', 'owner', 'attachment', 'pool', 'dataset')]
-    if kind == 'QuorumFilesystem':
+    if kind in ('QuorumFilesystem', 'QuorumVolume'):
         fields.append(selection['export'][kind]['authority'])
     return json.dumps(['TideFS card handoff 1', kind, *fields], separators=(',', ':')).encode()
 
@@ -118,7 +118,8 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
     # The trusted supervisor certifies the prior card and DMA are isolated.
     # Never accept a default session or a hint from a guest or the MAC.
     retired = selection.pop('retired_session', None)
-    quorum = 'QuorumFilesystem' in selection['export']
+    kind, = selection['export']
+    quorum = kind in ('QuorumFilesystem', 'QuorumVolume')
     if quorum != bool(peer_args) or (quorum and retired is not None):
         raise ValueError('quorum history requires a quorum owner and does not accept local recovery')
     identity = binding(selection)
@@ -156,6 +157,8 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                 opened, = struct.unpack_from('<Q', ready)
                 if opened < floor:
                     raise ValueError('regressed opening pin')
+                if kind == 'QuorumVolume' and ready[36] != 2:
+                    raise ValueError('quorum volume requires single-block geometry')
                 save(fd, identity, session, opened, True)
                 board.sendall(ready + struct.pack('<Q', session) + key)
                 identity_sent = False

@@ -33,6 +33,9 @@ mod filesystem_guest;
 #[cfg(all(target_os = "linux", target_endian = "little"))]
 #[path = "cluster_filesystem_card.rs"]
 mod filesystem_card;
+#[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+#[path = "cluster_volume_card.rs"]
+mod volume_card;
 
 use tidefs_cluster::{
     ClusterPlacementPolicy, ClusterPoolConfig, ClusterPoolMessage, ClusterPoolOrchestrator,
@@ -137,6 +140,10 @@ pub enum ClusterCommand {
     /// Serve an admitted quorum filesystem on an inherited LiteX card frame port.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     FilesystemCard(filesystem_card::Args),
+
+    /// Serve an admitted quorum volume on an inherited LiteX card frame port.
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    VolumeCard(volume_card::Args),
 
     /// Provision host-local node credentials and shareable peer identities
     Identity {
@@ -436,6 +443,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::FilesystemCard(args) => {
             if let Err(e) = filesystem_card::run(args) {
                 cluster_message(format_args!("cluster filesystem-card: {e}"));
+                process::exit(1);
+            }
+        }
+        #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+        ClusterCommand::VolumeCard(args) => {
+            if let Err(e) = volume_card::run(args) {
+                cluster_message(format_args!("cluster volume-card: {e}"));
                 process::exit(1);
             }
         }

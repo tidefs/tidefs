@@ -22,6 +22,8 @@ from tap import bound_tap
 
 
 PORTS = ('block', 'file')
+QUORUM_PORTS = {'block': ('QuorumVolume', 'volume-card'),
+                'file': ('QuorumFilesystem', 'filesystem-card')}
 
 
 class LaunchRefused(ValueError):
@@ -88,9 +90,10 @@ def deployment(config, probe=False):
     for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
         port = config[key]
         selection = port['selection']
-        quorum = key == 'file' and 'QuorumFilesystem' in selection['export']
+        quorum_kind, _ = QUORUM_PORTS[key]
+        quorum = quorum_kind in selection['export']
         if quorum:
-            kind = 'QuorumFilesystem'
+            kind = quorum_kind
             authority = bytes(selection['export'][kind]['authority'])
             args = port['quorum_args']
             if (paired or 'root_fd' in port or 'frame_tap' in port or 'retired_session' in selection
@@ -98,9 +101,9 @@ def deployment(config, probe=False):
                     or not isinstance(args, list) or not args or not all(isinstance(arg, str) for arg in args)
                     or not Path(port['quorum_cli']).is_absolute()
                     or not os.access(port['quorum_cli'], os.X_OK)):
-                raise LaunchRefused('quorum file port requires a cold attachment, frame socket and quorum CLI')
+                raise LaunchRefused('quorum port requires a cold attachment, frame socket and quorum CLI')
         elif 'quorum_args' in port or 'quorum_cli' in port:
-            raise LaunchRefused('quorum settings require a quorum file selection')
+            raise LaunchRefused('quorum settings require a matching quorum selection')
         expected = config['map'][key]
         if (set(selection['export']) != {kind} or 'session' in selection or 'recovery' in selection
                 or bytes(selection['card']) != mac(expected['card_mac'])
@@ -191,14 +194,15 @@ def launch(config, fences, probe=False, replace_pair=False):
             return
         owners, reports = [], {}
         try:
-            for key, (selection, history, ethernet, root_fd, _) in zip(b'BF', ports, strict=True):
+            for name, key, (selection, history, ethernet, root_fd, _) in zip(PORTS, b'BF', ports, strict=True):
                 board, manager = socket.socketpair()
                 stack.enter_context(board)
                 with manager:
                     peer, args = config['peer'], ()
-                    if 'QuorumFilesystem' in selection['export']:
-                        peer = config['file']['quorum_cli']
-                        args = ['cluster', 'filesystem-card', *config['file']['quorum_args']]
+                    quorum_kind, command = QUORUM_PORTS[name]
+                    if quorum_kind in selection['export']:
+                        peer = config[name]['quorum_cli']
+                        args = ['cluster', command, *config[name]['quorum_args']]
                     worker = start_manager(peer, history, selection, root if root_fd is not None else b'',
                                            manager, ethernet, peer_args=args)
                     reports[key] = stack.enter_context(worker)
