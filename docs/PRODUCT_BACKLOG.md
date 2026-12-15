@@ -60892,6 +60892,11 @@ board console. The Linux carrier checked launcher and owner credentials,
 synced both devices, and read the retained data after cold reattach. A
 missing second interface sent no command and changed neither Pool nor history.
 
+**Taken — FPGA gateware maintainer: check both quorum card histories before startup.**
+Refuse an already busy, damaged or mismatched quorum history before starting
+either storage worker. Keep the manager's later lock and authority checks,
+and do not change grant, serial boot or handback semantics.
+
 The SUME launcher checked both inherited raw Ethernet bindings before
 admission. Swapped, unbound, wrong-protocol and outgoing-copy-enabled
 sockets sent no board command and changed neither Pool nor history.
