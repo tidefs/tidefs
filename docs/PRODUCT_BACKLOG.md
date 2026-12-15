@@ -7771,6 +7771,11 @@ The owner supplies the Pool UUID and the removed dataset ID. The CLI checks
 the target, force flag, and single detached deletion, and does not print
 receipts on failure. Text and offline destruction are unchanged.
 
+**Taken — snajpagent a013, identify the removed filesystem in offline destroy JSON.**
+Use the dataset ID returned by the offline destroy in `tidefsctl`. Verify
+that the receipt distinguishes the removed filesystem from a same-name
+replacement. Leave the live route and the text output unchanged.
+
 **Live volume destroy JSON confirms the Pool and logical removal.**
 Both owner paths report the opened Pool UUID. The CLI checks the requested
 volume and confirms one logical deletion, not secure erasure. The Linux
