@@ -821,13 +821,17 @@ pub fn check_detached_filesystem_destroy(
     if !runtime.dataset_catalog().contains("root") {
         require_no_raw_filesystem_root_slots(runtime.pool())?;
     }
-    let has_zero_link_inode = recovery::load_canonical_committed_state_for_dataset(
+    let (state, _) = recovery::load_canonical_committed_state_for_dataset(
         runtime, dataset_id, root_authentication_key,
-    )?
-    .0
-    .inodes
-    .values()
-    .any(|inode| inode.nlink == 0);
+    )?;
+    // The catalog can omit a retained snapshot that the signed root still owns.
+    if state.snapshots.values().any(snapshot::snapshot_record_retains_data) {
+        return Err(FileSystemError::CorruptState {
+            reason: "authenticated filesystem still retains snapshots or clones; reconcile snapshot authority before destroy",
+        });
+    }
+    let has_zero_link_inode = state.inodes.values().any(|inode| inode.nlink == 0);
+    drop(state);
     let keys = FilesystemObjectKeyspace::new(dataset_id);
     let pool = runtime.pool();
     let raw = pool.raw_primary_store();

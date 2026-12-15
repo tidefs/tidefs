@@ -31,6 +31,14 @@ Theorem force_never_overrides_filesystem_destroy_prerequisites force mounted chi
   admits_filesystem_destroy_target force mounted children snapshots = false.
 Proof. destruct mounted, children, snapshots; simpl; intuition discriminate. Qed.
 
+Definition admits_authenticated_snapshot_state (snapshots clones : bool) :=
+  negb (snapshots || clones).
+
+Theorem retained_authenticated_snapshot_refuses_destroy snapshots clones :
+  snapshots = true \/ clones = true ->
+  admits_authenticated_snapshot_state snapshots clones = false.
+Proof. destruct snapshots, clones; simpl; intuition discriminate. Qed.
+
 (* A mounted owner supplies the exclusive claim, not authentication for a
    different detached filesystem selected through the shared catalog. *)
 Theorem live_owner_still_requires_detached_authentication quiet leaf admitted recovered :
