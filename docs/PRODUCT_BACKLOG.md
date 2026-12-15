@@ -55992,6 +55992,10 @@ reply was held. A saved rename still had to finish confirmation before
 the holder returned its grant. Both phases retain the shared retry
 budget. Mount-wide `SYNCFS` was not exercised on the test kernel.
 
+**Taken — session 6952, verify native clustered FUSE stop during `SYNCFS`.**
+Repeat the held-barrier test on a kernel that forwards `SYNCFS`. Check the
+kernel request and reply as well as exact grant return and successor data.
+
 The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
 sent `SIGINT` after grant acquisition. The older CLI still called
 `mount(2)`; the current CLI returned the unused grant without trying
