@@ -7017,6 +7017,12 @@ chunks retained their exact receipts, but no selected manifest, intent, or
 reclaim-queue row covered them. The file-data batch itself made those
 receipts durable; the fixture added no Store sync. Production is unchanged.
 
+**Taken — snajpagent a013, bind the trial's buffered writeback batch to its dataset.**
+On the private ordinary singleton trial, bind fresh descriptor and chunk
+receipts in the existing dependent data batch. Check cold byte recovery
+and exact pending ownership on both sides of selection. Do not change
+stock publication, mapped formats, or native intent admission.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
