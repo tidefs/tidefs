@@ -911,6 +911,8 @@ pub use device_removal::{
 };
 pub mod error;
 pub mod io_scheduler;
+#[cfg(target_os = "linux")]
+pub mod host_write_ingress;
 pub mod pool;
 pub mod pool_exporter;
 pub mod scrub;

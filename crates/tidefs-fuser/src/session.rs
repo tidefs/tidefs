@@ -364,8 +364,30 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let mut prefer_kernel = false;
         loop {
-            if let Some(fd) = stop {
+            #[cfg(target_os = "linux")]
+            let completion = self.dispatch.filesystem.completion_fd();
+            #[cfg(target_os = "linux")]
+            if let Some(completion) = completion {
+                use crate::channel::ReceiverReady;
+                match self.ch.completion_ready(stop, completion, prefer_kernel)? {
+                    ReceiverReady::Stop => break,
+                    ReceiverReady::Kernel => prefer_kernel = false,
+                    ReceiverReady::Completion => {
+                        let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        self.dispatch.filesystem.collect_completion();
+                        prefer_kernel = true;
+                        continue;
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            let wait_for_stop = completion.is_none();
+            #[cfg(not(target_os = "linux"))]
+            let wait_for_stop = true;
+            if let Some(fd) = stop.filter(|_| wait_for_stop) {
                 if !self.ch.request_ready(fd)? {
                     break;
                 }

@@ -2176,6 +2176,20 @@ fn prepare_mount(
     if !config.mount_authority.is_cluster_authorized() {
         adapter = adapter.with_local_linux_request_flags();
     }
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_WRITE_INGRESS") {
+        if !mount || !managed_root || snapshot_export || writable_block_sibling
+            || effective_mode.read_only || effective_mode.writeback_cache
+            || config.mount_authority.is_cluster_authorized()
+        {
+            return Err("experimental WRITE ingress requires a local managed writable FUSE root without writeback cache".into());
+        }
+        let slot = std::env::var("TIDEFS_EXPERIMENT_WRITE_SLOT").ok().and_then(|n| n.parse().ok())
+            .ok_or("experimental WRITE ingress requires a funded slot")?;
+        adapter.enable_hosted_write_ingress(std::path::Path::new(&directory), slot)
+            .map_err(|error| format!("reserve shared WRITE ingress: {error}"))?;
+    }
+
 
     if !effective_mode.read_only {
         adapter = adapter

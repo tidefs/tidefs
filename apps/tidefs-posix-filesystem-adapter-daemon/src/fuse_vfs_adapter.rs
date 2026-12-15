@@ -3262,6 +3262,12 @@ enum FixedReadRoute {
     MetadataBuffered,
 }
 
+#[path = "hosted_ingress.rs"]
+#[cfg(target_os = "linux")]
+mod hosted_ingress;
+#[cfg(target_os = "linux")]
+use hosted_ingress::HostedIngress;
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3318,6 +3324,8 @@ pub struct FuseVfsAdapter {
     /// Background scheduler for deferred maintenance services (writeback, cleaning, compaction).
     background_scheduler: Arc<Mutex<Option<BackgroundScheduler>>>,
     request_demand: Option<Arc<AtomicBool>>,
+    #[cfg(target_os = "linux")]
+    hosted_ingress: Option<HostedIngress>,
 
     /// When true, the kernel writeback cache is active. FUSE_WRITE_CACHE
     /// flagged writes are accepted and routed through the dirty-page tracker.
@@ -3446,6 +3454,8 @@ impl FuseVfsAdapter {
             writeback_cache: Arc::new(Mutex::new(WritebackInodeCache::new(1024))),
             background_scheduler: Arc::new(Mutex::new(None)),
             request_demand: None,
+            #[cfg(target_os = "linux")]
+            hosted_ingress: None,
             guest_transport: false,
             local_linux_request_flags: false,
             read_only: false,
@@ -10106,6 +10116,21 @@ impl Filesystem for FuseVfsAdapter {
         self.request_demand.clone()
     }
 
+    #[cfg(target_os = "linux")]
+    fn defers_write(&self) -> bool {
+        self.hosted_ingress.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.hosted_ingress.as_ref()?.completion_fd()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn collect_completion(&mut self) {
+        self.collect_hosted_write();
+    }
+
     fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
         // Capability negotiation per docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md
         // Use raw u32 values because fuser::consts items are feature-gated.
@@ -10205,6 +10230,10 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        #[cfg(target_os = "linux")]
+        if let Some(lane) = self.hosted_ingress.as_mut() {
+            lane.stop();
+        }
         #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);
         // The FUSE loop will admit no more jobs. Let the captured member
@@ -10715,18 +10744,13 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
 
-        let result = self.dispatch_write_with_request_flags(
-            &ctx,
-            ino,
-            fh,
-            offset,
-            data,
-            WriteDispatchFlags {
-                write: write_flags,
-                request_open: flags as u32,
-                host_callback: true,
-            },
-        );
+        let flags = WriteDispatchFlags { write: write_flags, request_open: flags as u32, host_callback: true };
+        #[cfg(target_os = "linux")]
+        if self.hosted_ingress.is_some() {
+            self.post_hosted_write(req, ino, fh, offset, data, ctx, flags, reply, _start);
+            return;
+        }
+        let result = self.dispatch_write_with_request_flags(&ctx, ino, fh, offset, data, flags);
         if diagnostic {
             eprintln!(
                 "tidefs-diagnostic: fuse write end unique={} ino={} fh={} status={} errno={:?} elapsed_ms={}",

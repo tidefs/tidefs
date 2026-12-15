@@ -4,6 +4,9 @@ use libc::{c_int, c_void, size_t};
 
 use crate::reply::ReplySender;
 
+#[cfg(target_os = "linux")]
+pub(crate) enum ReceiverReady { Stop, Kernel, Completion }
+
 /// A raw communication channel to the FUSE kernel driver
 #[derive(Debug)]
 pub struct Channel(Arc<File>);
@@ -54,6 +57,28 @@ impl Channel {
                 // Let the normal receive path interpret disconnect or abort.
                 return Ok(true);
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn completion_ready(
+        &self, stop: Option<BorrowedFd<'_>>, completion: BorrowedFd<'_>, prefer_kernel: bool,
+    ) -> io::Result<ReceiverReady> {
+        let mut fds = [stop.map_or(-1, |fd| fd.as_raw_fd()), self.0.as_raw_fd(), completion.as_raw_fd()]
+            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        loop {
+            // SAFETY: poll writes only to the stack array of live borrowed descriptors.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted { continue; }
+                return Err(error);
+            }
+            if fds[0].revents & libc::POLLIN != 0 { return Ok(ReceiverReady::Stop); }
+            if fds[0].revents != 0 { return Err(io::Error::other("FUSE stop descriptor failed")); }
+            if fds[1].revents != 0 && (prefer_kernel || fds[2].revents == 0) {
+                return Ok(ReceiverReady::Kernel);
+            }
+            if fds[2].revents != 0 { return Ok(ReceiverReady::Completion); }
         }
     }
 

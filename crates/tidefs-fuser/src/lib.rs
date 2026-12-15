@@ -432,6 +432,22 @@ pub trait Filesystem {
         None
     }
 
+    /// READ or WRITE completion held by the native receiver, if present.
+    #[cfg(target_os = "linux")]
+    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+
+    /// Collect a ready native completion without waiting on the provider.
+    #[cfg(target_os = "linux")]
+    fn collect_completion(&mut self) {}
+
+    /// Register the original kernel WRITE for interruption before deferring it.
+    #[cfg(target_os = "linux")]
+    fn defers_write(&self) -> bool {
+        false
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object
