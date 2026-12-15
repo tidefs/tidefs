@@ -667,6 +667,37 @@ page helps cold buffered attribute listings enough to justify the extra
 work on names-only listings. The trace does not justify changing strict
 cache lifetimes.
 
+### Compare adaptive and full directory plus
+
+On Linux 7.0.0-44, compare `tidefs/tidefs@f72f899712` with a trial that
+omits `READDIRPLUS_AUTO` only for a fixed, buffered host mount with
+kernel directory retention. Both builds still negotiate
+`DO_READDIRPLUS`. They use the same read-only Pool member and 1,024-file
+fixture. Each of eight paired rounds takes two fresh mounts per build
+and listing type. It measures the first listing and four warm repeats
+per mount, without tracing. A separate trace checks the request mix and
+wire lengths. Across 64 timing batches and 16 traced listings, the
+fixture checked 344,064 entries, including type, mode, size, and link
+count in the attribute case.
+
+| First listing | Adaptive median | Adaptive p95 | Full plus median | Full plus p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Names only | 3.28 ms | 3.91 ms | 8.14 ms | 11.25 ms |
+| With attributes | 179.16 ms | 213.31 ms | 181.35 ms | 213.13 ms |
+
+The full-plus build sent nine `READDIRPLUS` requests for each first
+buffered listing and no plain `READDIR`. First attribute listings still
+sent 1,025 `LOOKUP` and 1,026 `GETATTR`, just as with adaptive plus.
+The sum of request and reply lengths for those four opcodes increased
+from 658,112 to 723,648 bytes. For names only it rose from 140,992 to
+255,680 bytes. These counts exclude open, release, and traffic outside
+the test process. Strict traces matched the baseline. Both builds
+retained warm buffered listings and attributes in the kernel.
+
+The trial did not reduce attribute requests and slowed first names-only
+listings. TideFS keeps adaptive plus. These measurements do not identify
+why the kernel still resolves the child attributes after full plus.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

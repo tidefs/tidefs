@@ -574,6 +574,16 @@ Pool-owned resident bytes or owner cache hits. Verify exact rows and seek
 cookies, a warm private listing refused to another user, and a writable
 rename followed by a fresh read-only import.
 
+### Keep adaptive directory-plus negotiation
+
+A fixed buffered trial withheld `READDIRPLUS_AUTO` but kept
+`DO_READDIRPLUS`. Linux requested plus for all nine directory pages,
+yet issued the same per-child lookups and attribute requests as with
+adaptive plus. The bigger replies made the first names-only listing
+slower. Keep the existing negotiation. Before trying another page
+policy, establish which child entries the kernel accepts and why a
+subsequent attribute query still needs the owner.
+
 ### Close a clean reader without a synchronous flush
 
 At `tidefs/tidefs@f267c41c9`, an open, read and close can hit in Linux

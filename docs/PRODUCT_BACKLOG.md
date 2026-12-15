@@ -32845,10 +32845,13 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, fixed directory always-plus trial.**
-Try withholding adaptive plus only for fixed, buffered Linux imports.
-Require fewer attribute requests, unchanged strict negotiation, and no
-material fresh names-only regression before landing runtime behavior.
+**Rejected — full plus pages do not cut per-child attribute requests.**
+The [mounted trial](../validation/local-read-progress/README.md#compare-adaptive-and-full-directory-plus)
+replaced all plain pages with plus pages on the fixed buffered mount, but
+kept the same 2,051 lookup and attribute requests. Median first names-only
+latency rose from 3.28 to 8.14 ms. Keep adaptive negotiation. Determine
+why the kernel still requests child attributes before trying another
+page-policy change.
 
 **Measured — first directory attribute listings alternate plus and plain pages.**
 Across four [mount-cold traces](../validation/local-read-progress/README.md#trace-the-first-directory-listing),
