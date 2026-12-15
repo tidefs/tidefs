@@ -42662,6 +42662,18 @@ profiles, all short; named flushes continued and cold recovery was exact.
 Combined log SHA-256 `9531827482a90096559c122a4318c96e2c43feb35f911f6a1230e50c2b709c3d`.
 Neither control qualifies a release or changes the default grain.
 
+The private Pool implementation passed a 64 MiB Linux loop-device test.
+It selected the exact leaf and parent receipt generations with the root,
+refused a quote that fit staging but would have spent the successor reserve,
+and fenced on an injected pre-selection verification error. Reopening kept
+the old root and no tentative objects. The new owner skipped the old
+receipt reservation, rejected the stale plan, and selected a freshly
+signed candidate whose data and generations matched on read-only reopen.
+Log SHA-256 `67cc28c1713ef00d6730bf45c5f8c071d6daa515d8b50d38ba47307216c4915a`.
+This verifies Pool selection, not the mounted file writer. The next test
+must supply the actual filesystem content manifest, signed transaction,
+and peer claims through the mounted owner. No runtime change shipped.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
