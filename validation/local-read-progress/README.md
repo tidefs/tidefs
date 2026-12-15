@@ -838,6 +838,38 @@ does not remove the remaining directory and child revalidation. The
 batch timings varied across rounds; use the trace to attribute requests,
 not to infer owner processing time. No runtime policy changed.
 
+### Time strict descriptor-relative stat stages
+
+Run `strict-stat-stages.py TIDEFSCTL SCRATCH` in the private Linux mount
+namespace with tracefs available. The fixture primes 128 files and
+stats them relative to an open directory descriptor. It alternates
+traced and untraced batches and verifies file type, mode, size, and
+link count. It measures the actual FUSE requests on a monotonic clock:
+request send, completion of the daemon read, entry to the daemon's
+reply syscall, kernel request completion, and caller scheduling.
+
+Two runs on Linux 7.0.0-44 with `tidefs/tidefs@258a6c39cc` checked 5,120
+stats, including 2,048 traced strict stats and 512 traced buffered
+controls. Every traced strict stat sent the directory `GETATTR`, child
+`LOOKUP`, and child `GETATTR` in that order. The buffered controls sent
+no FUSE request during the stat batch. The table gives the range across
+the two runs, each reported as the median of four traced batch medians.
+Times are in microseconds.
+
+| Request | Send to daemon read | Daemon read to reply submission | Reply submission to kernel completion | Kernel completion to caller scheduled |
+| --- | ---: | ---: | ---: | ---: |
+| Directory `GETATTR` | 136.5–193.0 | 14.0 | 4.0–5.0 | 139.8–181.2 |
+| Child `LOOKUP` | 133.5–198.0 | 25.5–26.0 | 5.0 | 125.8–161.0 |
+| Child `GETATTR` | 128.8–218.8 | 13.5–14.5 | 4.0–5.0 | 125.5–188.0 |
+
+The owner read-to-reply interval was smaller than either handoff for
+all three requests in both runs. The handoff intervals include time
+outside the daemon; the trace does not isolate a particular scheduler
+or queue as the cause. Untraced strict syscall batch medians ranged
+from 0.91 to 4.55 ms on this guest. Use these results for attribution,
+not as a steady-state latency baseline or a claim about a different
+carrier. Strict coherence is unchanged.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the

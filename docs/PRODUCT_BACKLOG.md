@@ -32902,9 +32902,13 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
-**Taken — session 1550, strict descriptor-stat latency attribution.**
-Time the warm strict descriptor-relative requests at the kernel and
-daemon boundaries before selecting another cache change.
+**Measured — strict descriptor-relative stat spends more time on request delivery than in the owner.**
+The [mounted stage trace](../validation/local-read-progress/README.md#time-strict-descriptor-relative-stat-stages)
+matched 6,144 requests across two runs. For each of the three requests
+per stat, median time before the daemon read and time after completion
+before the caller resumed exceeded median daemon read-to-reply time.
+The host timings varied widely. This does not justify another inode
+cache tuning pass or a change to strict coherence.
 
 **Measured — a directory descriptor removes repeated path walks in strict listings.**
 The [mounted trace](../validation/local-read-progress/README.md#attribute-strict-directory-stat-requests)
