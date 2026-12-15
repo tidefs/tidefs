@@ -1042,7 +1042,7 @@ fn resize_exported_volume(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    finish_offline_dataset_edit(format_args!("resize committed"), resized, owner.export_offline())
+    finish_offline_dataset_edit(|_| "resize committed".into(), resized, owner.export_offline())
 }
 
 #[cfg(test)]
@@ -1832,7 +1832,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         if needs_reopen {
             return Err(recover(owner, created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
-        finish_offline_dataset_edit(format_args!("dataset creation committed"), created, owner.export_offline())
+        finish_offline_dataset_edit(|_| "dataset creation committed".into(), created, owner.export_offline())
     })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     let created = format!("{} '{full_path}' created in pool '{}'", object_type.label(), target.pool);
@@ -2011,6 +2011,7 @@ fn edit_offline_dataset<A, T>(
     live_args: LivePoolAdminArgs,
     validate: impl FnOnce(&PoolRuntime) -> Result<A, String>,
     edit: impl FnOnce(&mut PoolRuntime, A) -> Result<T, String>,
+    completed: impl FnOnce(&T) -> String,
 ) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2086,21 +2087,24 @@ fn edit_offline_dataset<A, T>(
     if needs_reopen {
         return Err(recover(owner, edited.err().unwrap_or_else(|| format!("{operation} requires reopen"))));
     }
-    finish_offline_dataset_edit(format_args!("{operation} committed"), edited, owner.export_offline())
+    finish_offline_dataset_edit(completed, edited, owner.export_offline())
 }
 
 fn finish_offline_dataset_edit<T>(
-    completed: std::fmt::Arguments<'_>,
+    completed: impl FnOnce(&T) -> String,
     edited: Result<T, String>,
     exported: Result<(), tidefs_pool_import::ImportError>,
 ) -> Result<T, String> {
     match (edited, exported) {
         (result, Ok(())) => result,
         (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
-            let edit = result.err().unwrap_or_else(|| completed.to_string());
+            let edit = match result {
+                Ok(value) => completed(&value),
+                Err(error) => error,
+            };
             Err(format!("{edit}; {error}; inspect the local import claim before re-importing the Pool"))
         }
-        (Ok(_), Err(error)) => Err(format!("{completed} but Pool export failed: {error}")),
+        (Ok(value), Err(error)) => Err(format!("{} but Pool export failed: {error}", completed(&value))),
         (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
     }
 }
@@ -2145,6 +2149,7 @@ fn rename_offline_dataset(
         source, object_type, "rename", devices, false, live_args,
         |runtime| inspect_offline_rename(runtime, &source.dataset, destination),
         |runtime, parent| rename_admitted_dataset(runtime, &source.dataset, destination, parent),
+        |_| "rename committed".into(),
     )
 }
 
@@ -2854,7 +2859,7 @@ fn update_offline_volume_properties(
         });
     }
     let completed = if matches!(result, Ok(false)) { "property unchanged after recovery" } else { "property committed" };
-    finish_offline_dataset_edit(format_args!("{completed}"), result.map(|_| ()), owner.export_offline())
+    finish_offline_dataset_edit(|_| completed.into(), result.map(|_| ()), owner.export_offline())
 }
 
 fn with_offline_filesystem_mutation<T>(
@@ -2976,7 +2981,7 @@ fn with_offline_filesystem_mutation<T>(
         });
     }
     let completed = if matches!(result, Ok((_, false))) { "unchanged after recovery" } else { "committed" };
-    finish_offline_dataset_edit(format_args!("filesystem {operation} {completed}"), result.map(|(report, _)| report), owner.export_offline())
+    finish_offline_dataset_edit(|_| format!("filesystem {operation} {completed}"), result.map(|(report, _)| report), owner.export_offline())
 }
 
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
@@ -3039,6 +3044,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             live_args,
             |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
             |runtime, ()| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
+            |_| "destroy committed".into(),
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         let reclaim = volume_reclaim_line(&result.reclaim);
         let id = result.dataset_id.to_string();
@@ -3093,6 +3099,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             let deleted = runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;
             Ok((admission, deleted))
         },
+        |(_, deleted)| format!("filesystem '{}/{name}' ({deleted}) logically destroyed", target.pool),
     )
     .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 

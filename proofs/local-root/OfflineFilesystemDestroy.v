@@ -160,6 +160,19 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_filesystem_destroy_receipt_names_deleted_filesystem.
 
+(* Export failure can report a confirmed deletion, but a failed or
+   uncertain selection has no committed identity to report. *)
+Definition destroy_export_failure_identity {Identity : Type}
+    (committed : option Identity) (requires_reopen exported : bool) :=
+  if requires_reopen || exported then None else committed.
+
+Theorem failed_export_names_only_a_confirmed_destroyed_filesystem
+    {Identity : Type} (deleted : Identity) :
+  destroy_export_failure_identity (Some deleted) false false = Some deleted /\
+  destroy_export_failure_identity (@None Identity) false false = None /\
+  destroy_export_failure_identity (Some deleted) true false = None.
+Proof. repeat split. Qed.
+
 Section DetachedRetirement.
 
 (* Birth identifies an exact object incarnation, not just its hash key.
