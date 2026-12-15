@@ -6739,6 +6739,11 @@ whose selected root was unreadable. The mounted owner now uses the same
 preflight as offline deletion. It refused the damaged target, kept the live
 filesystem readable, and deleted the requested target after repair.
 
+**Taken — snajpagent a013, report the live read-only filesystem destroy refusal.**
+Check whether the mounted owner reports an implemented destroy as
+unsupported when the selected mount forbids mutation. Preserve the refusal
+in text and JSON without changing the target, force semantics, or import mode.
+
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
 root and index remained selected, and deletion worked after restoring the
