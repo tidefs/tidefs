@@ -6965,11 +6965,13 @@ preserved a same-named replacement. Trial commits `85a5fd1909` and
 `29e64dcb62` leave active recovery of abandoned attempts and mounted capacity
 unproven. Production remains unchanged.
 
-**Taken — snajpagent a013, measure the overwrite receipt trial on Linux FUSE.**
-Exercise the covered full-rewrite path through `FALLOC_FL_COLLAPSE_RANGE`,
-not an ordinary write that bypasses it. Verify the resulting bytes after
-reopen and compare syscall-plus-fsync latency with the same build and
-payload custody disabled. This does not qualify stock mounted writes.
+**Ordinary Linux FUSE writes bypass the overwrite receipt trial.**
+On Linux `6.8.0-147-generic`, collapse and insert both returned
+`EOPNOTSUPP` and left the original file exact. A normal `pwrite` and
+`fsync` on the same named mount reopened with exact new bytes, but that
+path uses the mounted writeback carrier, not the trial's `replace_content`.
+No timing comparison was run. Keep the trial off; the mounted gate needs
+ownership on ordinary writeback rather than a new FUSE operation.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

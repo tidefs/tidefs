@@ -1608,6 +1608,16 @@ exact receipts pending. This leaves an active filesystem's abandoned attempts
 unresolved: they can block frontier progress until exact retirement. The
 bounded reads also need a mounted latency check before any enablement.
 
+The trial's `replace_content` path is not a Linux FUSE timing carrier.
+The adapter rejects collapse and insert; both returned `EOPNOTSUPP` on a
+file-backed named mount without changing the file. Ordinary `pwrite` and
+`fsync` reopened with exact new bytes but bypassed the trial. Do not enable
+those modes to benchmark it. To qualify mounted reuse, first prove receipt
+ownership at the existing ordinary writeback payload barrier. Keep the
+owner that selects the current root and queue, and account for a durable
+intent before considering its payload abandoned. Require an observable
+owned birth on the mounted path before comparing latency or refill below.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
