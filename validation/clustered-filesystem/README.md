@@ -402,11 +402,14 @@ recovery of the unused grant.
 | --- | --- |
 | Minority through cleanup, then cold followers | `f6b4b53e319d87f6d6464679f6c8289866c55347d833da1eec6095ae133989a6` |
 
-Pass `--mount-refused` to test grant return when Linux rejects FUSE
-setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
-holder's private mount namespace only. The command must report the
-setup error, then let a distinct enrolled holder mount with the real
-FUSE device and read the unchanged file.
+Run `--mounted --mount-refused` in a private mount namespace to check
+grant return after Linux refuses attachment. The fixture removes the
+first holder's empty target immediately before libfuse calls `mount(2)`
+and checks that the syscall returns `ENOENT`. All three journals must
+record one acquisition, one recall, and one release for the unused grant.
+A distinct holder must then mount, read the unchanged file, and return
+its grant. The old `/dev/null` fixture passed without reaching the mount
+syscall: device preflight rejected it before grant acquisition.
 
 Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
 descriptor, minority refusal, cold readback and committed grant return.

@@ -1836,26 +1836,42 @@ def main():
                 print('successor read exact bytes and returned its grant', flush=True)
             return
         if args.mount_refused:
+            require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                    'mount refusal test needs a private mount namespace')
             target, argv = mount_cmd(1)
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
-            # /dev/null passes the adapter's character-device check but Linux
-            # will not accept it as a FUSE connection. Limit the substitution
-            # to this one child; the successor uses the real FUSE device.
-            failed = sp.run(['unshare', '--mount', '--propagation', 'private',
-                             'sh', '-ec', 'mount --bind /dev/null /dev/fuse; exec "$@"',
-                             'fuse-refusal', args.cli, *argv],
-                            capture_output=True, timeout=16, check=False)
-            print(f'kernel mount refusal: {failed.stderr.decode(errors="replace").strip()}', flush=True)
+            floor = max(boundary(i)['committed']['index'] for i in SLOTS)
+            marker = args.work / 'mount-syscall-result'
+            env = gate_environment(args.work / 'unused-arm', marker, args.work / 'unused-resume')
+            env['TIDEFS_TEST_FUSE_REFUSE_TARGET'] = str(target.resolve(strict=True))
+            failed = sp.run([args.cli, *argv], env=env, capture_output=True, timeout=40, check=False)
             require(failed.returncode == 1 and not target.is_mount(), 'failed FUSE setup served a mount')
-            target, argv = mount_cmd(2)
-            with (args.work / 'holder-2.log').open('wb') as out:
-                client = sp.Popen([args.cli, *argv], stdout=out, stderr=out)
-            log = args.work / 'holder-2.log'
+            require(marker.exists() and marker.read_text().split() == ['-1', str(errno.ENOENT)],
+                    f'did not observe kernel ENOENT: {failed.stderr!r}')
+            message = failed.stderr.decode(errors='replace').strip()
+            match = re.search(r'; writer grant 1 returned at committed index (\d+)$', message)
+            require(match is not None, f'missing exact unused release: {message}')
+            release = int(match[1])
+            wait_for(lambda: all(boundary(i)['committed']['index'] >= release for i in SLOTS),
+                     'voters did not settle on the unused release')
+            for i in SLOTS:
+                history = [(term, index, payload) for term, index, payload in
+                           journal_commands(journal(i), committed_only=True) if index > floor]
+                require([p[:6] for _, _, p in history] == [b'TDLG\x01\x08', b'TDLG\x01\x05', b'TDLG\x01\x06'],
+                        f'voter {i}: expected one acquisition, recall and release')
+                _, acquisition, attempt = history[0]
+                require(attempt[8:40] == bytes.fromhex(POOL + FS)
+                        and attempt[48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
+                        and attempt[80:] == certificate('w1.der').read_bytes(),
+                        f'voter {i}: wrong acquisition')
+                (term, recall, _), (release_term, index, payload) = return_history(i, acquisition)
+                require(index == release and release_term == term
+                        and payload[80:104] == struct.pack('<QQQ', term, 1, recall)
+                        and payload[104:] == certificate('w1.der').read_bytes(),
+                        f'voter {i}: wrong release')
+            print(f'kernel mount refused with ENOENT; unused grant returned at {release}', flush=True)
+            target, client, log = start_mount(2)
             mounted.append((target, client, log))
-            def ready_successor():
-                require(client.poll() is None, f'unused grant blocked replacement: {log.read_text()}')
-                return target.is_mount()
-            wait_for(ready_successor, 'replacement failed to mount', seconds=16)
             require((target / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
             sp.run(['umount', target], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')

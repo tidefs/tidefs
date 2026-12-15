@@ -55454,10 +55454,10 @@ now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
 rules are unchanged. The intermittent successor setup failure remains unexplained.
 
-**Taken — session 6952, repair the clustered FUSE kernel-refusal regression.**
-Trigger a real Linux mount failure after grant acquisition without
-substituting a foreign `/dev/fuse`. Verify exact unused-grant return and
-successor readback; do not change product behavior.
+The [kernel-refusal fixture](../validation/clustered-filesystem/README.md#enrolled-voters)
+now checks a real `ENOENT` from `mount(2)` after grant acquisition. All
+three voters recorded the unused grant's release at index 6, and a
+successor read the exact bytes. The old fixture stopped at device preflight.
 
 **Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
 stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),

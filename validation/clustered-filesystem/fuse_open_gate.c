@@ -2,10 +2,12 @@
 /* Hold a selected kernel request between receive and dispatch in the test holder. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <linux/fuse.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -85,5 +87,30 @@ int stat64(const char *path, struct stat64 *out)
     int result = real_stat64(path, out);
     if (result == 0)
         hold_setup(path);
+    return result;
+}
+
+/* Remove the fixture's empty target after libfuse resolves it. Record
+   the real syscall result rather than injecting an error. */
+int mount(const char *source, const char *target, const char *type,
+          unsigned long flags, const void *data)
+{
+    int (*real_mount)(const char *, const char *, const char *, unsigned long, const void *) =
+        dlsym(RTLD_NEXT, "mount");
+    if (!real_mount)
+        _exit(80);
+    const char *refuse = getenv("TIDEFS_TEST_FUSE_REFUSE_TARGET");
+    if (!refuse || !type || (strcmp(type, "fuse") && strncmp(type, "fuse.", 5)) ||
+        strcmp(target, refuse))
+        return real_mount(source, target, type, flags, data);
+    const char *held = getenv("TIDEFS_TEST_FUSE_OPEN_HELD");
+    if (!held || rmdir(target))
+        _exit(81);
+    int result = real_mount(source, target, type, flags, data);
+    int saved = errno;
+    FILE *marker = fopen(held, "wx");
+    if (!marker || fprintf(marker, "%d %d\n", result, saved) < 0 || fclose(marker))
+        _exit(82);
+    errno = saved;
     return result;
 }
