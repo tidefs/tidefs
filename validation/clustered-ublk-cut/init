@@ -3033,6 +3033,12 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
     fi
     case "$mode" in
         write-zeroout|read-zeroout) :;;
+        read)
+            if [ "$measure_read" = 1 ]; then
+                consumer measure-read /dev/ublkb0 "$count" || { cat /holder.log; fail 'direct read measurement'; }
+            else
+                consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
+            fi;;
         *) consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; };;
     esac
     if [ "$mode" = write-retire ]; then

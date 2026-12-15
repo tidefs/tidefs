@@ -167,6 +167,69 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
     return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
 }
+
+static int compare_ns(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Both carriers use this binary and the managed writer's exact seed bytes. */
+static int measure_reads(const char *disk, unsigned count, int seed) {
+    enum { SAMPLES = 64, WARM_SET = 8 };
+    int fd = open(disk, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open measured disk", FIRST);
+    uint64_t capacity = 0;
+    int ro = 0;
+    if (ioctl(fd, BLKGETSIZE64, &capacity) || ioctl(fd, BLKROGET, &ro))
+        fail("measured disk geometry", FIRST);
+    if (capacity != (uint64_t)CAPACITY * BLOCK || ro != !seed) {
+        errno = EINVAL;
+        fail("wrong measured disk capacity or access mode", FIRST);
+    }
+    if (seed) {
+        for (unsigned i = 0; i < count; ++i) {
+            pattern(FIRST + i);
+            direct_block(fd, FIRST + i, 1, expected);
+        }
+        if (fdatasync(fd)) fail("sync seed", FIRST);
+    } else {
+        uint64_t ns[2][SAMPLES], elapsed[2];
+        unsigned sizes[] = {count, SAMPLES};
+        unsigned warm = count < WARM_SET ? count : WARM_SET;
+        _Alignas(BLOCK) unsigned char page[BLOCK];
+        for (unsigned phase = 0; phase < 2; ++phase) {
+            if (phase) {
+                for (unsigned i = 0; i < warm; ++i) {
+                    pattern(FIRST + i);
+                    direct_block(fd, FIRST + i, 0, expected);
+                }
+            }
+            uint64_t start = monotonic_ns();
+            for (unsigned i = 0; i < sizes[phase]; ++i) {
+                uint64_t block = FIRST + (phase ? i % warm : i);
+                pattern(block);
+                uint64_t begin = monotonic_ns();
+                ssize_t n = pread(fd, page, sizeof page, (off_t)(block * BLOCK));
+                ns[phase][i] = monotonic_ns() - begin;
+                if (n != BLOCK || memcmp(page, expected, BLOCK)) {
+                    if (n >= 0) errno = n == BLOCK ? EILSEQ : EIO;
+                    fail("measured direct read", block);
+                }
+            }
+            elapsed[phase] = monotonic_ns() - start;
+        }
+        for (unsigned phase = 0; phase < 2; ++phase) {
+            unsigned n = sizes[phase];
+            qsort(ns[phase], n, sizeof ns[phase][0], compare_ns);
+            printf("CUT-READ-TIME %s %u %llu %llu\n", phase ? "warm" : "cold", n,
+                   (unsigned long long)elapsed[phase],
+                   (unsigned long long)ns[phase][(95 * n + 99) / 100 - 1]);
+        }
+    }
+    if (close(fd)) fail("close measured disk", FIRST);
+    return fflush(stdout) == EOF;
+}
+
 /* FIRST follows a hole at the aligned start of this 128 KiB window. */
 static int read_window(const char *disk, unsigned long populated, int wide) {
     enum { BLOCKS = 32, BYTES = BLOCKS * BLOCK };
@@ -537,6 +600,12 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "fill-source-pipe")) return source_pipe(1);
     if (argc == 2 && !strcmp(argv[1], "check-source-pipe")) return source_pipe(0);
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
+    if (argc == 4 && (!strcmp(argv[1], "measure-read") || !strcmp(argv[1], "measure-seed"))) {
+        char *end;
+        unsigned long count = strtoul(argv[3], &end, 10);
+        if (count < 2 || count > 64 || *end) return 2;
+        return measure_reads(argv[2], (unsigned)count, !strcmp(argv[1], "measure-seed"));
+    }
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "read-zeroout"))

@@ -495,6 +495,7 @@ def stage(opts, report, tmp):
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'rxe_driver={opts.rxe_driver}\n'
+                                      f'measure_read={int(opts.measure_read and slot == 6)}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
                                       f'saved_successor_route={int(opts.saved_successor_route)}\n'
                                       f'live_block_promotion={int(opts.live_block_promotion)}\n'
@@ -4225,8 +4226,14 @@ def run(opts, tmp, expiry_window):
                 lab.take_down(lost, cut=True)
                 print(f'HOST: cut voter {lost} on the source witness lookup before RXE', flush=True)
             lab.wait('successor', lambda: 6 not in lab.vm, 900, holders=(6,))
-            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, f'CUT-HOLDER-DONE {mode}'),
-                    'no usable successor evidence')
+            if opts.measure_read:
+                for phase, count in (('cold', opts.blocks), ('warm', 64)):
+                    samples = [line for line in lab.lines[6] if re.fullmatch(
+                        rf'CUT-READ-TIME {phase} {count} [1-9][0-9]* [1-9][0-9]*', line)]
+                    require(len(samples) == 1, f'missing exact {phase} direct read measurement')
+            else:
+                require(lab.has(6, f'CUT-EXACT read {opts.blocks} '), 'no usable successor data')
+            require(lab.has(6, f'CUT-HOLDER-DONE {mode}'), 'no usable successor return')
             if opts.rxe_root:
                 require(lab.roce[source, 6] > 0 and lab.roce[6, source] > 0, 'no bidirectional cross-kernel RoCEv2')
                 print('Observed cross-kernel RoCEv2 packets:', dict(lab.roce), flush=True)
@@ -4322,6 +4329,8 @@ def main():
     parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
+    parser.add_argument('--measure-read', action='store_true',
+                        help='time exact cold and primed direct 4 KiB reads on the recovered RXE reader')
     parser.add_argument('--source-pipe-full', action='store_true',
                         help='keep frame-source voter stderr full through the first read and grant return')
     parser.add_argument('--rxe-mapped-gid', nargs='?', const='present', choices=('present', 'missing'),
@@ -4557,6 +4566,11 @@ def main():
         parser.error('ublk must be a matching module file or builtin')
     if opts.rxe_driver == 'builtin' and not opts.rxe_root:
         parser.error('--rxe-driver builtin requires --rxe-root')
+    if opts.measure_read:
+        require(opts.rxe_root and 2 <= opts.blocks <= 64 and
+                all(value is not True or name == 'measure_read' for name, value in vars(opts).items()) and
+                opts.rxe_mapped_gid is None and opts.reader_cache_frames is None and opts.reader_host_ram == 'none',
+                '--measure-read needs an ordinary RXE recovery with 2–64 blocks and no perturbations')
     if opts.source_witness_leader_cut:
         require(opts.blocks == 2 and opts.rxe_root and opts.switch_trace and
                 not any(value is True and name != 'source_witness_leader_cut' for name, value in vars(opts).items()),

@@ -3312,6 +3312,43 @@ Compare median throughput and median p95 against the repository's
 The runner retains private test state on failure; do not publish keys or
 member files.
 
+## Compare quorum reads against an OpenZFS zvol
+
+Run this comparison before extending the quorum reader to another carrier.
+Use the same quiet Linux KVM host, kernel and guest limits for both arms.
+Use a fresh output directory for each run. Prepare the RXE tree for the
+recovery fixture as above. For OpenZFS, provide a minimal guest root with
+static BusyBox (`/bin/sh`), `/bin/modprobe`, matching ZFS modules and indexes
+under `/lib/modules`, and `/sbin/zpool` and `/sbin/zfs` with their runtime
+libraries. No ZFS installation or Pool import on the host is needed.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -static \
+  validation/clustered-ublk-cut/consumer.c -o "$scratch/consumer"
+
+python3 validation/clustered-ublk-cut/run.py "$cli" "$kernel" \
+  "$busybox" "$ublk_module" "$scratch/tide1" --rxe-root "$rxe_root" \
+  --member-mib 192 --blocks 32 --measure-read
+
+bash validation/clustered-ublk-cut/matched-read-zvol.sh "$kernel" \
+  "$zfs_root" "$scratch/consumer" 32 "$scratch/zfs1"
+```
+
+Alternate the order across three pairs. Each arm uses the same direct 4 KiB
+reads at queue depth one and verifies every byte before reporting a sample:
+32 consecutive populated blocks on the first guest open, then 64 reads cycling
+over eight blocks after one warm-up pass. `CUT-READ-TIME` reports phase, sample
+count, elapsed nanoseconds including verification, and nearest-rank p95 syscall
+nanoseconds. Compare median throughput and median p95 separately for each phase
+against the [performance gate](../../docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
+
+TideFS retains its three voters, separate frame source, and software RoCEv2
+transport. OpenZFS uses a local three-way mirror on separate virtio-blk member
+images, not a distributed quorum. Neither arm times provisioning or boot. This
+compares guest-visible costs; it does not isolate a protocol component or
+measure an FPGA. Keep the timing and return logs private if they contain
+deployment state; do not share test keys or member images.
+
 ## Verify the disposable device tier after a RAM miss
 
 Use `experiment/clustered-peer-disk` at `tidefs/tidefs@d82c6e308` with

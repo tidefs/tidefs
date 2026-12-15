@@ -59270,11 +59270,34 @@ again verified 1,024 blocks each. Median TideFS throughput and p95 were
 The gate still fails. Rerun log SHA-256
 `ac0ba8bf017f008bf6d1114e1d1fd9f6fd56a6f36de041d630dc4300026a5e82`.
 
-**Taken — FPGA gateware maintainer: compare the native quorum block reader
-with a read-only OpenZFS zvol.** Measure exact direct 4 KiB reads through the
-existing ublk reader and authenticated frame source after a cold reopen, then
-measure the same warm workload. This covers the read path needed for a
-quorum-backed read-only virtio-blk export; it does not add the card mode.
+**The native quorum block reader misses the read-only zvol target.** The
+[read comparison](../validation/clustered-ublk-cut/README.md#compare-quorum-reads-against-an-openzfs-zvol)
+verified exact 4 KiB `O_DIRECT` reads at queue depth one in all six runs.
+Both arms used Linux `7.0.0-44-generic`, 2 vCPUs and 1,152 MiB per guest,
+three 192 MiB member images and a 64 MiB volume. The installed TideFS build
+from `d64e83c38dd3d7d279787d973d4c8e7090994e96` used ublk and fetched
+committed data over software RoCEv2 after all three voters restarted.
+OpenZFS used a local three-way mirror, not a distributed quorum (userspace
+2.2.2, kernel module 2.4.1). Each run read 32 distinct blocks after a cold
+boot, then cycled over eight primed blocks for 64 warm reads.
+
+| Phase and run | TideFS MiB/s | TideFS p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Cold 1 | 0.010070 | 3021.193027 | 9.157043 | 1.633845 |
+| Cold 2 | 0.054029 | 89.112483 | 9.133898 | 1.505065 |
+| Cold 3 | 0.055543 | 75.635961 | 8.989841 | 2.090739 |
+| Warm 1 | 0.373049 | 13.168796 | 29.384703 | 0.199177 |
+| Warm 2 | 0.506517 | 9.786823 | 32.428711 | 0.143414 |
+| Warm 3 | 0.482517 | 10.267409 | 25.937554 | 0.176508 |
+
+Median TideFS throughput was 169× lower for cold reads and 61× lower for warm
+reads. Median p95 was 55× and 58× higher, respectively. All three TideFS
+readers and frame sources returned their grants. The receipt and timing log
+SHA-256 is `87faebbc6e96b98972f3a76ef10fd5f58bfa1f41b0ac824363a3d2fe6be5607e`.
+This comparison measures the whole guest-visible software path, not the cause
+of the cold tail or FPGA performance. A quorum-backed read-only virtio-blk
+export remains unimplemented; this result does not qualify extending the
+existing reader to the card.
 
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
