@@ -21,7 +21,7 @@ use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy};
 #[cfg(test)]
 use tidefs_local_object_store::PoolRedundancyPolicy;
 use tidefs_local_object_store::StoreOptions;
-use tidefs_pool_runtime::{PoolRuntime, VolumeReclaimOutcome};
+use tidefs_pool_runtime::{PoolRuntime, VolumeDestroyResult, VolumeReclaimOutcome};
 use tidefs_types_dataset_feature_flags_core::{get_feature_class, FeatureClass, FeatureName};
 use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 
@@ -3011,6 +3011,11 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
                 "dataset", "destroy", &target.pool, args.json, live_args,
             );
         };
+        let describe_destroy = |result: &VolumeDestroyResult| {
+            let id = result.dataset_id;
+            let reclaim = volume_reclaim_line(&result.reclaim);
+            format!("volume '{}/{name}' ({id}) logically destroyed; {reclaim}", target.pool)
+        };
         let result = edit_offline_dataset(
             &target,
             object_type,
@@ -3020,11 +3025,11 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             live_args,
             |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
             |runtime, ()| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
-            |_| "destroy committed".into(),
+            describe_destroy,
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         let reclaim = volume_reclaim_line(&result.reclaim);
         let id = result.dataset_id.to_string();
-        let outcome = format!("volume '{}/{name}' ({id}) logically destroyed; {reclaim}", target.pool);
+        let outcome = describe_destroy(&result);
         let report = if args.json {
             encode_json_or_exit(&serde_json::json!({
                 "ok": true,
