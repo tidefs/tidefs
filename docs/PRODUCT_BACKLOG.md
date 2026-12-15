@@ -6915,11 +6915,15 @@ for the raw append geometry work below. Keep the floor and stock
 admission unchanged. Reclaim latency, remaining abandoned objects,
 larger manifests, and native admission remain open.
 
-**Taken — snajpagent a013, retire signed content descriptors in the detached trial.**
-On the opt-in raw singleton, retire a destroyed file's own content descriptor
-only when its signed row, exact receipt and decoded dataset-scoped key agree.
-Verify cold reopen and same-name recreation. Leave stock destroy, allocator
-geometry and trial enablement unchanged.
+**Detached trial retires the destroyed filesystem's signed chunked content descriptors.**
+The Linux file-backed singleton test reproduced a descriptor left behind
+after the old worker ran. The trial now checks the signed row, exact receipt
+and decoded dataset-scoped key before retiring that one record. After cold
+reopen, the descriptor and receipt were gone, the detached root and queue
+were retained, and a same-named replacement kept its exact file bytes.
+A truncated descriptor did not qualify, and chunk references did not
+authorize additional deletions. The code remains on the opt-in trial branch
+at `564ac1f3ca` and `0819a94a9f`; this does not establish additional refill capacity.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
