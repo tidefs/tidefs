@@ -61068,12 +61068,13 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — snajpagent a9a267b5: journaled filesystem on quorum virtio-blk.**
-Exercise the existing single-block geometry and stable write/flush path with
-Linux ext4 journaling while the same guest uses quorum virtio-fs. Check actual
-journal use, file and directory sync, and exact readback on a cold second
-holder. Do not extend the block protocol or claim crash replay from a clean
-handback.
+**Journaled ext4 on quorum virtio-blk.** With the existing 4 KiB geometry,
+Linux 7.3.8 copied a file from quorum virtio-fs and synced it through ext4
+with data journaling. The guest observed committed journal transactions,
+and a cold guest with distinct holders verified both files byte for byte
+and found no journal recovery required. See the [dual-quorum check](../gateware/frame/README.md#boot-linux-against-the-litex-card).
+This verifies clean handback in the LiteX model, not crash replay or a
+physical link.
 
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
