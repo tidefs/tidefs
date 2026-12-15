@@ -159,7 +159,7 @@ def timed(work, rows, after=lambda: None):
         result['directory_sync_ms'] = drain_ms
         if args.phase_trace:
             with (args.phase_trace / 'app.json').open('x') as out:
-                json.dump({'window': [round(start * 1e9), round(before_drain * 1e9)],
+                json.dump({'file_sync': sync_name, 'window': [round(start * 1e9), round(before_drain * 1e9)],
                            'files': [{'inode': path.stat().st_ino, 'name': path.name,
                                       'stages': stages} for _, (path, stages) in latencies]}, out)
     return result
@@ -210,7 +210,8 @@ shim = root / 'trace.so'
 def trace_env(role):
     if not args.phase_trace:
         return tide_env
-    return {**tide_env, 'LD_PRELOAD': str(shim), 'TIDEFS_QA_MEMBER': str(images[0]),
+    phases = {'TIDEFS_TEST_TRACE_DATA_SYNC_PHASES': '1'} if args.datasync and role == 'owner' else {}
+    return {**tide_env, **phases, 'LD_PRELOAD': str(shim), 'TIDEFS_QA_MEMBER': str(images[0]),
             'TIDEFS_QA_TRACE': str(args.phase_trace / f'{role}.bin')}
 
 
@@ -254,16 +255,17 @@ try:
         path.touch(exist_ok=False)
     directory_sync(point)
     log = root / 'owner.log'
-    log_start = log.stat().st_size if args.routing and log.exists() else 0
+    log_start = log.stat().st_size if (args.routing or args.phase_trace) and log.exists() else 0
     result = {'mode': args.mode, 'clients': args.clients, 'routing': args.routing,
               'file_sync': sync_name, 'defer_datasync': args.defer_datasync,
               'durable_write': timed(write, rows, lambda: directory_sync(point))}
-    if args.mode != 'zfs' and args.routing:
+    if args.mode != 'zfs' and (args.routing or args.phase_trace):
         with log.open('rb') as handle:
             handle.seek(log_start)
             trace = handle.read()
         if args.phase_trace:
             (args.phase_trace / 'routing.log').write_bytes(trace)
+    if args.mode != 'zfs' and args.routing:
         result['routing_counts'] = {
             name: trace.count(marker) for name, marker in {
                 'write_ingress': b'fuse write start',

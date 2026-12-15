@@ -11,7 +11,9 @@ import re
 import struct
 
 EVENT = struct.Struct('<6Qq2I')
-PHASES = {'open': 14, 'write': 16, 'fsync': 20, 'flush': 25}
+DATA_PHASES = ('prepare', 'commit', 'selector', 'tail', 'final')
+DATA_TRACE = re.compile(rb'tidefs-data-phase: ino=(\d+) outcome=(inline|continued|clean) '
+                        + rb' '.join(f'{name}_ns=(\\d+)'.encode() for name in DATA_PHASES))
 
 
 def bounds(spans, start, end):
@@ -55,15 +57,26 @@ def read_row(path):
              for role, stream in [('owner', owner), ('provider', provider)]}
     groups = defaultdict(list)
     routing_path = path / 'routing.log'
-    parked = {int(unique) for unique in re.findall(rb'fuse file barrier parked unique=(\d+)',
-              routing_path.read_bytes())} if routing_path.exists() else None
+    routing = routing_path.read_bytes() if routing_path.exists() else b''
+    parked = {int(unique) for unique in re.findall(rb'fuse file barrier parked unique=(\d+)', routing)}
+    file_sync = app.get('file_sync', 'fsync')
+    phases = {'open': 14, 'write': 16, file_sync: 20, 'flush': 25}
+    data_sync = {}
+    if file_sync == 'fdatasync':
+        for match in DATA_TRACE.finditer(routing):
+            inode, outcome, *values = match.groups()
+            inode = int(inode)
+            assert inode not in data_sync, inode
+            data_sync[inode] = (outcome.decode(), dict(zip(DATA_PHASES, map(int, values))))
+        assert data_sync.keys() == {file['inode'] for file in app['files']}, data_sync.keys()
+    by_outcome = defaultdict(list)
     start, end = app['window']
     counts = {}
     for role, stream in [('owner', owner), ('provider', provider)]:
         counts[role] = Counter((event[7], event[5]) for event in stream
                                if event[7] >= 3 and start <= event[0] <= end)
     for file in app['files']:
-        for (phase, opcode), (begin, finish) in zip(PHASES.items(), file['stages']):
+        for (phase, opcode), (begin, finish) in zip(phases.items(), file['stages']):
             hits = [(rx, unique) for rx, unique, op in requests[file['inode']]
                     if op == opcode and begin <= rx <= finish]
             assert len(hits) == 1, (file['name'], phase, hits)
@@ -75,6 +88,10 @@ def read_row(path):
                 'reply_to_syscall_return': finish - tx,
                 'member_overlap': occupied(bounds(media['owner'] + media['provider'], rx, tx)),
             })
+            if phase == 'fdatasync':
+                outcome, durations = data_sync[file['inode']]
+                assert sum(durations.values()) <= tx - rx, (file['name'], outcome, durations)
+                by_outcome[outcome].append({**groups[phase][-1], **durations})
         # RELEASE can arrive after close returns. Retain the timing relation,
         # but do not assume completion must follow RELEASE acknowledgement.
         close_end = file['stages'][-1][-1]
@@ -98,13 +115,21 @@ def read_row(path):
     for phase in ('write', 'flush'):
         slow = sorted(groups[phase], key=lambda sample: sample['app'])[-4:]
         total = sum(s['app'] for s in slow)
-        if parked is not None and phase == 'flush':
+        if routing_path.exists() and phase == 'flush':
             out['flush_admission_wait'] = {
                 'total_parked': sum(s['unique'] in parked for s in groups[phase]),
                 'slowest_four_parked': sum(s['unique'] in parked for s in slow),
             }
         out[f'slowest_four_{phase}'] = {key: round(100 * sum(s[key] for s in slow) / total, 2)
                                         for key in ('pre_ingress', 'dispatch_to_reply', 'member_overlap')}
+    if by_outcome:
+        out['data_sync'] = {
+            outcome: {'count': len(samples),
+                      'wall_ms': {key: round(sum(s[key] for s in samples) / 1e6, 3)
+                                  for key in ('app', 'pre_ingress', 'dispatch_to_reply', *DATA_PHASES)},
+                      'operation_ms': {key: summary([s[key] for s in samples]) for key in DATA_PHASES}}
+            for outcome, samples in sorted(by_outcome.items())
+        }
     return out
 
 
