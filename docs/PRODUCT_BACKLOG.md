@@ -39784,8 +39784,8 @@ valid boundary over absent records. The prototype correctly fences in
 both cases, but cannot always reopen the voter after an ordinary kernel
 interruption. The installed cuts did not exercise that storage ordering.
 
-**Unassigned — clustered canonical apply batching.** The diagnostic below
-did not land. The proposed change would reduce per-object persistence on
+**Taken — FPGA gateware maintainer: qualify clustered canonical apply batching.**
+The diagnostic below did not land. This change tests reduced per-object persistence on
 the installed 4 KiB voter apply path by preparing
 the changed immutable volume graph, its root and the exact Raft apply receipt
 together before selecting the new root and receipt head. Preserve Data
