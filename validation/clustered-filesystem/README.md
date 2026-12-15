@@ -1622,6 +1622,29 @@ or election settings changed.
 State summary SHA-256:
 `c318864e1392d55f540743c343cde177d2347ddc5fe9e1e110a28d24fdf23a6b`.
 
+#### Capture a stall before guest init
+
+A disposable copy of the `6.8.0-155-generic` fixture added a private
+QEMU monitor and an early serial console. With the monitor alone, two
+silent voters still showed `running` at the enrollment deadline. That
+status did not establish that either guest was making progress.
+
+With early serial output, all three voter listeners came up and a voter
+confirmed a fresh majority, but the holder timed out before the init
+marker. Its console showed the state disk being detected and ended
+during the kernel's certificate-loading messages. The last line does
+not identify what stalled the guest.
+
+One repeat of each configuration (unchanged, monitor only, and monitor
+with early console) passed the ordinary overwrite reply cut and cold
+readback. A separate unchanged run timed out during host-side member
+enrollment, before QEMU started. The diagnostics exposed the pre-init
+boundary but did not make boot reliable. No fixture defaults, deadlines,
+or election settings changed.
+
+The early-console timeout log has SHA-256
+`7b4d0499d7395e47877470b4eec6fabe8f23ac4a75ac44b4ba12399f21e84fc9`.
+
 #### Warm-stream send age
 
 In a diagnostic repeat without the `fsync` between writes, the switch
