@@ -31912,6 +31912,10 @@ turned seven nearby misses per file into cache hits. The median sum of
 read times fell from 154 to 74 ms per 24-file round. The wider fill
 uses spare local credit only. Isolated pages still do not fill a window.
 
+**Taken — session 1550, CephFS fixed mixed-read reference.**
+Run the same read-only mixed workload with CephFS on the same host.
+Separate the kernel and FUSE clients and record the single-host limits.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
