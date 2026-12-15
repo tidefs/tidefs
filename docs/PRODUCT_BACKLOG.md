@@ -32843,9 +32843,14 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, mounted directory carrier comparison.**
-Compare names-only and attribute listings against OpenZFS and both CephFS
-clients. Separate the fixed buffered TideFS mode from strict owner reads.
+**Measured — directory listing reuse helps buffered mounts, but not strict attribute reads.**
+The [mounted directory comparison](../validation/local-read-progress/README.md#compare-mounted-directory-listings)
+measured 7.62 ms warm attribute-listing p95 on buffered TideFS and 388.02 ms
+on strict TideFS. In the trace, a warm strict listing submitted 5,124
+`LOOKUP` and `GETATTR` requests, while a warm buffered listing submitted
+none. The first buffered attribute listing took 187.82 ms versus 35.50 ms
+on OpenZFS. Keep the two mount modes separate when judging improvements.
+No runtime change.
 
 **Directory page reads no longer clone inode records to check their kind.**
 In the [mounted comparison](../validation/local-read-progress/README.md#check-directory-page-inode-projection),
