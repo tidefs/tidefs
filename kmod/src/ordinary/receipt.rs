@@ -121,36 +121,32 @@ pub(crate) fn read_receipt_choice(
     id: BlockStoreIdentity,
     write: bool,
 ) -> Result<Choice> {
-    Ok(receipt_choices(member, id, write)?.0)
+    let copies = selector_copies(member, id)?;
+    Ok(*selected_choices(&copies, write)?.0)
 }
 
 #[inline(never)]
-fn selector_copies(member: &Member, id: BlockStoreIdentity) -> Result<[Option<Choice>; 3]> {
-    let mut copies = [None; 3];
-    let mut raw = [0; raw_receipt_wire::LEN];
-    for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(&mut copies) {
-        member.read_exact(offset, &mut raw)?;
-        *copy = Choice::decode(raw, id);
+fn selector_copies(member: &Member, id: BlockStoreIdentity) -> Result<KBox<[Option<Choice>; 3]>> {
+    let mut copies = KBox::new([None; 3], GFP_KERNEL)?;
+    let mut raw = KBox::<[u8; raw_receipt_wire::LEN]>::zeroed(GFP_KERNEL)?;
+    for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(copies.iter_mut()) {
+        member.read_exact(offset, &mut raw[..])?;
+        *copy = Choice::decode(*raw, id);
     }
     Ok(copies)
 }
 
-fn receipt_choices(
-    member: &Member,
-    id: BlockStoreIdentity,
-    write: bool,
-) -> Result<(Choice, Option<Choice>)> {
-    selected_choices(selector_copies(member, id)?, write)
-}
-
-fn selected_choices(copies: [Option<Choice>; 3], write: bool) -> Result<(Choice, Option<Choice>)> {
+#[inline(never)]
+fn selected_choices(
+    copies: &[Option<Choice>; 3], write: bool,
+) -> Result<(&Choice, Option<&Choice>)> {
     let choice = raw_receipt_wire::select(copies)
         .map_err(|_| corrupt(raw_receipt_wire::OFFSETS[0], "no consistent receipt choice"))?;
-    if write && copies != [Some(choice); 3] {
+    if write && !copies.iter().all(|copy| copy.as_ref() == Some(choice)) {
         return Err(unsupported());
     }
-    let prepared = copies[raw_receipt_wire::WITNESS].filter(|w| {
-        copies[..2] == [Some(choice); 2]
+    let prepared = copies[raw_receipt_wire::WITNESS].as_ref().filter(|w| {
+        copies[..2].iter().all(|copy| copy.as_ref() == Some(choice))
             && w.receipt.is_some() && w.receipt != choice.receipt
             && w.intent == choice.intent
             && choice.generation.checked_add(1) == Some(w.generation)
@@ -166,7 +162,7 @@ struct PreparedCopies {
 }
 
 impl PreparedCopies {
-    fn decode(copies: [Option<Choice>; 3]) -> Option<Self> {
+    fn decode(copies: &[Option<Choice>; 3]) -> Option<Self> {
         let next = copies[raw_receipt_wire::WITNESS]?;
         let first = copies[next.first_normal()]?;
         let old = copies[next.first_normal() ^ 1]?;
@@ -207,7 +203,7 @@ impl PreparedRoot {
     #[inline(never)]
     pub(crate) fn seal(&self, held: &VerifiedPoolRoot<'_>, started: &mut bool) -> Result<()> {
         let member = held.member;
-        if selector_copies(member, held.id)? != self.copies.expected() {
+        if *selector_copies(member, held.id)? != self.copies.expected() {
             return Err(dirty());
         }
         let mut tail = [0; RECORD_HEADER_LEN];
@@ -225,7 +221,7 @@ impl PreparedRoot {
         }
         member.write_exact(raw_receipt_wire::OFFSETS[first ^ 1], &bytes)?;
         member.sync()?;
-        if selector_copies(member, held.id)? != [Some(self.copies.next); 3] {
+        if *selector_copies(member, held.id)? != [Some(self.copies.next); 3] {
             return Err(dirty());
         }
         Ok(())
@@ -270,14 +266,14 @@ impl VerifiedPoolRoot<'_> {
     #[inline(never)]
     pub(crate) fn repair_intent_choice(&mut self, started: &mut bool) -> Result<()> {
         let Some(repair) = self.intent_repair else { return Ok(()); };
-        if self.prepared.is_some() || selector_copies(self.member, self.id)? != repair.expected() {
+        if self.prepared.is_some() || *selector_copies(self.member, self.id)? != repair.expected() {
             return Err(dirty());
         }
         *started = true;
         let bytes = repair.selected.encode(self.id);
         self.member.write_exact(raw_receipt_wire::OFFSETS[repair.rewrite_slot], &bytes)?;
         self.member.sync()?;
-        if selector_copies(self.member, self.id)? != [Some(repair.selected); 3] {
+        if *selector_copies(self.member, self.id)? != [Some(repair.selected); 3] {
             return Err(dirty());
         }
         self.intent_repair = None;
@@ -289,7 +285,7 @@ impl VerifiedPoolRoot<'_> {
         let Some(expected) = self.empty_window_header else { return Ok(()); };
         let cursor = self.write.as_ref().ok_or(code::EROFS)?;
         if cursor.choice.intent.is_some() || self.prepared.is_some() || self.intent_repair.is_some()
-            || selector_copies(self.member, self.id)? != [Some(cursor.choice); 3]
+            || *selector_copies(self.member, self.id)? != [Some(cursor.choice); 3]
         {
             return Err(dirty());
         }
@@ -428,24 +424,43 @@ fn classify_receipt(
     member: &Member, id: BlockStoreIdentity, write: bool, allow_prepared: bool,
 ) -> Result<KBox<ReceiptSelection>> {
     let copies = selector_copies(member, id)?;
-    let repair = if allow_prepared {
-        PreparedCopies::decode(copies)
-    } else {
-        None
-    };
-    let intent_repair = if allow_prepared && repair.is_none() {
-        IntentRepair::decode(copies)
-    } else {
-        None
-    };
-    let (choice, prepared) = match (repair, intent_repair) {
-        (Some(exact), _) => (exact.old, Some(exact.next)),
-        (_, Some(exact)) => (exact.selected, None),
-        _ => selected_choices(copies, write)?,
-    };
-    let settled = copies == [Some(choice); 3];
+    if allow_prepared {
+        if let Some(repair) = classify_repair(&copies)? {
+            return Ok(repair);
+        }
+    }
+    let (choice, prepared) = selected_choices(&copies, write)?;
+    receipt_selection(&copies, choice, prepared, None, None)
+}
+
+// Read-only admission has no repair scratch. Keep each writable repair
+// classifier out of the replay and ordinary selector frames as well.
+#[inline(never)]
+fn classify_repair(copies: &[Option<Choice>; 3]) -> Result<Option<KBox<ReceiptSelection>>> {
+    if let Some(repair) = PreparedCopies::decode(copies) {
+        return receipt_selection(copies, &repair.old, Some(&repair.next), Some(&repair), None)
+            .map(Some);
+    }
+    if let Some(repair) = IntentRepair::decode(copies) {
+        return receipt_selection(copies, &repair.selected, None, None, Some(&repair)).map(Some);
+    }
+    Ok(None)
+}
+
+#[inline(never)]
+fn receipt_selection(
+    copies: &[Option<Choice>; 3], choice: &Choice, prepared: Option<&Choice>,
+    repair: Option<&PreparedCopies>, intent_repair: Option<&IntentRepair>,
+) -> Result<KBox<ReceiptSelection>> {
+    let settled = copies.iter().all(|copy| copy.as_ref() == Some(choice));
     let result = KBox::new_uninit(GFP_KERNEL)?;
-    Ok(result.write(ReceiptSelection { choice, prepared, repair, intent_repair, settled }))
+    Ok(result.write(ReceiptSelection {
+        choice: *choice,
+        prepared: prepared.copied(),
+        repair: repair.copied(),
+        intent_repair: intent_repair.copied(),
+        settled,
+    }))
 }
 
 struct Replay {
@@ -616,6 +631,24 @@ fn admit<'a>(
 ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     let (id, epoch, limit) = member.clean_identity(pool)?;
     let selected = classify_receipt(member, id, write, allow_prepared)?;
+    let mut index = Index::new();
+    let (scan, mut replay) = replay_selected(member, id, limit, write, &selected, &mut index)?;
+    verify_selected_root(
+        member, id, epoch, limit, write, allow_prepared, &selected, &scan, &mut replay, index,
+    )
+}
+
+// Keep the receipt reconciliation, replay, and root verification frames
+// disjoint. Both native carriers enter this path from bounded kernel stacks.
+#[inline(never)]
+fn replay_selected(
+    member: &Member,
+    id: BlockStoreIdentity,
+    limit: u64,
+    write: bool,
+    selected: &ReceiptSelection,
+    index: &mut Index,
+) -> Result<(checkpoint::Scan, KBox<Replay>)> {
     let choice = &selected.choice;
     let prepared_birth = selected.prepared.and_then(|candidate| candidate.receipt);
     let birth = choice
@@ -623,8 +656,6 @@ fn admit<'a>(
         .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
     let root_key = pool_keys_wire::canonical_root_key();
     let key = pool_keys_wire::placement_receipt_key(root_key);
-    let reservation_key = pool_keys_wire::generation_high_water_key();
-    let mut index = Index::new();
     let scan = checkpoint::select(
         member,
         limit,
@@ -632,16 +663,39 @@ fn admit<'a>(
         key,
         birth.sequence,
         !write || selected.settled || selected.intent_repair.is_some(),
-        Some(&mut index),
+        Some(&mut *index),
         None,
     )?;
-    let serial = !scan.sealed.is_empty();
     if write && !scan.settled {
         return Err(unsupported());
     }
     let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
-    let mut replay = scan_replay(member, &scan, &mut index, birth, prepared_birth,
+    let replay = scan_replay(member, &scan, index, birth, prepared_birth,
         root_key, key, choice.intent.as_ref(), scan_limit)?;
+    Ok((scan, replay))
+}
+
+#[inline(never)]
+fn verify_selected_root<'a>(
+    member: &'a Member,
+    id: BlockStoreIdentity,
+    epoch: u64,
+    limit: u64,
+    write: bool,
+    allow_prepared: bool,
+    selected: &ReceiptSelection,
+    scan: &checkpoint::Scan,
+    replay: &mut Replay,
+    index: Index,
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
+    let choice = &selected.choice;
+    let birth = choice.receipt.ok_or_else(dirty)?;
+    let prepared_birth = selected.prepared.and_then(|candidate| candidate.receipt);
+    let root_key = pool_keys_wire::canonical_root_key();
+    let key = pool_keys_wire::placement_receipt_key(root_key);
+    let reservation_key = pool_keys_wire::generation_high_water_key();
+    let serial = !scan.sealed.is_empty();
+    let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
     let at = replay.stop;
     let sequence = replay.next;
     // Refuse a live deletion journal. A fully checked removal of the

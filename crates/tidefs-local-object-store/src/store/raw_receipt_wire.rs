@@ -281,8 +281,8 @@ pub(crate) enum ChoiceError {
 /// The two normal copies establish authority. A witness can recover an exact
 /// birth only when neither normal copy authenticates. An incompatible valid
 /// copy is a refusal, not an excuse to try an older birth.
-pub(crate) fn select(copies: [Option<Choice>; 3]) -> Result<Choice, ChoiceError> {
-    let [a, b, witness] = copies;
+pub(crate) fn select(copies: &[Option<Choice>; 3]) -> Result<&Choice, ChoiceError> {
+    let [a, b, witness] = copies.each_ref().map(Option::as_ref);
     let choice = match (a, b) {
         (None, None) => witness.ok_or(ChoiceError::Missing)?,
         (Some(choice), None) | (None, Some(choice)) => choice,
@@ -313,7 +313,7 @@ pub(crate) struct IntentRepair {
 }
 
 impl IntentRepair {
-    pub(crate) fn decode(copies: [Option<Choice>; 3]) -> Option<Self> {
+    pub(crate) fn decode(copies: &[Option<Choice>; 3]) -> Option<Self> {
         let next = copies[WITNESS]?;
         let first = next.first_normal();
         let old = copies[first ^ 1]?;
@@ -408,13 +408,13 @@ mod tests {
         let old = root();
         let selected = old.with_intent(BOUND).unwrap();
         assert_eq!(selected.receipt, old.receipt);
-        assert_eq!(select([Some(old), Some(old), Some(selected)]), Ok(old));
+        assert_eq!(select(&[Some(old), Some(old), Some(selected)]).copied(), Ok(old));
         assert_eq!(
-            select([Some(old), Some(selected), Some(selected)]),
+            select(&[Some(old), Some(selected), Some(selected)]).copied(),
             Ok(selected)
         );
-        assert_eq!(select([Some(selected), None, Some(selected)]), Ok(selected));
-        assert_eq!(select([None, Some(selected), Some(selected)]), Ok(selected));
+        assert_eq!(select(&[Some(selected), None, Some(selected)]).copied(), Ok(selected));
+        assert_eq!(select(&[None, Some(selected), Some(selected)]).copied(), Ok(selected));
         let other = old
             .with_intent(IntentBound {
                 prefix_digest: [6; 32],
@@ -422,7 +422,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            select([Some(selected), Some(selected), Some(other)]),
+            select(&[Some(selected), Some(selected), Some(other)]).copied(),
             Err(ChoiceError::WitnessConflict)
         );
         let next = IntentBound {
@@ -460,20 +460,20 @@ mod tests {
         let cleared = held.after_intent_fold(BOUND.dataset, BOUND.coverage_digest()).unwrap();
         for (old, next) in [(empty, held), (held, cleared)] {
             let witness = [Some(old), Some(old), Some(next)];
-            let repair = IntentRepair::decode(witness).unwrap();
+            let repair = IntentRepair::decode(&witness).unwrap();
             assert_eq!(repair.expected(), witness);
             assert_eq!(repair.selected, old);
             assert_eq!(repair.rewrite_slot, WITNESS);
             let mut first = witness;
             first[next.first_normal()] = Some(next);
-            let repair = IntentRepair::decode(first).unwrap();
+            let repair = IntentRepair::decode(&first).unwrap();
             assert_eq!(repair.expected(), first);
             assert_eq!(repair.selected, next);
             assert_eq!(repair.rewrite_slot, next.first_normal() ^ 1);
             let mut wrong = witness;
             wrong[next.first_normal() ^ 1] = Some(next);
-            assert!(IntentRepair::decode(wrong).is_none());
-            assert!(IntentRepair::decode([Some(next); 3]).is_none());
+            assert!(IntentRepair::decode(&wrong).is_none());
+            assert!(IntentRepair::decode(&[Some(next); 3]).is_none());
         }
     }
 
@@ -485,8 +485,8 @@ mod tests {
         let cleared = held.after_intent_fold(BOUND.dataset, digest).unwrap();
         assert_eq!(cleared.intent, None);
         assert_eq!(cleared.receipt, held.receipt);
-        assert_eq!(select([Some(held), Some(held), Some(cleared)]), Ok(held));
-        assert_eq!(select([Some(held), Some(cleared), Some(cleared)]), Ok(cleared));
+        assert_eq!(select(&[Some(held), Some(held), Some(cleared)]).copied(), Ok(held));
+        assert_eq!(select(&[Some(held), Some(cleared), Some(cleared)]).copied(), Ok(cleared));
         assert!(held.after_intent_fold([99; 16], digest).is_none());
         for changed in [
             IntentBound { dataset: [13; 16], ..BOUND },

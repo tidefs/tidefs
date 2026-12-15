@@ -125,7 +125,7 @@ impl Selection {
                 }
             }
         });
-        let choice = select(copies).map_err(|error| match error {
+        let choice = select(&copies).copied().map_err(|error| match error {
             ChoiceError::Missing => match read_error {
                 Some(source) => io_error("read raw receipt selector", path, source),
                 None => invalid("no authenticated raw receipt selector"),
@@ -135,7 +135,7 @@ impl Selection {
                 invalid("raw receipt witness disagrees with the selected birth")
             }
         })?;
-        let intent_repair = super::raw_receipt_wire::IntentRepair::decode(copies);
+        let intent_repair = super::raw_receipt_wire::IntentRepair::decode(&copies);
         let repair_mask = match intent_repair {
             Some(repair) if repair.selected == choice && repair.expected() == copies => {
                 1 << repair.rewrite_slot
