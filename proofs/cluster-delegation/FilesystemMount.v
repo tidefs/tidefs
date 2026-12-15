@@ -167,6 +167,17 @@ Theorem libfuse3_channel_copy_preserves_device_and_closes_on_exec device duplica
   channel_after_exec (libfuse3_copy_channel device duplicated) = None.
 Proof. destruct duplicated; split; reflexivity. Qed.
 
+(* The receive flag sets the descriptor bit when Linux installs the
+   helper's descriptor, before any userspace handling or exec. *)
+Definition receive_fusermount_channel (incoming : option nat) (cloexec : bool) :=
+  option_map (fun device => (device, cloexec)) incoming.
+
+Theorem fusermount_receive_sets_close_on_exec_at_install incoming :
+  option_map fst (receive_fusermount_channel incoming true) = incoming /\
+  channel_after_exec (receive_fusermount_channel incoming true) = None /\
+  channel_after_exec (receive_fusermount_channel incoming false) = incoming.
+Proof. destruct incoming; repeat split. Qed.
+
 (* Canceling the read-only setup check leaves the idle grant unused. *)
 Definition native_setup_view ready stopped := ready && negb stopped.
 

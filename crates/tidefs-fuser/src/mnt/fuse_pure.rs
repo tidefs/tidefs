@@ -208,14 +208,18 @@ fn receive_fusermount_message(socket: &UnixStream) -> Result<File, Error> {
         };
     }
 
+    #[cfg(target_os = "linux")]
+    let flags = libc::MSG_CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = 0;
     let mut result;
     loop {
         // SAFETY: recvmsg is a C FFI call; socket is a valid open fd,
         // message is a properly initialized msghdr on the stack with
-        // iovec and control buffer correctly set up. flags=0 means
-        // no special behavior.
+        // iovec and control buffer correctly set up. On Linux the kernel
+        // installs the received descriptor with close-on-exec already set.
         unsafe {
-            result = libc::recvmsg(socket.as_raw_fd(), &mut message, 0);
+            result = libc::recvmsg(socket.as_raw_fd(), &mut message, flags);
         }
         if result != -1 {
             break;
@@ -377,10 +381,9 @@ fn fuse_mount_fusermount(
         }
     }
 
-    // SAFETY: fcntl F_SETFD/FD_CLOEXEC sets close-on-exec on a valid
-    // open fd; standard POSIX operation with no UB risk.
     // SAFETY: fcntl F_SETFD/FD_CLOEXEC sets close-on-exec on a valid open fd;
     // this is a standard POSIX operation with no UB risk.
+    #[cfg(not(target_os = "linux"))]
     unsafe {
         libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
     }
@@ -605,6 +608,52 @@ fn fuse_mount_sys(mountpoint: &OsStr, options: &[MountOption]) -> Result<Option<
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fusermount_channel_has_close_on_exec_at_receipt() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let sent = tempfile::tempfile().unwrap();
+        let mut byte = 0u8;
+        let mut iov = libc::iovec {
+            iov_base: (&mut byte as *mut u8).cast(),
+            iov_len: 1,
+        };
+        let mut control = [0usize; 8];
+        let fd_size = mem::size_of::<c_int>() as libc::c_uint;
+        // SAFETY: the aligned control buffer is large enough for one SCM_RIGHTS
+        // descriptor; both buffers and the socket stay live for the send.
+        let n = unsafe {
+            let mut msg: libc::msghdr = mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(fd_size) as _;
+            assert!(msg.msg_controllen as usize <= mem::size_of_val(&control));
+            let header = libc::CMSG_FIRSTHDR(&msg);
+            (*header).cmsg_len = libc::CMSG_LEN(fd_size) as _;
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            libc::CMSG_DATA(header)
+                .cast::<c_int>()
+                .write(sent.as_raw_fd());
+            libc::sendmsg(sender.as_raw_fd(), &msg, 0)
+        };
+        assert_eq!(n, 1, "sendmsg: {}", Error::last_os_error());
+
+        // Inspect at the receive boundary, before any mount setup can set the flag.
+        let received = receive_fusermount_message(&receiver).unwrap();
+        let (sent, received_meta) = (sent.metadata().unwrap(), received.metadata().unwrap());
+        assert_eq!(
+            (received_meta.dev(), received_meta.ino()),
+            (sent.dev(), sent.ino())
+        );
+        // SAFETY: received owns a live fd; F_GETFD takes no third argument.
+        let flags = unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0, "F_GETFD: {}", Error::last_os_error());
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    }
 
     #[test]
     fn direct_mount_refuses_a_socket_target() {

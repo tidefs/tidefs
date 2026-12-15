@@ -23,6 +23,7 @@ set -- "$@" replaced_mountpoint_refuses_attachment_and_permits_idle_return
 set -- "$@" native_mount_needs_empty_post_view_directory_and_clear_stop
 set -- "$@" pure_linux_mount_uses_only_supported_target_metadata
 set -- "$@" libfuse3_channel_copy_preserves_device_and_closes_on_exec
+set -- "$@" fusermount_receive_sets_close_on_exec_at_install
 set -- "$@" native_setup_stop_refuses_attachment_and_permits_idle_return
 set -- "$@" direct_stop_reports_only_exact_return direct_stop_without_row_stays_unconfirmed
 set -- "$@" stop_preempts_new_request stopped_range_publishes_no_bytes_and_preserves_return_gate

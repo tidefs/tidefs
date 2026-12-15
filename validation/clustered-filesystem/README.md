@@ -2430,6 +2430,19 @@ not alter how the carrier selects a mount to detach.
 | Open descriptor inherited by child | `7840984e0c3ee04489736d2a9969434fdf8e094f28435da5cca99fe99e62038d` |
 | Fixed libfuse3 unit suite | `51a653ca9a5badab33502dc393f64eb1554ba51cf98eb6a8ab8e601192d8819c` |
 
+### Check close-on-exec when receiving the fusermount channel
+
+On Linux `6.8.0-147-generic`, a Unix socket test checked the received
+descriptor before any later mount setup. The old receive path returned
+the descriptor without close-on-exec set. With `MSG_CMSG_CLOEXEC`, receipt
+preserved the file identity and set the flag before returning. This does
+not change the separate socket used to start the helper.
+
+A test-only CLI built without libfuse passed unprivileged handback, real
+mount refusal, and shutdown before `FUSE_INIT`. The unprivileged holder
+still mounted through `fusermount3` and returned its exact grant after
+ordinary unmount or `SIGTERM`. Mountpoint selection on teardown is unchanged.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.
