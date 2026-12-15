@@ -46724,6 +46724,31 @@ Raw captures: `a1b481453ec30669b6b6b391e5394124490e085f5fd857d2f5a85ccc99ba145d`
 use a separately funded control turnover; don't spend the reserve or
 interpret another terminal-only retry as reclaim progress.
 
+**Verified privately — mapped placement admits the idle named turn, not
+sustained mixed refill.** On VM 104, the current private mapped allocator
+preserved at least the stock length of every one of the 72 paths on 256 MiB
+Linux loop members. Both profiles filled 257,687,552 bytes and 61 complete
+files, then completed all 192 direct named overwrites and syncs. After
+owner loss the mounted file tree, guard, and entire 8 MiB volume matched;
+read-only FUSE import did not write the member. Turning the new dependency
+packing and smaller-gap control placement off on the same CLI did not
+change this outcome. The idle gain belongs to mapped placement, not to
+that packing change. The recovery reserve was unchanged.
+
+The separate six-copy mixed run failed on every refill with packing both
+on and off. With packing, the first refill reached 59 of 61 complete files
+in both profiles, but later passes dropped to 57–58. Named flushes made
+progress in every pass and both profiles recovered all acknowledged bytes.
+Do not ship the packing change or claim the product gate from the idle
+result. Test whether the selected mapped view can fund the next file and
+named publications independently as serialized alternatives, as in the
+archived refill pass. Do not combine independent live claims or reuse
+retired sectors before selection. The Rocq check covers range containment
+and disjointness for the packing experiment, not Rust, I/O, or progress.
+These runs do not qualify native handoff, physical power loss or the
+required latency comparison. VM driver SHA-256:
+`4249de00360922a0312f9a7bcaa3fa0abbf622754537c762bb103014f9fae847`.
+
 **The demand-priced retry did not admit the fuller overwrite.** On matched
 `89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
 with 61 complete files on 256 MiB Linux loop members. Stock and the retry
