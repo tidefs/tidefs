@@ -469,6 +469,43 @@ the ranges overlap in every comparison. The mixed comparison has no
 metadata stream. It checks the existing warm-hit path, not throughput
 under repeated attribute reads.
 
+### Measure a metadata stream beside a fixed scan
+
+Run `fixed-metadata-stream.py ORIGINAL CANDIDATE SCRATCH --rounds 12`
+in the same private mount runtime. Repeat with `--reverse` to change
+which build goes first. Use the original local read path from
+`tidefs/tidefs@dc45e05c6d` and the metadata hint from
+`tidefs/tidefs@242eddbb88`. The script seeds media once per chunk width
+and imports it read-only for each untraced batch. The guest used Linux
+7.0.0-44.
+
+Each batch checks 128 sparse 4 KiB reads while a separate thread calls
+`getxattr` on an open descriptor. The metadata reader checks one value
+before the scan starts, then issues another request as soon as the
+previous one completes. It stops when the scan finishes. The fixture
+keeps the descriptor's data page resident and checks exact attribute
+values, scan bytes, the final 97 bytes, EOF, and manifest charge release.
+The counters show no owner payload hits during the batch. The original
+ran all scan requests inline. With the hint, the owner dispatched all
+128 scan requests in each batch to workers.
+
+The table reports batch medians (ranges) across 24 pairs per width.
+Each p95 is calculated from one batch.
+
+| Chunk width | Build | Metadata p95 (µs) | Metadata replies/s | Scan (MiB/s) |
+| --- | --- | ---: | ---: | ---: |
+| 32 KiB | Original | 316 (258–428) | 3,961 (2,699–6,228) | 14.46 (10.12–15.44) |
+| 32 KiB | With hint | 93 (74–122) | 13,059 (11,603–15,440) | 10.74 (8.29–12.16) |
+| 128 KiB | Original | 719 (672–1,092) | 1,785 (1,329–2,283) | 5.76 (4.36–6.29) |
+| 128 KiB | With hint | 89 (75–103) | 13,569 (11,414–15,484) | 4.69 (4.01–5.61) |
+
+Both run orders showed lower metadata latency and lower median scan
+throughput with the hint. The metadata reader could issue more operations
+when replies sped up, so the two builds did not receive the same number
+of metadata requests. This test measures contention with a saturated
+metadata reader. It does not isolate worker cost, measure a fixed
+arrival rate, or compare other filesystems. No runtime policy changed.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run

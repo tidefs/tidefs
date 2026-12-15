@@ -32235,10 +32235,12 @@ on another inode for 25 ms. In the [held-read check](../validation/local-read-pr
 four metadata requests finished before release without a prior payload
 hit. Isolated scans and the existing credit bounds stayed unchanged.
 
-**Taken — session 1550, mixed metadata stream.**
-Measure exact metadata and scan progress on fixed local imports with
-the worker hint and its matched baseline. Keep the warm page resident
-and record scan cost alongside metadata latency.
+**Measured — the fixed-read hint favors metadata under saturation.**
+In the [closed-loop comparison](../validation/local-read-progress/README.md#measure-a-metadata-stream-beside-a-fixed-scan),
+the 32 KiB case lowered metadata p95 from 316 to 93 µs and scan
+throughput from 14.46 to 10.74 MiB/s. The metadata reader issued more
+requests as replies sped up. Measure a fixed request rate before
+changing the admission policy. No runtime change landed.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
