@@ -113,7 +113,7 @@ if sys.argv[1] == 'file-barrier':
     try:
         if op == 'fsync':
             os.fsync(fd)
-        elif op == 'fdatasync':
+        elif op in ('fdatasync', 'fdatasync-retry'):
             os.fdatasync(fd)
         else:
             assert op == 'close'
@@ -126,6 +126,14 @@ if sys.argv[1] == 'file-barrier':
         raise SystemExit(0)
     except OSError as err:
         print(f'error {err.errno}', flush=True)
+        if op == 'fdatasync-retry':
+            assert sys.stdin.buffer.read(1) == b'g'
+            try:
+                os.fdatasync(fd)
+            except OSError as retry:
+                print(f'retry error {retry.errno}', flush=True)
+            else:
+                raise AssertionError('fenced fdatasync retry succeeded')
         assert sys.stdin.buffer.read(1) == b'c'
         if op != 'close':
             os.close(fd)
@@ -196,6 +204,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
                     'detached-file-receipt-resumed-selector', 'detached-file-receipt-resumed-selector-control',
+                    'detached-file-receipt-resumed-selector-data', 'detached-file-receipt-resumed-selector-data-control',
+                    'detached-file-receipt-resumed-selector-data-loss',
                     'detached-file-mounted-selector-open', 'detached-file-mounted-selector-open-loss',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-prepare-release',
@@ -240,6 +250,8 @@ queued_loss = queued_selector and scenario.endswith('-loss')
 prepare_loss = checkpoint_prepare and scenario.endswith('-provider-loss')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
 resumed_control = resumed_selector and scenario.endswith('-control')
+resumed_data = resumed_selector and '-selector-data' in scenario
+resumed_loss = resumed_data and scenario.endswith('-loss')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
 selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
@@ -380,6 +392,9 @@ class Pool:
         if resumed_selector and '--read-only' not in flags:
             mount_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'),
                              TIDEFS_TEST_DEFER_FILE_BARRIERS='1', TIDEFS_TEST_DEFER_SELECTOR='1')
+            mount_env.pop('TIDEFS_TEST_DEFER_DATA_SELECTOR', None)
+            if resumed_data and not resumed_control:
+                mount_env['TIDEFS_TEST_DEFER_DATA_SELECTOR'] = '1'
         if mounted_selector and self.member.parent.name == 'a' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
             if checkpoint_prepare:
@@ -702,8 +717,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     dirty_source = row / 'dirty-data'
                     dirty_source.write_bytes(dirty)
 
-                    def barrier(path, *data):
-                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', 'fsync', path, *data],
+                    def barrier(path, *data, op='fsync'):
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', op, path, *data],
                                         stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
                         writers.append(proc)
                         assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
@@ -724,7 +739,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         return any('fuse file barrier parked' in line and f' ino={inode} ' in line
                                    for line in a.log.read_text().splitlines())
 
-                    waiter = barrier(other, dirty_source)
+                    sync_op = 'fdatasync' if resumed_data else 'fsync'
+                    waiter = barrier(other, dirty_source, op='fdatasync-retry' if resumed_loss else sync_op)
                     observer = barrier(a.mount / 'guard')
                     waiting_inode, observer_inode = other.stat().st_ino, (a.mount / 'guard').stat().st_ino
                     before = choices()
@@ -749,19 +765,45 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             observer.send_signal(signal.SIGUSR1)
                             assert select([observer.stdout], [], [], 4)[0] and observer.stdout.readline() == b'interrupted\n'
                         assert choices() == before and not select([waiter.stdout], [], [], .15)[0]
+                        if resumed_loss:
+                            worker.kill()
+                            assert worker.wait(timeout=5) == -signal.SIGKILL
+                            assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'error 5\n'
+                            assert choices() == before
+                            for endpoint in ('read', 'write'):
+                                (directory / endpoint).unlink()
+                            worker = sp.Popen([service, directory, '2', '2'], env=env)
+                            until(lambda: (directory / 'write').is_socket() and (directory / 'read').is_socket(), worker)
+                            send(waiter)
+                            assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'retry error 5\n'
+                            assert choices() == before
+                            a.kill()
+                            a.start('--read-only')
+                            a.exact()
+                            assert first.read_bytes() == other.read_bytes() == b''
+                            a.export()
+                            print(f'{scenario}: provider loss and same-owner retry returned EIO; cold reopen kept both predecessors', flush=True)
+                            raise SystemExit(0)
                         next_release.write(b'g')
                         assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'barrier\n'
                         assert choices()[0] == choices()[1] != before[0]
                         assert int.from_bytes(choices()[0][:8], 'little') == int.from_bytes(before[0][:8], 'little') + 1
                         if resumed_control:
                             assert select([observer.stdout], [], [], 5)[0] and observer.stdout.readline() == b'barrier\n'
-                        for actor in (waiter, observer):
-                            send(actor, b'c')
-                            out, err = actor.communicate(timeout=6)
-                            assert actor.returncode == 0 and not out, (out, err)
-                        send(held, b's')
-                        out, err = held.communicate(timeout=6)
-                        assert held.returncode == 0 and out == b'sync\n', (out, err)
+                        if resumed_data:
+                            selected = choices()
+                            clean = barrier(other, op=sync_op)
+                            send(clean)
+                            assert select([clean.stdout], [], [], 5)[0] and clean.stdout.readline() == b'barrier\n'
+                            assert choices() == selected, 'clean data sync selected another receipt'
+                        else:
+                            for actor in (waiter, observer):
+                                send(actor, b'c')
+                                out, err = actor.communicate(timeout=6)
+                                assert actor.returncode == 0 and not out, (out, err)
+                            send(held, b's')
+                            out, err = held.communicate(timeout=6)
+                            assert held.returncode == 0 and out == b'sync\n', (out, err)
                     # Do not let export supply the successful fsync with a
                     # second durability barrier before the cold evidence.
                     a.kill()
@@ -770,7 +812,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert first.read_bytes() == held_payload and other.read_bytes() == dirty
                     a.export()
                     outcome = 'no observer ingress' if resumed_control else 'observer dispatched and interrupted'
-                    print(f'{scenario}: queued dirty fsync posted exact selector, {outcome} during hold, fresh open exact', flush=True)
+                    print(f'{scenario}: queued dirty {sync_op} posted exact selector, {outcome} during hold, fresh open exact', flush=True)
                     raise SystemExit(0)
                 if selector_hold:
                     peer = pools[1]
