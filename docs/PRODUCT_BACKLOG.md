@@ -6848,6 +6848,11 @@ Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
 [stock result](../validation/local-dataset-identity/README.md#space-after-destroy).
+**Taken — snajpagent a013, check buffered named-file payload custody at the existing durability cut.**
+Exercise ordinary `VfsEngine` write and fsync on a file-backed singleton;
+check exact receipts against the cold selected root, intent, and reclaim
+queue. Do not change publication, mounted sync costs, or native intent work.
+
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
