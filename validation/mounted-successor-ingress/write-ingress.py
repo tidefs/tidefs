@@ -61,6 +61,30 @@ def locked(path):
     return False
 
 
+# Use libc directly: Python may restart os.pwrite() after a handled signal.
+INTERRUPTED_CLIENT = """
+import ctypes, os, signal, sys
+signal.signal(signal.SIGUSR1, lambda *_: None)
+signal.siginterrupt(signal.SIGUSR1, True)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.pwrite.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_long]
+libc.pwrite.restype = ctypes.c_ssize_t
+fd = os.open(sys.argv[1], os.O_WRONLY)
+try:
+    rv = libc.pwrite(fd, b'Z' * 4096, 4096, 0)
+    print(rv, ctypes.get_errno() if rv < 0 else 0, flush=True)
+finally:
+    os.close(fd)
+"""
+
+
+def interrupted(pool, work):
+    report = work / 'interrupted-client.log'
+    with report.open('xb') as f:
+        proc = sp.Popen([sys.executable, '-Bc', INTERRUPTED_CLIENT, pool.file], stdout=f, stderr=sp.STDOUT)
+    return proc, report
+
+
 def trial(bin_dir, scratch, mode):
     require_private_runtime()
     workers = 1 if mode == 'one' else 2
@@ -102,13 +126,26 @@ def trial(bin_dir, scratch, mode):
         assert provider.poll() is None, explain()
         first_body = b'Z' * 4096
         peer_body = b'Y' * 4096
+        canceling = mode in ('interrupt', 'interrupt-loss')
         a_commits = mode in ('one', 'two')
+        interrupted_pid = None
         with ThreadPoolExecutor(max_workers=3) as clients:
             released = False
             try:
-                first = clients.submit(write, a.file, first_body, a_commits)
-                wait_for(lambda: (endpoint / 'write-held').exists() or first.done(), explain)
-                assert not first.done(), (first.result() if first.done() else None, explain())
+                if canceling:
+                    client, report = interrupted(a, work)
+                    interrupted_pid = client.pid
+                    def stop_client():
+                        if client.poll() is None:
+                            client.kill()
+                        client.wait(timeout=5)
+                    cleanup.callback(stop_client)
+                    wait_for(lambda: (endpoint / 'write-held').exists() or client.poll() is not None, explain)
+                    assert client.poll() is None, (report.read_text(), explain())
+                else:
+                    first = clients.submit(write, a.file, first_body, a_commits)
+                    wait_for(lambda: (endpoint / 'write-held').exists() or first.done(), explain)
+                    assert not first.done(), (first.result() if first.done() else None, explain())
                 assert clients.submit(a.file.read_bytes).result(timeout=3) == a.payload
                 assert clients.submit(write, a.mnt / 'spare', b'X'*4096).result(timeout=3) == -errno.EAGAIN
                 peer = clients.submit(write, b.file, peer_body, True)
@@ -121,7 +158,33 @@ def trial(bin_dir, scratch, mode):
                         raise AssertionError('second write bypassed the sole worker')
                 else:
                     assert peer.result(timeout=3) == len(peer_body)
-                assert not first.done()
+                if canceling:
+                    assert client.poll() is None, report.read_text()
+                    client.send_signal(signal.SIGUSR1)
+                    assert client.wait(timeout=5) == 0, report.read_text()
+                    assert report.read_text().strip() == f'-1 {errno.EINTR}', report.read_text()
+                    assert locked(slot) and provider.poll() is None
+                    assert a.file.read_bytes() == a.payload
+                    assert write(a.mnt / 'spare', b'X'*4096) == -errno.EAGAIN
+                    if mode == 'interrupt-loss':
+                        stop_provider()
+                        deadline = time.monotonic() + 5
+                        while (observed := write(a.mnt / 'spare', b'X'*4096)) == -errno.EAGAIN:
+                            assert time.monotonic() < deadline, explain()
+                            time.sleep(.005)
+                        assert observed == -errno.EIO and locked(slot)
+                    else:
+                        assert os.write(gate_fd, b'+') == 1
+                        released = True
+                        deadline = time.monotonic() + 5
+                        while (observed := write(a.mnt / 'spare', b'R'*4096, True)) == -errno.EAGAIN:
+                            assert time.monotonic() < deadline, explain()
+                            time.sleep(.005)
+                        assert observed == 4096
+                    assert a.file.read_bytes() == a.payload
+                    sync(a.file)
+                else:
+                    assert not first.done()
                 if mode == 'worker-loss':
                     stop_provider()
                     assert first.result(timeout=5) == -errno.EIO
@@ -134,7 +197,7 @@ def trial(bin_dir, scratch, mode):
                     assert os.write(gate_fd, b'+') == 1
                     released = True
                     wait_for(lambda: not locked(slot), lambda: 'worker did not retire the slot')
-                else:
+                elif not canceling:
                     assert os.write(gate_fd, b'+') == 1
                     released = True
                     assert first.result(timeout=5) == len(first_body)
@@ -150,17 +213,18 @@ def trial(bin_dir, scratch, mode):
                 pool.env.pop(variable)
             pool.mount('readonly', '--read-only')
             assert pool.file.read_bytes() == expected
-            assert (pool.mnt / 'spare').read_bytes() == b'spare'
+            spare = b'R' * 4096 if mode == 'interrupt' and pool is a else b'spare'
+            assert (pool.mnt / 'spare').read_bytes() == spare
             pool.export()
         print(json.dumps({'mode': mode, 'held_pwrite': True, 'same_mount_exact_read': True,
                           'same_mount_overflow_eagain': True, 'peer_b_before_release': workers == 2,
-                          'exact_reopen': 2}), flush=True)
+                          'interrupted_client': interrupted_pid, 'exact_reopen': 2}), flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binaries', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('mode', choices=['one', 'two', 'worker-loss', 'owner-loss'])
+    parser.add_argument('mode', choices=['one', 'two', 'worker-loss', 'owner-loss', 'interrupt', 'interrupt-loss'])
     options = parser.parse_args()
     trial(options.binaries.resolve(strict=True), options.scratch.resolve(strict=True), options.mode)
