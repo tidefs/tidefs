@@ -22,7 +22,7 @@ CHUNK = 128 << 10
 OFFSET = 43 * PAGE
 
 
-def main(cli, scratch, mode, tail):
+def main(cli, scratch, mode, tail, overflow):
     require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
     configure('one')
@@ -38,6 +38,7 @@ def main(cli, scratch, mode, tail):
         pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(CHUNK)
         pool.payload = b'The same Pool serves this warm file.' * 100
         cold = pool.mnt / 'cold'
+        parked = [(pool.mnt / f'parked-{i}', random.Random(i).randbytes(CHUNK)) for i in range(2)] if overflow else []
         data = random.Random(42).randbytes(4 * CHUNK + (2048 if tail else 97))
         offset = 4 * CHUNK if tail else OFFSET
         expected_bytes = data[offset:offset + PAGE]
@@ -51,6 +52,10 @@ def main(cli, scratch, mode, tail):
         if tail:
             with with_tiny_tail.open('xb', buffering=0) as writer:
                 assert writer.write(data[:4 * CHUNK + 2047]) == 4 * CHUNK + 2047
+                os.fsync(writer.fileno())
+        for path, body in parked:
+            with path.open('xb', buffering=0) as writer:
+                assert writer.write(body) == len(body)
                 os.fsync(writer.fileno())
         pool.export()
         probe = work / 'stall.so'
@@ -70,7 +75,16 @@ def main(cli, scratch, mode, tail):
             for handle in (hot, fd):
                 os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_RANDOM)
             assert os.pread(hot, PAGE, 0) == pool.payload
-            before = pool.activity(fills=1)
+            for path, body in parked:
+                pin = readers.enter_context(path.open('rb', buffering=0)).fileno()
+                os.posix_fadvise(pin, 0, 0, os.POSIX_FADV_RANDOM)
+                assert os.pread(pin, CHUNK, 0) == body
+            pre = pool.status()
+            before = pre['mounted_read_cache']['activity']
+            assert before['fills'] == 1 + len(parked), before
+            if overflow:
+                assert before['fixed_reads_deferred'] == len(parked), before
+                assert pre['mounted_direct_manifest_cache']['pool']['retained_entries'] == len(parked), pre
             os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
             gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
             readers.callback(os.close, gate)
@@ -92,8 +106,14 @@ def main(cli, scratch, mode, tail):
                     assert time.monotonic() < until, 'member read did not enter the gate'
                     time.sleep(.005)
                 if mode == 'page':
-                    report = pool.status()['mounted_read_cache']
+                    held = pool.status()
+                    report = held['mounted_read_cache']
                     assert report['history']['fixed_reads_pending'] == 1, report
+                    if overflow:
+                        charged = lambda status: status['mounted_inode_cache']['retained_bytes']
+                        assert charged(held) > charged(pre), (pre, held)
+                        weight = charged(held) - charged(pre)
+                        assert held['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], held
                 hit = clients.submit(warm)
                 try:
                     hit.result(timeout=1.0)
@@ -119,7 +139,11 @@ def main(cli, scratch, mode, tail):
             if mode == 'no-credit':
                 expected['fixed_reads_inline_pool_credit'] = 2
             assert all(after[k] - before[k] == v for k, v in expected.items()), (before, after, expected)
-            history = pool.status()['mounted_read_cache']['history']
+            post = pool.status()
+            if overflow and mode == 'page':
+                assert charged(post) == charged(pre), (pre, post)
+                assert post['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], post
+            history = post['mounted_read_cache']['history']
             assert history['fixed_reads_pending'] == history['pending_fills'] == 0, history
             if tail:
                 with with_tiny_tail.open('rb', buffering=0) as tiny:
@@ -137,7 +161,8 @@ def main(cli, scratch, mode, tail):
         pool.mount('fresh', '--read-only')
         assert cold.read_bytes() == data
         pool.export()
-    print(json.dumps(dict(mode=mode, tail=tail, hit_during_stall=hit_during_stall, hit_ns=elapsed)), flush=True)
+    print(json.dumps(dict(mode=mode, tail=tail, overflow=overflow, hit_during_stall=hit_during_stall,
+                          hit_ns=elapsed, temporary_view_bytes=weight if overflow and mode == 'page' else 0)), flush=True)
 
 
 if __name__ == '__main__':
@@ -146,5 +171,8 @@ if __name__ == '__main__':
     p.add_argument('scratch', type=Path)
     p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
     p.add_argument('--tail', action='store_true', help='read exactly 2 KiB at EOF from a 4 KiB request')
+    p.add_argument('--overflow', action='store_true', help='occupy both retained views before the held read')
     a = p.parse_args()
-    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail)
+    if a.overflow and a.mode == 'no-credit':
+        p.error('overflow needs worker credits to prepare the retained views')
+    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail, a.overflow)

@@ -2731,6 +2731,12 @@ impl DirectManifestCacheReport {
     }
 }
 
+enum OpenReadRegistration {
+    Shared,
+    Full,
+    Unavailable,
+}
+
 struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
@@ -3374,13 +3380,15 @@ impl SharedPoolDatasetOwner {
         self.publish_open_read_selected(&self.borrow(), inode, (handle, generation));
     }
 
-    fn publish_open_read_selected(&self, owner: &PoolDatasetOwner, inode: InodeId, binding: (u64, u64)) {
+    fn publish_open_read_selected(
+        &self, owner: &PoolDatasetOwner, inode: InodeId, binding: (u64, u64),
+    ) -> OpenReadRegistration {
         // The installed inode may still describe a predecessor after an
         // uncertain publication. Reopen, not a new handle, restores authority.
         if owner.store.publication_requires_reopen()
             || owner.filesystem.read_only_overwrites.contains_key(&inode)
         {
-            return;
+            return OpenReadRegistration::Unavailable;
         }
         {
             let mut views = self.open_file_reads.lock().unwrap();
@@ -3388,48 +3396,56 @@ impl SharedPoolDatasetOwner {
             if let Some(view) = slots.iter_mut().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.file.inode == inode
             }) {
-                if !view.bindings.iter().flatten().any(|&(id, _)| id == binding.0) {
-                    if let Some(slot) = view.bindings.iter_mut().find(|slot| slot.is_none()) {
-                        *slot = Some(binding);
-                    }
+                if view.bindings.contains(&Some(binding)) {
+                    return OpenReadRegistration::Shared;
                 }
-                return;
+                if view.bindings.iter().flatten().any(|&(id, _)| id == binding.0) {
+                    return OpenReadRegistration::Unavailable;
+                }
+                let Some(slot) = view.bindings.iter_mut().find(|slot| slot.is_none()) else {
+                    return OpenReadRegistration::Full;
+                };
+                *slot = Some(binding);
+                return OpenReadRegistration::Shared;
             }
             if slots.iter().all(Option::is_some) || slots.iter().flatten()
                 .filter(|view| view.dataset == self.dataset).count() >= OPEN_READ_VIEWS_PER_DATASET {
-                return;
+                return OpenReadRegistration::Full;
             }
         }
+        let Some(read) = self.charge_clean_open_read(owner, inode) else {
+            return OpenReadRegistration::Unavailable;
+        };
+        // The Pool owner excludes another publisher; releases can only free slots.
+        let mut views = self.open_file_reads.lock().unwrap();
+        let slot = views[self.open_read_slots()].iter_mut()
+            .find(|view| view.is_none()).expect("reserved read view capacity");
+        *slot = Some(OpenReadView { dataset: self.dataset, bindings: [Some(binding), None], read });
+        OpenReadRegistration::Shared
+    }
+
+    fn charge_clean_open_read(&self, owner: &PoolDatasetOwner, inode: InodeId) -> Option<Arc<OpenFileRead>> {
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
         if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
-            return;
+            return None;
         }
-        let Ok(Some(file)) = owner.with_stored_inode(inode, |record| {
+        let file = owner.with_stored_inode(inode, |record| {
             (record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
                 && Self::plain_member_file(owner, record)).then(|| FileContentIdentity::from(record))
-        }) else { return; };
-        let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
+        }).ok()??;
+        let source = owner.store.pool().detached_member_source().ok()??;
         // Charge the view, source and file allocations and the owned pathname.
         // The fixed slot table and shared owner index are not duplicated.
         let weight = (std::mem::size_of::<OpenFileRead>() + std::mem::size_of_val(&source)
             + std::mem::size_of::<std::fs::File>() + 6 * std::mem::size_of::<usize>()) as u64;
         let weight = weight.saturating_add(source.path_capacity() as u64);
         let (governor, dataset) = self.read_cache_budget();
-        let Ok(credit) = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight)
-            else { return; };
-        // The Pool owner excludes another publisher; releases can only free slots.
-        let mut views = self.open_file_reads.lock().unwrap();
-        let slot = views[self.open_read_slots()].iter_mut()
-            .find(|view| view.is_none()).expect("reserved read view capacity");
-        *slot = Some(OpenReadView {
-            dataset: self.dataset,
-            bindings: [Some(binding), None],
-            read: Arc::new(OpenFileRead {
-                file, source: Arc::new(source), manifest: Mutex::default(),
-                charge: OpenFileReadCharge { governor, credit },
-            }),
-        });
+        let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
+        Some(Arc::new(OpenFileRead {
+            file, source: Arc::new(source), manifest: Mutex::default(),
+            charge: OpenFileReadCharge { governor, credit },
+        }))
     }
 
     fn discard_open_read(&self, handle: u64) {
@@ -3511,15 +3527,25 @@ impl SharedPoolDatasetOwner {
         if buffered && selected.filesystem.read_only_overwrites.contains_key(&inode) {
             return Err(FixedReadRefusal::Unavailable);
         }
-        let pin = || self.pin_open_range(inode, binding.0, binding.1);
-        let (view, reader) = pin().or_else(|| {
+        let pin = || self.pin_open_range(inode, binding.0, binding.1)
+            .map(|(view, reader)| (view, reader, true));
+        let (view, reader, retained) = pin().or_else(|| {
             if read_only && !buffered {
                 return None;
             }
             // Buffered handles admit their exact clean view on the first
             // eligible miss. Mutable direct handles may need to repin.
-            self.publish_open_read_selected(&selected, inode, binding);
-            pin()
+            match self.publish_open_read_selected(&selected, inode, binding) {
+                OpenReadRegistration::Shared => pin(),
+                OpenReadRegistration::Full if buffered => {
+                    // The fixed import and exact handle were checked above.
+                    // This view never enters the retained registry.
+                    let view = self.charge_clean_open_read(&selected, inode)?;
+                    let reader = view.source.pin()?;
+                    Some((view, reader, false))
+                }
+                OpenReadRegistration::Full | OpenReadRegistration::Unavailable => None,
+            }
         }).ok_or(FixedReadRefusal::Unavailable)?;
         if MemberReadPlan::fixed_buffered_page(offset, len, buffered)
             && view.file.size.saturating_sub(offset) < MemberReadPlan::MIN_FIXED_PAGE_REPLY as u64
@@ -3534,7 +3560,7 @@ impl SharedPoolDatasetOwner {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len, buffered,
+                    reader, keyspace, &view, retained.then_some(&owner.direct_manifest_stats), offset, len, buffered,
                 );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
@@ -24132,7 +24158,7 @@ mod orphan_index_integration_tests {
         let manifest_stats = &primary.direct_manifest_stats;
         for _ in 0..2 {
             let plan = MemberReadPlan::prepare_for_open(
-                held.source.pin().unwrap(), keyspace, &held, manifest_stats, span as u64, span, false,
+                held.source.pin().unwrap(), keyspace, &held, Some(manifest_stats), span as u64, span, false,
             ).unwrap().unwrap();
             assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
         }

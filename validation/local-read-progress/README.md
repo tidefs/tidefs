@@ -147,6 +147,15 @@ one-second release. The original full-page check passed on the same
 build. This measures progress during a held read, not ordinary
 stream throughput or a filesystem comparison.
 
+### Check progress with both retained views occupied
+
+Run `fixed-buffered-page.py TIDEFSCTL SCRATCH MODE --overflow`. Use
+`baseline` with `tidefs/tidefs@ed3101c49e` and `page` with the candidate.
+Keep two unrelated files open with retained manifests, then hold a
+member read for a third file. Check that the warm hit finishes before
+release, the temporary view charge returns to baseline, and the two
+retained manifests do not change. Check exact bytes and a fresh reopen.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with

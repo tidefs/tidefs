@@ -113,3 +113,24 @@ Qed.
 
 Print Assumptions no_fixed_page_hit_runs_inline.
 Print Assumptions expired_fixed_page_hit_runs_inline.
+
+(* Transient views belong to the same admitted workers as retained views.
+   No transient is inserted in the two-entry retained registry. *)
+Definition transient_read_view fixed buffered worker memory clean :=
+  fixed && buffered && worker && memory && clean.
+
+Theorem transient_view_needs_fixed_credited_buffered_request fixed buffered worker memory clean :
+  transient_read_view fixed buffered worker memory clean = true ->
+  fixed = true /\ buffered = true /\ worker = true /\ memory = true /\ clean = true.
+Proof. unfold transient_read_view. repeat rewrite andb_true_iff. tauto. Qed.
+
+Theorem two_slots_bound_transient_views (transient : list bool) pending :
+  length transient <= length pending -> accepts_fixed_reply true pending = true ->
+  S (length transient) <= 2.
+Proof.
+  unfold accepts_fixed_reply. rewrite andb_true_iff. intros Bound [Available _].
+  apply Nat.ltb_lt in Available. lia.
+Qed.
+
+Print Assumptions transient_view_needs_fixed_credited_buffered_request.
+Print Assumptions two_slots_bound_transient_views.

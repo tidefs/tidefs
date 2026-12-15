@@ -2035,16 +2035,20 @@ impl MemberReadPlan {
         reader: tidefs_local_object_store::pool::DetachedMemberRead,
         keyspace: FilesystemObjectKeyspace,
         view: &super::OpenFileRead,
-        stats: &std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>,
+        retained_stats: Option<&std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
         offset: u64,
         len: usize,
         buffered: bool,
     ) -> Result<Option<Self>> {
         let small_page = Self::fixed_buffered_page(offset, len, buffered);
         Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, small_page, |reader, key, clipped| {
-            view.with_pinned_manifest(reader, key, stats, |bytes| {
-                decode_detached_manifest_window(view.file, bytes, offset, clipped)
-            })
+            let decode = |bytes: &[u8]| decode_detached_manifest_window(view.file, bytes, offset, clipped);
+            if let Some(stats) = retained_stats {
+                view.with_pinned_manifest(reader, key, stats, decode)
+            } else {
+                let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
+                decode(&bytes)
+            }
         })
     }
 

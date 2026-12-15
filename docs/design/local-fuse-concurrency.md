@@ -199,6 +199,20 @@ Clip the reply to the pinned file size. The worker needs at least 2 KiB
 of data; shorter tails and reads at EOF stay inline. This leaves the
 FUSE round trip for an isolated warm read unchanged.
 
+### Keep fixed reads moving when retained views fill
+
+Two idle open files can occupy both retained read views. If a third
+file qualifies for a fixed buffered worker, take the existing worker
+credit and charge an exact clean view for that request only. Do not
+evict an open view, add a retained slot, or cache a manifest for the
+temporary view. Release its charge when the worker finishes, before
+replying. Without credit or a clean view, use the inline read.
+
+This applies to fixed buffered imports only. Direct I/O and mutable
+views keep their existing admission. A new view still needs the exact
+validated handle, committed inode and selected member receipts. The
+worker and reply limits do not change.
+
 ### Fixed local FUSE ring trial
 
 Do not adopt the single-dispatcher ring prototype. It registered two
