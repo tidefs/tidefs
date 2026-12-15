@@ -155,7 +155,6 @@ struct State {
 struct Writer {
     base: crate::ordinary::publish::WriteBase,
     pages: RBTree<u64, Object>,
-    first_birth: u64,
     fenced: bool,
 }
 
@@ -194,12 +193,11 @@ impl State {
         );
         if window_full {
             debug_assert!(!started);
-            let first_birth = writer.first_birth;
             result = super::ordinary_rollover::rotate(
                 &self.member,
                 &mut writer.base,
                 &mut started,
-                |member, base, rows| super::ordinary_retirement::project(member, base, rows, first_birth),
+                super::ordinary_retirement::project,
             );
             if result.is_ok() {
                 started = false;
@@ -313,7 +311,6 @@ impl Disk {
         let (graph, write_base) = job.result.ok_or(code::EIO)??;
         let writer = match write_base {
             Some(base) => Some(Writer {
-                first_birth: base.next,
                 base,
                 pages: RBTree::new(),
                 fenced: false,

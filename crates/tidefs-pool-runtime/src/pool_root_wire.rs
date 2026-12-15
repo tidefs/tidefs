@@ -124,6 +124,28 @@ impl<'a> Root<'a> {
         ))
     }
 
+    /// The non-target authority of a same-shape singleton update is unchanged.
+    /// A valid target row and monotone selected ancestry are caller checks.
+    #[allow(dead_code)] // Used by the bounded native writer.
+    pub(crate) fn same_singleton_siblings(&self, older: &Self, target: [u8; 16]) -> bool {
+        self.version == older.version
+            && self.catalog == older.catalog
+            && self.properties == older.properties
+            && self.reclaim_indexes == older.reclaim_indexes
+            && self.reclaim_cursors == older.reclaim_cursors
+            && self.replica.is_none()
+            && older.replica.is_none()
+            && self.pack_directory.is_none()
+            && older.pack_directory.is_none()
+            && self.member_frontiers.len() == 24
+            && older.member_frontiers.len() == 24
+            && self.member_frontiers[..16] == older.member_frontiers[..16]
+            && self.dataset_count() == older.dataset_count()
+            && self.dataset_roots.chunks_exact(ROW_BYTES)
+                .zip(older.dataset_roots.chunks_exact(ROW_BYTES))
+                .all(|(live, prior)| live == prior || (live[..16] == target && prior[..16] == target))
+    }
+
     /// Compute the two fixed offsets for a same-shape singleton update.
     /// A caller must first check the exact predecessor and catalog access.
     #[allow(dead_code)] // Used by the bounded native writer.

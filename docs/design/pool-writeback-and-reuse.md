@@ -14,29 +14,30 @@ follow all volume and snapshot roots, but cannot interpret filesystem
 roots. Keeping every record in a mixed Pool stops a one-block working set
 at about 5,900 synced writes on the 64 MiB control.
 
-For a mixed Pool, keep every physical birth that predates the native
-attachment. A closed sibling graph already exists at that boundary, and
-no sibling is edited during the attachment. At rollover, use the existing
-exact volume-pair projection only for the target volume's authenticated
-post-attachment history. Keep its current and previous graphs. Both
-members of an omitted pair must be new to the attachment; any existing
-pin ledger, pending deletion or unsupported Pool authority still vetoes
-omission. The selected filesystem reclaim-index directory can be present:
-its exact bytes must agree throughout the attachment's history, and its
-pre-attachment objects are kept with the rest of the sibling state. Keep the existing stage-before-selection and reuse-after-both-
-selectors rules. The first-attachment birth is volatile; a new owner does
-not inherit authority over existing mixed-catalog records. Do not have the
-block driver decode the filesystem's signed manifests or share its secret.
-On small hosts the bounded scan is still on the synchronous rollover
-path. Preattachment allocations can accumulate across repeated owners;
-this is not general mixed-dataset reclaim or OpenZFS parity.
+In a mixed Pool, follow the exact selected receipt ancestry back to the
+oldest verifiable root in the suffix with identical non-target authority.
+Compare the catalog, properties, all sibling dataset rows, reclaim indexes
+and member identity. Stop at a changed sibling or missing ancestor. A
+closed sibling view only refers to births present at that suffix boundary,
+so keep them. Protect the current and previous target-volume graphs; both
+the body and placement receipt of an omitted pair must be younger than the
+boundary. A live pin ledger, pending deletion or unsupported Pool authority
+still vetoes this projection. No filesystem manifest decoder or new format
+is needed. Volume-only catalogs still walk all retained volume views.
 
-Reject the design if the same 64 MiB mixed Pool cannot complete 12,288
-writes on one native attachment, or if a whole-VM cut loses any of the
-current, cloned, or captured volume blocks, filesystem data, or clean
-handback. Preserve both selector-failure controls and run the existing
-volume-only case. A matched durable performance run must still count
-rollover latency and recovery, not just per-write receipt traffic.
+The reservation high-water record is different: Pool admission already
+verifies the exact current marker. Receipts are bounded by its value, not
+by a prior copy of the marker, so superseded copies need not pin old spans.
+Stage the inventory and stop outside predecessor data, and reuse removed
+addresses only after both span selectors are durable and verified.
+
+The 64 MiB mixed-Pool tests require 12,288 synced writes both in one
+attachment and across 24 attachments, and check the same cold views after
+QEMU SIGKILL. A second reattachment arm rewrites and syncs the sibling FUSE
+file between attachments. Preserve both selector-failure controls and the
+volume-only case. This is bounded volume retirement: repeatedly changing
+sibling roots can still accumulate protected history. It does not qualify
+physical power loss or equal-durability OpenZFS performance.
 
 ## Ordinary volume checkpoint prepare
 

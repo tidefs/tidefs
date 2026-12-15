@@ -280,27 +280,19 @@ fn walk(
     Ok(true)
 }
 
-// Whole-history retirement still requires every root to be traversable.
-// Local retirement may treat other rows as opaque: all of their births
-// predate the exclusive writer, whose publisher modifies only its own row.
+// A mixed catalog can only nominate births in an authenticated suffix
+// over which every other dataset and its authority are unchanged.
 #[derive(Clone, Copy)]
 enum Scope {
     AllVolumeRoots,
-    ThisAttachment { first: u64, volume: [u8; 16] },
+    UnchangedSiblings { volume: [u8; 16] },
 }
 
 impl Scope {
-    fn owns(self, birth: u64) -> bool {
-        match self {
-            Self::AllVolumeRoots => true,
-            Self::ThisAttachment { first, .. } => birth >= first,
-        }
-    }
-
     fn includes(self, id: [u8; 16]) -> bool {
         match self {
             Self::AllVolumeRoots => true,
-            Self::ThisAttachment { volume, .. } => id == volume,
+            Self::UnchangedSiblings { volume } => id == volume,
         }
     }
 }
@@ -309,7 +301,7 @@ fn supported(root: &Root<'_>, scope: Scope) -> bool {
     root.replica.is_none()
         && root.pack_directory.is_none()
         && root.reclaim_cursors.is_empty()
-        && (matches!(scope, Scope::ThisAttachment { .. }) || root.reclaim_indexes.is_empty())
+        && (matches!(scope, Scope::UnchangedSiblings { .. }) || root.reclaim_indexes.is_empty())
         && root.dataset_count() <= ROOT_LIMIT
         && {
             let mut selected = 0;
@@ -317,21 +309,28 @@ fn supported(root: &Root<'_>, scope: Scope) -> bool {
                 selected += 1;
                 (match scope {
                     Scope::AllVolumeRoots => matches!(r.kind, 2 | 3),
-                    Scope::ThisAttachment { .. } => r.kind == 2,
+                    Scope::UnchangedSiblings { .. } => r.kind == 2,
                 }) && r.reserved == 0
                     && r.generation != 0
                     && volume_keys::semantic(&r.id, r.kind, r.generation, &r.digest, name_key) == r.key
             });
             valid && match scope {
                 Scope::AllVolumeRoots => true,
-                Scope::ThisAttachment { .. } => selected == 1,
+                Scope::UnchangedSiblings { .. } => selected == 1,
             }
         }
 }
 
+struct Ancestry {
+    oldest: u64,
+    retained_receipt: u64,
+    retained_root: u64,
+}
+
 #[inline(never)]
-fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64, scope: Scope) -> Result<Option<(u64, u64)>> {
-    let attachment_indexes = Root::decode(&src.base.pool_root).map_err(|_| dirty())?.reclaim_indexes;
+fn walk_ancestry(
+    src: &Rows<'_>, graph: &mut Seen, selected: u64, current: &Root<'_>, scope: Scope,
+) -> Result<Option<Ancestry>> {
     let root_key = keys::canonical_root_key();
     let roots = src.versions(root_key);
     let receipts = src.versions(src.receipt);
@@ -340,17 +339,15 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64, scope: Scope) 
     }
     let mut prior = selected;
     let mut generation = u64::MAX;
-    let mut retained_receipt = selected;
-    let mut retained_root = roots.last().map(|r| r.sequence).ok_or_else(dirty)?;
+    let mut ancestry = Ancestry {
+        oldest: 0,
+        retained_receipt: selected,
+        retained_root: roots.last().map(|r| r.sequence).ok_or_else(dirty)?,
+    };
     for i in 0..BIRTH_LIMIT {
-        // Pre-attachment roots cannot nominate fresh objects and never
-        // lose any of their physical births, including their receipts.
-        if !scope.owns(prior) {
-            return Ok(Some((retained_receipt, retained_root)));
-        }
         let Ok(at) = receipts.binary_search_by_key(&prior, |r| r.sequence) else {
             // Store may have discarded the prefix at an earlier checkpoint.
-            return Ok(Some((retained_receipt, retained_root)));
+            return Ok(Some(ancestry));
         };
         let receipt = receipts[at];
         if receipt.kind == Kind::Retired {
@@ -379,13 +376,16 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64, scope: Scope) 
         if i == 0 && bytes.as_slice() != src.base.pool_root.as_slice() {
             return Ok(None);
         }
-        // The native publisher copies the entire index directory. It and
-        // its dependencies already existed at the attachment boundary.
-        if !supported(&root, scope) || root.reclaim_indexes != attachment_indexes {
+        if let Scope::UnchangedSiblings { volume } = scope {
+            // Do not reclaim across a gap, a different catalog, or a
+            // change in any sibling reference or reclaim-index binding.
+            if !current.same_singleton_siblings(&root, volume) || !supported(&root, scope) {
+                return Ok(Some(ancestry));
+            }
+            ancestry.oldest = receipt.sequence;
+        } else if !supported(&root, scope) {
             return Ok(None);
         }
-        // A volume-only catalog may share immutable objects across clones
-        // and snapshots. Mixed catalogs keep their pre-attachment births.
         for r in root.datasets().filter(|r| scope.includes(r.id)) {
             let item = if r.kind == 2 {
                 Item::Root(r.generation)
@@ -407,11 +407,11 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64, scope: Scope) 
             }
         }
         if i == 1 {
-            retained_receipt = receipt.sequence;
-            retained_root = row.sequence;
+            ancestry.retained_receipt = receipt.sequence;
+            ancestry.retained_root = row.sequence;
         }
         match header.raw_receipt_parent {
-            Some(0) => return Ok(Some((retained_receipt, retained_root))),
+            Some(0) => return Ok(Some(ancestry)),
             Some(parent) if parent < prior => prior = parent,
             _ => return Ok(None),
         }
@@ -442,11 +442,10 @@ pub(super) fn project(
     member: &Member,
     base: &WriteBase,
     rows: &[Row],
-    first_birth: u64,
 ) -> Result<Option<KVVec<Row>>> {
     let root = Root::decode(base.pool_root.as_slice()).map_err(|_| dirty())?;
     let scope = if root.datasets().any(|r| r.kind == 1) {
-        Scope::ThisAttachment { first: first_birth, volume: base.reference.id }
+        Scope::UnchangedSiblings { volume: base.reference.id }
     } else {
         Scope::AllVolumeRoots
     };
@@ -477,9 +476,10 @@ pub(super) fn project(
     }
     let mut graph = Seen::new();
     let selected = base.choice.receipt.ok_or_else(dirty)?.sequence;
-    let Some((retained_receipt, retained_root)) = walk_ancestry(&src, &mut graph, selected, scope)? else {
+    let Some(ancestry) = walk_ancestry(&src, &mut graph, selected, &root, scope)? else {
         return Ok(None);
     };
+    let owns = |birth| birth > ancestry.oldest;
     let mut omitted = RBTree::new();
     let mut verified_bytes = graph.read;
     for (key, visit) in graph.keys.iter() {
@@ -498,8 +498,8 @@ pub(super) fn project(
         let [proof] = src.versions(placement) else {
             continue;
         };
-        if !scope.owns(row.sequence)
-            || !scope.owns(proof.sequence)
+        if !owns(row.sequence)
+            || !owns(proof.sequence)
             || row.kind != Kind::Current
             || proof.kind != Kind::Current
             || proof.sequence >= visit.frontier
@@ -543,11 +543,11 @@ pub(super) fn project(
     }
     let mut keep = KVVec::new();
     for &r in rows {
-        if scope.owns(r.sequence)
-            && (omitted.get(&r.key).is_some()
-                || (r.key == canonical && r.kind != Kind::Current && r.sequence < retained_root)
-                || (r.key == receipt && r.sequence < retained_receipt)
-                || (r.key == high && r.kind != Kind::Current))
+        if (r.key == high && r.kind != Kind::Current)
+            || (owns(r.sequence)
+                && (omitted.get(&r.key).is_some()
+                    || (r.key == canonical && r.kind != Kind::Current && r.sequence < ancestry.retained_root)
+                    || (r.key == receipt && r.sequence < ancestry.retained_receipt)))
         {
             continue;
         }
