@@ -32829,10 +32829,12 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, confirmed inode refill placement.**
-Try placing confirmed fixed-root pressure exchanges in the frequent lane.
-Keep the previous refusal-table size and victim search bound. Compare
-one-pass scan protection and working-set adaptation at the same cap.
+**Fixed-root inode refills keep a reused working set through a scan.**
+The [mounted check](../validation/local-read-progress/README.md#verify-confirmed-inode-refill-placement)
+keeps all 32 warm records and hits all 32 shifted records on their
+second pass at the same 4 MiB limit. Only confirmed pressure exchanges
+join the frequent lane. `pool status` reports the charged refusal table.
+This fixes mounted scan churn; OpenZFS and CephFS parity remain unqualified.
 
 **Rejected — bounded inode refusal history does not prevent replacement churn.**
 The [mounted trial](../validation/local-read-progress/README.md#check-inode-cache-adaptation-after-a-scan)

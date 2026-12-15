@@ -48,6 +48,7 @@ use crate::error::FileSystemError;
 use crate::fuse_getattr;
 use crate::fuse_setattr;
 use crate::helpers::{kind_bits, validate_name};
+use crate::inode_cache::InodeRefillProbe;
 use crate::open_dispatch::{self, FileHandleState, FileHandleTable};
 use crate::records::RootCommitRecord;
 use crate::release_dispatch;
@@ -180,6 +181,7 @@ pub struct VfsLocalFileSystem {
     fs: SharedPoolDatasetOwner,
     read_only: bool,
     retain_buffered_manifest: bool,
+    distinct_inode_refill: bool,
     path_cache: RefCell<BTreeMap<InodeId, String>>,
     file_handle_table: RefCell<FileHandleTable>,
     active_dir_handles: RefCell<BTreeMap<DirHandleId, InodeId>>,
@@ -216,6 +218,7 @@ impl VfsLocalFileSystem {
             fs,
             read_only: false,
             retain_buffered_manifest: false,
+            distinct_inode_refill: false,
             path_cache: RefCell::new(path_cache),
             file_handle_table: RefCell::new(FileHandleTable::new()),
             active_dir_handles: RefCell::new(BTreeMap::new()),
@@ -275,6 +278,20 @@ impl VfsLocalFileSystem {
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Separate cold name discovery from refill evidence on a fixed local root.
+    pub fn with_distinct_inode_refill(mut self) -> Self {
+        self.distinct_inode_refill = true;
+        self
+    }
+
+    fn inode_refill_probe(&self, fixed: InodeRefillProbe) -> InodeRefillProbe {
+        if self.read_only && self.distinct_inode_refill && self.dataset_root_path.is_none() {
+            fixed
+        } else {
+            InodeRefillProbe::General
+        }
     }
 
     #[inline]
@@ -373,7 +390,8 @@ impl VfsLocalFileSystem {
     /// the caller already has an inode number.
     pub fn getattr_by_ino(&self, ino: u64) -> std::result::Result<InodeAttr, Errno> {
         let fs = self.fs.borrow();
-        let attr = fuse_getattr::engine_getattr(&fs, ino).map_err(|error| error.to_errno())?;
+        let probe = self.inode_refill_probe(InodeRefillProbe::Stat);
+        let attr = fuse_getattr::engine_getattr_for(&fs, ino, probe).map_err(|error| error.to_errno())?;
         Ok(fs.with_allocated_blocks(attr))
     }
 
@@ -7370,7 +7388,8 @@ impl VfsEngine for VfsLocalFileSystem {
                 }
             };
             let child = Self::child_id(&fs, directory, parent_path, name)?;
-            let attr = fs.stat_attr_by_inode(child).map_err(|e| map_errno(&e))?;
+            let probe = self.inode_refill_probe(InodeRefillProbe::Lookup);
+            let attr = fs.stat_attr_for(child, probe).map_err(|e| map_errno(&e))?;
             let prefix = if parent_path == "/" { "" } else { parent_path };
             // Resolve the live name first. The same inode can be looked up through
             // a different hard link, which still replaces the selected path.
@@ -8811,7 +8830,8 @@ impl VfsEngine for VfsLocalFileSystem {
         if name.starts_with(b"trusted.") && ctx.uid != 0 {
             return Err(Errno::EPERM);
         }
-        xattr_dispatch::engine_getxattr_by_inode(&self.fs.borrow(), inode, name)
+        let probe = self.inode_refill_probe(InodeRefillProbe::Xattr);
+        xattr_dispatch::engine_getxattr_for(&self.fs.borrow(), inode, name, probe)
             .map_err(xattr_dispatch::errno_from_dispatch_error)?
             .ok_or(Errno::ENODATA)
     }

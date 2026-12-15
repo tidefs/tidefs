@@ -458,6 +458,34 @@ peer. Test that decision under both a one-pass scan and sustained reuse,
 without raising the existing budget or relying on cache state after
 reimport.
 
+### Place confirmed inode refills with frequent records
+
+Keep the previous refusal-table size and bounded victim search. A
+fixed-root stat or xattr that commits a paid pressure exchange has
+already shown reuse through a same-operation refusal or an evicted
+record. Insert it at the frequent lane's newest end. Other fills keep
+the recent lane. The next exchange can still spend a suitable old
+entry; recent admissions no longer displace each other just because
+they start in the recent lane. Dirty and pinned records keep their
+existing protection. This changes neither record data nor admission
+credit.
+
+The managed read-only Linux Pool root uses a table of 64 four-key
+buckets to remember stat and getxattr refusals separately. The table
+spends 4 KiB from the existing inode allowance; it cannot buy a
+replacement. If the allocation fails or credit is unavailable, the
+owner can use its four inline hints. The live Pool inode residency
+reports `refusal_history_bytes` alongside the eviction `history_bytes`.
+Clear and export discard the table; a root lookup during import can
+allocate the empty table before the first application read.
+
+The rule leaves writable mounts, attached child filesystems, and
+clustered mounts on their existing policy. The mounted check keeps
+the old 32-file set through a cold scan, admits a new 32-file set with
+repeat evidence, and can still read the old set from the cache. This
+workload fits both hot sets; it does not promise to retain both when
+their combined weight exceeds the cap.
+
 ### Reuse a name without caching its attributes
 
 At `tidefs/tidefs@10a2bd216`, a read-only local reopen could reuse the

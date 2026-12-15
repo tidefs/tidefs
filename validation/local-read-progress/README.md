@@ -556,6 +556,35 @@ pass and 10 on the fourth; unchanged TideFS hit all 32. The cache stayed
 inside its 4 MiB limit. The result rejects the larger history alone,
 not the value of refill evidence, and no policy or new gauge landed.
 
+### Verify confirmed inode refill placement
+
+Run `inode-repeat-placement.py TIDEFSCTL SCRATCH` in the same private
+mount runtime. The check fills and reuses a 32-file set, reads 192 other
+files once, and checks that all 32 hot records still hit. It then reads
+32 of the scan files twice. The first shifted pass exchanges 32 records;
+the next pass and a return to the original set each hit all 32. The
+fixture checks exact values, the 4 KiB `refusal_history_bytes` gauge in
+text and JSON, zero charge with admission bypassed or on the writable
+mount, and no reuse of prior refusal evidence after export and import.
+
+On Linux 7.0.0-44, eight paired rounds compared the fixed-root change
+with `tidefs/tidefs@4e2445d9c7` on the same media and 4 MiB budget.
+All 10,496 replies matched. The unchanged and candidate medians were:
+
+| Observation | Unchanged | Candidate |
+| --- | ---: | ---: |
+| Post-scan return p95 | 171.1 µs | 99.8 µs |
+| No-scan return p95 | 96.3 µs | 101.0 µs |
+| Scan p95 | 392.9 µs | 398.3 µs |
+| Scan elapsed | 65.5 ms | 67.8 ms |
+| Shifted set hits on second pass | 32 of 32 | 32 of 32 |
+
+The same workload with bounded history and recent-lane insertion had
+only one hit on the second shifted pass and 10 on the fourth. This
+comparison isolates the mounted change's practical tradeoff: faster
+return after a scan, with a small cost to the scan itself. It is not
+a new OpenZFS or CephFS comparison.
+
 ### Attribute inode probes to FUSE requests
 
 In the same disposable private mount runtime, enable tracefs at

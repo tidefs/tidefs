@@ -10,6 +10,7 @@
 
 use tidefs_types_vfs_core::InodeId;
 
+use crate::inode_cache::InodeRefillProbe;
 use crate::{FileSystemError, LocalFileSystem};
 
 // The selected local carrier stores inline xattr entry counts as u16.  Do not
@@ -144,13 +145,23 @@ pub fn errno_from_dispatch_error(e: XattrDispatchError) -> tidefs_vfs_engine::Er
 // ---------------------------------------------------------------------------
 
 /// Get an extended attribute value for `inode` by `name`.
-pub fn engine_getxattr_by_inode(
+#[cfg(test)]
+fn engine_getxattr_by_inode(
     fs: &LocalFileSystem,
     inode: InodeId,
     name: &[u8],
 ) -> Result<Option<Vec<u8>>, XattrDispatchError> {
+    engine_getxattr_for(fs, inode, name, InodeRefillProbe::General)
+}
+
+pub(crate) fn engine_getxattr_for(
+    fs: &LocalFileSystem,
+    inode: InodeId,
+    name: &[u8],
+    probe: InodeRefillProbe,
+) -> Result<Option<Vec<u8>>, XattrDispatchError> {
     validate_xattr_name(name)?;
-    fs.get_xattr_by_inode(inode, name)
+    fs.get_xattr_for(inode, name, probe)
         .map_err(|e| XattrDispatchError::from(&e))
 }
 
