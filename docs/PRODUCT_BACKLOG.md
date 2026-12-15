@@ -32643,6 +32643,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, scan a mixed cache at the byte limit.**
+Compare a fully warm mount with a warm prefix and an untouched tail
+under identical one-pass scans. Check live hits, replacement, and reuse.
+
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)
 kept all 127 hot files at the same charge through 1,143 cold reads per
