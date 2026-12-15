@@ -3774,11 +3774,43 @@ routing. They do not measure throughput or check power loss, all
 synchronous flag combinations, pressure, or node-wide overlay admission.
 Keep the runtime on `experiment/compact-overwrite-cut` pending those gates.
 
+##### Replacement reduced durable work only when writes shared a cut
+
+All 36 mounted samples reopened with exact live and retained contents.
+One client issued 192 timed 128 KiB overwrites to `beta`, with ordinary
+application opens. Each workload used three rotated runs of the same
+compact binary with the switch off and on, plus OpenZFS `sync=standard`.
+Timing includes covering syncs and the final close. OpenZFS used a
+file-backed vdev of the same member length on the dedicated ext4 disk.
+Usable space was not matched: compact had 7.5 and 31.5 MiB of effective
+headroom; OpenZFS reported about 31 and 39 MiB available, respectively.
+
+| Grains | Writes per `fsync` | Compact MiB/s | Replacement MiB/s | OpenZFS MiB/s | Compact publications, off / on |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1 | 33.01 | 32.44 | 35.93 | 192 / 192 |
+| 256 | 1 | 33.04 | 31.29 | 35.40 | 192 / 192 |
+| 64 | 8 | 33.34 | 185.00 | 268.47 | 192 / 24 |
+| 256 | 8 | 26.21 | 137.77 | 192.56 | 192 / 24 |
+
+At eight writes per sync, compact replacement reduced the guest's
+counted flushes from 384 to 48 and write sectors from 55,872 to 7,304
+at both sizes. OpenZFS counted 24 flushes and 7,104 write sectors. At
+one write per sync, the replacement path moved most of the wait from
+`pwrite` to `fsync` and reduced no member work. Its median throughput
+was lower at both sizes. Keep the experiment off `master`. The result
+supports removing superseded writes before placement; it does not
+address the cost of the remaining durable turn. The switch-off mounted
+suite also passed six existing recovery and progress cases.
+
+
 | Mounted replacement evidence | Revision or SHA-256 |
 | --- | --- |
 | Runtime and fixture | `4e57a9da3521023f46fa09925b497464a64424ba` |
 | Linux release build log | `affca5393328a5c0d284fa37006a29247a7ee4029503bc6c1fa78ef91d2ebbd2` |
 | Six mounted cases | `4b235dad60d01844d837b7e85c04acab5d1d1c5b5ac7a393216673a4ee2282eb` |
+| Matched workload harness | `74cfb543237daae385a8bf494eb9e453ba9168a3` |
+| Complete matched samples | `2e11d92cb8f1afb22d5138b5910724e67d6479bd3def6a47f5a8304198126da0` |
+| Switch-off recovery and progress | `331a7928bf632518507457ecb55a415610e154f0c2beb156c791454b2f157414` |
 
 
 | Evidence | Revision or SHA-256 |

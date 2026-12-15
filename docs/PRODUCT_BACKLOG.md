@@ -24039,16 +24039,13 @@ median of zero to two ready pairs across 384 writes and did not improve
 compact throughput consistently. Keep grouping off `master` and keep
 the buffered and all-direct OpenZFS results separate.
 
-**Taken — Pavel Snajdr, compact same-range overwrite before a barrier.**
-In the disposable compact mount, test whether repeated ordinary
-full-grain writes to one range can replace an unselected in-memory value
-before any placement or publication. Keep the existing barriers and
-synchronous WRITE contract. The [one-slot model and acceptance plan](design/foreground-storage-redesign.md#replace-a-pending-same-range-overwrite-before-placing-it)
-cover exact capture, refusal and read visibility. Six mounted Linux
-cases passed, including owner loss before and after the covering barrier,
-peer-Pool progress and witness sync failure. Matched throughput and
-pressure remain open. This does not qualify ordinary raw mounts or add a
-replay format.
+**Not shipped — compact same-range overwrite replacement.** The
+[disposable Linux comparison](design/foreground-storage-redesign.md#replacement-reduced-durable-work-only-when-writes-shared-a-cut)
+cut publications from 192 to 24 for eight ordinary same-range writes per
+sync, with exact cold readback. It saved no turn at one write per sync
+and trailed OpenZFS at both sizes. Keep the runtime experimental. Any
+wider trial must fund pressure and cross-Pool overlay limits; this result
+does not qualify ordinary raw mounts or a new replay format.
 
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
