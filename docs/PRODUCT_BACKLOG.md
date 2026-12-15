@@ -54887,6 +54887,10 @@ With 12, takeover, overwrite and rename fit, and the full voter reopened.
 A separate journal test crossed the replay batch boundary with retries,
 conflicts and a refusal. Only the two original edits consumed space.
 
+**Taken — session 6952, verify a lost warm FUSE write reply on separate voter kernels.**
+Stop the leader VM after the reply is withheld, then verify exact retry,
+cold readback, and grant return on the original raw member disks.
+
 **Clustered FUSE retry after a second interruption.** An append-only
 voter that skips an abandoned window now seals just the takeover allocator
 and the pending edit. In the [raw VM test](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery),
