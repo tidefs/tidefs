@@ -501,6 +501,27 @@ Proof.
   destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
+(* Native setup has one extra slot. Only an eligible miss can lead to
+   another sweep, and in_time still uses the original deadline. *)
+Definition native_mount_after_cut s (refused : bool) trace :=
+  may_observe s && barrier_ok (if refused then 4 else 0) trace.
+
+Theorem native_mount_after_cut_needs_majority s refused trace :
+  native_mount_after_cut s refused trace = true ->
+  s = Idle /\ final_answer trace = true /\ sweeps trace <= 5 /\
+  (refused = false -> sweeps trace = 1).
+Proof.
+  unfold native_mount_after_cut. destruct s; simpl; try discriminate.
+  intro H. apply sync_recheck_bounded in H as [F L].
+  destruct refused, trace; simpl in *; intuition lia.
+Qed.
+
+Theorem native_mount_final_recheck timely :
+  let final := Miss true true timely (Answer true) in
+  let trace := Miss true true true (Miss true true true (Miss true true true final)) in
+  mount_after_cut Idle true trace = false /\ native_mount_after_cut Idle true trace = timely.
+Proof. destruct timely; split; reflexivity. Qed.
+
 Definition open_root_after_cut s admitted (refused : bool) trace rows :=
   open_root s admitted (barrier_ok (if refused then 3 else 0) trace) rows.
 

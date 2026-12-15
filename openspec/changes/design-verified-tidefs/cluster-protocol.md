@@ -59,10 +59,12 @@ Pool-wide quota, snapshot pins and replicated *logical* reservation limits parti
 
 After acquiring a writer grant, verify the current view before
 attaching to FUSE. If the last serving voter refuses the connection
-and two other routes close, use the same bounded wait as the mounted
-root check. The last sweep must confirm a fresh majority. If the
-check fails, do not attach; return the unused grant through the
-existing authenticated return path.
+and two other routes close, native setup can recheck at 250, 1,750,
+2,500 and 2,800 ms. The final recheck uses the existing three-second
+retry deadline and must confirm a fresh majority. Mounted I/O and
+guest startup keep their previous schedule. If the check fails, do
+not attach; return the unused grant through the existing authenticated
+return path.
 
 The clustered FUSE carrier does not have a verified capacity result.
 It returns `EOPNOTSUPP` for `STATFS` instead of returning a successful

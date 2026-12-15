@@ -17,6 +17,11 @@ const STANDARD_WAIT: ElectionWait = ElectionWait {
     offsets_ms: &[250, 1_750, 2_500],
     limit: LIMIT,
 };
+// One extra native setup sweep, bounded by the same deadline.
+const NATIVE_MOUNT_WAIT: ElectionWait = ElectionWait {
+    offsets_ms: &[250, 1_750, 2_500, 2_800],
+    limit: LIMIT,
+};
 // Only the read-only, zero-byte check before overwrite or resize waits
 // through another split. Keep every other observation and edit on its limit.
 const BEFORE_EDIT_WAIT: ElectionWait = ElectionWait {
@@ -378,11 +383,23 @@ impl FilesystemQueue<'_> {
         }
     }
 
-    /// Check the view before mounting, reporting root attributes, or listing a retained capture.
+    /// Check the view before guest startup or for mounted directory operations.
     pub async fn check_mounted_view(&mut self) -> io::Result<()> {
         self.observe_through_election(Instant::now(), FilesystemObservation::Barrier, true)
             .await
             .map(|_| ())
+    }
+
+    /// Verify a fresh quorum view before attaching a native FUSE mount.
+    pub async fn check_native_mount_view(&mut self) -> io::Result<()> {
+        self.observe_with_wait(
+            Instant::now(),
+            FilesystemObservation::Barrier,
+            true,
+            NATIVE_MOUNT_WAIT,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Check the inode before an overwrite or resize. No operation ID or

@@ -798,7 +798,7 @@ pub fn run_quorum_mount(
     // The device may have changed during handoff.
     check_fuse_path()?;
     runtime
-        .block_on(queue.check_mounted_view())
+        .block_on(queue.check_native_mount_view())
         .map_err(|error| {
             io::Error::other(routed_failure(
                 format!("pre-mount quorum view check failed ({:?})", error.kind()),
