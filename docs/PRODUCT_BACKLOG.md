@@ -32836,6 +32836,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, fixed plus reply lifetime trial.**
+Try fixed host lookup and stat lifetimes for real plus children. Match the
+stat projection and leave adaptive selection, other modes and references alone.
+
 **Measured — fixed buffered plus replies give child names and attributes zero lifetime.**
 The [wire trace](../validation/local-read-progress/README.md#check-child-lifetimes-in-directory-plus-replies)
 found matching inode identity and generation in plus and lookup replies.
