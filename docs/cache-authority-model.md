@@ -884,7 +884,7 @@ its manifest receipt and bytes before selecting payloads. A positioned
 read trace shows the same manifest frame fetched throughout a batch of
 aligned requests on one open file. The trace is not a timing baseline.
 
-Keep one verified manifest of at most 16 KiB on each existing charged
+Keep one verified manifest of at most 32 KiB on each existing charged
 open view. The open view still owns the file identity and raw source.
 A new raw pin must match the exact indexed manifest and receipt locations
 from the observation that filled the cache. A change to either location
@@ -912,7 +912,7 @@ reads the manifest on each admitted request. The inline buffered read
 already reuses a verified manifest, but it does not serve the worker.
 Use the existing pinned open view's manifest slot for both kinds of
 worker read. Match the current payload and receipt locations under the
-pin, keep the same 16 KiB entry cap and Pool/dataset credit, and keep
+pin, use the same entry cap and Pool/dataset credit, and keep
 checking the requested chunks. The worker's exact buffered EOF and fill
 ticket rules stay in force. The writable buffered path does not change.
 The existing `mounted_direct_manifest_cache` JSON field and the text

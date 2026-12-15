@@ -228,3 +228,21 @@ Proof.
 Qed.
 
 Print Assumptions forward_headroom_stays_free.
+
+(* The limit is a size test, not permission to retain a different source. *)
+Definition retain_pinned_manifest capacity cap available same_pair :=
+  (Nat.leb capacity cap && Nat.leb capacity available && same_pair)%bool.
+
+Theorem retained_pinned_manifest_fits_budget capacity cap available same_pair :
+  retain_pinned_manifest capacity cap available same_pair = true -> capacity <= available.
+Proof.
+  unfold retain_pinned_manifest. rewrite !Bool.andb_true_iff.
+  intros [[_ Fits] _]. now apply Nat.leb_le in Fits.
+Qed.
+
+Theorem stale_pinned_manifest_does_not_retain capacity cap available :
+  retain_pinned_manifest capacity cap available false = false.
+Proof. unfold retain_pinned_manifest. now rewrite Bool.andb_false_r. Qed.
+
+Print Assumptions retained_pinned_manifest_fits_budget.
+Print Assumptions stale_pinned_manifest_does_not_retain.

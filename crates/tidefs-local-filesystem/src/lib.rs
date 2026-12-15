@@ -2763,7 +2763,7 @@ impl Drop for CachedDirectManifest {
 }
 
 impl OpenFileRead {
-    const MAX_CACHED_MANIFEST_BYTES: usize = 16 * 1024;
+    const MAX_CACHED_MANIFEST_BYTES: usize = 32 * 1024;
 
     fn with_pinned_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,

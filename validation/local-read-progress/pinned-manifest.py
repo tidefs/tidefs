@@ -41,20 +41,23 @@ def manifest_stats(pool, *, check_text=False):
     return stats
 
 
-def main(cli, scratch, reference, reference_rate, check_status, short_frame, buffered):
+def main(cli, scratch, reference, reference_rate, check_status, short_frame, buffered, large):
     require_private_runtime()
-    configure('two' if check_status else 'one')
+    configure('two' if check_status or large else 'one')
     workers = Path('/run/tidefs/worker-slots')
     workers.mkdir(mode=0o755)
-    limit = 6 if check_status else 3
+    limit = 6 if check_status or large else 3
     (workers / 'limit').write_text(f'{limit}\n')
     for i in range(limit):
         (workers / f'slot-{i}').touch(exist_ok=False)
     span = (128 if buffered else 256) << 10
-    data = random.Random(424).randbytes((68 if buffered else 64) * span)
+    spans = 128 if large == 'oversize' else 64 if large else 68 if buffered else 64
+    data = random.Random(424).randbytes(spans * span)
     with tempfile.TemporaryDirectory(prefix='pinned-manifest-', dir=scratch) as work, ExitStack() as stack:
         pool = Pool(cli, Path(work) / 'pool', b's')
         stack.callback(pool.close)
+        if large:
+            pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(32 << 10)
         pool.seed()
         pool.mount('seed-large')
         path = pool.mnt / 'large'
@@ -63,6 +66,8 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                 assert writer.write(data[i:i + 4 * span]) == 4 * span
             os.fsync(writer.fileno())
         pool.export()
+        if large:
+            del pool.env['TIDEFS_CONTENT_CHUNK_SIZE']
         if short_frame:
             probe = Path(work) / 'stall.so'
             arm, marker = (Path(work) / name for name in ('arm', 'short-frame'))
@@ -74,7 +79,7 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
         empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
-        if check_status:
+        if check_status or large:
             other = Pool(cli, Path(work) / 'other', b'z')
             stack.callback(other.close)
             other.seed()
@@ -105,7 +110,19 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                     if marker.exists():
                         break
                 assert marker.exists(), 'did not shorten a whole vectored payload frame'
-            if check_status:
+            if large:
+                before = manifest_stats(pool, check_text=True)
+                if large == 'retained':
+                    assert before == dict(empty, misses=1, fills=1, retained_entries=1,
+                                          retained_bytes=before['retained_bytes']), before
+                    assert 16 << 10 < before['retained_bytes'] <= 32 << 10, before
+                else:
+                    assert before == dict(empty, misses=1), before
+                read(1)
+                resident = manifest_stats(pool, check_text=True)
+                assert resident == (dict(before, hits=1) if large == 'retained' else dict(before, misses=2)), resident
+                assert manifest_stats(other) == empty
+            elif check_status:
                 before = manifest_stats(pool)
                 assert before == dict(empty, misses=1, fills=1, retained_entries=1,
                                       retained_bytes=before['retained_bytes']), before
@@ -144,7 +161,7 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
                     print(json.dumps(dict(buffered_requests=64, **details, manifest=stats)), flush=True)
                 else:
                     print(json.dumps(dict(direct_requests=64, **details)), flush=True)
-        if check_status:
+        if check_status or large:
             for _ in range(20):
                 released = manifest_stats(pool)
                 if released['retained_entries'] == 0:
@@ -158,7 +175,8 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame, buf
             assert manifest_stats(pool, check_text=True) == empty
             other.export()
             print(json.dumps(dict(resident=resident, released=released,
-                                  reimport_reset=True, sibling_pool_unchanged=True)), flush=True)
+                                  reimport_reset=True, sibling_pool_unchanged=True,
+                                  large=large)), flush=True)
         pool.export()
 
 
@@ -171,10 +189,14 @@ if __name__ == '__main__':
     parser.add_argument('--reference-rate', type=float)
     mode.add_argument('--short-frame', action='store_true')
     mode.add_argument('--check-status', action='store_true')
+    mode.add_argument('--large', choices=('legacy', 'retained', 'oversize'),
+                      help='check 32 KiB chunks and the chosen manifest retention case')
     parser.add_argument('--buffered', action='store_true', help='use buffered 128 KiB reads')
     args = parser.parse_args()
     assert __debug__
+    if args.large and args.buffered:
+        parser.error('--large uses direct reads; check buffered reads with fixed-read-chunk-width.py')
     if args.buffered and (args.short_frame or args.reference is not None):
         parser.error('--buffered supports --check-status and --reference-rate')
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-         args.reference, args.reference_rate, args.check_status, args.short_frame, args.buffered)
+         args.reference, args.reference_rate, args.check_status, args.short_frame, args.buffered, args.large)
