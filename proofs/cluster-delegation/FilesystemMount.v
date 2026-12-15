@@ -210,6 +210,16 @@ Theorem fusermount_failure_reports_without_changing_return state destroyed :
   fusermount_stop_outcome false state destroyed = (true, may_return state destroyed).
 Proof. reflexivity. Qed.
 
+(* Direct refusal attempts a best-effort diagnostic. A full pipe can
+   suppress the line, but it does not change the grant return gate. *)
+Definition direct_unmount_refusal (pipe_can_accept : bool) state destroyed :=
+  (pipe_can_accept, may_return state destroyed).
+
+Theorem direct_unmount_refusal_diagnostic_preserves_return state destroyed :
+  direct_unmount_refusal true state destroyed = (true, may_return state destroyed) /\
+  direct_unmount_refusal false state destroyed = (false, may_return state destroyed).
+Proof. split; reflexivity. Qed.
+
 (* Linux can decline traversal of a final symlink in the same syscall.
    This models only direct unmount, not parent components or helper fallback. *)
 Definition direct_unmount_target (nofollow final_symlink : bool) (resolved : option nat) :=

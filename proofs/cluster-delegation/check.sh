@@ -28,6 +28,7 @@ set -- "$@" libfuse3_channel_copy_preserves_device_and_closes_on_exec
 set -- "$@" fusermount_receive_sets_close_on_exec_at_install
 set -- "$@" fusermount_unmount_uses_original_path
 set -- "$@" fusermount_failure_reports_without_changing_return
+set -- "$@" direct_unmount_refusal_diagnostic_preserves_return
 set -- "$@" direct_unmount_nofollow_preserves_symlink_target
 set -- "$@" fusermount_socket_exec_is_scoped
 set -- "$@" fusermount_reply_requires_one_complete_descriptor refused_unattached_fusermount_preserves_idle_return

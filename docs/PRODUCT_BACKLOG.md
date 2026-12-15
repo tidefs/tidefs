@@ -57047,8 +57047,10 @@ the symlink intact. The original, moved FUSE mount also remains attached.
 Exact grant return still succeeds. This does not address symlinks in parent
 components, non-symlink replacements, or helper-based teardown.
 
-**Taken — session 6952, report a direct Linux FUSE unmount refusal.**
-Show the kernel failure without changing exact grant return or retrying detach.
+The [direct Linux unmount refusal test](../validation/clustered-filesystem/README.md#preserve-the-mount-behind-a-symlink-on-stop)
+verified that TideFS reports the kernel error separately from grant return.
+An unread, full stderr pipe did not prevent the exact return. TideFS does
+not retry detach on this error.
 
 The [unresolved-overwrite test](../validation/clustered-filesystem/README.md#stop-a-moved-mount-with-an-unresolved-overwrite)
 also reproduced the wrong detach. The holder did not return its grant,

@@ -72,7 +72,10 @@ impl Drop for Mount {
                 // library go through the setuid-root "fusermount -u" to unmount.
                 fuse_unmount_pure(&self.mountpoint)
             } else {
-                error!("Unmount failed: {}", err)
+                tidefs_diagnostic_output::message(format_args!(
+                    "FUSE direct unmount failed for {:?}: {err}",
+                    self.mountpoint
+                ));
             }
         }
     }

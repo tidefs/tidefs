@@ -2775,6 +2775,12 @@ The flag affects only the final pathname component of the direct Linux
 unmount call. It does not give the carrier an exact mount selector or
 change how the unprivileged helper detaches a mount.
 
+TideFS reports the filename and kernel error when direct unmount fails.
+Add `--symlink-stop-full-stderr` to repeat the run with an unread, full
+stderr pipe. The diagnostic can be dropped, but the holder still returns
+the exact grant, and the successor reads the same bytes. The fixture
+checks that the pipe contents and blocking mode do not change.
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:

@@ -329,6 +329,8 @@ def main():
                    help='refuse an unavailable mount identity before acquiring a writer')
     p.add_argument('--symlink-on-stop', action='store_true',
                    help='replace a moved mount’s old name with a symlink (pure FUSE CLI only)')
+    p.add_argument('--symlink-stop-full-stderr', action='store_true',
+                   help='require symlink-on-stop handback with an unread, full stderr pipe')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -372,8 +374,11 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.symlink_stop_full_stderr and not args.symlink_on_stop:
+        p.error('--symlink-stop-full-stderr requires --symlink-on-stop')
     if args.symlink_on_stop:
-        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--symlink-on-stop'])
+        flags = ['--symlink-stop-full-stderr'] if args.symlink_stop_full_stderr else []
+        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--symlink-on-stop', *flags])
         if args != standalone:
             p.error('--symlink-on-stop requires its own --mounted run')
     if args.mount_identity_preflight:
@@ -2201,7 +2206,14 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             leader, _ = current_leader()
             baseline = tuple(journal_commands(journal(leader), committed_only=True))
             saved = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
-            first = start_mount(1)
+            stderr = None
+            if args.symlink_stop_full_stderr:
+                reader, stderr = os.pipe()
+                stack.callback(os.close, reader)
+                stack.callback(os.close, stderr)
+                capacity = fcntl.fcntl(stderr, fcntl.F_GETPIPE_SZ)
+                require(os.write(stderr, bytes(capacity)) == capacity, 'short pipe fill')
+            first = start_mount(1, stderr=stderr)
             mounted.append(first)
             target, holder, log = first
             old_identity = mount_identity(target)
@@ -2236,6 +2248,15 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                          'voters did not settle on the return')
                 for i in SLOTS:
                     check_retry_commands(journal(i), rows)
+                if stderr is None:
+                    message = log.read_text()
+                    require('FUSE direct unmount failed for ' in message and '(os error 22)' in message,
+                            f'missing direct unmount refusal after exact grant return: {message!r}')
+                    print('direct unmount refusal reported', flush=True)
+                else:
+                    require(os.get_blocking(stderr), 'holder changed inherited stderr flags')
+                    require(os.read(reader, capacity) == bytes(capacity), 'holder changed full stderr pipe')
+                    print('direct unmount refusal did not block on full stderr', flush=True)
                 print(f'symlink target and moved mount preserved; grant 1 returned at {rows[-1][1]}', flush=True)
                 successor = start_mount(2)
                 mounted.append(successor)
