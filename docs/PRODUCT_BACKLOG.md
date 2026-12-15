@@ -32060,6 +32060,11 @@ in the single-replica loopback comparison at that width. The default
 128 KiB TideFS configuration still trailed the kernel CephFS client
 on scan rate. No runtime policy changed.
 
+**Taken — session 1550, mixed read stage attribution.**
+Trace the shipped mounted path to separate client and FUSE time,
+dispatch and worker handoff, and verified member reads. Keep timing
+perturbation explicit and change no runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
