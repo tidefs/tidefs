@@ -6795,9 +6795,13 @@ owned receipts and kept exactly the 64 from an unselected attempt pending.
 The detached destroy trial kept the old root, reclaim index, frontier and
 an abandoned receipt across reopen and same-name recreation. In the matched
 Linux FUSE fill, both arms synced 98 MiB before `ENOSPC`; destroy did not
-improve capacity. The detached worker must still prove exclusion and return
-space. Native admission remains unqualified. No production reclaim behavior
-has changed.
+improve capacity. A follow-up opt-in worker retired verified direct chunks
+from inline manifests. In matched FUSE runs after reopen, keep and destroy
+synced 98 and 101 MiB after three seconds idle, and 98 and 108 MiB after
+30 seconds. Both witnesses survived. The shorter window missed the 8 MiB
+target; an earlier run hit a retryable unmount refusal while the worker held
+the owner. Crash cuts, owner contention, remaining object types, and native
+admission are still open. No production reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
