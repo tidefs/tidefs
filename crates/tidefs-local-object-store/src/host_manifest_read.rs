@@ -605,3 +605,47 @@ fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
     // readback are still required before the new root may be selected.
     Ok(())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending_custody() -> (PendingReadFrames, UnixStream, File) {
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+        let output: File = memfd_create("tidefs-test-read-output", MemfdFlags::CLOEXEC).unwrap().into();
+        let pending = PendingReadFrames {
+            status: HostStatus::new(client),
+            output,
+            len: 0,
+            verification: None,
+            custody: Some(ReadCustody { reader: reader.into(), status_lost: false, released: false }),
+        };
+        (pending, server, writer.into())
+    }
+
+    #[test]
+    fn status_eof_does_not_release_worker_custody() {
+        let (mut pending, status, custody) = pending_custody();
+        drop(status);
+        assert_eq!(pending.poll_retired().unwrap(), None);
+        assert!(!pending.has_terminal_status());
+        drop(custody);
+        assert_eq!(pending.poll_retired().unwrap(), Some(()));
+        assert!(pending.has_terminal_status());
+    }
+
+    #[test]
+    fn status_completion_cannot_precede_worker_custody() {
+        let (mut pending, mut status, custody) = pending_custody();
+        status.write_all(&0_i32.to_le_bytes()).unwrap();
+        let error = pending.poll().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!pending.has_terminal_status());
+        drop(custody);
+        assert_eq!(pending.poll_retired().unwrap(), Some(()));
+        assert!(pending.has_terminal_status());
+    }
+}

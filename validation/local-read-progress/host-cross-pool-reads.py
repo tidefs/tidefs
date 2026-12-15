@@ -28,6 +28,10 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_EXPERIMENT_CONTENT_UNITS='1', TIDEFS_CONTENT_CHUNK_SIZE=str(1 << 20),
                TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+    custody = fault in ('status', 'custody-death')
+    socket = 'manifest-read-custody' if custody else 'manifest-read'
+    if custody:
+        env['TIDEFS_EXPERIMENT_HOST_READ_CUSTODY'] = '1'
     names = (tuple(f'leaf-{i}' for i in range(max(width, 2))), ('peer',))
     files = {name: hashlib.shake_256(f'cross-pool:{name}'.encode()).digest(1 << 20)
              for group in names for name in group}
@@ -48,7 +52,7 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
         maintenance, release_reclaim = root / 'maintenance', root / 'release-reclaim'
         gate.mkdir(mode=0o700)
         lane.mkdir(mode=0o700)
-        assert len(os.fsencode(lane / 'manifest-read')) < 108
+        assert len(os.fsencode(lane / socket)) < 108
 
         def start(args, config, log):
             with log.open('xb') as output:
@@ -63,6 +67,8 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                 config.update(TIDEFS_EXPERIMENT_HOST_FILE_READ=str(lane), TIDEFS_EXPERIMENT_HOST_READ_WIDTH=str(max(width, 2)),
                               TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS='published', TIDEFS_EXPERIMENT_HOST_MAP_UNITS='1',
                               TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
+                if fault:
+                    config['TIDEFS_QA_CROSS_OWNER'] = '1'
                 if reclaim and i == 0:
                     config.update(TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN='1',
                                   TIDEFS_QA_UNIT_RECLAIM_RELEASE=str(release_reclaim))
@@ -113,10 +119,12 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                         os.fsync(writer.fileno())
                 unmount(i, seeded)
             worker_env = dict(env, TIDEFS_QA_CROSS_POOL_GATE=str(gate))
+            if fault == 'status':
+                worker_env['TIDEFS_QA_LOSE_FIRST_READ_STATUS'] = '1'
             if fault == 'deadline':
                 worker_env['TIDEFS_QA_CROSS_POOL_EXTENDED_HOLD'] = '1'
             provider = start([worker, lane, str(width)], worker_env, root / 'worker.log')
-            until((lane / 'manifest-read').is_socket, provider)
+            until((lane / socket).is_socket, provider)
             if verifier:
                 service.chmod(0o711)
                 install = service / 'verifier'
@@ -149,7 +157,7 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                 finally:
                     os.close(directory)
             a = [actor(0, name, repeat=reclaim) for name in names[0][:width]]
-            b = actor(1, 'peer') if not (fault or reclaim) else None
+            b = actor(1, 'peer') if fault == 'status' or not (fault or reclaim) else None
             extra = actor(0, 'leaf-0', repeat=reclaim) if width == 4 else None
 
             def held():
@@ -274,21 +282,54 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                 until(lambda: len(events('active-0.log', 'QA_CROSS ')) == width, owners[0], timeout=.6)
                 assert sorted((k, t) for kind, k, t in events(worker_log, 'QA_CROSS ') if kind == 'sealed') == sorted(held())
                 print('one retirement admitted a fresh exact read while three old transfers remained held', flush=True)
-            elif fault == 'loss':
+            elif fault == 'status':
+                expect_error(a[0])
+                assert events(worker_log, 'QA_CUSTODY ') == [['status-lost']]
+                refuse_local()
+                step(b, b'g')
+                until(lambda: events('active-1.log', 'QA_UNIT '), b, timeout=1)
+                assert not select([p.stdout for p in (*a[1:], b)], [], [], .08)[0]
+                assert held() == initial
+                assert not events('active-0.log', 'QA_CROSS ')
+                first, thread = initial[0]
+                (gate / first).touch(exist_ok=False)
+                until(lambda: len(events('active-0.log', 'QA_CROSS ')) == 1, owners[0], timeout=1)
+                until(lambda: len(held()) == width + 1, provider, timeout=1)
+                key, actual_thread = held()[-1]
+                assert key.startswith(f'{members[1].stat().st_ino}-') and actual_thread == thread
+                (gate / key).touch(exist_ok=False)
+                exact(b, 'peer')
+                retry = actor(0, 'leaf-0')
+                step(retry, b'g')
+                exact(retry, 'leaf-0')
+                assert held()[-1] == (first, thread)
+                assert not select([p.stdout for p in a[1:]], [], [], 0)[0]
+                for i, (key, _) in enumerate(initial[1:], 1):
+                    (gate / key).touch(exist_ok=False)
+                    exact(a[i], f'leaf-{i}')
+                print('status EOF refused reuse until the worker released custody; both Pools then read exact bytes', flush=True)
+            elif fault in ('loss', 'custody-death'):
                 provider.kill()
                 assert provider.wait(timeout=2) == -signal.SIGKILL
                 for proc in a:
                     expect_error(proc)
                 assert not [row for row in events(worker_log, 'QA_CROSS ') if row[0] == 'sealed']
                 assert not events('active-0.log', 'QA_CROSS ')
-                (lane / 'manifest-read').unlink()
+                (lane / socket).unlink()
                 for key, _ in initial:
                     (gate / key).touch(exist_ok=False)
                 restarted = start([worker, lane, str(width)], worker_env, root / 'restart.log')
-                until((lane / 'manifest-read').is_socket, restarted)
-                refuse_local()
-                assert not events('restart.log', 'QA_CROSS ')
-                print('worker loss failed four replies; replacement worker did not reopen old raw pin capacity', flush=True)
+                until((lane / socket).is_socket, restarted)
+                if custody:
+                    assert extra is not None
+                    step(extra, b'g')
+                    exact(extra, 'leaf-0')
+                    assert len(events('restart.log', 'QA_CROSS ')) == 2
+                    print('worker death failed four replies; the independent pipe released capacity for exact reuse', flush=True)
+                else:
+                    refuse_local()
+                    assert not events('restart.log', 'QA_CROSS ')
+                    print('worker loss failed four replies; replacement worker did not reopen old raw pin capacity', flush=True)
             else:
                 if extra:
                     refuse_local()
@@ -330,6 +371,8 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                     assert len(held()) == width + 1 + (verify_case == 'loss')
                 elif reclaim:
                     assert len(posted) == (width * 2 if i == 0 else 0) and sorted(posted) == sorted(replied), log
+                elif custody:
+                    assert len(posted) == ((width + 1) if i == 0 else int(fault == 'status')), log
                 elif fault:
                     want = width + (fault == 'deadline') if i == 0 else 0
                     assert len(posted) == want and replied == (posted[width:] if i == 0 else []), log
@@ -372,7 +415,7 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('width', type=int, choices=(1, 2, 4))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--fault', choices=('deadline', 'loss'))
+    mode.add_argument('--fault', choices=('deadline', 'loss', 'status', 'custody-death'))
     mode.add_argument('--reclaim', action='store_true')
     parser.add_argument('--verifier', type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('--verify-case', choices=('progress', 'loss'))
