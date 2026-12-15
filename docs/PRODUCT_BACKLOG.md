@@ -42690,10 +42690,25 @@ generation was rejected; the old file remained readable. The valid plan
 selected the new file and exact transaction, both verified after read-only
 reopen. Log SHA-256
 `f8804f4cd56085bd5385f1e3d9441e5dd13315caa1660a90dc61845de0227413`.
-Next: check retained chunk references against the signed predecessor and
-protect the other writers' claims before trying the mounted refill path.
-Session five still owns write admission and session eight owns manifest
-construction and optimization. No runtime change shipped.
+A second 256 MiB loop-device test kept the unchanged first chunk and
+replaced only the second. It refused wrong receipt generations for both
+retained and new chunks without changing the old bytes. It also refused
+to use another file's reservation in the same dataset. The valid selection
+consumed only the edited file's reservation, kept 360,448 bytes of peer
+credit, and recovered the exact file and signed transaction on read-only
+reopen. Log SHA-256
+`3e4a504d4523183e22e9c4a5779066d7ab45cf150811794bba0b116da634507e`.
+
+Session five owns the mounted caller: on a clean buffered-write space
+refusal, try the exact joined selection instead of accepting an unfunded
+buffer. Use the same quota and commit checks; never fall back after an
+uncertain result. Session three will share the existing sparse chunk
+encoder with this path. Session eight retains manifest construction and
+optimization. The private implementation is `a259627431`; the VM 104
+reproducer uses `mapped-truncate-joined-fs-writer.patch.gz` in the session
+three refill directory. No mounted write calls this path yet. Require the
+uncapped six-pass Strict and Writeback refill with overlapping block flush
+and cold recovery before shipping it.
 
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
