@@ -34,7 +34,7 @@ int tidefs_ordinary_namespace_ready(const void *mount);
 int tidefs_ordinary_set_times(const void *mount, u64 ino, u8 fields, s64 atime,
                               s64 mtime, s64 ctime, struct tidefs_ordinary_attr *out);
 int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t len,
-			 bool directory, u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
+			 const u8 *link, size_t link_len, u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
 			 struct tidefs_ordinary_attr *child_attr,
 			 struct tidefs_ordinary_attr *parent_attr);
 
@@ -554,7 +554,7 @@ static int tidefs_ordinary_refuse_security_xattrs(struct inode *inode,
 
 static int tidefs_ordinary_create_inode(struct mnt_idmap *idmap,
 				       struct inode *parent, struct dentry *dentry,
-				       umode_t mode, bool directory)
+				       umode_t mode, const char *target, size_t target_len)
 {
 	struct super_block *sb = parent->i_sb;
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
@@ -570,14 +570,15 @@ static int tidefs_ordinary_create_inode(struct mnt_idmap *idmap,
 	inode = new_inode(sb);
 	if (!inode)
 		return -ENOMEM;
-	inode_init_owner(idmap, inode, parent, (directory ? S_IFDIR : S_IFREG) | mode);
+	inode_init_owner(idmap, inode, parent, mode);
 	rc = security_inode_init_security(inode, parent, &dentry->d_name,
 					  tidefs_ordinary_refuse_security_xattrs, NULL);
 	if (rc)
 		goto fail;
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_create(view->state, parent->i_ino, dentry->d_name.name,
-				  dentry->d_name.len, directory, inode->i_mode, i_uid_read(inode),
+				  dentry->d_name.len, (const u8 *)target, target_len,
+				  inode->i_mode, i_uid_read(inode),
 				  i_gid_read(inode), ktime_get_real_ns(), &number, &child, &prior);
 	if (!rc) {
 		inode->i_ino = number;
@@ -601,7 +602,7 @@ static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
 						  struct inode *parent, struct dentry *dentry,
 						  umode_t mode)
 {
-	int rc = tidefs_ordinary_create_inode(idmap, parent, dentry, mode, true);
+	int rc = tidefs_ordinary_create_inode(idmap, parent, dentry, (mode & ~S_IFMT) | S_IFDIR, NULL, 0);
 
 	return rc ? ERR_PTR(rc) : NULL;
 }
@@ -610,7 +611,15 @@ static int tidefs_ordinary_create_file(struct mnt_idmap *idmap,
 				       struct inode *parent, struct dentry *dentry,
 				       umode_t mode)
 {
-	return tidefs_ordinary_create_inode(idmap, parent, dentry, mode, false);
+	return tidefs_ordinary_create_inode(idmap, parent, dentry, (mode & ~S_IFMT) | S_IFREG, NULL, 0);
+}
+
+static int tidefs_ordinary_create_symlink(struct mnt_idmap *idmap,
+					 struct inode *dir, struct dentry *entry,
+					 const char *target)
+{
+	return tidefs_ordinary_create_inode(idmap, dir, entry, S_IFLNK | 0777,
+				    target, strlen(target));
 }
 
 /* VFS holds both parents exclusively and updates the dcache on success. */
@@ -793,6 +802,7 @@ static const struct inode_operations ordinary_symlink_iops = {
 static const struct inode_operations ordinary_dir_iops = {
 	.create = tidefs_ordinary_create_file,
 	.mkdir = tidefs_ordinary_mkdir_inode,
+	.symlink = tidefs_ordinary_create_symlink,
 	.lookup = tidefs_ordinary_find,
 	.rename = tidefs_ordinary_rename_inode,
 	.link = tidefs_ordinary_link_inode,

@@ -59,8 +59,19 @@ The successful write arm updates an existing regular file twice with
 while the writer works. The harness kills QEMU only after the stable
 update and link checks, before unmount. Cold native and FUSE opens must
 both find the updated file, exact targets and original inode numbers.
-Native creation, hard-linking, rename and replace of symlinks are
-outside the carry fixture.
+The same option also exercises native `symlinkat` on a separate 96 MiB
+member. The inline-directory case resolves a relative target; the indexed
+case preserves all 4,095 bytes of a target that starts with a non-UTF-8
+byte. The tests check duplicate and invalid names and targets, nofollow
+metadata, `DT_LNK`, and `readlinkat` through an open nofollow handle.
+Native VFS and FUSE read the same inode and target after an acknowledged
+VM cut. With a fault at the first normal selector, the cold read-only
+mount still sees the predecessor. Writable recovery seals only the exact
+prepared graph and refuses a damaged target without altering the member.
+A separate media copy with one new normal selector tests that exact
+prefix; it is not evidence that the I/O fault produced the prefix.
+Native hard-linking, unlink, rename and replace of symlinks are not
+covered by this creation fixture.
 
 Pass `--symlink-unlink-only` to remove the last name of a FUSE-created
 symlink containing non-UTF-8 target bytes. An open `O_PATH | O_NOFOLLOW`

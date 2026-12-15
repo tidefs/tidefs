@@ -284,6 +284,11 @@ static int check_replace(int fd, const char *phase, int fill)
     return 0;
 }
 
+static int create_node(int fd, const char *path, int regular, const char *target)
+{
+    return target ? symlinkat(target, fd, path) : create_child(fd, path, regular);
+}
+
 int main(int argc, char **argv)
 {
     struct stat s, old, sibling;
@@ -311,13 +316,22 @@ int main(int argc, char **argv)
     int fill = atoi(argv[4]);
     CHECK(fill == 0 || fill == 4 || fill == 5 || fill == 16 || fill == 20 || fill == 36);
     regular = !strcmp(argv[3], "regular");
+    int symbolic = !strcmp(argv[3], "symlink");
+    char max_target[4096];
+    const char *target = NULL;
+    if (symbolic) {
+        memset(max_target, 'z', sizeof(max_target)-1);
+        max_target[0] = (char)0xff;
+        max_target[sizeof(max_target)-1] = 0;
+        target = fill ? max_target : "./ordinary";
+    }
     int rename = !strcmp(argv[3], "rename");
     int unlink = !strcmp(argv[3], "unlink");
     int replace = !strcmp(argv[3], "replace");
     int rmdir = !strcmp(argv[3], "rmdir");
-    CHECK(regular || rename || unlink || replace || rmdir || !strcmp(argv[3], "directory"));
-    child = regular ? "create-new" : "mkdir-new";
-    path = regular ? "subdir/create-new" : "subdir/mkdir-new";
+    CHECK(regular || symbolic || rename || unlink || replace || rmdir || !strcmp(argv[3], "directory"));
+    child = symbolic ? "symlink-new" : regular ? "create-new" : "mkdir-new";
+    path = symbolic ? "subdir/symlink-new" : regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
     CHECK(fd >= 0);
     if (!strcmp(argv[1], "dirseed")) {
@@ -354,16 +368,25 @@ int main(int argc, char **argv)
     CHECK((sibling.st_mode & 0777) == 0640 && sibling.st_nlink == 1);
     old = attr(fd, "subdir");
     if (is_old || create) {
-        CHECK(fstatat(fd, path, &s, 0) == -1 && errno == ENOENT);
+        CHECK(fstatat(fd, path, &s, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT);
         if (is_old) {
             CHECK(old.st_nlink == 2);
             return 0;
         }
         umask(027);
-        CHECK(create_child(fd, "subdir/raw-\xff", regular) == -1 && errno == EOPNOTSUPP);
+        if (symbolic) {
+            char overlong[4097];
+            memset(overlong, 'z', sizeof(overlong)-1);
+            overlong[sizeof(overlong)-1] = 0;
+            CHECK(symlinkat(overlong, fd, path) == -1 && errno == ENAMETOOLONG);
+            /* Linux rejects an empty target during the pathname copy. */
+            CHECK(symlinkat("", fd, path) == -1 && errno == ENOENT);
+            CHECK(fstatat(fd, path, &s, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT);
+        }
+        CHECK(create_node(fd, "subdir/raw-\xff", regular, target) == -1 && errno == EOPNOTSUPP);
         CHECK(fstatat(fd, "subdir/raw-\xff", &s, 0) == -1 && errno == ENOENT);
         if (is_fault) {
-            CHECK(create_child(fd, path, regular) == -1 && errno == EIO);
+            CHECK(create_node(fd, path, regular, target) == -1 && errno == EIO);
             CHECK(fstatat(fd, "subdir/ordinary", &s, 0) == -1 && errno == EIO);
             CHECK(fstatat(fd, path, &s, 0) == -1 && errno == EIO);
             CHECK(fstat(fd, &s) == -1 && errno == EIO);
@@ -372,14 +395,14 @@ int main(int argc, char **argv)
             CHECK(read(file, buf, sizeof(buf)) == -1 && errno == EIO);
             return 0;
         }
-        CHECK(create_child(fd, path, regular) == 0);
+        CHECK(create_node(fd, path, regular, target) == 0);
         s = attr(fd, "subdir");
         CHECK(s.st_size == old.st_size + 1);
         CHECK(later(s.st_mtim, old.st_mtim) && later(s.st_ctim, old.st_ctim));
         if (regular) {
             CHECK(openat(fd, path, O_WRONLY | O_CREAT | O_EXCL, 0666) == -1 && errno == EEXIST);
         } else {
-            CHECK(create_child(fd, path, regular) == -1 && errno == EEXIST);
+            CHECK(create_node(fd, path, regular, target) == -1 && errno == EEXIST);
         }
         s = attr(fd, "subdir/ordinary");
         CHECK(s.st_ino == sibling.st_ino && s.st_size == sibling.st_size);
@@ -387,11 +410,11 @@ int main(int argc, char **argv)
     }
     s = attr(fd, "subdir");
     CHECK(s.st_size == 2 + fill);
-    CHECK(s.st_nlink == (regular ? 2 : 3));
+    CHECK(s.st_nlink == (regular || symbolic ? 2 : 3));
     s = attr(fd, path);
-    CHECK(regular ? S_ISREG(s.st_mode) : S_ISDIR(s.st_mode));
-    CHECK((s.st_mode & 07777) == (regular ? 0640 : 0750));
-    CHECK(s.st_nlink == (regular ? 1 : 2) && s.st_uid == 0 && s.st_gid == 0);
+    CHECK(symbolic ? S_ISLNK(s.st_mode) : regular ? S_ISREG(s.st_mode) : S_ISDIR(s.st_mode));
+    CHECK((s.st_mode & 07777) == (symbolic ? 0777 : regular ? 0640 : 0750));
+    CHECK(s.st_nlink == (regular || symbolic ? 1 : 2) && s.st_uid == 0 && s.st_gid == 0);
     if (regular) {
         CHECK(s.st_size == 0 && s.st_blocks == 0);
         int empty = openat(fd, path, O_RDONLY);
@@ -400,7 +423,23 @@ int main(int argc, char **argv)
             CHECK(fsync(empty) == 0);
         CHECK(close(empty) == 0);
     }
-    CHECK(statx(fd, path, 0, STATX_BTIME, &sx) == 0);
+    if (symbolic) {
+        char link_bytes[sizeof(max_target)];
+        size_t len = strlen(target);
+        CHECK(s.st_size == (off_t)len && s.st_blocks == 0);
+        memset(link_bytes, 0x55, sizeof(link_bytes));
+        CHECK(readlinkat(fd, path, link_bytes, sizeof(link_bytes)) == (ssize_t)len);
+        CHECK(!memcmp(link_bytes, target, len) && link_bytes[len] == 0x55);
+        int handle = openat(fd, path, O_PATH | O_NOFOLLOW);
+        CHECK(handle >= 0 && fstat(handle, &old) == 0 && old.st_ino == s.st_ino);
+        CHECK(readlinkat(handle, "", link_bytes, 2) == 2 && !memcmp(link_bytes, target, 2));
+        CHECK(close(handle) == 0);
+        if (!fill) {
+            struct stat followed;
+            CHECK(fstatat(fd, path, &followed, 0) == 0 && followed.st_ino == sibling.st_ino);
+        }
+    }
+    CHECK(statx(fd, path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &sx) == 0);
     if (strcmp(argv[1], "dirfuse")) {
         CHECK(sx.stx_mask & STATX_BTIME);
         CHECK(sx.stx_btime.tv_sec == s.st_mtim.tv_sec && sx.stx_btime.tv_nsec == s.st_mtim.tv_nsec);
@@ -414,7 +453,7 @@ int main(int argc, char **argv)
     errno = 0;
     while ((entry = readdir(dir))) {
         if (!strcmp(entry->d_name, child)) {
-            CHECK(entry->d_ino == s.st_ino && entry->d_type == (regular ? DT_REG : DT_DIR));
+            CHECK(entry->d_ino == s.st_ino && entry->d_type == (symbolic ? DT_LNK : regular ? DT_REG : DT_DIR));
             dirs++;
         }
         if (!strcmp(entry->d_name, "ordinary"))

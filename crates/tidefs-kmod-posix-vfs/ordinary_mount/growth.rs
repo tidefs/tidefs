@@ -50,23 +50,6 @@ fn tail(file: &File, offset: u64) -> Result<&[u8]> {
     Ok(data)
 }
 
-fn chunk(inode: u64, generation: u64, index: u64, prev: &[u8], append: &[u8]) -> Result<KVVec<u8>> {
-    let mut bytes = KVVec::from_elem(0, CHUNK_HEADER, GFP_KERNEL)?;
-    bytes[..8].copy_from_slice(&wire::CONTENT_CHUNK_MAGIC);
-    bytes[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-    for (offset, value) in [
-        (12, inode),
-        (20, generation),
-        (28, index),
-        (36, (prev.len() + append.len()) as u64),
-    ] {
-        set64(&mut bytes, offset, value);
-    }
-    bytes.extend_from_slice(prev, GFP_KERNEL)?;
-    bytes.extend_from_slice(append, GFP_KERNEL)?;
-    Ok(bytes)
-}
-
 fn chunk_key(id: [u8; 16], inode: u64, version: u64, index: u64) -> [u8; 32] {
     metadata_key(id, &wire::chunk_name(inode, version, index))
 }
@@ -170,7 +153,7 @@ pub(super) fn plan(
         }
         push(
             &mut chunks,
-            chunk(r.inode, generation, i, old_data, next_data)?,
+            super::content::raw_chunk(r.inode, generation, i, old_data, next_data)?,
             k,
         )?;
     }

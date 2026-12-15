@@ -190,11 +190,11 @@ def u64(image, at):
     return struct.unpack_from('<Q', image, at)[0]
 
 
-def fixture_targets(image, shape):
+def fixture_targets(image, shape, count=None):
     # The fixture has a unique inode count for each shape. Use its last
     # signed root and selected manifest to target actual dependency bytes.
     # This is intentionally not an alternate admission reader.
-    num_inodes = {'inline': 3, 'indexed': 163, 'sparse': 4, 'symlink': 6}[shape]
+    num_inodes = count if count is not None else {'inline': 3, 'indexed': 163, 'sparse': 4, 'symlink': 6}[shape]
     candidates = []
     at = image.find(b'VLOSREC1')
     while at >= 0:
@@ -218,19 +218,20 @@ def fixture_targets(image, shape):
     manifest_at, manifest = current_dep(b'VLFSPLAN', u64(image, root + 60))
     end = manifest + u64(image, manifest_at + 24)
     rows = range(manifest + 36, end, 44)
-    if shape == 'symlink':
+    if shape in ('symlink', 'symlink-create'):
+        spelling = {None: b'../target', 4: b'./ordinary', 20: b'\xff' + b'z' * 4094}[count]
         targets = []
         for row in rows:
             if image[row:row+2] != b'\x05\0':
                 continue
             frame, payload = current_dep(b'VFSCHNK1', u64(image, row + 36), image[row + 4:row + 36])
             end = payload + u64(image, frame + 24)
-            if image[payload + 44:end] == b'../target':
+            if image[payload + 44:end] == spelling:
                 targets.append(payload + 44)
         target, = targets
         # Like the other damage fixtures, target only the signed manifest's
         # object. The mounted reader, not this locator, verifies its receipt.
-        yield 'symlink-target', target
+        yield 'symlink-target', target if shape == 'symlink' else target - 44
     elif shape == 'indexed':
         directory_pages = [current_dep(b'VFSDPAGE', u64(image, row + 36), image[row + 4:row + 36])[1]
                            for row in rows if image[row:row + 2] == b'\x08\x00']
@@ -394,7 +395,7 @@ def create_pages(path, selector):
 
 
 def native_create(seed, kind, fill=0):
-    prefix = {'regular': 'create', 'directory': 'mkdir', 'rename': 'moved', 'unlink': 'unlinked', 'replace': 'replace', 'rmdir': 'removed-dir'}[kind]
+    prefix = {'regular': 'create', 'directory': 'mkdir', 'symlink': 'symlink', 'rename': 'moved', 'unlink': 'unlinked', 'replace': 'replace', 'rmdir': 'removed-dir'}[kind]
 
     label_base = f'{prefix}-fill{fill}' if fill else prefix
 
@@ -462,7 +463,10 @@ def native_create(seed, kind, fill=0):
             sp.run(['cp', '--sparse=always', path, damaged], check=True)
             with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
                 # Damage a name in the staged parent table, not a selector.
-                if kind in ('unlink', 'replace', 'rmdir'):
+                if kind == 'symlink':
+                    body = dict(fixture_targets(media, 'symlink-create', 4 + fill))['symlink-target']
+                    edge, delta, magic = body + 44, 44, b'VFSCHNK1'
+                elif kind in ('unlink', 'replace', 'rmdir'):
                     edge = media.rfind(b'VFSDIRS1') + 28
                     delta, magic = 28, b'VFSDIRS1'
                 else:
@@ -1913,6 +1917,14 @@ def explicit_file_times():
 
 if symlink_only:
     symbolic_link_handoff()
+    seed = work / 'symlink-create-seed.raw'
+    with seed.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(seed, 'inline', 'seed')
+    for kind, fill in [('symlink', 0), ('symlink', 16), ('regular', 0), ('directory', 0)]:
+        native_create(seed, kind, fill)
+    seed.unlink()
+    print('PASS native symbolic link creation, prepared recovery and exact handback')
     raise SystemExit(0)
 
 

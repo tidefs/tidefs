@@ -20,7 +20,7 @@ const ROOT: u64 = 1;
 const DIR: u32 = 1;
 const FILE: u32 = 2;
 pub(super) const SYMLINK: u32 = 3;
-const SYMLINK_MAX: u64 = 4095;
+pub(super) const SYMLINK_MAX: u64 = 4095;
 pub(super) const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
 const MAX_INODE_BYTES: usize = 128 * 1024;
@@ -29,7 +29,7 @@ const MAX_INODE_BYTES: usize = 128 * 1024;
 pub(super) const MTIME_OFFSET: usize = 88;
 pub(super) const CTIME_OFFSET: usize = 96;
 
-pub(super) struct Namespace(RBTree<u64, Inode>);
+pub(super) struct Namespace(RBTree<u64, Inode>, usize);
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -417,7 +417,7 @@ pub(super) fn load(
             inode.link_target = Some(checked_link_target(objects, entries, id, inode_id, inode, &mut budget)?);
         }
     }
-    Ok(Namespace(inodes))
+    Ok(Namespace(inodes, budget))
 }
 
 // Use the same signed layout and receipt-checked content as a regular file,
@@ -459,6 +459,15 @@ impl Edge {
 }
 
 impl Namespace {
+    // Create uses the next inode ID, so the new dense one-chunk target
+    // is admitted last. Quote both retained bytes and its staging extent.
+    pub(super) fn check_new_link_budget(&self, len: usize) -> Result<()> {
+        if self.1 < len + 1 + content::resident_chunk_charge(len) {
+            return Err(unsupported());
+        }
+        Ok(())
+    }
+
     // These are positions in the manifest used to construct this namespace.
     // No position for a single inode exists if it was admitted in a pack.
     pub(super) fn inode_row(&self, n: u64) -> Result<usize> {

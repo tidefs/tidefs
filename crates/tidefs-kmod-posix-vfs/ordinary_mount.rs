@@ -265,10 +265,14 @@ fn plan_mutation(
         None
     };
     let (graph, placement) = match request {
-        Mutation::Create(r) => (
-            create::plan(&held, reference, &root, &state, r, key, None)?,
-            None,
-        ),
+        Mutation::Create(r) => {
+            let placement = if r.kind == create::Kind::Symlink {
+                Some(held.first_placement_generation()?)
+            } else {
+                None
+            };
+            (create::plan(&held, reference, &root, &state, r, key, None)?, placement)
+        },
         Mutation::Grow(r) => {
             let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
             (graph, Some(birth))
@@ -1029,7 +1033,8 @@ unsafe extern "C" fn tidefs_ordinary_create(
     parent: u64,
     name: *const u8,
     len: usize,
-    directory: bool,
+    link: *const u8,
+    link_len: usize,
     mode: u32,
     uid: u32,
     gid: u32,
@@ -1049,13 +1054,10 @@ unsafe extern "C" fn tidefs_ordinary_create(
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let request = create::Create {
-                kind: if directory {
-                    create::Kind::Directory
-                } else {
-                    create::Kind::Regular
-                },
+                kind: create::Kind::from_mode(mode)?,
                 parent,
                 name: slice::from_raw_parts(name, len),
+                target: if link_len == 0 { &[] } else { slice::from_raw_parts(link, link_len) },
                 mode,
                 uid,
                 gid,

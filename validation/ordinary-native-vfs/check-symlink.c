@@ -47,8 +47,6 @@ static void check_update(void)
     int held=open("sub/relative",O_PATH|O_NOFOLLOW|O_CLOEXEC);
     struct stat prior, after;
     CHECK(held>=0 && fstat(held,&prior)==0 && S_ISLNK(prior.st_mode));
-    /* Linux refuses the absent directory symlink operation before calling us. */
-    CHECK(symlink("target","uncreated")==-1 && errno==EPERM);
     CHECK(link("dangling","uncreated")==-1 && errno==EOPNOTSUPP);
     CHECK(rename("dangling","uncreated")==-1 && errno==EOPNOTSUPP);
     CHECK(rename("target","dangling")==-1 && errno==EOPNOTSUPP);

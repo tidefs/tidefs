@@ -22,7 +22,6 @@ use crate::{
 };
 use kernel::{error::code, prelude::*};
 
-const FOLD_CHUNK_HEADER: usize = 44;
 const FOLD_INODE_BYTES: usize = 144;
 const FOLD_MAP_BYTES: usize = 172;
 const FOLD_LAYOUT_BYTES: usize = 92;
@@ -222,13 +221,7 @@ pub(super) fn content_edit(
         return Err(unsupported());
     }
     let old_chunk = metadata_key(dataset, &wire::chunk_name(inode, u64_at(&layout, 60)?, 0));
-    let mut chunk = KVVec::from_elem(0, FOLD_CHUNK_HEADER, GFP_KERNEL)?;
-    chunk[..8].copy_from_slice(&wire::CONTENT_CHUNK_MAGIC);
-    chunk[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-    set64(&mut chunk, 12, inode);
-    set64(&mut chunk, 20, generation);
-    set64(&mut chunk, 36, size);
-    chunk.extend_from_slice(data, GFP_KERNEL)?;
+    let chunk = super::content::raw_chunk(inode, generation, 0, &[], data)?;
     set64(&mut layout, 20, generation);
     set64(&mut layout, 60, generation);
     set64(&mut layout, 76, checksum64(&chunk));

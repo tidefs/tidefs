@@ -138,6 +138,8 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
         tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
         case "$phase" in
         linkdamaged|linkdamagewrite)
+            # Keep asynchronous printk output off the line-protocol console.
+            $bb dmesg -n 1
             if tidefsctl filesystem mount "$target" /child --owner kernel "--$access" >/refusal 2>&1; then exit 90; fi
             $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
             ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo;;
@@ -820,9 +822,11 @@ dirold|dirrepair|dirhandoff|dirinvalid)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
     if [ "$phase" = dirinvalid ]; then
+        $bb dmesg -n 1
         $bb sha256sum "$f" >/before
         if tidefsctl filesystem mount "$target" /native --owner kernel "--$access" >/refusal 2>&1; then exit 37; fi
         $bb cat /refusal
+        $bb dmesg | $bb grep -F 'payload checksum mismatch'
         $bb sha256sum -c /before
     else
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Insert one empty inode into an inline parent in the ordinary named filesystem.
+//! Add an inode and its dependencies to the ordinary named filesystem.
 use super::{
+    content,
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u16_at, u64_at},
     fold::{alloc, append_row, push, replace_edge, set64, successor, verify_prepared_graph},
-    namespace::{read_edge, u32_at, CTIME_OFFSET, MAX_INODES, MTIME_OFFSET},
+    namespace::{read_edge, u32_at, CTIME_OFFSET, MAX_INODES, MTIME_OFFSET, SYMLINK_MAX},
     wire, write,
 };
 use crate::{
@@ -23,11 +24,13 @@ use kernel::{error::code, prelude::*};
 
 const DIR: u32 = 1;
 const FILE: u32 = 2;
+const SYMLINK: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Directory,
     Regular,
+    Symlink,
 }
 
 impl Kind {
@@ -35,6 +38,7 @@ impl Kind {
         match self {
             Self::Directory => 0o040000,
             Self::Regular => 0o100000,
+            Self::Symlink => 0o120000,
         }
     }
 
@@ -42,13 +46,14 @@ impl Kind {
         match self {
             Self::Directory => DIR,
             Self::Regular => FILE,
+            Self::Symlink => SYMLINK,
         }
     }
 
     fn link_count(self) -> u32 {
         match self {
             Self::Directory => 2,
-            Self::Regular => 1,
+            Self::Regular | Self::Symlink => 1,
         }
     }
 
@@ -56,6 +61,16 @@ impl Kind {
         match self {
             Self::Directory => 2,
             Self::Regular => 1,
+            Self::Symlink => 3,
+        }
+    }
+
+    pub(super) fn from_mode(mode: u32) -> Result<Self> {
+        match mode & 0o170000 {
+            0o040000 => Ok(Self::Directory),
+            0o100000 => Ok(Self::Regular),
+            0o120000 => Ok(Self::Symlink),
+            _ => Err(unsupported()),
         }
     }
 
@@ -69,13 +84,14 @@ pub(super) struct Create<'a> {
     pub(super) kind: Kind,
     pub(super) parent: u64,
     pub(super) name: &'a [u8],
+    pub(super) target: &'a [u8],
     pub(super) mode: u32,
     pub(super) uid: u32,
     pub(super) gid: u32,
     pub(super) stamp: i64,
 }
 
-fn add_bitmap(old: &[u8], child: u64, next: u64, count: u64, generation: u64) -> Result<KVVec<u8>> {
+fn add_bitmap(old: &[u8], child: u64, next: u64, count: u64, generation: u64, size: u64) -> Result<KVVec<u8>> {
     let words = u64_at(old, 36)? as usize;
     let new_words = next.div_ceil(64) as usize;
     if words > new_words || new_words > (MAX_INODES as usize).div_ceil(64) + 1 {
@@ -93,6 +109,10 @@ fn add_bitmap(old: &[u8], child: u64, next: u64, count: u64, generation: u64) ->
     let mut sb = KVVec::from_elem(0, new_end + 76, GFP_KERNEL)?;
     sb[..old_end].copy_from_slice(&old[..old_end]);
     sb[new_end..].copy_from_slice(&old[old_end..]);
+    for offset in [new_end + 12, new_end + 20] {
+        let total = u64_at(&sb, offset)?.checked_add(size).ok_or(code::EOVERFLOW)?;
+        set64(&mut sb, offset, total);
+    }
     let bit = (child - 1) as usize;
     let byte = &mut sb[44 + bit / 8];
     if *byte & (1 << (bit % 8)) != 0 {
@@ -126,6 +146,7 @@ fn new_inode(r: &Create<'_>, child: u64, gen: u64) -> Result<KVVec<u8>> {
     for (offset, field) in [
         (12, child),
         (20, gen),
+        (52, r.target.len() as u64),
         (60, gen),
         (68, gen),
         (80, r.stamp as u64),
@@ -147,7 +168,7 @@ pub(super) fn plan(
     state: &envelope::Verified,
     r: &Create<'_>,
     key: &[u8; 32],
-    before: Option<u64>,
+    recovery: Option<(u64, u64)>,
 ) -> Result<KVVec<NewObject>> {
     if r.name.is_empty()
         || r.name.len() > 255
@@ -157,11 +178,17 @@ pub(super) fn plan(
         || r.name.contains(&b'/')
         || r.mode & !0o177777 != 0
         || r.mode & 0o170000 != r.kind.mode_type()
+        || (r.kind == Kind::Symlink) == r.target.is_empty()
+        || r.target.contains(&0)
         || r.uid == u32::MAX
         || r.gid == u32::MAX
     {
         return Err(code::EINVAL);
     }
+    if r.target.len() as u64 > SYMLINK_MAX {
+        return Err(code::ENAMETOOLONG);
+    }
+    let before = recovery.map(|(first, _)| first);
     // The ordinary userspace owner cannot resolve a non-UTF-8 component
     // (its inode-to-path cache uses strings). Do not publish an entry it
     // cannot look up. Native reads of admitted raw names are unchanged.
@@ -172,6 +199,9 @@ pub(super) fn plan(
         return Err(code::EEXIST);
     }
     state.namespace.check_directory_edge_budget()?;
+    if r.kind == Kind::Symlink {
+        state.namespace.check_new_link_budget(r.target.len())?;
+    }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if !state.inline
@@ -219,7 +249,10 @@ pub(super) fn plan(
                 None => !held.index.contains(key),
             })
     };
-    if r.kind == Kind::Regular && !vacant(metadata_key(id, &wire::content_name(child, generation)))
+    let layout_key = metadata_key(id, &wire::content_name(child, generation));
+    let chunk_key = metadata_key(id, &wire::chunk_name(child, generation, 0));
+    if (r.kind != Kind::Directory && !vacant(layout_key))
+        || (r.kind == Kind::Symlink && !vacant(chunk_key))
     {
         return Err(dirty());
     }
@@ -237,7 +270,7 @@ pub(super) fn plan(
             .iter()
             .copied()
             .enumerate()
-            .all(|(i, k)| (i == 3 && r.kind == Kind::Regular) || vacant(k))
+            .all(|(i, k)| (i == 3 && r.kind != Kind::Directory) || vacant(k))
         {
             keys = Some(names);
             break;
@@ -250,7 +283,7 @@ pub(super) fn plan(
         set64(&mut manifest, offset, field);
     }
     let objects = held.objects();
-    let sb = add_bitmap(&state.superblock, child, next, count, generation)?;
+    let sb = add_bitmap(&state.superblock, child, next, count, generation, r.target.len() as u64)?;
     let mut parent_inode = None;
     let mut parent_directory = None;
     let mut page_change = None;
@@ -353,6 +386,20 @@ pub(super) fn plan(
     } else {
         None
     };
+    let target = if r.kind == Kind::Symlink {
+        let first = match recovery {
+            Some((_, birth)) => birth,
+            None => held.first_placement_generation()?,
+        };
+        // Directory pages come first, followed by parent inode, child inode
+        // and parent directory. This layout names the actual staged chunk.
+        let birth = first.checked_add(graph.len() as u64 + 3).ok_or(code::EOVERFLOW)?;
+        let chunk = content::raw_chunk(child, generation, 0, &[], r.target)?;
+        let layout = content::link_layout(child, generation, r.target.len() as u32, &chunk, birth)?;
+        Some((chunk, layout))
+    } else {
+        None
+    };
     // The highest inode ID follows the old inode/content/directory rows
     // but precedes extent maps and the superblock in the shared manifest.
     let at = manifest[wire::MANIFEST_HEADER..]
@@ -362,6 +409,12 @@ pub(super) fn plan(
         * wire::MANIFEST_ROW_BYTES
         + wire::MANIFEST_HEADER;
     let mut ordered = alloc(&manifest[..at])?;
+    // File-like content rows precede the inode in the canonical manifest.
+    // This is distinct from the physical staging order below.
+    if let Some((chunk, layout)) = &target {
+        append_row(&mut ordered, 4, layout_key, layout)?;
+        append_row(&mut ordered, 5, chunk_key, chunk)?;
+    }
     append_row(&mut ordered, 2, cino, &child_inode)?;
     if let Some(bytes) = &child_dir {
         append_row(&mut ordered, 3, cdir, bytes)?;
@@ -379,6 +432,10 @@ pub(super) fn plan(
     push(&mut graph, parent_directory.ok_or_else(dirty)?, pdir)?;
     if let Some(bytes) = child_dir {
         push(&mut graph, bytes, cdir)?;
+    }
+    if let Some((chunk, layout)) = target {
+        push(&mut graph, chunk, chunk_key)?;
+        push(&mut graph, layout, layout_key)?;
     }
     push(&mut graph, sb, sb_key)?;
     push(&mut graph, manifest, manifest_key)?;
@@ -420,6 +477,7 @@ pub(super) fn recover(
     let kind = match u32_at(&inode, 28)? {
         DIR => Kind::Directory,
         FILE => Kind::Regular,
+        SYMLINK => Kind::Symlink,
         _ => return Err(dirty()),
     };
     let suffix = prepared
@@ -457,16 +515,37 @@ pub(super) fn recover(
         None,
     )?;
     let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
+    let birth = prepared.placement.checked_sub((prepared.sequence - first) / 2)
+        .filter(|&n| n > 0).ok_or_else(dirty)?;
+    let chunk = if kind == Kind::Symlink {
+        let key = metadata_key(id, &wire::chunk_name(child, requested.generation, 0));
+        let sequence = index.checked_add(2).ok_or_else(dirty)?;
+        let placement = birth.checked_add(pages as u64 + 3).ok_or_else(dirty)?;
+        if held.index.sequence(key) != Some(sequence) {
+            return Err(dirty());
+        }
+        objects.read_receipted_at(key, content::CHUNK_HEADER + SYMLINK_MAX as usize, Some(placement))?
+    } else {
+        KVVec::new()
+    };
+    let target = if kind == Kind::Symlink {
+        // These bytes are only a candidate request; verify_prepared_graph
+        // compares the rebuilt chunk, layout and full signed graph below.
+        chunk.get(content::CHUNK_HEADER..).ok_or_else(dirty)?
+    } else {
+        &[]
+    };
     let request = Create {
         kind,
         parent,
         name: &name,
+        target,
         mode: u32_at(&inode, 32)?,
         uid: u32_at(&inode, 36)?,
         gid: u32_at(&inode, 40)?,
         stamp: u64_at(&inode, 104)? as i64,
     };
-    let graph = plan(held, reference, selected, state, &request, key, Some(first))?;
+    let graph = plan(held, reference, selected, state, &request, key, Some((first, birth)))?;
     if graph.len() != kind.object_count() + pages {
         return Err(dirty());
     }

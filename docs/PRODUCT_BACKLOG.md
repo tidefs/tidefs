@@ -37994,37 +37994,61 @@ integrated package, physical power-loss or performance qualification.
 
 ### M3: native symbolic link creation
 
-**Taken — session b851, ordinary native symlink creation.** Publish a
-new symlink through the existing authenticated create transaction,
-including target layout, content and placement. Extend prepared recovery
-with exact replay of that bounded request, not a second publisher. Check
-native readback, cold FUSE handback after an acknowledged VM cut, and a
-cut during publication. Unlink, rename and alias mutation remain
-separate. No clustered custody or FUSE directory change is in scope.
+Native VFS creates symlinks in the ordinary signed writer. It publishes
+raw target bytes, layout, placement and the new name through the same
+transaction as ordinary create; prepared recovery recomputes that exact
+transaction. The first prototype put the inode before its content rows,
+which FUSE refused. The corrected writer emits layout and chunk before
+the inode in the manifest, without changing physical publication order
+or adding a format.
 
-The private creation candidate passed the focused mounted fixture but
-is **not landing** yet. Linux 7.3.8 read back the same inode and exact
-target through native VFS and FUSE after the acknowledgement cut, for a
-relative link and a 4,095-byte non-UTF-8 target in an indexed directory.
-The live first-normal selector fault fenced the writer. Cold read-only
-access still saw the old graph; writable recovery sealed the exact
-prepared graph and refused a damaged target without changing the
-member. A separately reconstructed one-normal prefix also recovered.
-The first candidate put the inode before its content rows and FUSE
-correctly refused it; emitting layout and chunk before the inode fixed
-handback without changing physical publication order or the format.
+The Linux 7.3.8 VM gate read the exact inode and target through native
+VFS and FUSE after the acknowledgement cut, for a relative link and a
+4,095-byte non-UTF-8 target in an indexed directory. A first-normal
+selector fault fenced the writer. Read-only still saw the predecessor;
+writable recovery sealed the exact prepared graph and refused a damaged
+target without changing the member. A constructed one-normal prefix
+also recovered. Ordinary stable writeback, last-link unlink and explicit
+times passed on the same module. This is VM evidence, not physical
+power-loss evidence. Native symlink aliases, rename and clustered
+mutation are not added.
 
 Unmodified xfstests `generic/005` at
-`63a29724a85f1999e49bf0a9bf0d22643b6116e5` passed all three ext4 runs
-and failed all three native runs on the same VM kernel. Deep links and
-self-links both returned `ELOOP`. The upstream test still saw
-`EOPNOTSUPP` on `touch`'s timestamp update and on cleanup of the
-probe symlink and the link chain. Native elapsed times were
-0.522/0.567/0.523 s versus 0.331/0.387/0.398 s for ext4. The raw
-median ratio is 1.351; because the native row failed, this is not a
-performance qualification. Keep the upstream test unchanged. The next
-local M3 work is to fix its missing unlink and timestamp paths and rerun
-that row; rename and hard-link behavior remain separate.
+`63a29724a85f1999e49bf0a9bf0d22643b6116e5` originally passed all three
+ext4 runs and failed all three native runs: both deep and self-links
+returned `ELOOP`, but native rejected `touch` and cleanup with
+`EOPNOTSUPP`. The raw 1.351 ratio from those failed runs is not a
+performance baseline.
+
+With last-link unlink and explicit times included, the unchanged row
+passed all three runs on **both** ext4 and native. The paired run used
+the same rebuilt Linux 7.3.8 kernel, alternating fresh 2 GiB virtio-blk
+members with `cache=none`. Timings cover `./check generic/005`, not VM
+boot or member setup. The policy for read atime is unchanged.
+
+| Filesystem | Three elapsed times (s) | Median (s) |
+| --- | --- | ---: |
+| ext4 | 0.393510 / 0.363372 / 0.396884 | 0.393510 |
+| Native VFS | 0.975317 / 1.007629 / 0.958279 | 0.975317 |
+
+**Correctness passed; timing did not:** the median ratio is 2.47851,
+above 1.25. This row exercises 52 symlink creations and removals, not
+just lookup. It does not show which publication stage dominates the
+added cost; the earlier failed row is not a comparison for that cost.
+Keep the stable-on-reply and cold-reader contracts. Treat further
+namespace speedups as whole-path work under
+[the owning design](design/foreground-storage-redesign.md#bound-the-foreground-work-of-a-native-name-edit),
+not as a justification for widening this lane.
+
+Guest b851 combined source `85e33dd6193c4241c55d63347cfd16864ce5a945`:
+
+- `m3-b851-native-symlink-005-combined-build.xgY3Vs`, build manifest
+  `2ced467ddc5a5d0080a9dfa60b52ec8de0c9c7908c8187d8216329d1c0f011ee`.
+- `m3-b851-native-symlink-005-combined-gate.WVRQGF`, 72 VM boots,
+  checkset `eef83db8305ef1516d54a31d1a9fa2e944092c1ff5d8eed3bf997c3af7d9c335`.
+- `m3-b851-native-symlink-005-combined-row.2l1H6f`, unchanged upstream
+  3+3 run, checkset
+  `e03328169e7d99ce5c94d9641ecebe289854313641e359e5b22038c244656bbb`.
 
 **Native ordinary VFS removes the last name of an existing symlink.**
 The shared signed unlink publishes the new directory, inode membership and

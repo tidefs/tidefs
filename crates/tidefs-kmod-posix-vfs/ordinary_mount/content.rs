@@ -2,6 +2,7 @@
 //! Verify the exact data for a bounded read-only view. Holes stay sparse.
 use super::{
     envelope::{metadata_key, u16_at, u64_at},
+    fold::set64,
     namespace::u32_at,
 };
 use crate::{
@@ -21,7 +22,41 @@ const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
 const MAX_CHUNK: u64 = 1024 * 1024;
 const LAYOUT_HEADER: usize = 52;
 const CHUNK_ROW: usize = 40;
-const CHUNK_HEADER: usize = 44;
+pub(super) const CHUNK_HEADER: usize = 44;
+
+pub(super) fn raw_chunk(
+    inode: u64, generation: u64, index: u64, prev: &[u8], append: &[u8],
+) -> Result<KVVec<u8>> {
+    let mut bytes = KVVec::from_elem(0, CHUNK_HEADER, GFP_KERNEL)?;
+    bytes[..8].copy_from_slice(&wire::CONTENT_CHUNK_MAGIC);
+    bytes[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+    let len = prev.len().checked_add(append.len()).ok_or_else(dirty)?;
+    for (offset, value) in [(12, inode), (20, generation), (28, index), (36, len as u64)] {
+        set64(&mut bytes, offset, value);
+    }
+    bytes.extend_from_slice(prev, GFP_KERNEL)?;
+    bytes.extend_from_slice(append, GFP_KERNEL)?;
+    Ok(bytes)
+}
+
+/// The ordinary dense one-chunk layout used by short userspace symlinks.
+pub(super) fn link_layout(
+    inode: u64, generation: u64, size: u32, chunk: &[u8], birth: u64,
+) -> Result<KVVec<u8>> {
+    let mut layout = KVVec::from_elem(0, LAYOUT_HEADER + CHUNK_ROW, GFP_KERNEL)?;
+    layout[..8].copy_from_slice(&wire::CONTENT_MANIFEST_MAGIC);
+    layout[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+    layout[36..40].copy_from_slice(&131_072u32.to_le_bytes());
+    layout[68..72].copy_from_slice(&size.to_le_bytes());
+    for (at, field) in [
+        (12, inode), (20, generation), (28, u64::from(size)), (44, 1),
+        (60, generation), (76, checksum64(chunk)), (84, birth),
+    ] {
+        set64(&mut layout, at, field);
+    }
+    Ok(layout)
+}
+
 
 pub(super) struct Extent {
     pub(super) start: u64,
@@ -83,6 +118,10 @@ fn read_leaves(data: &crate::blake3::ChunkBatch, counter: u64, out: &mut crate::
     // SAFETY: data covers eight full chunks, and out has room for all eight
     // disjoint chaining values. The C wrapper owns the CPU-state checks.
     unsafe { tidefs_blake3_read_leaves(data.as_ptr(), counter, out.as_mut_ptr()) }
+}
+
+pub(super) fn resident_chunk_charge(len: usize) -> usize {
+    core::mem::size_of::<Extent>() + CHUNK_HEADER + len
 }
 
 pub(super) type File = KVVec<Extent>;
