@@ -621,6 +621,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             false,
             false,
             false,
+            None,
         )?
         .root,
     )
@@ -645,7 +646,10 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
     defer_selector: bool,
+    mut trace: Option<&mut crate::PreSelectorTrace>,
 ) -> Result<FilesystemStatePublication> {
+    use crate::PreSelectorTrace;
+    let stage_started = PreSelectorTrace::stamp(&trace);
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
@@ -663,6 +667,8 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
+    PreSelectorTrace::record(&mut trace, stage_started, |trace| &mut trace.stage);
+    let metadata_started = PreSelectorTrace::stamp(&trace);
     if protect_snapshot_append {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
@@ -671,6 +677,8 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     } else {
         persist_staged_transaction_metadata(runtime.pool_mut(), &entries)?;
     }
+    PreSelectorTrace::record(&mut trace, metadata_started, |trace| &mut trace.metadata);
+    let root_inputs_started = PreSelectorTrace::stamp(&trace);
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -781,9 +789,12 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         None => None,
     };
+    PreSelectorTrace::record(&mut trace, root_inputs_started, |trace| &mut trace.root_inputs);
+    let checkpoint_started = PreSelectorTrace::stamp(&trace);
     let publication = runtime.prepare_metadata_with_roots_and_reclaim(
         &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()), defer_selector,
     )?;
+    PreSelectorTrace::record(&mut trace, checkpoint_started, |trace| &mut trace.checkpoint);
     #[cfg(target_os = "linux")]
     let pending_pool = match publication {
         tidefs_pool_runtime::MetadataPublication::Complete => None,

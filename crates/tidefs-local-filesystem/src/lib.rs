@@ -2161,6 +2161,31 @@ struct DataSyncTrace {
     validated: Instant,
     commit_returned: Instant,
     choice_accepted: Option<Instant>,
+    prepare: PreSelectorTrace,
+}
+
+// Keep disjoint elapsed windows. The remaining commit interval includes
+// transaction selection, readback outside these stages, and scheduling.
+#[derive(Default)]
+pub(crate) struct PreSelectorTrace {
+    body: Duration,
+    allocator: Duration,
+    stage: Duration,
+    metadata: Duration,
+    root_inputs: Duration,
+    checkpoint: Duration,
+}
+
+impl PreSelectorTrace {
+    fn stamp(trace: &Option<&mut Self>) -> Option<Instant> {
+        trace.as_ref().map(|_| Instant::now())
+    }
+
+    fn record(trace: &mut Option<&mut Self>, start: Option<Instant>, field: impl FnOnce(&mut Self) -> &mut Duration) {
+        if let (Some(trace), Some(start)) = (trace, start) {
+            *field(trace) = start.elapsed();
+        }
+    }
 }
 
 impl DataSyncTrace {
@@ -2170,10 +2195,12 @@ impl DataSyncTrace {
         let (selector, tail) = self.choice_accepted.map_or((Duration::ZERO, Duration::ZERO), |choice| {
             (choice - self.commit_returned, final_started - choice)
         });
-        eprintln!("tidefs-data-phase: ino={} outcome={} prepare_ns={} commit_ns={} selector_ns={} tail_ns={} final_ns={}",
+        let PreSelectorTrace { body, allocator, stage, metadata, root_inputs, checkpoint } = self.prepare;
+        eprintln!("tidefs-data-phase: ino={} outcome={} prepare_ns={} commit_ns={} selector_ns={} tail_ns={} final_ns={} body_ns={} allocator_ns={} stage_ns={} metadata_ns={} root_inputs_ns={} checkpoint_ns={}",
             inode.get(), if self.choice_accepted.is_some() { "continued" } else { "inline" },
             prepare.as_nanos(), commit.as_nanos(), selector.as_nanos(), tail.as_nanos(),
-            final_started.elapsed().as_nanos());
+            final_started.elapsed().as_nanos(), body.as_nanos(), allocator.as_nanos(), stage.as_nanos(),
+            metadata.as_nanos(), root_inputs.as_nanos(), checkpoint.as_nanos());
     }
 }
 
@@ -17316,7 +17343,7 @@ impl PoolDatasetOwner {
         // `do_commit` persists all dirty inode records, namespace,
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
-        if let Some(mut pending) = self.run_commit(false, defer_selector)? {
+        if let Some(mut pending) = self.run_commit(false, defer_selector, None)? {
             pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: false, trace: None });
             return Ok(Some(pending));
         }
@@ -17467,9 +17494,10 @@ impl PoolDatasetOwner {
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
         let validated = trace_phases.then(Instant::now);
-        let pending = self.run_commit(false, defer_selector)?;
-        let trace = validated.map(|validated| DataSyncTrace {
-            started, validated, commit_returned: Instant::now(), choice_accepted: None,
+        let mut prepare = trace_phases.then(PreSelectorTrace::default);
+        let pending = self.run_commit(false, defer_selector, prepare.as_mut())?;
+        let trace = validated.zip(prepare).map(|(validated, prepare)| DataSyncTrace {
+            started, validated, commit_returned: Instant::now(), choice_accepted: None, prepare,
         });
         if let Some(mut pending) = pending {
             pending.sync = Some(InodeSyncReply { inode: inode_id, started, datasync: true, trace });
@@ -17606,22 +17634,23 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
-        if self.run_commit(protect_snapshot_append, false)?.is_some() {
+        if self.run_commit(protect_snapshot_append, false, None)?.is_some() {
             unreachable!("serial filesystem commit does not park");
         }
         Ok(())
     }
 
-    fn run_commit(&mut self, protect_snapshot_append: bool, defer_selector: bool) -> Result<Option<PendingFilesystemCommit>> {
+    fn run_commit(&mut self, protect_snapshot_append: bool, defer_selector: bool, trace: Option<&mut PreSelectorTrace>) -> Result<Option<PendingFilesystemCommit>> {
         let mut published = false;
-        let result = self.do_commit_inner(&mut published, protect_snapshot_append, defer_selector);
+        let result = self.do_commit_inner(&mut published, protect_snapshot_append, defer_selector, trace);
         if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
             self.arm_mutation_reopen_fence();
         }
         result
     }
 
-    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool, defer_selector: bool)
+    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool, defer_selector: bool,
+        mut trace: Option<&mut PreSelectorTrace>)
         -> Result<Option<PendingFilesystemCommit>>
     {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
@@ -17632,6 +17661,7 @@ impl PoolDatasetOwner {
                 reason: "compression and dedup feature flags require the data-policy feature",
             });
         }
+        let body_started = PreSelectorTrace::stamp(&trace);
         // Advance the admission tick so dirty-age caps can be enforced
         // against the current commit cycle.
         self.filesystem.write_admission.advance_tick();
@@ -17662,6 +17692,7 @@ impl PoolDatasetOwner {
                 &committed_base,
             )?;
         }
+        PreSelectorTrace::record(&mut trace, body_started, |trace| &mut trace.body);
         let must_persist =
             self.is_state_dirty() || intent_log_requires_commit || flushed_write_buffers;
 
@@ -17722,6 +17753,7 @@ impl PoolDatasetOwner {
             }
         }
         if must_persist {
+            let allocator_started = PreSelectorTrace::stamp(&trace);
             self.sync_extent_allocator_to_state()?;
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
             if !checkpoint_retirement && !protect_snapshot_append {
@@ -17732,6 +17764,7 @@ impl PoolDatasetOwner {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
+            PreSelectorTrace::record(&mut trace, allocator_started, |trace| &mut trace.allocator);
             let mut publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
@@ -17743,6 +17776,7 @@ impl PoolDatasetOwner {
                 retain_reclaim_evidence,
                 protect_snapshot_append,
                 defer_selector,
+                trace,
             ) {
                 Ok(publication) => publication,
                 Err(error) => {
