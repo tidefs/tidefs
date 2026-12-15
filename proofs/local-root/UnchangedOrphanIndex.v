@@ -71,24 +71,33 @@ Theorem empty_receipted_orphan_marker_uses_pool_deletion :
   clear_marker true true true true = DeletePoolReceipt.
 Proof. reflexivity. Qed.
 
-(* Reopen can find a selected receipt without a primary marker payload.
-   Complete covers a settled ordinary raw singleton or a complete raw
-   mirror. Reconciled means the selected root no longer requires orphan
-   cleanup, post-replay state is clean, and no intent remains. Pool deletion,
-   not the discovery hint, verifies and selects the receipt's handoff. *)
-Definition clear_stranded_on_reopen writable complete reconciled primary present :=
-  if writable && complete && reconciled && negb primary && present
+(* Reconciled means the selected root no longer requires orphan cleanup,
+   post-replay state is clean, and no intent remains. A settled singleton
+   may also delete a present marker, but only after its receipted payload
+   verifies. A complete mirror retains its existing missing-primary rule. *)
+Definition clear_orphan_on_reopen writable complete reconciled primary present singleton exact :=
+  if writable && complete && reconciled && present && (negb primary || (singleton && exact))
   then DeletePoolReceipt else KeepMarker.
 
-Theorem stranded_receipt_removal_requires_write_authority_and_reconciliation
-    writable complete reconciled primary present :
-  clear_stranded_on_reopen writable complete reconciled primary present = DeletePoolReceipt ->
-  writable = true /\ complete = true /\ reconciled = true /\ primary = false /\ present = true.
-Proof. destruct writable, complete, reconciled, primary, present; simpl; intuition discriminate. Qed.
+Theorem orphan_receipt_removal_requires_write_authority_and_reconciliation
+    writable complete reconciled primary present singleton exact :
+  clear_orphan_on_reopen writable complete reconciled primary present singleton exact = DeletePoolReceipt ->
+  writable = true /\ complete = true /\ reconciled = true /\ present = true /\
+  (primary = false \/ (singleton = true /\ exact = true)).
+Proof. destruct writable, complete, reconciled, primary, present, singleton, exact;
+  simpl; intuition discriminate. Qed.
 
-Theorem missing_primary_does_not_strand_selected_receipt :
-  clear_stranded_on_reopen true true true false true = DeletePoolReceipt.
+Theorem missing_primary_does_not_strand_selected_receipt singleton exact :
+  clear_orphan_on_reopen true true true false true singleton exact = DeletePoolReceipt.
 Proof. reflexivity. Qed.
+
+Theorem verified_obsolete_singleton_marker_can_be_retired :
+  clear_orphan_on_reopen true true true true true true true = DeletePoolReceipt.
+Proof. reflexivity. Qed.
+
+Theorem present_unverified_marker_survives_reopen singleton :
+  clear_orphan_on_reopen true true true true true singleton false = KeepMarker.
+Proof. destruct singleton; reflexivity. Qed.
 
 (* Rollback can queue the current index before publication. A queued ID is
    only a hint: the selected inode state still authorizes each removal. *)
