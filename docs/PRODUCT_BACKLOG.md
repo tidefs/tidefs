@@ -44286,6 +44286,32 @@ Evidence SHA-256 (refill / prepared witness cut):
 `eaf30104958e7c6778239d20120ffd8d3e41afb7c4bdec3d85284411ebbfeccd` /
 `4defe72e3379b895d3dcee865ae8c68cd5187c6d8e7b257a4172b9add457f941`.
 
+**Measured again on the current refill and idle-write fixtures.** On VM
+104, the archived private executable `1d8a51a558aadc215a4816f90804e677fb690ce1ca213fa5bc5ed918f4ae3a66`
+ran the same uncapped Writeback harness in fresh pools with only the
+serialized-turn option changed. Both accepted 257,687,552 bytes and 61
+complete files on first fill. With the option enabled, every refill had
+257,818,624 bytes and 61 complete files. Without it, every refill had
+257,032,192 bytes and 58 complete files. All five refills had overlapping
+named flushes in both arms, and both recovered the accepted image exactly.
+Both settings independently passed all 192 named overwrites and flushes
+after an idle first fill; the option explains the refill result, not idle
+named admission. VM archives (mixed on / off, idle on / off):
+`022e3e330c33d060a7d6ad489bba9b2779140c500f2b7988908d9f5da010535d` /
+`1a9a8e231e97f4c43dcfe5991cbb05fd270fee0f5ba73aec40906daa7d86d227`,
+`95f21a33b795265d6a271b428bfccda9e13353498112153229617278c4325595` /
+`bc25605c8240f23641ac0ca100b82b47d197d3a4440f54f73ef043efdf820900`.
+
+The newer joined-file candidate made no joined selection in ordinary
+Writeback copy. All five refills were short, and the first aligned named
+write after an idle fill refused before accepting data. Its exact
+successor offered 7,892,992 free bytes against the unchanged 8,371,200-byte
+recovery floor, with no pending peer claim. Both recovery checks were
+exact. Keep this candidate private; a faster close or another scalar
+admission retry cannot explain the archived result. VM archives (mixed /
+idle): `6b4bed3f9c093cb0b8780e03bd4639a2898f6e0bbfe4c34c62e38e96b7bebc37` /
+`483bccc5d261721eb224d7d459e84c81a0ce306580982fc185baa9f944132210`.
+
 **The mapped prototype misses the equal-durability write baseline.** On
 the same CLI, the four alternating Linux loop trials per profile each ran
 192 direct 4 KiB overwrites with an `fsync` after every write. Both arms
