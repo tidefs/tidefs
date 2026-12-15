@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tidefs_background_scheduler::{
     BackgroundService, ServiceBudget, ServiceError, ServicePriority, TickReport,
@@ -840,7 +841,13 @@ impl GovernorConfig {
 /// threads and background job tasks.
 #[derive(Clone)]
 pub struct Governor {
-    inner: Arc<Mutex<GovernorInner>>,
+    inner: Arc<GovernorState>,
+}
+
+struct GovernorState {
+    budget: Mutex<GovernorInner>,
+    // Summary of the last committed pressure change. It reserves no bytes.
+    under_pressure: AtomicBool,
 }
 
 struct GovernorInner {
@@ -899,20 +906,23 @@ impl Governor {
             category_configs[i] = CategoryConfig::new(cap, Self::DEFAULT_SOFT_FRACTIONS[i]);
         }
         Ok(Self {
-            inner: Arc::new(Mutex::new(GovernorInner {
-                config,
-                partition_config,
-                categories: std::array::from_fn(|_| CategoryState::new()),
-                category_configs,
-                partitions: HashMap::new(),
-                total_used: 0,
-                #[cfg(target_os = "linux")]
-                mounted_ram_slot: None,
-                #[cfg(target_os = "linux")]
-                unconfigured_ram_anchor: None,
-                #[cfg(target_os = "linux")]
-                snapshot_ram_cell: None,
-            })),
+            inner: Arc::new(GovernorState {
+                under_pressure: AtomicBool::new(false),
+                budget: Mutex::new(GovernorInner {
+                    config,
+                    partition_config,
+                    categories: std::array::from_fn(|_| CategoryState::new()),
+                    category_configs,
+                    partitions: HashMap::new(),
+                    total_used: 0,
+                    #[cfg(target_os = "linux")]
+                    mounted_ram_slot: None,
+                    #[cfg(target_os = "linux")]
+                    unconfigured_ram_anchor: None,
+                    #[cfg(target_os = "linux")]
+                    snapshot_ram_cell: None,
+                }),
+            }),
         })
     }
 
@@ -950,13 +960,13 @@ impl Governor {
         match crate::mounted_ram::reserve(anchor) {
             Ok(Admission::Unconfigured(anchor)) => {
                 let governor = Self::mounted_read_cache();
-                governor.inner.lock().unwrap().unconfigured_ram_anchor = Some(anchor);
+                governor.inner.budget.lock().unwrap().unconfigured_ram_anchor = Some(anchor);
                 governor
             }
             Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
             Ok(Admission::Reserved(slot)) => {
                 let governor = Self::mounted_read_cache();
-                governor.inner.lock().unwrap().mounted_ram_slot = Some(slot);
+                governor.inner.budget.lock().unwrap().mounted_ram_slot = Some(slot);
                 governor
             }
             Err(error) => {
@@ -984,14 +994,14 @@ impl Governor {
             return Self::mounted_read_cache_with_limit(0);
         };
         let governor = Self::mounted_read_cache_with_limit(limit);
-        governor.inner.lock().unwrap().snapshot_ram_cell = Some(cell);
+        governor.inner.budget.lock().unwrap().snapshot_ram_cell = Some(cell);
         governor
     }
 
     /// Whether this mounted governor holds a host reservation or bypasses it.
     #[must_use]
     pub fn mounted_read_cache_host_status(&self) -> &'static str {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         if inner.config.total_budget_bytes == 0 {
             return "bypassed";
         }
@@ -1038,7 +1048,7 @@ impl Governor {
         size: u64,
         partition: Option<BudgetPartitionKey>,
     ) -> Result<AdmissionTicket, BudgetError> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
 
         let idx = Self::category_index(category);
         let hard_limit = inner.category_configs[idx].hard_limit;
@@ -1085,7 +1095,9 @@ impl Governor {
             state.categories[idx].used = state.categories[idx].used.saturating_add(size);
         }
 
-        Self::refresh_pressure_locked(&mut inner, idx);
+        if Self::refresh_pressure_locked(&mut inner, idx) {
+            self.publish_pressure_locked(&inner);
+        }
 
         Ok(AdmissionTicket {
             category,
@@ -1122,7 +1134,7 @@ impl Governor {
         size: u64,
         partition: Option<BudgetPartitionKey>,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
 
         let released = if let Some(partition) = partition {
@@ -1145,7 +1157,9 @@ impl Governor {
         inner.categories[idx].used = inner.categories[idx].used.saturating_sub(released);
         inner.total_used = inner.total_used.saturating_sub(released);
 
-        Self::refresh_pressure_locked(&mut inner, idx);
+        if Self::refresh_pressure_locked(&mut inner, idx) {
+            self.publish_pressure_locked(&inner);
+        }
     }
 
     /// Move an already-admitted allocation between categories without changing
@@ -1165,7 +1179,7 @@ impl Governor {
             return Ok(());
         }
 
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         let from_idx = Self::category_index(from);
         let to_idx = Self::category_index(to);
         let used_from = inner.categories[from_idx].used;
@@ -1201,8 +1215,11 @@ impl Governor {
         inner.categories[from_idx].used = used_from - size;
         inner.categories[to_idx].used = new_used_to;
         inner.total_used = total_after_transfer;
-        Self::refresh_pressure_locked(&mut inner, from_idx);
-        Self::refresh_pressure_locked(&mut inner, to_idx);
+        let from_changed = Self::refresh_pressure_locked(&mut inner, from_idx);
+        let to_changed = Self::refresh_pressure_locked(&mut inner, to_idx);
+        if from_changed || to_changed {
+            self.publish_pressure_locked(&inner);
+        }
         Ok(())
     }
 
@@ -1223,7 +1240,7 @@ impl Governor {
         }
         let mut victims = victims.peekable();
         victims.peek()?;
-        let mut inner = self.inner.try_lock().ok()?;
+        let mut inner = self.inner.budget.try_lock().ok()?;
         let idx = Self::category_index(BudgetCategory::DataCache);
         let available = Self::partition_used_locked(&inner, donor, idx);
         let current = Self::partition_used_locked(&inner, recipient, idx);
@@ -1251,7 +1268,7 @@ impl Governor {
             return Ok(());
         }
 
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         let from_idx = Self::category_index(from);
         let to_idx = Self::category_index(to);
         let partition_from_used = Self::partition_used_locked(&inner, partition, from_idx);
@@ -1307,8 +1324,11 @@ impl Governor {
             inner.partitions.remove(&partition);
         }
 
-        Self::refresh_pressure_locked(&mut inner, from_idx);
-        Self::refresh_pressure_locked(&mut inner, to_idx);
+        let from_changed = Self::refresh_pressure_locked(&mut inner, from_idx);
+        let to_changed = Self::refresh_pressure_locked(&mut inner, to_idx);
+        if from_changed || to_changed {
+            self.publish_pressure_locked(&inner);
+        }
         Ok(())
     }
 
@@ -1321,7 +1341,7 @@ impl Governor {
         &self,
         evidence: &[GovernorAutoTuneEvidence],
     ) -> Result<GovernorAutoTuneDecision, GovernorAutoTuneError> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         if !inner.config.auto_tune {
             return Ok(GovernorAutoTuneDecision::Disabled);
         }
@@ -1331,6 +1351,7 @@ impl Governor {
         }
 
         let mut updated = [false; 6];
+        let mut pressure_changed = false;
         for record in evidence {
             let category = record
                 .category
@@ -1339,8 +1360,11 @@ impl Governor {
             let base = inner.category_configs[idx].base_soft_fraction;
             let tuned = Self::tuned_soft_fraction(category, base, record.pressure_score);
             inner.category_configs[idx].set_soft_fraction(tuned);
-            Self::refresh_pressure_locked(&mut inner, idx);
+            pressure_changed |= Self::refresh_pressure_locked(&mut inner, idx);
             updated[idx] = true;
+        }
+        if pressure_changed {
+            self.publish_pressure_locked(&inner);
         }
 
         Ok(GovernorAutoTuneDecision::Applied {
@@ -1351,18 +1375,22 @@ impl Governor {
     /// Return the backpressure signal for a specific category.
     #[must_use]
     pub fn backpressure(&self, category: BudgetCategory) -> BackpressureSignal {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         Self::backpressure_signal_locked(&inner.categories[Self::category_index(category)])
     }
 
     /// Return the category signal and the worst signal across all categories
-    /// from one snapshot. Neither signal reserves capacity.
+    /// from one snapshot. The quiescent case needs no budget lock. Neither
+    /// signal reserves capacity or authorizes a byte allocation.
     #[must_use]
     pub fn backpressure_with_global(
         &self,
         category: BudgetCategory,
     ) -> (BackpressureSignal, BackpressureSignal) {
-        let inner = self.inner.lock().unwrap();
+        if !self.inner.under_pressure.load(Ordering::Acquire) && !self.inner.budget.is_poisoned() {
+            return (BackpressureSignal::None, BackpressureSignal::None);
+        }
+        let inner = self.inner.budget.lock().unwrap();
         let state = &inner.categories[Self::category_index(category)];
         (
             Self::backpressure_signal_locked(state),
@@ -1374,7 +1402,7 @@ impl Governor {
     /// categories).
     #[must_use]
     pub fn global_backpressure(&self) -> BackpressureSignal {
-        Self::global_backpressure_locked(&self.inner.lock().unwrap())
+        Self::global_backpressure_locked(&self.inner.budget.lock().unwrap())
     }
 
     fn global_backpressure_locked(inner: &GovernorInner) -> BackpressureSignal {
@@ -1393,7 +1421,7 @@ impl Governor {
     /// Return current bytes used in a category.
     #[must_use]
     pub fn category_used(&self, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         inner.categories[idx].used
     }
@@ -1401,7 +1429,7 @@ impl Governor {
     /// Return the category cap (hard limit) in bytes.
     #[must_use]
     pub fn category_cap(&self, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         inner.category_configs[idx].cap
     }
@@ -1409,7 +1437,7 @@ impl Governor {
     /// Return the current soft watermark for a category.
     #[must_use]
     pub fn category_soft_watermark(&self, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         inner.category_configs[idx].soft_watermark
     }
@@ -1417,19 +1445,19 @@ impl Governor {
     /// Return the active partition accounting policy.
     #[must_use]
     pub fn partition_config(&self) -> GovernorPartitionConfig {
-        self.inner.lock().unwrap().partition_config
+        self.inner.budget.lock().unwrap().partition_config
     }
 
     /// Return the active unused-budget sharing policy.
     #[must_use]
     pub fn partition_policy(&self) -> BudgetPartitionPolicy {
-        self.inner.lock().unwrap().partition_config.policy
+        self.inner.budget.lock().unwrap().partition_config.policy
     }
 
     /// Return bytes currently charged to a partition in one category.
     #[must_use]
     pub fn partition_used(&self, partition: BudgetPartitionKey, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         Self::partition_used_locked(&inner, partition, idx)
     }
@@ -1437,7 +1465,7 @@ impl Governor {
     /// Return the protected per-partition cap before unused-budget sharing.
     #[must_use]
     pub fn partition_protected_limit(&self, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         Self::partition_protected_limit_locked(&inner, idx)
     }
@@ -1445,7 +1473,7 @@ impl Governor {
     /// Return the effective current limit for a partition in one category.
     #[must_use]
     pub fn partition_limit(&self, partition: BudgetPartitionKey, category: BudgetCategory) -> u64 {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         Self::partition_limit_locked(&inner, partition, idx).limit
     }
@@ -1467,7 +1495,7 @@ impl Governor {
         partition: BudgetPartitionKey,
         category: BudgetCategory,
     ) -> GovernorPartitionPressureState {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         Self::partition_pressure_state_for_locked(&inner, partition, idx, category)
     }
@@ -1481,7 +1509,7 @@ impl Governor {
         &self,
         category: BudgetCategory,
     ) -> Vec<GovernorPartitionPressureState> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(category);
         let mut states = inner
             .partitions
@@ -1501,7 +1529,7 @@ impl Governor {
         &self,
         partition: BudgetPartitionKey,
     ) -> GovernorPartitionUsageState {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         Self::partition_usage_state_for_locked(&inner, partition)
     }
 
@@ -1511,7 +1539,7 @@ impl Governor {
     /// reports and tests do not depend on hash-map iteration order.
     #[must_use]
     pub fn partition_usage_states(&self) -> Vec<GovernorPartitionUsageState> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let mut partitions = inner
             .partitions
             .iter()
@@ -1528,19 +1556,19 @@ impl Governor {
     /// Return whether auto-tune is enabled.
     #[must_use]
     pub fn auto_tune_enabled(&self) -> bool {
-        self.inner.lock().unwrap().config.auto_tune
+        self.inner.budget.lock().unwrap().config.auto_tune
     }
 
     /// Return total bytes used across all categories.
     #[must_use]
     pub fn total_used(&self) -> u64 {
-        self.inner.lock().unwrap().total_used
+        self.inner.budget.lock().unwrap().total_used
     }
 
     /// Return the total budget cap.
     #[must_use]
     pub fn total_budget_bytes(&self) -> u64 {
-        self.inner.lock().unwrap().config.total_budget_bytes
+        self.inner.budget.lock().unwrap().config.total_budget_bytes
     }
 
     /// Return a read-only pressure snapshot for every budget category.
@@ -1549,7 +1577,7 @@ impl Governor {
     /// executing reclaim while the governor lock is held.
     #[must_use]
     pub fn pressure_state(&self) -> Vec<GovernorPressureState> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         Self::CATEGORIES
             .iter()
             .enumerate()
@@ -1572,7 +1600,7 @@ impl Governor {
     /// Return `true` when the requested scheduler service can claim work.
     #[must_use]
     pub fn has_reclaim_work(&self, kind: ReclaimWorkKind) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         Self::CATEGORIES.iter().enumerate().any(|(idx, &category)| {
             let state = Self::pressure_state_for_locked(&inner, idx, category);
             state.stage.and_then(Self::work_kind_for_stage) == Some(kind) && !state.reclaim_inflight
@@ -1585,7 +1613,7 @@ impl Governor {
     /// outside the governor lock, then call
     /// [`finish_reclaim_work`](Self::finish_reclaim_work).
     pub fn claim_reclaim_work(&self, kind: ReclaimWorkKind) -> Option<ReclaimRequest> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         for (idx, &category) in Self::CATEGORIES.iter().enumerate() {
             let signal = Self::backpressure_signal_locked(&inner.categories[idx]);
             let Some(stage) =
@@ -1627,7 +1655,7 @@ impl Governor {
     /// Return `true` if a previously claimed request still matches live pressure.
     #[must_use]
     pub fn reclaim_request_active(&self, request: ReclaimRequest) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(request.category);
         let state = &inner.categories[idx];
         matches!(
@@ -1641,7 +1669,7 @@ impl Governor {
 
     /// Mark a claimed reclaim request as finished.
     pub fn finish_reclaim_work(&self, request: ReclaimRequest) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.budget.lock().unwrap();
         let idx = Self::category_index(request.category);
         if matches!(
             inner.categories[idx].reclaim_inflight,
@@ -1651,7 +1679,9 @@ impl Governor {
         ) {
             inner.categories[idx].reclaim_inflight = None;
         }
-        Self::refresh_pressure_locked(&mut inner, idx);
+        if Self::refresh_pressure_locked(&mut inner, idx) {
+            self.publish_pressure_locked(&inner);
+        }
     }
 
     // ── internal helpers ──────────────────────────────────────────────
@@ -1924,7 +1954,9 @@ impl Governor {
         (soft_pressure, hard_pressure)
     }
 
-    fn refresh_pressure_locked(inner: &mut GovernorInner, idx: usize) {
+    // A changed category may change the pool summary. Do not publish
+    // here: a transfer or tuning update can refresh multiple categories.
+    fn refresh_pressure_locked(inner: &mut GovernorInner, idx: usize) -> bool {
         let was_under_pressure =
             inner.categories[idx].soft_pressure || inner.categories[idx].hard_pressure;
         let used = inner.categories[idx].used;
@@ -1939,6 +1971,14 @@ impl Governor {
             inner.categories[idx].reclaim_inflight = None;
             inner.categories[idx].reclaim_generation =
                 inner.categories[idx].reclaim_generation.saturating_add(1);
+        }
+        was_under_pressure != is_under_pressure
+    }
+
+    fn publish_pressure_locked(&self, inner: &GovernorInner) {
+        let raised = inner.categories.iter().any(|state| state.soft_pressure || state.hard_pressure);
+        if raised != self.inner.under_pressure.load(Ordering::Relaxed) {
+            self.inner.under_pressure.store(raised, Ordering::Release);
         }
     }
 }
@@ -2306,7 +2346,7 @@ fn finish_reclaim_tick(
 
 impl fmt::Debug for Governor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.budget.lock().unwrap();
         f.debug_struct("Governor")
             .field("total_budget_bytes", &inner.config.total_budget_bytes)
             .field("total_used", &inner.total_used)
@@ -2760,6 +2800,45 @@ mod tests {
             g.backpressure(BudgetCategory::DataCache),
             BackpressureSignal::None
         );
+    }
+
+    #[test]
+    fn quiescent_snapshot_works_while_budget_is_locked() {
+        let governor = Governor::mounted_read_cache();
+        let guard = governor.inner.budget.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let reader = &governor;
+            scope.spawn(move || {
+                let _ = send.send(reader.backpressure_with_global(BudgetCategory::InodeState));
+            });
+            let sample = receive.recv_timeout(std::time::Duration::from_secs(2));
+            drop(guard);
+            assert_eq!(sample, Ok((BackpressureSignal::None, BackpressureSignal::None)));
+        });
+    }
+
+    #[test]
+    fn pressure_summary_tracks_transfers_and_release_across_governor_clones() {
+        let writer = Governor::mounted_read_cache();
+        let reader = writer.clone();
+        let data = BudgetCategory::DataCache;
+        let inode = BudgetCategory::InodeState;
+        let weight = writer.category_cap(inode) * 7 / 10 + 1;
+        assert!(weight < writer.category_cap(data) * 7 / 10);
+        let signals = || reader.backpressure_with_global(inode);
+        let quiet = (BackpressureSignal::None, BackpressureSignal::None);
+        assert_eq!(signals(), quiet);
+        writer.admit(data, weight).unwrap();
+        assert_eq!(signals(), quiet);
+        writer.transfer(data, inode, weight).unwrap();
+        assert_eq!(signals(), (BackpressureSignal::SoftPressure, BackpressureSignal::SoftPressure));
+        writer.transfer(inode, data, weight).unwrap();
+        assert_eq!(signals(), quiet);
+        writer.admit(inode, weight).unwrap();
+        assert_eq!(signals(), (BackpressureSignal::SoftPressure, BackpressureSignal::SoftPressure));
+        writer.release(inode, weight);
+        assert_eq!(signals(), quiet);
     }
 
     #[test]
