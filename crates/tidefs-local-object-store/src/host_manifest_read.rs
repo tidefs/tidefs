@@ -5,7 +5,7 @@
 use std::fs::{File, Permissions};
 use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -276,7 +276,7 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, READ_LANE, workers, serve_request)
+    run_lane(directory, READ_LANE, workers, |stream, _| serve_request(stream))
 }
 
 /// The append transfer has its own listener and workers, never the host read queue.
@@ -285,7 +285,7 @@ pub fn run_append(directory: &Path, workers: usize) -> io::Result<()> {
 }
 
 fn run_lane(directory: &Path, lane: &str, workers: usize,
-            serve: fn(&mut UnixStream) -> io::Result<()>) -> io::Result<()> {
+            serve: fn(&mut UnixStream, &mut Option<(OwnedFd, OwnedFd)>) -> io::Result<()>) -> io::Result<()> {
     private_directory(directory)?;
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "host I/O needs root and 1..=16 workers"));
@@ -297,6 +297,7 @@ fn run_lane(directory: &Path, lane: &str, workers: usize,
         let mut lanes = Vec::with_capacity(workers);
         for _ in 0..workers {
             lanes.push(scope.spawn(|| -> io::Result<()> {
+                let mut pipe = None;
                 loop {
                     let (mut stream, _) = match listener.accept() {
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -309,7 +310,7 @@ fn run_lane(directory: &Path, lane: &str, workers: usize,
                         continue;
                     }
                     // The lane's handler drops all received descriptors before its reply.
-                    let status = match serve(&mut stream) {
+                    let status = match serve(&mut stream, &mut pipe) {
                         Ok(()) => 0,
                         Err(error) => error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()),
                     };
@@ -410,7 +411,7 @@ impl PendingAppend {
     }
 }
 
-fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
+fn serve_append(stream: &mut UnixStream, idle_pipe: &mut Option<(OwnedFd, OwnedFd)>) -> io::Result<()> {
     let (request, [member, _fence, input]) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
     let mut offset = u64::from_le_bytes(request[4..12].try_into().unwrap());
     let mut remaining = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
@@ -424,7 +425,12 @@ fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
     {
         return Err(invalid("host append requires a bounded sealed input and plain file member"));
     }
-    let (pipe_in, pipe_out) = pipe_with(PipeFlags::CLOEXEC)?;
+    // Take ownership until every staged byte has drained. An error drops
+    // both ends before replying; the next request can never see that input.
+    let (pipe_in, pipe_out) = match idle_pipe.take() {
+        Some(pipe) => pipe,
+        None => pipe_with(PipeFlags::CLOEXEC)?,
+    };
     let mut from = 0;
     while remaining > 0 {
         let count = splice(&input, Some(&mut from), &pipe_out, None, remaining, SpliceFlags::empty())?;
@@ -436,6 +442,7 @@ fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
         }
         remaining -= count;
     }
+    *idle_pipe = Some((pipe_in, pipe_out));
     // Transfer only. The Pool's original tail check, barrier and stable
     // readback are still required before the new root may be selected.
     Ok(())
