@@ -48,6 +48,16 @@ Theorem stop_preempts_new_request request_ready :
   receive_after_stop true request_ready = false.
 Proof. reflexivity. Qed.
 
+Inductive native_receive_action := PollAgain | StopLoop | DispatchRequest.
+
+Definition native_receive_step (stop_ready request_read : bool) :=
+  if stop_ready then StopLoop else if request_read then DispatchRequest else PollAgain.
+
+Theorem canceled_native_receive_polls_for_stop :
+  native_receive_step false false = PollAgain /\
+  forall request_read, native_receive_step true request_read = StopLoop.
+Proof. split; reflexivity. Qed.
+
 (* Returning EINTR to a native range read neither publishes its bytes
    nor resolves an edit that was already pending. *)
 Definition finish_native_range (stop_ready verified : bool) (s : state) :=

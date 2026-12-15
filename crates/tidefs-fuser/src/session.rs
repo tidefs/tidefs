@@ -292,8 +292,8 @@ impl<FS: Filesystem> Session<FS> {
 
     /// Finish the session loop when `stop` is readable. Finish any request
     /// already dispatched, but do not receive another once stop is observed.
-    /// The caller still owns this session and must drop it to unmount.
-    pub fn run_until_readable(&mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
+    /// Drop the session on return; its device will not serve a later loop.
+    pub fn run_until_readable(mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
         self.run_inner(Some(stop))
     }
 
@@ -350,6 +350,12 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
+        // Linux can remove a canceled request between poll and read. An
+        // empty receive must return EAGAIN so we can poll the stop fd again.
+        #[cfg(target_os = "linux")]
+        if stop.is_some() {
+            self.ch.set_nonblocking()?;
+        }
         let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.

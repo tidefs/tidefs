@@ -902,7 +902,7 @@ pub fn run_quorum_mount(
         ),
         Some(&stop),
     );
-    let mut session = fuser::Session::new(
+    let session = fuser::Session::new(
         adapter,
         path,
         &[

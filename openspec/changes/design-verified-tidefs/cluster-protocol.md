@@ -99,6 +99,10 @@ submitting an edit. Stop does not interrupt an admitted edit or change
 recovery of a pending outcome. The holder follows the existing session
 teardown and exact grant-return path.
 
+If the kernel cancels a queued request after polling reports input,
+the stop-aware native device read must return to polling instead of
+blocking on an empty queue. This does not cancel any dispatched work.
+
 Native sync confirms any saved edit before checking for a stop signal.
 A stop can interrupt the final read-only quorum check with `EINTR`, but
 does not undo a confirmed edit or count as a successful sync. Keep the

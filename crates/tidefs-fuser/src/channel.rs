@@ -16,6 +16,18 @@ impl Channel {
         Self(device)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_nonblocking(&self) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // SAFETY: the channel keeps fd open; F_GETFL takes no third argument.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: F_SETFL takes an integer status flag mask for the live fd.
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Wait for input, giving the stop descriptor priority over a new request.
     pub(crate) fn request_ready(&self, stop: BorrowedFd<'_>) -> io::Result<bool> {
         let mut fds = [stop.as_raw_fd(), self.0.as_raw_fd()].map(|fd| libc::pollfd {
