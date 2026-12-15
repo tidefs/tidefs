@@ -6925,11 +6925,15 @@ A truncated descriptor did not qualify, and chunk references did not
 authorize additional deletions. The code remains on the opt-in trial branch
 at `564ac1f3ca` and `0819a94a9f`; this does not establish additional refill capacity.
 
-**Taken — snajpagent a013, verify queued content descriptors in the detached trial.**
-Check that the selected reclaim queue can retire an earlier unlink's exact
-descriptor even when the final signed manifest no longer names it. Preserve
-same-name successors and keep detached custody selected. This is limited to
-the opt-in worker; no change to physical placement or production admission.
+**Detached trial retires queued chunked descriptors from earlier unlinks.**
+On Linux, the baseline retired the removed file's queued chunk but left its
+descriptor and receipt. The worker now accepts the exact descriptor when a
+selected decrement row names it, the final signed manifest excludes it, and
+the decoded frame derives the old dataset's key. After cold reopen, the
+descriptor and receipt stayed gone, the detached root and queue stayed
+selected, and the same-named replacement's file bytes were exact. The code
+remains opt-in at `5775b4f2d8` and `d821ed6e82`. This does not establish
+refill capacity or permit dropping detached custody.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
