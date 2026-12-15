@@ -56407,6 +56407,11 @@ The [native clustered FUSE operations guide](CLUSTERED_FILESYSTEM_OPERATIONS.md)
 describes ordinary unmount, the pathname reuse hazard, reservation status,
 and exact checkpoint replay. No mount or grant behavior changed.
 
+**Taken — session 6952, verify clustered FUSE return when receipt output fails.**
+Replay the original holder's saved return with stdout refusing the receipt,
+then retry with working output. Check the original release, unchanged state
+and journals, and successor readback.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
