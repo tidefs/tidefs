@@ -15,7 +15,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from manager import REPORT, ROOT, receive, recover_return, start_manager
+from manager import REPORT, ROOT, check_idle_history, receive, recover_return, start_manager
 from packet import bound_packet
 from sume_control import open_serial, plan, serve
 from tap import bound_tap
@@ -185,6 +185,15 @@ def reconcile(config, device, session):
 
 def launch(config, fences, probe=False, replace_pair=False):
     mapping, ports = deployment(config, probe)
+    if all(QUORUM_PORTS[name][0] in port[0]['export']
+           for name, port in zip(PORTS, ports, strict=True)):
+        # A refusal already known locally must not acquire either grant.
+        # Each manager repeats the check under its own exclusive lock.
+        for name, (selection, history, *_) in zip(PORTS, ports, strict=True):
+            try:
+                check_idle_history(history, selection)
+            except (OSError, ValueError):
+                raise LaunchRefused(f'{name} quorum history is not available for a new attachment') from None
     if replace_pair and (probe or not config.get('shared_pool', False)):
         raise LaunchRefused('paired replacement requires a serving shared Pool')
     if probe or any(token is not None for *_, token in ports):

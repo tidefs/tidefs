@@ -340,6 +340,28 @@ Proof.
   intro H. apply unused_card_return_requires_no_exposure in H. tauto.
 Qed.
 
+(* Before starting either owner, a dual launcher checks both saved histories.
+   This observation is not a grant. A later owner must still lock its record
+   and obtain current authority. *)
+Definition start_card_owners block_history file_history :=
+  block_history && file_history.
+
+Theorem invalid_card_history_starts_no_owner block_history file_history :
+  block_history = false \/ file_history = false ->
+  start_card_owners block_history file_history = false.
+Proof. destruct block_history, file_history; simpl; intuition discriminate. Qed.
+
+Definition serve_card_owner block_history file_history locked authorized :=
+  start_card_owners block_history file_history && locked && authorized.
+
+Theorem card_history_check_does_not_replace_authority block_history file_history locked authorized :
+  serve_card_owner block_history file_history locked authorized = true ->
+  locked = true /\ authorized = true.
+Proof. unfold serve_card_owner. repeat rewrite andb_true_iff. tauto. Qed.
+
+Print Assumptions invalid_card_history_starts_no_owner.
+Print Assumptions card_history_check_does_not_replace_authority.
+
 (* A synced checkpoint represents a permit minted after local drain. Recovery
    loads the exact authenticated grant from the private holder directory. It
    can only replay that return, never recreate the mount or admission gate. *)

@@ -152,6 +152,16 @@ def resume(fd, identity, retired):
     return last + 1, floor
 
 
+def check_idle_history(path, selection):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as state:
+        fd = state.fileno()
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('expected a private enrolled history')
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        resume(fd, binding(selection), None)
+
+
 def serve(peer, path, board, setup, selection, root, peer_args=()):
     # The trusted supervisor certifies the prior card and DMA are isolated.
     # Never accept a default session or a hint from a guest or the MAC.
