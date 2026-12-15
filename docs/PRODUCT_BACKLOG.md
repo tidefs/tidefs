@@ -6842,7 +6842,10 @@ A follow-up trial checked signed and queued candidates off-owner, then
 rechecked the exact births at handoff. It refused a stale nomination for
 an identical replacement, but did not improve foreground p95 in the
 paired comparisons. The baseline refilled 87/103 MiB in both keep/destroy
-pairs; the trial refilled 87/101 and 87/87 MiB. Keep payload checks under
+pairs; the trial refilled 87/101 and 87/87 MiB. A same-turn nonblocking
+handoff on the same off-owner implementation refilled 87/90 MiB in both
+orders, below the 8 MiB gain required by the fixture. The mandatory extra
+turn was not enough to explain the shortfall. Keep payload checks under
 the owner for now. Reclaim latency, remaining abandoned objects, larger
 manifests, and native admission remain open. No production reclaim
 behavior has changed.

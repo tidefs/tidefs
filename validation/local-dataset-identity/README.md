@@ -488,3 +488,23 @@ lost refill to a particular worker phase. The baseline uses the
 at `fa899b0782` plus the candidate-check changes. Those bases also differ
 in clustered mount code and vectored reads, so this is not a single-change
 latency attribution.
+
+A second comparison varied only when the off-owner trial tries to hand
+its checked batch back. The candidate tries to reacquire the owner
+without waiting. If it succeeds and the capture is still current, it
+hands off the same batch immediately. Otherwise it leaves the batch for
+the next guarded turn. The receipt and deletion checks are unchanged.
+
+| Handoff | First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) |
+| --- | --- | ---: | ---: |
+| Later turn | Destroy | 87 / 101 | 30.910 / 36.035 |
+| Same turn when possible | Destroy | 87 / 90 | 34.495 / 34.212 |
+| Same turn when possible | Keep | 87 / 90 | 30.598 / 32.846 |
+| Later turn | Keep | 87 / 87 | 38.812 / 67.656 |
+
+Every arm completed the paced writes and verified the files. One same-turn
+arm retried the explicit owner-busy unmount once. Both same-turn runs
+missed the 8 MiB gate. Removing the mandatory extra turn was not enough;
+these runs did not measure how often reacquisition succeeded or which
+phase limited refill. Keep the existing worker rather than adopting
+either off-owner trial.
