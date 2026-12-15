@@ -15909,6 +15909,19 @@ physical host; that does not qualify independent physical fencing.
 Clustered FUSE is not native VFS. These runs do not establish clustered
 native VFS, the full clustered interface matrix, or release acceptance.
 
+**Taken — session b851, clustered native VFS attachment.** The installed
+`5c71cc3ad` executable describes `cluster filesystem-mount` as a FUSE
+attachment and rejects `--owner kernel`; `filesystem mount` accepts that
+option for the local owner. This is a missing deployment path, not a
+failed mounted I/O test. Guest b851 `m5-b851-native-vfs-admission.KchKaM`
+manifest: `5d71474f1f0345f16679d1d5bd2677afd4c42597ec20f643e07d3c8d1059d09e`.
+Trace the mounted kmod and quorum filesystem service before selecting the
+native attach path. First observable goal: mount with `tidefs_posix_vfs`,
+not FUSE, commit one edit under the existing quorum grant, cut the holder,
+and recover the exact committed result without admitting a stale writer.
+This claim covers the clustered filesystem attachment, not allocation,
+local FUSE performance or native block transport.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and
