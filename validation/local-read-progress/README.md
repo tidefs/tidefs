@@ -396,6 +396,36 @@ for the fixture to release the gate after one second. This proves
 progress in the controlled hold; one second is not a measured storage
 stall. Leave the kernel page and worker admission policies unchanged.
 
+### Check metadata progress with a resident warm page
+
+Run `fixed-buffered-page.py TIDEFSCTL SCRATCH page --metadata resident`
+in the same private mount runtime. Repeat with `--metadata primed`.
+Both arms give the Pool the same worker credit and keep the warm file's
+page resident while holding a sparse read from another file at its
+member transfer. The primed arm drops the page once before the held
+read and rereads it to produce one owner hit. After the member reaches
+the gate, the fixture reads the resident page and issues `getxattr` on
+that descriptor. The extended attribute request enters the owner even
+though the page read does not. The fixture checks the exact data and
+attribute value, the scan's tail and EOF, and a fresh read-only import.
+
+Four pairs alternated arm order on Linux 7.0.0-44 with the TideFS read
+path from `tidefs/tidefs@cc42e2c686`. The held sparse read was inline
+in the resident arm and deferred in the primed arm. No warm payload
+read reached the owner during the hold in either arm.
+
+| Before the hold | Resident read range (µs) | Metadata before release |
+| --- | ---: | ---: |
+| No owner hit | 22–34 | 0 of 4 |
+| One owner hit | 27–60 | 4 of 4 |
+
+With a worker, the metadata reply took 86–100 µs while the member read
+was still held. In the inline cases, it waited for the fixture's
+one-second release. This is a progress test, not a measurement of
+ordinary metadata latency or of a physical disk stall. The preceding
+credit comparison still applies: dispatch can add cost on an isolated
+scan. No runtime policy changed.
+
 ### Attribute time in mixed TideFS reads
 
 On a disposable x86-64 Linux guest with tracefs and root access, run

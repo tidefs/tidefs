@@ -32215,10 +32215,13 @@ read, the warm request completed before release in all three worker
 runs and in none of the inline controls. Keep the existing dispatch
 policy pending evidence for a better admission signal.
 
-**Taken — session 1550, resident warm page and metadata progress.**
-Hold a sparse member read and check independent metadata progress with
-a resident warm page. Use a single owner hit to prime the existing
-worker signal in the control. Change no runtime policy.
+**Measured — a resident warm page can hide metadata contention from fixed-read admission.**
+The [held-read check](../validation/local-read-progress/README.md#check-metadata-progress-with-a-resident-warm-page)
+returned resident data in both arms. With no recent owner hit, the
+sparse read ran inline and blocked an independent metadata request.
+One owner hit before the scan let the metadata request finish while
+the worker held the read. Keep runtime policy unchanged. Compare any
+new admission signal with isolated scans as well as this hold.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

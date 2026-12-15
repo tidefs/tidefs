@@ -20,9 +20,70 @@ from run import Pool, configure, require_private_runtime
 PAGE = 4096
 CHUNK = 128 << 10
 OFFSET = 43 * PAGE
+ATTR_NAME = 'user.tidefs-test'
+ATTR_VALUE = b'resident-page metadata control'
 
 
-def main(cli, scratch, mode, tail, overflow):
+def metadata_during_hold(pool, clients, hot, fd, offset, expected, before, metadata, arm, ready, gate):
+    assert os.getxattr(hot, ATTR_NAME) == ATTR_VALUE
+
+    def warm():
+        start = time.monotonic_ns()
+        assert os.pread(hot, PAGE, 0) == pool.payload
+        return time.monotonic_ns() - start
+
+    def metadata_read():
+        start = time.monotonic_ns()
+        assert os.getxattr(hot, ATTR_NAME) == ATTR_VALUE
+        return time.monotonic_ns() - start
+
+    primed = metadata == 'primed'
+    if primed:
+        os.posix_fadvise(hot, 0, PAGE, os.POSIX_FADV_DONTNEED)
+        warm()
+    arm.touch(exist_ok=False)
+    cold = clients.submit(os.pread, fd, PAGE, offset)
+    try:
+        wait_for_member(pool, cold, ready)
+        # Do not discard the warm page in either arm. A hit bypasses even
+        # the blocked inline owner and must not refresh its hit signal.
+        warm_ns = clients.submit(warm).result(timeout=1)
+        attr = clients.submit(metadata_read)
+        try:
+            attr.result(timeout=1)
+            completed = True
+        except TimeoutError:
+            completed = False
+        assert not cold.done()
+        if primed:
+            status = pool.status()
+            assert status['mounted_read_cache']['history']['fixed_reads_pending'] == 1, status
+    finally:
+        assert os.write(gate, b'g') == 1
+    assert cold.result(timeout=10) == expected
+    metadata_ns = attr.result(timeout=10)
+    assert completed == primed, (metadata, metadata_ns)
+    after = pool.status()
+    report = after['mounted_read_cache']
+    activity = report['activity']
+    expected_delta = {'hits': int(primed), 'misses': 1, 'fills': 0,
+                      'fixed_reads_deferred': int(primed), 'fixed_reads_inline_busy': 0,
+                      'fixed_reads_inline_unavailable': 0}
+    assert all(activity[k] - before[k] == v for k, v in expected_delta.items()), (before, activity, expected_delta)
+    assert report['history']['fixed_reads_pending'] == report['history']['pending_fills'] == 0, report
+    return dict(signal=metadata, resident_read_ns=warm_ns, metadata_ns=metadata_ns,
+                metadata_before_release=completed, activity=expected_delta)
+
+
+def wait_for_member(pool, read, ready):
+    until = time.monotonic() + 8
+    while not ready.exists():
+        assert pool.owner.poll() is None and not read.done()
+        assert time.monotonic() < until, 'member read did not enter the gate'
+        time.sleep(.005)
+
+
+def main(cli, scratch, mode, tail, overflow, metadata):
     require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
     configure('one')
@@ -46,6 +107,8 @@ def main(cli, scratch, mode, tail, overflow):
             with_tiny_tail = pool.mnt / 'tiny'
         pool.seed()
         pool.mount('seed-cold')
+        if metadata:
+            os.setxattr(pool.file, ATTR_NAME, ATTR_VALUE)
         with cold.open('xb', buffering=0) as writer:
             assert writer.write(data) == len(data)
             os.fsync(writer.fileno())
@@ -85,84 +148,96 @@ def main(cli, scratch, mode, tail, overflow):
             if overflow:
                 assert before['fixed_reads_deferred'] == len(parked), before
                 assert pre['mounted_direct_manifest_cache']['pool']['retained_entries'] == len(parked), pre
-            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
             gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
             readers.callback(os.close, gate)
-
-            def warm():
-                start = time.monotonic_ns()
-                assert os.pread(hot, PAGE, 0) == pool.payload
-                return time.monotonic_ns() - start
-
-            arm.touch(exist_ok=False)
-            # Refresh the page-hit signal before starting the slow read.
-            warm()
-            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
-            miss = clients.submit(os.pread, fd, PAGE, offset)
-            try:
-                until = time.monotonic() + 8
-                while not ready.exists():
-                    assert pool.owner.poll() is None and not miss.done()
-                    assert time.monotonic() < until, 'member read did not enter the gate'
-                    time.sleep(.005)
-                if mode == 'page':
-                    held = pool.status()
-                    report = held['mounted_read_cache']
-                    assert report['history']['fixed_reads_pending'] == 1, report
-                    if overflow:
-                        charged = lambda status: status['mounted_inode_cache']['retained_bytes']
-                        assert charged(held) > charged(pre), (pre, held)
-                        weight = charged(held) - charged(pre)
-                        assert held['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], held
-                hit = clients.submit(warm)
-                try:
-                    hit.result(timeout=1.0)
-                    hit_during_stall = True
-                except TimeoutError:
-                    hit_during_stall = False
-                assert not miss.done()
-            finally:
-                assert os.write(gate, b'g') == 1
-            assert miss.result(timeout=10) == expected_bytes
-            elapsed = hit.result(timeout=10)
-            assert hit_during_stall == (mode == 'page'), (mode, elapsed)
-            # The negative controls held the read long enough to expire
-            # the signal, so renew it before testing the repeated fill.
-            os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
-            warm()
-            for _ in range(2):
-                os.posix_fadvise(fd, offset, PAGE, os.POSIX_FADV_DONTNEED)
-                assert os.pread(fd, PAGE, offset) == expected_bytes
-            after = pool.activity()
-            expected = {'hits': 4, 'misses': 2, 'window_fills': 1, 'window_hits': 1,
-                        'fixed_reads_deferred': 2 if mode == 'page' else 0}
-            if mode == 'no-credit':
-                expected['fixed_reads_inline_pool_credit'] = 2
-            assert all(after[k] - before[k] == v for k, v in expected.items()), (before, after, expected)
-            post = pool.status()
-            if overflow and mode == 'page':
-                assert charged(post) == charged(pre), (pre, post)
-                assert post['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], post
-            history = post['mounted_read_cache']['history']
-            assert history['fixed_reads_pending'] == history['pending_fills'] == 0, history
-            if tail:
-                with with_tiny_tail.open('rb', buffering=0) as tiny:
-                    os.posix_fadvise(tiny.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
-                    os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
-                    warm()
-                    assert os.pread(tiny.fileno(), PAGE, offset) == expected_bytes[:-1]
-            else:
+            if metadata:
+                result = metadata_during_hold(pool, clients, hot, fd, offset, expected_bytes,
+                                              before, metadata, arm, ready, gate)
                 assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
-            assert os.pread(fd, PAGE, len(data)) == b''
-            final = pool.activity()
-            assert final['fixed_reads_deferred'] == after['fixed_reads_deferred'], (after, final)
+                assert os.pread(fd, PAGE, len(data)) == b''
+            else:
+                os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+                result = owner_hit_during_hold(pool, clients, hot, fd, offset, expected_bytes,
+                                               pre, mode, tail, overflow, arm, ready, gate)
+                if tail:
+                    with with_tiny_tail.open('rb', buffering=0) as tiny:
+                        os.posix_fadvise(tiny.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                        os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+                        assert os.pread(hot, PAGE, 0) == pool.payload
+                        assert os.pread(tiny.fileno(), PAGE, offset) == expected_bytes[:-1]
+                else:
+                    assert os.pread(fd, PAGE, 4 * CHUNK) == data[4 * CHUNK:]
+                assert os.pread(fd, PAGE, len(data)) == b''
+                assert pool.activity()['fixed_reads_deferred'] == result.pop('deferred_after_fill')
         pool.export()
         pool.env.pop('LD_PRELOAD')
         pool.mount('fresh', '--read-only')
         assert cold.read_bytes() == data
+        if metadata:
+            assert os.getxattr(pool.file, ATTR_NAME) == ATTR_VALUE
         pool.export()
-    print(json.dumps(dict(mode=mode, tail=tail, overflow=overflow, hit_during_stall=hit_during_stall,
-                          hit_ns=elapsed, temporary_view_bytes=weight if overflow and mode == 'page' else 0)), flush=True)
+    print(json.dumps(result), flush=True)
+
+
+def owner_hit_during_hold(pool, clients, hot, fd, offset, expected_bytes, pre,
+                          mode, tail, overflow, arm, ready, gate):
+    before = pre['mounted_read_cache']['activity']
+
+    def warm():
+        start = time.monotonic_ns()
+        assert os.pread(hot, PAGE, 0) == pool.payload
+        return time.monotonic_ns() - start
+
+    arm.touch(exist_ok=False)
+    # Refresh the page-hit signal before starting the slow read.
+    warm()
+    os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+    miss = clients.submit(os.pread, fd, PAGE, offset)
+    try:
+        wait_for_member(pool, miss, ready)
+        if mode == 'page':
+            held = pool.status()
+            report = held['mounted_read_cache']
+            assert report['history']['fixed_reads_pending'] == 1, report
+            if overflow:
+                charged = lambda status: status['mounted_inode_cache']['retained_bytes']
+                assert charged(held) > charged(pre), (pre, held)
+                weight = charged(held) - charged(pre)
+                assert held['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], held
+        hit = clients.submit(warm)
+        try:
+            hit.result(timeout=1.0)
+            hit_during_stall = True
+        except TimeoutError:
+            hit_during_stall = False
+        assert not miss.done()
+    finally:
+        assert os.write(gate, b'g') == 1
+    assert miss.result(timeout=10) == expected_bytes
+    elapsed = hit.result(timeout=10)
+    assert hit_during_stall == (mode == 'page'), (mode, elapsed)
+    # The negative controls held the read long enough to expire
+    # the signal, so renew it before testing the repeated fill.
+    os.posix_fadvise(hot, 0, 0, os.POSIX_FADV_DONTNEED)
+    warm()
+    for _ in range(2):
+        os.posix_fadvise(fd, offset, PAGE, os.POSIX_FADV_DONTNEED)
+        assert os.pread(fd, PAGE, offset) == expected_bytes
+    after = pool.activity()
+    expected = {'hits': 4, 'misses': 2, 'window_fills': 1, 'window_hits': 1,
+                'fixed_reads_deferred': 2 if mode == 'page' else 0}
+    if mode == 'no-credit':
+        expected['fixed_reads_inline_pool_credit'] = 2
+    assert all(after[k] - before[k] == v for k, v in expected.items()), (before, after, expected)
+    post = pool.status()
+    if overflow and mode == 'page':
+        assert charged(post) == charged(pre), (pre, post)
+        assert post['mounted_direct_manifest_cache'] == pre['mounted_direct_manifest_cache'], post
+    history = post['mounted_read_cache']['history']
+    assert history['fixed_reads_pending'] == history['pending_fills'] == 0, history
+    return dict(mode=mode, tail=tail, overflow=overflow, hit_during_stall=hit_during_stall,
+                hit_ns=elapsed, temporary_view_bytes=weight if overflow and mode == 'page' else 0,
+                deferred_after_fill=after['fixed_reads_deferred'])
 
 
 if __name__ == '__main__':
@@ -172,7 +247,11 @@ if __name__ == '__main__':
     p.add_argument('mode', choices=('baseline', 'page', 'no-credit'))
     p.add_argument('--tail', action='store_true', help='read exactly 2 KiB at EOF from a 4 KiB request')
     p.add_argument('--overflow', action='store_true', help='occupy both retained views before the held read')
+    p.add_argument('--metadata', choices=('resident', 'primed'),
+                   help='test owner metadata while the warm page stays resident')
     a = p.parse_args()
     if a.overflow and a.mode == 'no-credit':
         p.error('overflow needs worker credits to prepare the retained views')
-    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail, a.overflow)
+    if a.metadata and (a.mode != 'page' or a.tail or a.overflow):
+        p.error('--metadata needs page mode without --tail or --overflow')
+    main(a.cli.resolve(strict=True), a.scratch.resolve(strict=True), a.mode, a.tail, a.overflow, a.metadata)
