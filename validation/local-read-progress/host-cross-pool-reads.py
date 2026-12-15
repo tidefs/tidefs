@@ -28,7 +28,7 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_EXPERIMENT_CONTENT_UNITS='1', TIDEFS_CONTENT_CHUNK_SIZE=str(1 << 20),
                TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
-    custody = fault in ('status', 'custody-death')
+    custody = fault in ('status', 'custody-death', 'copy-out')
     socket = 'manifest-read-custody' if custody else 'manifest-read'
     if custody:
         env['TIDEFS_EXPERIMENT_HOST_READ_CUSTODY'] = '1'
@@ -119,6 +119,8 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                         os.fsync(writer.fileno())
                 unmount(i, seeded)
             worker_env = dict(env, TIDEFS_QA_CROSS_POOL_GATE=str(gate))
+            if fault == 'copy-out':
+                worker_env['TIDEFS_EXPERIMENT_HOST_READ_SPLICE_REUSE'] = '1'
             if fault == 'status':
                 worker_env['TIDEFS_QA_LOSE_FIRST_READ_STATUS'] = '1'
             if fault == 'deadline':
@@ -157,7 +159,7 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                 finally:
                     os.close(directory)
             a = [actor(0, name, repeat=reclaim) for name in names[0][:width]]
-            b = actor(1, 'peer') if fault == 'status' or not (fault or reclaim) else None
+            b = actor(1, 'peer') if fault in ('status', 'copy-out') or not (fault or reclaim) else None
             extra = actor(0, 'leaf-0', repeat=reclaim) if width == 4 else None
 
             def held():
@@ -308,6 +310,28 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                     (gate / key).touch(exist_ok=False)
                     exact(a[i], f'leaf-{i}')
                 print('status EOF refused reuse until the worker released custody; both Pools then read exact bytes', flush=True)
+            elif fault == 'copy-out':
+                refuse_local()
+                first, thread = initial[0]
+                (gate / 'reject-output').touch(exist_ok=False)
+                (gate / first).touch(exist_ok=False)
+                expect_error(a[0])
+                assert ['discarded', first, thread] in events(worker_log, 'QA_CROSS ')
+                step(b, b'g')
+                until(lambda: len(held()) == width + 1, provider, timeout=1)
+                key, actual_thread = held()[-1]
+                assert key.startswith(f'{members[1].stat().st_ino}-') and actual_thread == thread
+                (gate / key).touch(exist_ok=False)
+                exact(b, 'peer')
+                retry = actor(0, 'leaf-0')
+                step(retry, b'g')
+                exact(retry, 'leaf-0')
+                assert held()[-1] == (first, thread)
+                assert not select([p.stdout for p in a[1:]], [], [], 0)[0]
+                for i, (key, _) in enumerate(initial[1:], 1):
+                    (gate / key).touch(exist_ok=False)
+                    exact(a[i], f'leaf-{i}')
+                print('rejected output discarded the copy pipe; the same worker then served both Pools exactly', flush=True)
             elif fault in ('loss', 'custody-death'):
                 provider.kill()
                 assert provider.wait(timeout=2) == -signal.SIGKILL
@@ -372,7 +396,7 @@ def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
                 elif reclaim:
                     assert len(posted) == (width * 2 if i == 0 else 0) and sorted(posted) == sorted(replied), log
                 elif custody:
-                    assert len(posted) == ((width + 1) if i == 0 else int(fault == 'status')), log
+                    assert len(posted) == ((width + 1) if i == 0 else int(fault in ('status', 'copy-out'))), log
                 elif fault:
                     want = width + (fault == 'deadline') if i == 0 else 0
                     assert len(posted) == want and replied == (posted[width:] if i == 0 else []), log
@@ -415,7 +439,7 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('width', type=int, choices=(1, 2, 4))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--fault', choices=('deadline', 'loss', 'status', 'custody-death'))
+    mode.add_argument('--fault', choices=('deadline', 'loss', 'status', 'custody-death', 'copy-out'))
     mode.add_argument('--reclaim', action='store_true')
     parser.add_argument('--verifier', type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('--verify-case', choices=('progress', 'loss'))

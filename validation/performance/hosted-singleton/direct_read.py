@@ -173,6 +173,8 @@ def run(args):
         env['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
     if args.custody:
         env['TIDEFS_EXPERIMENT_HOST_READ_CUSTODY'] = '1'
+    if args.reuse_worker_pipe:
+        env['TIDEFS_EXPERIMENT_HOST_READ_SPLICE_REUSE'] = '1'
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch)))
         verifier = None
@@ -213,6 +215,7 @@ def run(args):
                   'phases': args.phases is not None, 'request_views': args.request_views,
                   'published_views': args.published_views, 'hold_owner': args.hold_owner,
                   'mapped': args.mapped, 'custody': args.custody,
+                  'reuse_worker_pipe': args.reuse_worker_pipe,
                   'verifier_workers': args.read_slots if verifier else 0,
                   'preopen': args.preopen, 'workers': args.workers if args.mode != 'zfs' else 0, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
@@ -291,7 +294,7 @@ def run(args):
                     provider_cmd = [args.provider, runtime, str(args.workers)]
                     if args.trace:
                         assert not args.trace.exists()
-                        provider_cmd = ['strace', '-f', '-qq', '-xx', '-e', 'recvmsg,splice,fcntl', '-o', args.trace, *provider_cmd]
+                        provider_cmd = ['strace', '-f', '-qq', '-xx', '-e', 'recvmsg,splice,fcntl,pipe2', '-o', args.trace, *provider_cmd]
                     with (root / 'worker.log').open('wb') as worker_log:
                         provider = sp.Popen(provider_cmd, env=env, stdout=worker_log, stderr=sp.STDOUT,
                                             start_new_session=True)
@@ -355,6 +358,8 @@ def run(args):
         if args.trace:
             trace = args.trace.read_text()
             result['worker_frames'] = sealed_frames(trace)
+            result['worker_copy_pipes'] = len(re.findall(
+                r'(?m)^\d+\s+(?:pipe2\(\[[^\n]+\], O_CLOEXEC\)|<\.\.\. pipe2 resumed>\[[^\n]+\], O_CLOEXEC\))\s+= 0$', trace))
             magics = {'strict': rb'TFR1', 'unit': rb'TUR1', 'manifest': rb'TMR1'}
             result['worker_requests'] = {
                 label: trace.count('iov_base="' + ''.join(f'\\x{byte:02x}' for byte in magic))
@@ -386,6 +391,7 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2, 4))
+    parser.add_argument('--reuse-worker-pipe', action='store_true', help='keep an empty copy pipe per read worker')
     parser.add_argument('--custody', action='store_true', help='use the hosted read custody pipe')
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--request-views', action='store_true')
@@ -401,8 +407,8 @@ if __name__ == '__main__':
     parser.add_argument('--unit-touch', action='store_true', help='touch mapped unit pages before hashing in diagnostics')
     parser.add_argument('--async-verify', action='store_true', help='use a separately supervised sealed-unit verifier')
     args = parser.parse_args()
-    if args.custody and args.mode != 'hosted-unit':
-        parser.error('custody comparison requires hosted-unit')
+    if (args.custody or args.reuse_worker_pipe) and args.mode != 'hosted-unit':
+        parser.error('read pipe comparisons require hosted-unit')
     if args.async_verify and not (args.mapped and args.published_views and args.mode == 'hosted-unit'):
         parser.error('async verification requires the mapped published first-unit path')
     if args.unit_touch and not args.owner_loop:

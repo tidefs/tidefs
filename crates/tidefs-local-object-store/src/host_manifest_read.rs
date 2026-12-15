@@ -643,6 +643,48 @@ fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn memfd(name: &str) -> File {
+        memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap().into()
+    }
+
+    #[test]
+    fn exact_read_copies_reuse_the_worker_pipe() {
+        let source = memfd("source");
+        source.write_all_at(&[0x55; 16384], 0).unwrap();
+        let mut worker = ReadCopyPipe { idle: None, reuse: true };
+        let first = memfd("first");
+        worker.copy(&source, &first, [(0, 16384)]).unwrap();
+        let inode = File::from(worker.idle.as_ref().unwrap().0.try_clone().unwrap()).metadata().unwrap().ino();
+        let second = memfd("second");
+        source.write_all_at(&[0xa6; 16384], 0).unwrap();
+        worker.copy(&source, &second, [(8192, 4096), (0, 4096)]).unwrap();
+        assert_eq!(File::from(worker.idle.as_ref().unwrap().0.try_clone().unwrap()).metadata().unwrap().ino(), inode);
+        assert_eq!(second.metadata().unwrap().len(), 8192);
+        let mut result = [0; 8192];
+        second.read_exact_at(&mut result, 0).unwrap();
+        assert_eq!(result, [0xa6; 8192]);
+        assert_eq!(fcntl_get_seals(&second).unwrap(), immutable_seals());
+    }
+
+    #[test]
+    fn failed_output_discards_the_pipe_and_its_undrained_bytes() {
+        let source = memfd("source");
+        source.write_all_at(&[0x55; 8192], 0).unwrap();
+        let mut worker = ReadCopyPipe { idle: None, reuse: true };
+        worker.copy(&source, &memfd("warm"), [(0, 4096)]).unwrap();
+        let rejected = memfd("sealed");
+        fcntl_add_seals(&rejected, immutable_seals()).unwrap();
+        assert!(worker.copy(&source, &rejected, [(0, 4096)]).is_err());
+        assert!(worker.idle.is_none());
+        assert_eq!(rejected.metadata().unwrap().len(), 0);
+        source.write_all_at(&[0xa6; 8192], 0).unwrap();
+        let next = memfd("next");
+        worker.copy(&source, &next, [(0, 8192)]).unwrap();
+        let mut result = [0; 8192];
+        next.read_exact_at(&mut result, 0).unwrap();
+        assert_eq!(result, [0xa6; 8192]);
+    }
+
     fn pending_custody() -> (PendingReadFrames, UnixStream, File) {
         let (client, server) = UnixStream::pair().unwrap();
         client.set_nonblocking(true).unwrap();
