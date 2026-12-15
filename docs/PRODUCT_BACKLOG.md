@@ -32170,6 +32170,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, preserve disjoint writable read windows.**
+Try retaining a fully disjoint owner copy only after a bounded, ordinary
+local write. Keep whole-inode fallback and pending-fill revocation.
+
 **Measured — an overwrite can evict nonoverlapping writable read windows.**
 The [mounted check](../validation/mounted-ram-admission/README.md#measure-writable-read-cache-invalidation)
 found that an eight-byte write outside the hot ranges evicted all 32
