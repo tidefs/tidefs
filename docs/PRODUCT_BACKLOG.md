@@ -7045,11 +7045,15 @@ window. The run does not attribute the delay or time the first retry at
 pressure. See the [mounted comparison](../validation/local-dataset-identity/README.md#buffered-payload-custody-through-fuse).
 Keep production unchanged.
 
-**Taken — snajpagent a013, reclaim an unselected buffered FUSE write after destroy.**
-Cut the private ordinary singleton after the data batch and before root
-selection. Cold-check the old bytes and the three exact attempted receipts.
-Check whether the existing worker removes those births after destroying
-the victim and preserves a same-named replacement. No writer change.
+**Destroy retires exact abandoned mounted payload only with custody.**
+The private Linux cut stopped after the descriptor and two changed chunks
+were durable and before root selection. Cold reopen kept the predecessor
+root and bytes. After destroy, the worker removed all three tagged births;
+the untagged control kept the same keys, generations, and payload hashes.
+The root control and same-named replacement remained exact. Private commit
+`854e83b02e` rechecked
+`OfflineFilesystemDestroy.durable_payload_keeps_exact_owner_across_selection`.
+This verifies logical retirement, not physically reusable capacity.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

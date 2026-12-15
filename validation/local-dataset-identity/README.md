@@ -493,6 +493,29 @@ pairs leaves the latency gate open: the samples measure the later root
 workload, not the cost of tagging in the named write. The run did not time
 the first retry at pressure. This does not qualify production reclaim.
 
+### Abandoned buffered payload after a mounted cut
+
+Private commit `854e83b02e` added a Linux-only process cut to the existing
+owned-metadata feature. A named FUSE overwrite changed 4 KiB across two
+128 KiB chunks. The process exited after its data batch was durable and
+before root selection. A read-only reopen verified the old root and the
+old 256 KiB payload, with no selected raw intent. It also captured the exact
+descriptor and two chunk keys, receipt generations, and payload hashes.
+
+With payload custody enabled, those three receipts carried one exact dataset
+and write-attempt owner and remained pending before destroy. After destroying
+the victim and waiting for the ordinary detached worker, all three records
+and pending rows were gone. Without payload custody, the same three records
+remained after destroy with their original generations and payload hashes.
+In both cases the root control and same-named replacement were exact after a
+second reopen. Rocq rechecked
+`OfflineFilesystemDestroy.durable_payload_keeps_exact_owner_across_selection`.
+
+This proves the mounted cut reaches exact logical retirement. It does not
+show when the raw inventory makes those spans writable or how many additional
+bytes a pressured writer can sync. The private process cut and probes are a
+test carrier, not production behavior.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
