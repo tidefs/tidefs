@@ -9107,13 +9107,17 @@ impl Pool {
         encoded: &[u8],
         birth: u64,
     ) -> Result<()> {
-        // A shared prepare already read and authenticated the entire prefix
-        // after its barrier. get reuses it only for the exact indexed location
-        // and still runs configured read verification. Drop the observation
-        // before any receipt or selector work, which needs independent reads.
-        let prepared = self.devices[0].get(receipt.object_key);
-        self.devices[0].clear_prepublication_batch_readback();
-        if prepared?.as_deref() != Some(payload) {
+        // Compare in place when shared prepare already authenticated the
+        // exact root frame. Receipt and selector work still reads independently.
+        let device = &mut self.devices[0];
+        let prepared = device.compare_raw_checkpoint_readback(birth, payload).and_then(|compared| {
+            match compared {
+                Some(exact) => Ok(exact),
+                None => device.get(receipt.object_key).map(|bytes| bytes.as_deref() == Some(payload)),
+            }
+        });
+        device.clear_prepublication_batch_readback();
+        if !prepared? {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical checkpoint did not persist the exact prepared root",
             });
@@ -39861,6 +39865,34 @@ mod tests {
                 assert_eq!(receipt.generation, number);
             }
         }
+    }
+
+    #[test]
+    fn shared_checkpoint_borrowed_root_requires_exact_birth_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = Pool::canonical_root_key();
+        let before = b"selected predecessor";
+        let after = b"prepared successor";
+        pool.put(IoClass::Data, key, before).unwrap();
+        pool.sync_all().unwrap();
+        let predecessor = pool.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().1;
+        let mut receipt = pool.plan_pool_wide_placement(IoClass::Data, key, after.len(), &[0]).unwrap();
+        receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+        receipt.payload_digest = digest32(after);
+        let wire = pool.prepare_single_raw_checkpoint(&mut receipt, Some(&predecessor)).unwrap();
+        pool.devices[0].begin_prepublication_append_batch();
+        let (root, birth) = pool.append_raw_checkpoint(0, after, &receipt, &wire).unwrap();
+        let store = pool.raw_primary_store_mut();
+        store.sync_raw_checkpoint_prepare().unwrap();
+        assert_eq!(store.compare_raw_checkpoint_readback(birth, after).unwrap(), None);
+        store.verify_raw_checkpoint_prefix(root.sequence, birth + 1).unwrap();
+        assert_eq!(store.compare_raw_checkpoint_readback(birth, after).unwrap(), Some(true));
+        assert_eq!(store.compare_raw_checkpoint_readback(birth, before).unwrap(), Some(false));
+        assert_eq!(store.compare_raw_checkpoint_readback(birth + 1, after).unwrap(), None);
+        store.clear_prepublication_batch_readback();
+        assert_eq!(store.compare_raw_checkpoint_readback(birth, after).unwrap(), None);
     }
 
     #[test]

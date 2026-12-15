@@ -8295,6 +8295,35 @@ impl LocalObjectStore {
             .filter(|record| record.location == location)
     }
 
+    /// Compare the root immediately preceding this prepared receipt using
+    /// the authenticated prefix borrowed from this Store. `None` means the
+    /// caller still needs the ordinary device read.
+    pub(crate) fn compare_raw_checkpoint_readback(
+        &self, receipt_birth: u64, expected: &[u8],
+    ) -> Result<Option<bool>> {
+        let key = crate::pool::Pool::canonical_root_key();
+        let Some(location) = self.index_location(&key) else { return Ok(None); };
+        if location.sequence.checked_add(1) != Some(receipt_birth) {
+            return Ok(None);
+        }
+        let Some(record) = self.prepublication_readback_record(location) else { return Ok(None); };
+        if record.compression_algorithm != 0 {
+            return Ok(None);
+        }
+        Self::validate_indexed_payload_offset(location)?;
+        let persisted = self.prepublication_readback_bytes
+            .get(record.payload_start..record.payload_end)
+            .ok_or(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "indexed prepublication payload is outside its readback range",
+            })?;
+        if self.options.verify_read_checksums {
+            crate::read_verify::verify_read_payload(key, persisted, &self.checksums)?;
+        }
+        Ok(Some(persisted == expected))
+    }
+
     /// Compare one untransformed payload against the exact persisted bytes
     /// loaded for the current prepublication batch.
     ///

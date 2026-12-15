@@ -4248,6 +4248,20 @@ impl Device {
         }
     }
 
+    pub(crate) fn compare_raw_checkpoint_readback(
+        &self, receipt_birth: u64, expected: &[u8],
+    ) -> Result<Option<bool>> {
+        match self {
+            Self::Single(device) if device.store.supports_raw_retirement() => {
+                match device.store.compare_raw_checkpoint_readback(receipt_birth, expected) {
+                    Ok(None) => Ok(None),
+                    compared => device.read_accounting.observe(compared),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn verify_prepublication_batch_payload(
         &self,
         key: ObjectKey,
