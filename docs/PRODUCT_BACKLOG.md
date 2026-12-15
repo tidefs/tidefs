@@ -55657,7 +55657,7 @@ confirmed the original release after leader loss, both with the holder
 still running and by replaying its saved checkpoint after it was killed.
 Neither run duplicated the release, and both successors read exact bytes.
 
-**Open — clustered FUSE stop after a parent directory moves.** The
+**Taken — session 6952, verify the Linux lookup boundary for exact clustered FUSE teardown.** The
 [Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
 left the intended mount attached and detached a replacement at the old
 pathname. Retire the exact mount without preventing ordinary `umount`.
