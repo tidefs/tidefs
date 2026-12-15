@@ -23609,6 +23609,11 @@ verified exact reads and reopen in 36 arms. High guest CPU steal left
 handoff cost inconclusive. Keep the runtime experimental. This does not
 change default READ or WRITE admission.
 
+**Taken — Pavel Snajdr, hosted READ worker copy pipe.** Keep independent
+custody per request. Test reusing the separate byte-copy pipe after an
+exact drain, and discard it after any failed transfer. Measure worker
+allocations and mounted behavior without changing Pool admission.
+
 The [shared codec write trial](../validation/mounted-successor-ingress/README.md#measure-shared-write-handoff)
 recovered exact bytes but found no consistent gain for one mounted
 128 KiB overwrite plus `fsync`. The [connection reuse trial](../validation/mounted-successor-ingress/README.md#reuse-the-write-connection)
