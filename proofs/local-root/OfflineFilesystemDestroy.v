@@ -29,6 +29,15 @@ Theorem live_owner_still_requires_detached_authentication quiet leaf admitted re
   select_destroy true false quiet leaf admitted recovered = false.
 Proof. reflexivity. Qed.
 
+(* A newer raw tombstone can hide the head from the ordinary lookup
+   without clearing the selected prefix or a pending selector repair. *)
+Definition admits_intent_absence raw_head held repair :=
+  negb (raw_head || held || repair).
+
+Theorem held_or_unsettled_intent_refuses_destroy raw_head held repair :
+  held = true \/ repair = true -> admits_intent_absence raw_head held repair = false.
+Proof. unfold admits_intent_absence. intros [-> | ->]; now rewrite !orb_true_r. Qed.
+
 (* Primary payload absence is not Pool-wide absence. The Pool read may
    establish absence, find a current marker, or leave authority uncertain. *)
 Definition admits_orphan_absence primary_marker (pool_marker : option bool) :=

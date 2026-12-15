@@ -832,7 +832,11 @@ pub fn check_detached_filesystem_destroy(
     let pool = runtime.pool();
     let raw = pool.raw_primary_store();
     let orphan = keys.orphan_index();
-    if raw.location_of(keys.intent_log_head()).is_some()
+    let dataset = *dataset_id.as_bytes();
+    // The selected prefix survives a later raw tombstone for the head.
+    if raw.filesystem_intent_authority(dataset).is_some()
+        || raw.pending_filesystem_intent_repair_dataset() == Some(dataset)
+        || raw.location_of(keys.intent_log_head()).is_some()
         || raw.location_of(orphan).is_some()
         // A primary-only deletion can leave the replicated marker selected.
         || (matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
