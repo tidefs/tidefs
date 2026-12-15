@@ -45449,6 +45449,16 @@ selected capacity: the page and body can now keep a sector occupied for
 different lifetimes. Evidence SHA-256:
 `42ab3762e182088ab0fdb32bb82e2f833927eb837b86de68dedc269141b4612f`.
 
+**Taken — session three, keep refused mapped quotes byte preserving.**
+After a stopped prepare, a writable retry currently settles the witness
+before quoting the next publication. Check the surviving selected normal
+and price the whole new turn first. An unfunded retry must leave the
+member unchanged; a funded retry must settle the authenticated predecessor
+before staging the successor. This is the private singleton Store boundary,
+not native admission, overwrite receipt retirement, or mounted caller
+policy. Verify an owner restart, the unfunded retry, and successful
+selection with cold byte checks on the actual member.
+
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
 removing only the fixed control lane left 59 of 61 files complete in
