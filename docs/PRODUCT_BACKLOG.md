@@ -57015,6 +57015,9 @@ the symlink intact. The original, moved FUSE mount also remains attached.
 Exact grant return still succeeds. This does not address symlinks in parent
 components, non-symlink replacements, or helper-based teardown.
 
+**Taken — session 6952, report a direct Linux FUSE unmount refusal.**
+Show the kernel failure without changing exact grant return or retrying detach.
+
 The [unresolved-overwrite test](../validation/clustered-filesystem/README.md#stop-a-moved-mount-with-an-unresolved-overwrite)
 also reproduced the wrong detach. The holder did not return its grant,
 and the successor was refused after all three voters restarted. The
