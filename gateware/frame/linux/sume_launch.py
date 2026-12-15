@@ -273,9 +273,16 @@ def launch(config, fences, probe=False, replace_pair=False):
                 raise ValueError('invalid unused block return')
             emit('unused-return', device='block', session=session, opened=opened, closed=receipt[2])
 
+        def file_guest_lost(session, opened):
+            receipt = finish(ord('F'), session, opened)
+            if receipt[2] <= opened:
+                raise ValueError('invalid fenced guest-loss return')
+            emit('guest-loss-handback', device='file', session=session, opened=opened, closed=receipt[2])
+
         serve(serial, mapping, owners, fences, admitted=lambda sessions: emit('admitted',
               block=sessions[0], file=sessions[1]), handed_back=handed_back,
-              prepared_block=abandoned_block if 'QuorumVolume' in ports[0][0]['export'] else None)
+              prepared_block=abandoned_block if 'QuorumVolume' in ports[0][0]['export'] else None,
+              file_guest_lost=file_guest_lost if 'QuorumFilesystem' in ports[1][0]['export'] else None)
         if reports:
             raise ValueError('incomplete owner handback')
 
@@ -294,7 +301,7 @@ def main():
                           help='report the enrolled block or file session without opening the card')
     for device in PORTS:
         recovery.add_argument(f'--recover-{device}-return', type=int, metavar='SESSION',
-                              help=f'confirm the old {device} grant after clean drain, without opening the card')
+                              help=f'confirm the old {device} grant from its saved drain checkpoint, without opening the card')
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit('run SUME with an unprivileged owner')

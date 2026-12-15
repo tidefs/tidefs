@@ -119,7 +119,7 @@ def supervisor_request(control):
 
 
 def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None,
-          paired_grants=None, paired_prior=None, prepared_block=None):
+          paired_grants=None, paired_prior=None, prepared_block=None, file_guest_lost=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
     # Keep only public identity, session and generation off the board.
@@ -192,11 +192,17 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
                 if not request:
                     raise EOFError('platform did not retire all attachments')
                 key, replacing = request[0], False
+                if key == ord('X'):
+                    if file_guest_lost is None or control is not None or paired_grants is not None:
+                        raise ValueError('guest loss requires an independent quorum file owner')
+                    key = ord('F')
             if key not in live:
                 raise ValueError('missing or invalid platform fence')
             owner, identity, session, opened = live.pop(key)
             exchange(fd, RETIRE_BLOCK if key == ord('B') else RETIRE_FILE)
-            owner.sendall(b'C' if replacing else b'D')
+            guest_lost = request == b'X'
+            action = b'X' if guest_lost else (b'C' if replacing else b'D')
+            owner.sendall(action)
             if paired_grants is not None:
                 # The shared import is still serving the other port after
                 # the first drain. Do not wait for a receipt until both stop.
@@ -213,7 +219,9 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
             receipt = receive(owner, REPORT.size) if replacing else None
             if owner.recv(1):
                 raise ValueError('unexpected data after retirement')
-            if handed_back is not None:
+            if guest_lost:
+                file_guest_lost(int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
+            elif handed_back is not None:
                 handed_back(key, int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
             if replacing:
                 given, first, closed, *_ = REPORT.unpack(receipt)

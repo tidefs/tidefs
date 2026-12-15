@@ -339,6 +339,27 @@ Proof.
   repeat split; assumption.
 Qed.
 
+(* An explicitly retired, dead guest cannot use its volatile handles again.
+   This is independent of DESTROY, but never skips transport or edit drain. *)
+Definition abandon_card_guest s guest_stopped clean_lanes platform_retired cap hist trace :=
+  finish_mount s (guest_stopped && clean_lanes && platform_retired) cap hist trace.
+
+Theorem abandoned_card_guest_requires_idle_fenced_exact_return
+    s guest_stopped clean_lanes platform_retired cap hist trace p i :
+  abandon_card_guest s guest_stopped clean_lanes platform_retired cap hist trace =
+    RecallWorker.Reported p i ->
+  s = Idle /\ guest_stopped = true /\ clean_lanes = true /\ platform_retired = true /\
+  RecallWorker.round p < i /\ List.In (ReleaseReceipt.Returned (RecallWorker.key p) i) hist.
+Proof.
+  unfold abandon_card_guest. intros H. apply unmount_retries_need_exact_receipt in H.
+  destruct H as (-> & H & R & K).
+  apply andb_true_iff in H as (H & ->).
+  apply andb_true_iff in H as (-> & ->).
+  repeat split; assumption.
+Qed.
+
+Print Assumptions abandoned_card_guest_requires_idle_fenced_exact_return.
+
 (* Startup refusal does not report a card handback. An attempted grant
    send counts as exposure, even if the manager did not acknowledge it. *)
 Definition return_unused_card s exposed cap hist trace :=

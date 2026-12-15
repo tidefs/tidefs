@@ -581,7 +581,7 @@ impl FilesystemQueue<'_> {
     /// Use only after the consumer has stopped. Unknown writes keep the
     /// lifetime pin and never start a return. The holder's return procedure
     /// must confirm a committed release index for this exact grant.
-    pub async fn finish_unmounted(
+    pub async fn finish_quiesced(
         self,
         return_grant: impl AsyncFnOnce(&Client, &Holder, GrantOffer, u64) -> io::Result<u64>,
     ) -> io::Result<u64> {

@@ -9,7 +9,8 @@ use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use tidefs_card_peer::{link::Link, Filesystem, Grant};
+use tidefs_card_peer::link::{Link, Retirement};
+use tidefs_card_peer::{Filesystem, Grant};
 use tidefs_delegation_rpc::{GrantOffer, Scope};
 use tidefs_posix_filesystem_adapter_daemon::{serve_quorum_guest, QuorumMountReport};
 
@@ -215,7 +216,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     }
                     Ok(())
                 }).map_err(recalled)??;
-                link.serve_until(Some(stop.as_fd()), |bytes| {
+                link.serve_quorum_file_until(stop.as_fd(), |bytes| {
                     if let Some(reply) = file.exchange(bytes, |packet, priority, capacity| {
                         let reply = dispatch(packet, priority, capacity)?;
                         if priority {
@@ -235,21 +236,23 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 })
             })
         });
-        if let Err(error) = served {
-            if !exposed {
-                return Err(unused_refusal(
-                    error,
-                    rt.block_on(queue.finish_unmounted(return_grant)),
-                ));
+        let retirement = match served {
+            Ok(retirement) => retirement,
+            Err(error) if !exposed => {
+                return Err(unused_refusal(error, rt.block_on(queue.finish_quiesced(return_grant))));
             }
-            return Err(error);
-        }
-        if !file.ready_for_handback() {
+            Err(error) => return Err(error),
+        };
+        let drained = match retirement {
+            Retirement::Clean => file.ready_for_handback(),
+            Retirement::GuestLost => file.quiesced(),
+        };
+        if !drained {
             return Err(io::Error::other("incomplete filesystem handback"));
         }
-        // D came from the platform, not the card. Only the exact committed
-        // quorum return releases the manager's durable card history.
-        let closed = rt.block_on(queue.finish_unmounted(return_grant))?;
+        // The FUSE dispatcher and volatile handles are already dropped.
+        // Neither kind of retirement can return an unresolved edit.
+        let closed = rt.block_on(queue.finish_quiesced(return_grant))?;
         if closed <= opened {
             return Err(io::Error::other("non-advancing quorum return"));
         }

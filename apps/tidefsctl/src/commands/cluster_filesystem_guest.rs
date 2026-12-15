@@ -308,7 +308,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         });
         // Both normal and terminal worker exits drop the mapping and notifier
         // fds. An unresolved edit still blocks return; never invent completion.
-        let returned = rt.block_on(queue.finish_unmounted(return_grant));
+        let returned = rt.block_on(queue.finish_quiesced(return_grant));
         if returned.is_ok() {
             eprintln!("cluster filesystem-guest: writer returned");
         }

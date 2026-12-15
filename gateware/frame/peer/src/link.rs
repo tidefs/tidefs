@@ -8,10 +8,16 @@ use std::os::fd::BorrowedFd;
 
 /// The manager reserves both descriptors for this owner. The first carries
 /// whole frames (e.g. IFF_TAP | IFF_NO_PI without vnet headers). The second
-/// is a private stream; write a single D only after draining the function.
+/// is a private stream; send retirement only after draining the function.
 pub struct Link<'a> {
     pub ethernet: BorrowedFd<'a>,
     pub manager: BorrowedFd<'a>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retirement {
+    Clean,
+    GuestLost,
 }
 
 impl Link<'_> {
@@ -59,7 +65,7 @@ impl Link<'_> {
             for (i, pair) in (0..2).filter(|&i| live[i]).zip(fds.chunks_exact(2)) {
                 let (control, data) = (pair[0].revents(), pair[1].revents());
                 if !control.is_empty() {
-                    links[i].drain_request(control, data)?;
+                    links[i].drain_request(control, data, false)?;
                     receive(i, None)?;
                     active[i] = false;
                 } else if !data.is_empty() {
@@ -70,17 +76,21 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn drain_request(&self, control: PollFlags, data: PollFlags) -> io::Result<()> {
+    fn drain_request(
+        &self, control: PollFlags, data: PollFlags, allow_guest_loss: bool,
+    ) -> io::Result<Retirement> {
         let mut byte = [0; 1];
         if control.contains(PollFlags::IN)
             && data.is_empty()
             && read(self.manager, &mut byte[..])? == 1
-            && byte == *b"D"
         {
-            Ok(())
-        } else {
-            Err(io::Error::other("card disconnected before handback"))
+            match byte[0] {
+                b'D' => return Ok(Retirement::Clean),
+                b'X' if allow_guest_loss => return Ok(Retirement::GuestLost),
+                _ => (),
+            }
         }
+        Err(io::Error::other("card disconnected before handback"))
     }
 
     fn read_frame<'a>(&self, data: PollFlags, frame: &'a mut [u8]) -> io::Result<&'a [u8]> {
@@ -103,8 +113,27 @@ impl Link<'_> {
     pub fn serve_until(
         &self,
         stop: Option<BorrowedFd<'_>>,
-        mut receive: impl FnMut(&[u8]) -> io::Result<()>,
+        receive: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.serve_retirement(stop, false, receive).map(|_| ())
+    }
+
+    /// Only the independent quorum filesystem can retire a dead guest.
+    /// The caller still has to check transport and canonical edit state.
+    pub fn serve_quorum_file_until(
+        &self,
+        stop: BorrowedFd<'_>,
+        receive: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Retirement> {
+        self.serve_retirement(Some(stop), true, receive)
+    }
+
+    fn serve_retirement(
+        &self,
+        stop: Option<BorrowedFd<'_>>,
+        allow_guest_loss: bool,
+        mut receive: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Retirement> {
         // One extra byte detects truncated oversized datagrams even on a
         // descriptor that doesn't report the original packet length.
         let mut frame = [0; MAX_FRAME + 1];
@@ -124,9 +153,49 @@ impl Link<'_> {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "card writer recalled"));
             }
             if !control.is_empty() {
-                return self.drain_request(control, data);
+                return self.drain_request(control, data, allow_guest_loss);
             }
             receive(self.read_frame(data, &mut frame)?)?;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use rustix::event::{eventfd, EventfdFlags};
+    use std::io::Write;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    #[test]
+    fn guest_loss_is_not_clean_retirement() -> io::Result<()> {
+        for (command, frame, recalled, expected) in [
+            (b"X".as_slice(), false, false, Some(Retirement::GuestLost)),
+            (b"D", false, false, Some(Retirement::Clean)),
+            (b"X", true, false, None),
+            (b"X", false, true, None),
+            (b"", false, false, None),
+        ] {
+            let (mut supervisor, owner) = UnixStream::pair()?;
+            let (card, ethernet) = UnixDatagram::pair()?;
+            let stop = eventfd(u32::from(recalled), EventfdFlags::CLOEXEC)?;
+            supervisor.write_all(command)?;
+            if command.is_empty() {
+                supervisor.shutdown(std::net::Shutdown::Write)?;
+            }
+            if frame {
+                card.send(b"queued")?;
+            }
+            let link = Link { ethernet: ethernet.as_fd(), manager: owner.as_fd() };
+            let result = link.serve_quorum_file_until(stop.as_fd(), |_| unreachable!());
+            assert_eq!(result.ok(), expected);
+        }
+        let (mut supervisor, owner) = UnixStream::pair()?;
+        let (_card, ethernet) = UnixDatagram::pair()?;
+        supervisor.write_all(b"X")?;
+        let link = Link { ethernet: ethernet.as_fd(), manager: owner.as_fd() };
+        assert!(link.serve(|_| unreachable!()).is_err());
+        Ok(())
     }
 }

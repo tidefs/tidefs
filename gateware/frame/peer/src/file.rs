@@ -43,7 +43,11 @@ impl Filesystem {
     /// Check only after a trusted retirement. The first accepted upload
     /// consumes an operation ID, even if it never reaches FUSE dispatch.
     pub fn ready_for_handback(&self) -> bool {
-        !self.failed && self.drained() && (self.destroyed || self.lanes.iter().all(|l| l.id == 0))
+        self.quiesced() && (self.destroyed || self.lanes.iter().all(|l| l.id == 0))
+    }
+    /// This does not certify FUSE unmount or the canonical edit outcome.
+    pub fn quiesced(&self) -> bool {
+        !self.failed && self.drained()
     }
     pub fn exchange(
         &mut self,

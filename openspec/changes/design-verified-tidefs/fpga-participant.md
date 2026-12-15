@@ -286,6 +286,22 @@ and find the renamed file absent in an `ro,noload` mount before Linux
 replays the journal. This tests guest loss on virtio-blk, not recovery of
 an interrupted virtio-fs mount or card, voter or media power loss.
 
+An independent quorum file owner can also return its writer after guest
+loss without a FUSE `DESTROY`. The trusted supervisor sends `X` for the
+file function only after stopping its guest and proving FLR, DMA isolation
+and MAC drain, just as for `F`. The launcher requires a positive
+`RETIRE_FILE` acknowledgement before forwarding the distinct request.
+The live file owner must have no failed or partial transport exchange and
+no unresolved canonical edit. It drops the guest session and its volatile
+handles, retires the attachment pin, checkpoints the exact grant, and
+requires the quorum's committed return. Report `guest-loss-handback`, not
+a clean FUSE unmount. If a port, owner or receipt is lost, keep its history
+unresolved; an already saved checkpoint can still recover a lost return
+receipt. `X` is not accepted for a local or shared Pool and cannot be
+used for live replacement. An ordinary `F` still requires `DESTROY` if
+the guest used the filesystem. None of these commands infer fencing from
+guest or management EOF.
+
 For live replacement, the old manager returns a durable receipt that the
 broker checks against the session and generation it sent at admission.
 Accept a new private stream only for that retired function, with the same

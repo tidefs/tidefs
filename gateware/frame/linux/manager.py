@@ -243,12 +243,14 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                     board.sendall(hashlib.sha256(identity).digest())
                     identity_sent = True
                 unused = not started and action == b'A'
-                if not unused and (not started or (action != b'D' and not (identity_sent and action == b'C'))):
+                guest_lost = kind == 'QuorumFilesystem' and action == b'X'
+                clean = started and (action == b'D' or (identity_sent and action == b'C'))
+                if not (unused or guest_lost or clean):
                     control.close()
                     if child.wait(timeout=120) == 0:
                         raise OSError('worker accepted missing drain')
                     raise OSError('missing card drain')
-                control.sendall(b'A' if unused else b'D')
+                control.sendall(action if unused or guest_lost else b'D')
                 result = receive(control, 48)
                 closed, = struct.unpack_from('<Q', result)
                 if child.wait(timeout=120) or control.recv(1) or closed < opened or (quorum and closed == opened):

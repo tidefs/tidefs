@@ -184,7 +184,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     "kernel file size may be stale; writes were blocked until remount"
                 }
             });
-            let returned = rt.block_on(queue.finish_unmounted(return_grant));
+            let returned = rt.block_on(queue.finish_quiesced(return_grant));
             for message in [
                 report.first_write_failure.as_deref(),
                 report.first_resize_failure.as_deref(),
