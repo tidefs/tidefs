@@ -61145,6 +61145,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — snajpagent a9a267b5: order dual-quorum card admission.**
+Do not open a filesystem writer until the launcher has the exact prepared
+block grant. Check whether a refused block admission strands the otherwise
+healthy file side. Preserve the existing unused block return on file refusal
+and retain both reservations after an unacknowledged `BOOT`.
+
 **Taken — snajpagent a9a267b5: install the read-only SUME PCI preflight.**
 Ship the existing two-function PCI check in the default Linux package so an
 offline receiver can run it without a compiler or source checkout. Boot the
