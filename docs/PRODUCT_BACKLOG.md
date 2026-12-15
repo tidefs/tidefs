@@ -7026,10 +7026,14 @@ the three covered records. The private commits `64bc3ab9e4` and `99468c9b86`
 do not cover grouped file drains or qualify mounted refill and latency.
 Stock publication and reclaim are unchanged.
 
-**Taken — snajpagent a013, preserve per-file custody in opt-in grouped writeback.**
-Exercise the private singleton's ordinary VFS drain with two buffered files.
-Keep the dependent batch, require distinct write attempts, and check cold
-recovery before and after selection. Do not change the default writer.
+**The private trial keeps separate file owners in one grouped data batch.**
+On Linux, VFS `syncfs` sealed two buffered files in one dependent batch.
+Cold reopen before selection retained both empty predecessors and four
+exact pending receipts, with separate attempts for the two files. After
+selection both files reopened with the new bytes and the four covered
+receipts were no longer pending. Private commits `c536955306` and
+`7a24613977` leave the stock path unchanged. This test does not measure
+mounted latency or available space after destroy.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
