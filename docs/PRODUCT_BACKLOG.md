@@ -6746,10 +6746,12 @@ Text and forced JSON refusals left the member bytes and both dataset IDs
 unchanged. A writable retry removed only the named target. Offline destroy
 and reclaim behavior are unchanged.
 
-**Taken — snajpagent a013, report the real filesystem destroy prerequisites.**
-Live and offline filesystem destroy should name the blockers instead of
-recommending `--force` for cases it cannot admit. Keep deletion limited to
-detached leaves and preserve the existing receipt and volume behavior.
+**Filesystem destroy names the blockers that `--force` cannot override.**
+On Linux, offline destroy named child datasets and retained snapshots without
+writing either mirror member. On a live FUSE mount, destroy reported the same
+unmount prerequisite with and without `--force`. After unmount, the normal
+destroy receipt still named the removed dataset. Volume behavior and space
+reclamation are unchanged.
 
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
