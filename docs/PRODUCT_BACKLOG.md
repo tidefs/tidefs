@@ -43178,6 +43178,15 @@ contract, and namespace and manifest ownership; no new sync on ordinary
 Writeback close. Qualify through real FUSE and fresh recovery before the
 mixed gate. This is not a proposal to enable the private layout on `master`.
 
+A private VM 104 run with 240 MiB of unchanged files on a 256 MiB member
+completed 416 joined replacements of one 768 KiB file and 209 concurrent
+4 KiB named-volume flushes. After killing the mount owner, fresh imports
+recovered the last acknowledged images and all unchanged files exactly.
+This verifies replacement with an explicit file `fsync`; it does not
+qualify ordinary Writeback copy and refill, power loss, or performance.
+Run log SHA-256:
+`e7d2846353e060ea908796a9851fbb819babceeff25d58a5d21619c4cd60cb8b`.
+
 On VM 104, tracing `cp` in the first Writeback refill found 19 `write`
 refusals and no `close` or `fsync` refusal for the destination files. Eight
 of the refused writes shortened previously populated files. The carrier
