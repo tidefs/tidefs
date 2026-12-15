@@ -7526,6 +7526,131 @@ fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
 }
 
 #[test]
+fn offline_filesystem_destroy_checks_legacy_reclaim_only_without_a_selected_index() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_local_object_store::store::FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME;
+    use tidefs_local_object_store::{DeviceIoClass, ObjectKey, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{
+        FilesystemReclaimQueueUpdate, PoolRuntime, filesystem_object_key, filesystem_reclaim_index,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-legacy-reclaim");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    for name in ["victim", "sibling"] {
+        success(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &format!("{}/{name}", pool.name),
+                    "--no-mount",
+                    "--devices",
+                ])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let open = || {
+        PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options).unwrap()
+    };
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let destroy = || {
+        ctl()
+            .args([
+                "filesystem",
+                "destroy",
+                &format!("{}/victim", pool.name),
+                "--force",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let (id, victim, sibling_id, sibling, key) = {
+        let mut runtime = open();
+        let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        let sibling_id = runtime.dataset_catalog().lookup("sibling").unwrap();
+        let key = filesystem_object_key(
+            id,
+            ObjectKey::from_name(FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME.as_bytes()),
+        );
+        assert!(runtime.filesystem_reclaim_index_reference(id).is_none());
+        runtime
+            .pool_mut()
+            .put(DeviceIoClass::Data, key, b"not an encoded queue")
+            .unwrap();
+        runtime.pool_mut().sync_all().unwrap();
+        (
+            id,
+            *runtime.dataset_root(id).unwrap(),
+            sibling_id,
+            *runtime.dataset_root(sibling_id).unwrap(),
+            key,
+        )
+    };
+    let witness = |runtime: &PoolRuntime| {
+        runtime
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap()
+    };
+    let exact = witness(&inspect());
+    assert_eq!(exact.0, b"not an encoded queue");
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let refused = destroy();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("mounted filesystem reclaim queue failed integrity-checked decode"),
+        "{refused:?}"
+    );
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert!(
+        matches!(
+            inotify::Reader::new(&watch, &mut buffer).next(),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        ),
+        "refused destroy wrote to the Pool member"
+    );
+    {
+        let runtime = inspect();
+        assert_eq!(runtime.dataset_root(id), Some(&victim));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+        assert!(runtime.filesystem_reclaim_index_reference(id).is_none());
+        assert_eq!(witness(&runtime), exact);
+    }
+
+    // Supersede the legacy queue with selected paged authority; do not repair
+    // the old bytes. A stale legacy object must not veto an otherwise safe destroy.
+    open()
+        .publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+            dataset_id: id,
+            index: filesystem_reclaim_index::MAGIC,
+            pages: &[],
+        })
+        .unwrap();
+    assert_eq!(witness(&inspect()), exact);
+    success(destroy());
+    let runtime = inspect();
+    assert!(runtime.dataset_root(id).is_none());
+    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+}
+
+#[test]
 fn offline_filesystem_destroy_refuses_invalid_selected_reclaim_rows() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};

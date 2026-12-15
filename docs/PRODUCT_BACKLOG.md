@@ -6757,6 +6757,12 @@ no member writes and left both filesystem roots and the selected index intact.
 Destroy succeeded after a strictly ordered queue was selected. The shared
 preflight reads one page at a time and does not change legacy queues.
 
+**Filesystem destroy checks the legacy reclaim queue when no index is selected.**
+On Linux, offline `--force` refused a malformed legacy queue with a valid
+receipt. It made no member writes and left the queue and both filesystem
+roots intact. After selection of a valid empty paged index, the same legacy
+bytes no longer blocked destroy. The sibling root stayed exact.
+
 **Detached filesystem destroy checks replicated orphan markers across the Pool.**
 On Linux, `--force` no longer destroys a detached filesystem when the
 primary has lost its orphan marker payload but the mirror still selects
