@@ -200,7 +200,6 @@ pub(super) fn verify(
     auth: &wire::Authentication,
     resident: Option<&super::namespace::Namespace>,
     stream_chunks: bool,
-    read_only: bool,
 ) -> Result<Verified> {
     let logical_len = usize::try_from(root.manifest_entries)
         .ok()
@@ -217,7 +216,7 @@ pub(super) fn verify(
     let logical = reassemble(objects, id, root, stored, logical_len)?;
     let entries = verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
     let namespace =
-        super::namespace::load(objects, id, root, &superblock, &logical, &entries, resident, stream_chunks, read_only)?;
+        super::namespace::load(objects, id, root, &superblock, &logical, &entries, resident, stream_chunks)?;
     Ok(Verified {
         namespace,
         superblock,

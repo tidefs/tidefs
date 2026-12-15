@@ -5,23 +5,19 @@ Import ListNotations.
 (* The caller has already checked ordinary graph binding and physical
    receipt/content authentication. An abstract dense extent covers the
    exact inode size. No C string is accepted from storage as-is. *)
-Definition admit (readonly link checked dense : bool) (size : nat)
+Definition admit (link checked dense : bool) (size : nat)
                  (bytes : list nat) : option (list nat) :=
-  if readonly && link && checked && dense && (0 <? size) && (size <=? 4095) &&
+  if link && checked && dense && (0 <? size) && (size <=? 4095) &&
      (size =? length bytes) && negb (existsb (Nat.eqb 0) bytes)
   then Some (bytes ++ [0]) else None.
 
-Theorem no_writable_symlink_admission link checked dense size bytes :
-  admit false link checked dense size bytes = None.
-Proof. reflexivity. Qed.
+Theorem no_unchecked_or_sparse_target kind size bytes :
+  admit kind false true size bytes = None /\
+  admit kind true false size bytes = None.
+Proof. now destruct kind. Qed.
 
-Theorem no_unchecked_or_sparse_target ro kind size bytes :
-  admit ro kind false true size bytes = None /\
-  admit ro kind true false size bytes = None.
-Proof. now destruct ro, kind. Qed.
-
-Theorem returned_link_is_exact ro kind checked dense size bytes emitted :
-  admit ro kind checked dense size bytes = Some emitted ->
+Theorem returned_link_is_exact kind checked dense size bytes emitted :
+  admit kind checked dense size bytes = Some emitted ->
   emitted = bytes ++ [0] /\ length bytes = size /\ ~ In 0 bytes.
 Proof.
   unfold admit.
@@ -35,14 +31,48 @@ Proof.
   congruence.
 Qed.
 
-Theorem no_embedded_terminator ro kind checked dense size before after :
-  admit ro kind checked dense size (before ++ 0 :: after) = None.
+Theorem no_embedded_terminator kind checked dense size before after :
+  admit kind checked dense size (before ++ 0 :: after) = None.
 Proof.
   unfold admit. rewrite existsb_app. simpl. rewrite orb_true_r.
   rewrite andb_false_r. reflexivity.
 Qed.
 
-Print Assumptions no_writable_symlink_admission.
+(* The view at this inode is read under the writer lock. The copied
+   list belongs to lookup, not to the graph that publication replaces.
+   Allocation failure and a fenced writer cannot expose a target. *)
+Record View := view { fenced : bool; checked_target : option (list nat) }.
+Definition copy_target v allocated :=
+  if fenced v || negb allocated then None else checked_target v.
+Definition replace_view (_ next : View) := next.
+Definition regular_edit (v : View) := replace_view v (view false (checked_target v)).
+
+Theorem fenced_view_never_supplies_target target allocated :
+  copy_target (view true target) allocated = None.
+Proof. reflexivity. Qed.
+
+Theorem failed_copy_never_supplies_target v :
+  copy_target v false = None.
+Proof. now destruct v as [[] target]. Qed.
+
+Theorem owned_copy_survives_view_replacement v next bytes :
+  copy_target v true = Some bytes ->
+  let held := copy_target v true in
+  let install := (replace_view v next, held) in snd install = Some bytes.
+Proof. exact (fun H => H). Qed.
+
+(* A regular-file edit that preserves the signed link binding has the
+   same observable target after verified reread. This is not a theorem
+   that a particular mutator preserves every on-media dependency. *)
+Theorem preserved_binding_same_target target :
+  copy_target (regular_edit (view false target)) true =
+  copy_target (view false target) true.
+Proof. reflexivity. Qed.
+
 Print Assumptions no_unchecked_or_sparse_target.
 Print Assumptions returned_link_is_exact.
 Print Assumptions no_embedded_terminator.
+Print Assumptions fenced_view_never_supplies_target.
+Print Assumptions failed_copy_never_supplies_target.
+Print Assumptions owned_copy_survives_view_replacement.
+Print Assumptions preserved_binding_same_target.

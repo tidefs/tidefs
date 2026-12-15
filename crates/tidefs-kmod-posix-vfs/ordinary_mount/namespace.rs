@@ -344,7 +344,6 @@ pub(super) fn load(
     entries: &Manifest,
     resident: Option<&Namespace>,
     stream_chunks: bool,
-    read_only: bool,
 ) -> Result<Namespace> {
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
@@ -403,7 +402,7 @@ pub(super) fn load(
                 .sum();
             inode.file = Some(Arc::new(file, GFP_KERNEL)?);
         } else if inode.kind == SYMLINK {
-            if !read_only || inode.size > SYMLINK_MAX {
+            if inode.size > SYMLINK_MAX {
                 return Err(unsupported());
             }
             inode.link_target = Some(checked_link_target(objects, entries, id, inode_id, inode, &mut budget)?);
@@ -413,7 +412,7 @@ pub(super) fn load(
 }
 
 // Use the same signed layout and receipt-checked content as a regular file,
-// but require dense bytes and pin a bounded, terminated target for get_link.
+// but require dense bytes and retain a bounded, terminated target for lookup.
 #[inline(never)]
 fn checked_link_target(
     objects: &Objects<'_>, entries: &Manifest, id: [u8; 16], n: u64,

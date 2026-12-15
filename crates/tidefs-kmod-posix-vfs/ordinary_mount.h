@@ -15,7 +15,8 @@ int tidefs_ordinary_attr(const void *mount, u64 ino, struct tidefs_ordinary_attr
 int tidefs_ordinary_lookup(const void *mount, u64 parent, const u8 *name, size_t len, u64 *out);
 int tidefs_ordinary_dirent(const void *mount, u64 parent, size_t index, u64 *ino,
 			   u32 *kind, const u8 **name);
-int tidefs_ordinary_link_target(const void *mount, u64 ino, const u8 **target);
+int tidefs_ordinary_link_target(const void *mount, u64 ino, const u8 **target,
+				size_t *len);
 ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				struct iov_iter *to, size_t *copied);
 size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len);
@@ -693,17 +694,28 @@ unlock:
 static const char *tidefs_ordinary_get_link(struct dentry *dentry,
 					    struct inode *inode, struct delayed_call *done)
 {
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
 	const u8 *target;
+	char *copy = NULL;
+	size_t len;
 	int rc;
 
 	if (!dentry)
 		return ERR_PTR(-ECHILD);
-	/* The active superblock pins the immutable admitted target. Return
-	 * the spelling only; Linux resolves relative and dangling paths.
+	/* Publication may replace the current graph before Linux finishes
+	 * resolving this path. Copy the checked spelling under the I/O mutex.
 	 */
-	rc = tidefs_ordinary_link_target(tidefs_ordinary_state(inode->i_sb),
-					inode->i_ino, &target);
-	return rc ? ERR_PTR(rc) : (const char *)target;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_link_target(view->state, inode->i_ino, &target, &len);
+	if (!rc)
+		copy = kmemdup(target, len, GFP_NOFS);
+	mutex_unlock(&view->io);
+	if (rc)
+		return ERR_PTR(rc);
+	if (!copy)
+		return ERR_PTR(-ENOMEM);
+	set_delayed_call(done, kfree_link, copy);
+	return copy;
 }
 
 static const struct inode_operations ordinary_symlink_iops = {
