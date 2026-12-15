@@ -174,6 +174,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--file-sync-loss'
         if mode == 'sparse-seed':
             model_mode = '--sparse-copy'
+        if mode == 'block-space-refusal':
+            model_mode = '--block-space-refusal'
         model_args = [card, *map(str, fds), model_mode]
         if replace_pair or replace is not None:
             request, model_control = pair(socket.SOCK_SEQPACKET)

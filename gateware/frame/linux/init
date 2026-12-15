@@ -305,6 +305,16 @@ case " $cmdline " in
         echo 'PASSED Linux recovered the block write and sibling file'
     fi
     exit 0 ;;
+*\ tidefs-block-space-refusal\ *|*\ tidefs-block-space-read\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    if $bb grep -qw tidefs-block-space-refusal /proc/cmdline; then
+        /bin/probe block-space-refusal
+    else
+        /bin/probe block-space-read
+    fi
+    finish_pair
+    echo 'PASSED Linux checked both devices after Pool space refusal'
+    exit 0 ;;
 *\ tidefs-tmpfile-seed\ *|*\ tidefs-tmpfile-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

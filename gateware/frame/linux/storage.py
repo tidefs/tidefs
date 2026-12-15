@@ -30,12 +30,12 @@ def command(cli, member, root, *args):
     return json.loads(sp.check_output(argv, env=env, stdin=sp.DEVNULL, timeout=120))
 
 
-def provision(cli, directory, files, *, mirror=False):
+def provision(cli, directory, files, *, mirror=False, member_bytes=128 << 20):
     member = directory / 'member'
     devices = (member, directory / 'replica') if mirror else (member,)
     for path in devices:
         with path.open('xb') as disk:
-            disk.truncate(128 << 20)
+            disk.truncate(member_bytes)
     root = os.urandom(32) if files else b''
     pool, name, kind, base = (('cardfs', 'parent/home', 'filesystem', 3) if files else
                               ('cardblk', 'disk', 'volume', 1))

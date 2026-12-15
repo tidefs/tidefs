@@ -1407,13 +1407,19 @@ data. Integers after the Ethernet header are little-endian.
 | 64–95 | Previous request tag or zero for ordinal zero. Replies echo the current request tag. |
 | 96–127 | Generation (8), volume serial (20), zeros (4) |
 
-Flag bits 0, 1 and 2 mean reply, stable and negotiated flush. Other bits
-are zero. Discard and zero carry the validated range in one header, with
+Flag bits 0, 1, 2 and 3 mean reply, stable, negotiated flush and refused.
+Other bits are zero. Discard and zero carry the validated range in one header, with
 ordinal zero and no sector payload. The named owner publishes the edit before
-replying. Require stable on the final write, flush, discard or zero reply,
+replying successfully. Require stable on the final write, flush, discard or zero reply,
 even when the driver declines flush. Releasing a logical mapping does not
 erase physical media contents. `net_generation` tracks the accepted
 version. A read uses one snapshot. A write prefix cannot advance it.
+Only a final write reply can replace `stable` with `refused`. The named
+Pool sends this reply when space admission failed before staging the
+edit. The reply must echo the request's generation. The card returns
+virtio-blk I/O error for that write and keeps the attachment usable. An
+error during publication is not a refusal. Update the named owner and
+the card together; old card logic will reject the refusal frame.
 The link authenticates data but does not encrypt it or implement cluster
 membership. It is a private attachment, not a node transport protocol.
 
@@ -1424,6 +1430,27 @@ interrupts an active exchange, `net_fenced` blocks further remote I/O.
 Function reset preserves that fence and the operation counter. To resume,
 [replace the block session](#install-or-replace-a-storage-session).
 A peer exception stops the replay rather than simulating recovery.
+
+Run the named Pool pressure test on a disposable Linux QA system. In a
+private mount and network namespace with a private `/run/tidefs`, run
+`python3 -B gateware/frame/linux/prefill_space.py "$profile/bin/tidefsctl" "$scratch"`
+as root. `$scratch` must be empty and dedicated to this test. After native
+TideFS exports, give the unprivileged carrier account access to the
+private `/run/tidefs/{import,pools}`, `$scratch/member` and `$scratch/space.json`.
+Keep `space.json` owner-only: it contains the disposable Pool key. Then run
+the following as that account in the same namespace:
+
+```sh
+TIDEFS_TEST_SPACE_POOL="$scratch/space.json" \
+  sh gateware/frame/linux/check.sh --block-space-refusal --wide-ddr \
+  --profile "$profile" "$kernel" builtin
+```
+
+Supply absolute paths. The test checks a terminal refusal at the old
+generation, the unchanged block range, release of the file reservation,
+and a stable write on the same attachment. It checks both devices again
+after a clean handback and cold reopen. Delete the disposable Pool and
+key when finished. Do not pass an existing Pool to this test.
 
 ### Connect the filesystem MAC
 

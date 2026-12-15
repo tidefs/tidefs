@@ -620,14 +620,25 @@ def paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member):
 
 
 def shared_pool(kernel, initrd, card, peer, cli, work, mode):
-    file, root, member = provision(cli, work, True)
-    volume = command(cli, member, root, 'volume', 'create', 'cardfs/disk', '--size', '128KiB')
+    if mode == '--block-space-refusal':
+        armed = json.loads(Path(os.environ['TIDEFS_TEST_SPACE_POOL']).read_bytes())
+        file, root, volume = armed['file'], bytes.fromhex(armed['root']), armed['volume']
+        member = Path(file['devices'][0])
+    else:
+        file, root, member = provision(cli, work, True)
+        volume = command(cli, member, root, 'volume', 'create', 'cardfs/disk', '--size', '128KiB')
     block = dict(file, name='disk', dataset=list(UUID(volume['id']).bytes), card=[2, 0, 0, 0, 0, 1],
                  owner=[2, 0, 0, 0, 0, 2], attachment=0x42, export={'Volume': {'read_only': False}})
     live = [(block, b'', work / 'block', None), (file, root, work / 'file', None)]
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
     raw = json.dumps(mapping(live)).encode()
+    if mode == '--block-space-refusal':
+        for session, phase in enumerate(('block-space-refusal', 'block-space-read'), start=1):
+            run_guest(kernel, initrd, card, peer, live, phase, session,
+                      b'PASSED Linux checked both devices after Pool space refusal',
+                      board_map=raw, configured=True, paired=True)
+        return
     if mode == '--paired-snapshots':
         paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member)
         return
@@ -973,7 +984,7 @@ def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
         if mode == '--quorum-block':
             quorum_block(kernel, initrd, card, peer, cli, Path(work), quorum_spec)
             return
-        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair',
+        if mode in ('--shared-pool', '--block-space-refusal', '--recover-paired', '--paired-snapshots', '--replace-pair',
                     '--paired-file-sync-loss'):
             shared_pool(kernel, initrd, card, peer, cli, Path(work), mode)
             return

@@ -241,6 +241,59 @@ static void file_allocation(int seed) {
     CHECK(close(zero) == 0);
 }
 
+static unsigned char block_space_byte(unsigned block, unsigned offset) {
+    return 0xa6 ^ (offset & 1 ? block >> 8 : block);
+}
+
+static void block_space(int seed) {
+    enum { PAGE = 4096, REQUEST = 64 << 10, REQUESTS = (4 << 20) / REQUEST,
+           RESERVE = 2 << 20 };
+    static unsigned char data[REQUEST] __attribute__((aligned(PAGE)));
+    static const char reserve[] = "/mnt/space-reservation";
+    static const char marker[] = "/mnt/space-refused-at";
+    int disk = open("/dev/vda", (seed ? O_RDWR : O_RDONLY) | O_DIRECT);
+    CHECK(disk >= 0);
+    unsigned refused = 0;
+    if (seed) {
+        int file = open(reserve, O_RDONLY);
+        CHECK(file >= 0);
+        struct stat st;
+        CHECK(fstat(file, &st) == 0 && st.st_blocks == RESERVE / 512);
+        for (; refused < REQUESTS; ++refused) {
+            for (unsigned i = 0; i < REQUEST; ++i)
+                data[i] = block_space_byte(refused, i);
+            ssize_t n = pwrite(disk, data, REQUEST, refused * REQUEST);
+            if (n == -1 && errno == EIO) break;
+            CHECK(n == REQUEST);
+            if ((refused + 1) % 8 == 0)
+                printf("Linux: wrote %u requests under space pressure\n", refused + 1);
+        }
+        CHECK(refused < REQUESTS);
+        printf("Linux: block write refused at request %u\n", refused);
+        CHECK(pread(disk, data, REQUEST, refused * REQUEST) == REQUEST);
+        for (unsigned i = 0; i < REQUEST; ++i) CHECK(data[i] == 0);
+        CHECK(close(file) == 0 && unlink(reserve) == 0);
+        int out = open(marker, O_CREAT | O_EXCL | O_RDWR, 0600);
+        CHECK(out >= 0 && write(out, &refused, sizeof refused) == sizeof refused);
+        CHECK(fsync(out) == 0 && close(out) == 0);
+        int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+        CHECK(dir >= 0 && fsync(dir) == 0 && close(dir) == 0);
+        memset(data, 0x5c, REQUEST);
+        CHECK(pwrite(disk, data, REQUEST, refused * REQUEST) == REQUEST && fsync(disk) == 0);
+    } else {
+        int in = open(marker, O_RDONLY);
+        CHECK(in >= 0 && read(in, &refused, sizeof refused) == sizeof refused && close(in) == 0);
+        CHECK(refused < REQUESTS);
+        CHECK(access(reserve, F_OK) == -1 && errno == ENOENT);
+    }
+    for (unsigned p = 0; p <= refused; ++p) {
+        CHECK(pread(disk, data, REQUEST, p * REQUEST) == REQUEST);
+        for (unsigned i = 0; i < REQUEST; ++i)
+            CHECK(data[i] == (p == refused ? 0x5c : block_space_byte(p, i)));
+    }
+    CHECK(close(disk) == 0);
+}
+
 static void publish_tmpfile(int seed) {
     static const char name[] = "published";
     unsigned char expected[4096], observed[sizeof expected];
@@ -326,6 +379,10 @@ static void quorum_file_resize(int cold) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "block-space-refusal") || !strcmp(argv[1], "block-space-read"))) {
+        block_space(!strcmp(argv[1], "block-space-refusal"));
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "tmpfile-seed") || !strcmp(argv[1], "tmpfile-read"))) {
         publish_tmpfile(!strcmp(argv[1], "tmpfile-seed"));
         return 0;

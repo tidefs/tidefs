@@ -69,6 +69,7 @@ struct Mac {
     // ordinary lane, which has only one operation in flight at a time.
     bool reading = false, full_write = false, full_read = false;
     bool saw_sparse_copy = false;
+    bool saw_block_refusal = false;
     void check_file(const vector<uint8_t> &request, const vector<uint8_t> &reply) {
         if (request[20] != 'F' || request[60] || request[61]) return;
         constexpr unsigned payload = 128 * 1024;
@@ -134,6 +135,17 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
+        if (!files && (reply[63] & 8)) {
+            uint32_t length;
+            uint16_t ordinal;
+            memcpy(&length, request.data()+56, sizeof length);
+            memcpy(&ordinal, request.data()+60, sizeof ordinal);
+            require(n == 160 && request[62] == 1 && (reply[63] & 3) == 1 &&
+                    length == (uint32_t(ordinal) + 1) * 512 &&
+                    !memcmp(reply.data()+96, request.data()+96, 8), "invalid OUT refusal");
+            saw_block_refusal = true;
+            cerr << "Observed terminal OUT refusal at unchanged generation" << endl;
+        }
         if (files && request.size() == 672 && request[20] == 'F' && request[62] == 1 &&
                 !request[60] && !request[61]) {
             uint32_t length, opcode;
@@ -346,6 +358,7 @@ struct Board {
     bool cut_retirement_reply = false, cut_rebind_reply = false, bridge_loss = false;
     bool cut_block_return = false;
     bool cut_pair_reply = false, cut_pair_install = false, expect_sparse_copy = false;
+    bool expect_block_refusal = false;
     unsigned serial_offset = 0;
     bool refused_ambiguous_return = false;
     tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
@@ -662,6 +675,8 @@ struct Board {
             require(block.interrupts && fs.interrupts, "missing single-session guest I/O");
             if (expect_sparse_copy)
                 require(file.saw_sparse_copy, "no 384 KiB FUSE_COPY_FILE_RANGE crossed the file link");
+            if (expect_block_refusal)
+                require(net.saw_block_refusal, "no terminal OUT refusal crossed the block link");
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.
@@ -766,16 +781,18 @@ int main(int argc, char **argv) try {
                           (argc == 9 && string(argv[7]) == "--replace");
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
     bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
+    bool block_refusal = argc == 8 && string(argv[7]) == "--block-space-refusal";
     bool file_sync_loss = argc == 8 && string(argv[7]) == "--file-sync-loss";
     bool block_commit_loss = argc == 8 && string(argv[7]) == "--quorum-block-loss";
     bool cut_block_return = argc == 8 && string(argv[7]) == "--quorum-block-lost-return";
     bool provision = file_sync_loss || block_commit_loss || cut_block_return || live_provision ||
-                     cut_retirement_reply || bridge_loss || sparse_copy ||
+                     cut_retirement_reply || bridge_loss || sparse_copy || block_refusal ||
                      (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
     board.expect_sparse_copy = sparse_copy;
+    board.expect_block_refusal = block_refusal;
     board.file.lose_file_sync = file_sync_loss;
     board.net.lose_block_commit = block_commit_loss;
     board.net.single_session = board.file.single_session = single_session;

@@ -19,6 +19,7 @@ case ${1:-} in
     --provision-packet) boot=check_provision.py; mode=--provision-packet; shift ;;
     --open-ports) boot=check_provision.py; mode=--open-ports; shift ;;
     --shared-pool) boot=check_provision.py; mode=--shared-pool; shift ;;
+    --block-space-refusal) boot=check_provision.py; mode=--block-space-refusal; shift ;;
     --recover-paired) boot=check_provision.py; mode=--recover-paired; shift ;;
     --paired-snapshots) boot=check_provision.py; mode=--paired-snapshots; shift ;;
     --file-sync-loss) boot=check_provision.py; mode=--file-sync-loss; shift ;;
@@ -38,7 +39,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--quorum-file SPEC|--quorum-block SPEC|--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
+    echo "usage: $0 [--quorum-file SPEC|--quorum-block SPEC|--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--block-space-refusal|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
     exit 2
 }
 wide=
@@ -61,6 +62,11 @@ if [ "${1:-}" = --profile ]; then
     export TIDEFS_TEST_SUME_LAUNCHER="$profile/bin/tidefs-sume-launch"
 fi
 [ "$#" = 2 ] || usage
+if [ "$mode" = --block-space-refusal ]; then
+    [ -n "$profile" ] && [ -f "${TIDEFS_TEST_SPACE_POOL:-}" ] && [ -r "$TIDEFS_TEST_SPACE_POOL" ] || usage
+    TIDEFS_TEST_SPACE_POOL=$(realpath -e -- "$TIDEFS_TEST_SPACE_POOL")
+    export TIDEFS_TEST_SPACE_POOL
+fi
 if [ -n "$quorum" ] && [ -z "$profile" ]; then usage; fi
 kernel=$(realpath "$1")
 test -r "$kernel" || exit 2
