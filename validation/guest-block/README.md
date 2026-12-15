@@ -175,6 +175,22 @@ that a second holder is refused and removes its reservation. This does not
 substitute for cross-kernel voter cuts, clustered guest performance, or
 in-flight QMP reset.
 
+### Check a lost quorum block card handback
+
+Run `cluster.py --litex-card PROFILE --litex-card-lost-return CLI KERNEL NEW_LOG_DIR`
+as root in a private mount and loopback-only network namespace. Use the
+installed `tidefsctl` from `PROFILE`, an x86-64 kernel with built-in
+virtio-blk and virtio-fs, and the Linux carrier dependencies from the
+[LiteX test guide](../../gateware/frame/README.md). Omit the initrd argument.
+Choose a short absolute log path: the fixture places private scratch
+directories beside it, and the successor's Unix socket must fit there.
+
+The fixture drops the committed handback before the card manager receives
+it. It checks refusal for a wrong session and holder, then recovers the
+exact receipt and reads the synced data after a cold boot. Use
+`--litex-card-lost-commit` instead to lose the write completion itself and
+check that recovery and a new writer are refused.
+
 ### Refuse a guest socket before acquiring a writer grant
 
 Run `cluster.py` with `--socket-refusal`. After a guest writes and flushes
