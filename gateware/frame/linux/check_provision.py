@@ -1011,8 +1011,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             'select one live failover scenario with both quorum-backed devices and clean handback')
     require(not open_ports or (files is not None and not lost_commit and not lost_return),
             'packet startup requires both quorum-backed devices and clean handback')
-    require(not (lost_commit and lost_return) and (files is None or not (lost_commit or lost_return)),
-            'choose one block fault with an independent local file port')
+    require(not (lost_commit and (lost_return or files is not None)),
+            'lost block commit requires an independent local file port')
     config['block']['timeout'] = 262_144 if lost_commit else 1_000_000_000
     if files is not None:
         config['file']['timeout'] = 1_000_000_000
@@ -1072,12 +1072,13 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
             closed = reconcile(args, session)
             require(closed > opened, 'regressed recovered quorum return')
             print(f'PASSED recovered exact quorum block handback at committed index {closed}', flush=True)
-            continue
+            if files is None:
+                continue
         for n, device in enumerate(('block', 'file')):
-            if device not in quorum:
+            if device not in quorum or (cut_return and device == 'block'):
                 continue
             selection, _, history, _ = live[n]
-            returned = reports[n + 1]
+            returned = reports[n + 1 - int(cut_return)]
             with history.open('rb') as state:
                 require(returned['closed'] > returned['opened'] and
                         load_history(state.fileno(), binding(selection)) == (session, returned['closed'], False),

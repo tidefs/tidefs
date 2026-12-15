@@ -187,7 +187,7 @@ def main():
     p.add_argument('--litex-card-file-guest-loss', action='store_true',
                    help='kill the mounted guest, then recover quorum virtio-fs or refuse an unresolved edit')
     p.add_argument('--litex-card-lost-return', action='store_true',
-                   help='withhold a clean handback receipt and recover the original card history')
+                   help='withhold a clean handback receipt (block with --litex-card-both, otherwise file)')
     p.add_argument('--litex-card-resize', action='store_true',
                    help='resize a file at the quorum payload boundary and verify it after cold handback')
     p.add_argument('--litex-card-unused', action='store_true',
@@ -488,15 +488,16 @@ def main():
         p.error('--litex-card-file-guest-loss requires an independent quorum file run, optionally with --litex-card-lost-edit')
     if sum(card_scenarios) > 1:
         p.error('select one card scenario')
-    if args.litex_card_both and (not args.litex_card or any(card_scenarios)
-                                 or args.guest_module):
-        p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
+    if args.litex_card_both and (not args.litex_card or args.guest_module or
+            sum(card_scenarios) > int(args.litex_card_lost_return)):
+        p.error('--litex-card-both requires the card profile and built-in virtio-fs')
     if (args.litex_card_packet or args.litex_card_failover or args.litex_card_cut_write or args.litex_card_guest_loss or
             args.litex_card_preboot) and not args.litex_card_both:
         p.error('dual card variants require --litex-card-both')
-    if (sum((args.litex_card_cut_write, args.litex_card_failover, args.litex_card_guest_loss, args.litex_card_preboot)) > 1 or
-            (args.litex_card_preboot and args.litex_card_packet)):
-        p.error('select one fault; --litex-card-preboot uses a private fixture socket')
+    if (sum((args.litex_card_cut_write, args.litex_card_failover, args.litex_card_guest_loss,
+             args.litex_card_preboot, args.litex_card_lost_return)) > 1 or
+            (args.litex_card_packet and (args.litex_card_preboot or args.litex_card_lost_return))):
+        p.error('select one fault; preboot and lost-return use private fixture sockets')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -2818,7 +2819,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 if args.litex_card_both:
                     block = Path(__file__).resolve().parents[1] / 'guest-block/cluster.py'
                     options = [f'--litex-card-{name.replace("_", "-")}'
-                               for name in ('packet', 'failover', 'cut_write', 'guest_loss', 'preboot')
+                               for name in ('packet', 'failover', 'cut_write', 'guest_loss', 'preboot', 'lost_return')
                                if getattr(args, f'litex_card_{name}')]
                     sp.run([sys.executable, '-B', block, '--litex-card', args.litex_card,
                             '--litex-card-file', spec, *options, args.cli, args.guest_kernel, args.work / 'dual-card'],

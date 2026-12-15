@@ -218,9 +218,10 @@ def run(opts, base):
                 send(relay, 'LEADER CUT')
                 boundary = wait(relay, f'RELAY-LOSS-RELEASED {elected}')
                 successor = wait_ready({i: job for i, job in voters.items() if i != elected})
-            # The journal replay case has two guest runs, each with its own
+            # The ext4 recovery cases have two guest runs, each with its own
             # 600 s deadline, plus model compilation, admission and drain.
-            timeout = 1800 if opts.litex_card_guest_loss else 900
+            slow_recovery = opts.litex_card_guest_loss or (opts.litex_card_file and opts.litex_card_lost_return)
+            timeout = 1800 if slow_recovery else 900
             require(guest[0].wait(timeout=timeout) == 0, f'LiteX card failed: {guest[1]}')
             if relay is not None:
                 traffic = lines(relay)
@@ -360,14 +361,15 @@ def main():
     opts = p.parse_args()
     if (opts.litex_card_lost_commit or opts.litex_card_lost_return) and not opts.litex_card:
         p.error('card faults require --litex-card')
-    if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
-        p.error('--litex-card-file requires a clean --litex-card roundtrip')
+    if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit):
+        p.error('--litex-card-file requires --litex-card without --litex-card-lost-commit')
     if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write or opts.litex_card_guest_loss or
             opts.litex_card_preboot) and not opts.litex_card_file:
         p.error('dual card variants require --litex-card-file')
-    if (sum((opts.litex_card_cut_write, opts.litex_card_failover, opts.litex_card_guest_loss, opts.litex_card_preboot)) > 1 or
-            (opts.litex_card_preboot and opts.litex_card_packet)):
-        p.error('select one fault; --litex-card-preboot uses a private fixture socket')
+    if (sum((opts.litex_card_cut_write, opts.litex_card_failover, opts.litex_card_guest_loss,
+             opts.litex_card_preboot, opts.litex_card_lost_return)) > 1 or
+            (opts.litex_card_packet and (opts.litex_card_preboot or opts.litex_card_lost_return))):
+        p.error('select one fault; preboot and lost-return use private fixture sockets')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:

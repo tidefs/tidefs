@@ -108,6 +108,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'guest loss requires the configured quorum file owner')
     require(cut_return is None or (configured and not paired and cut_return in (quorum or {})),
             'receipt cut requires an independent quorum port')
+    independent_cut = cut_return is not None and set(quorum) == {'block', 'file'}
+    require(not independent_cut or cut_return == 'block', 'dual quorum receipt cut starts on block')
     block_fault = bridge_loss or block_commit_loss or cut_return == 'block'
     file_sync_loss = mode == 'file-sync-loss'
     lost_edit = mode in ('quorum-lost-edit', 'quorum-lost-edit-crash')
@@ -174,7 +176,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--bridge-loss'
         if block_commit_loss:
             model_mode = '--quorum-block-loss'
-        if cut_return == 'block':
+        if cut_return == 'block' and not independent_cut:
             model_mode = '--quorum-block-lost-return'
         if file_sync_loss:
             model_mode = '--file-sync-loss'
@@ -360,7 +362,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             and (not guest_loss or killed_guest), f'guest {mode} failed')
                     if configured:
                         fences.settimeout(120)
-                        order = (b'F', b'B') if block_fault else (b'B', b'F')
+                        order = (b'F', b'B') if block_fault and not independent_cut else (b'B', b'F')
                         for device in order:
                             require(fences.recv(1) == device, 'wrong model fence receipt')
                             fence_input.sendall(b'X' if device == b'F' and file_guest_loss else device)
@@ -393,6 +395,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         require(broker.wait(timeout=120) == 0, 'serial management failed')
                     if configured:
                         actual = reported()
+                        if independent_cut:
+                            require(actual[1:2] == [dict(event='handback-unresolved',
+                                    device='block', session=sessions[0])],
+                                    'launcher did not report the first quorum return as unresolved')
+                            actual.pop(1)
                         if replace_pair:
                             require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
                                     'paired rebind lost the durable generation floor')
