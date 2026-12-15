@@ -228,6 +228,8 @@ def main():
                    help='test native mount and handback as an existing non-root Linux user')
     p.add_argument('--silent-mount-helper', action='store_true',
                    help='fail the first unprivileged mount with a silent helper (pure FUSE CLI only)')
+    p.add_argument('--lose-mount-channel', action='store_true',
+                   help='drop the first real helper reply after attachment (pure FUSE CLI only)')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
@@ -362,10 +364,14 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
-    if args.silent_mount_helper and args.unprivileged_holder is None:
-        p.error('--silent-mount-helper requires --unprivileged-holder')
+    if args.silent_mount_helper and args.lose_mount_channel:
+        p.error('choose one mount helper failure')
+    if (args.silent_mount_helper or args.lose_mount_channel) and args.unprivileged_holder is None:
+        p.error('mount helper failures require --unprivileged-holder')
     if args.unprivileged_holder is not None:
         flags = ['--silent-mount-helper'] if args.silent_mount_helper else []
+        if args.lose_mount_channel:
+            flags.append('--lose-mount-channel')
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted',
                                    '--unprivileged-holder', str(args.unprivileged_holder), *flags])
         if args.unprivileged_holder <= 0 or args != standalone:
@@ -1567,7 +1573,8 @@ def main():
             fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             leader, _ = current_leader()
             baseline = tuple(journal_commands(journal(leader), committed_only=True))
-            first = 'helper refusal' if args.silent_mount_helper else 'ordinary'
+            first = 'helper refusal' if args.silent_mount_helper or args.lose_mount_channel else 'ordinary'
+            stranded = None
             for number, action in enumerate((first, 'signal', 'successor'), 1):
                 target, argv = mount_cmd(number)
                 target = target.resolve(strict=True)
@@ -1594,10 +1601,37 @@ if sys.argv[1:] == ['-h']:
     sys.exit(0)
 with socket.socket(fileno=int(os.environ['_FUSE_COMMFD'])) as stream:
     stream.getpeername()
+    real_helper = os.environ.get('TIDEFS_TEST_REAL_MOUNT_HELPER')
+    if real_helper:
+        # Keep the holder socket open until the real helper has attached.
+        # Consume the real descriptor on a different socket without forwarding it.
+        import array, stat, subprocess
+        tx, rx = socket.socketpair()
+        with tx, rx:
+            env = dict(os.environ, _FUSE_COMMFD=str(tx.fileno()))
+            subprocess.run([real_helper, *sys.argv[1:]], env=env,
+                           pass_fds=(tx.fileno(),), check=True, timeout=5)
+            tx.close()
+            rx.settimeout(2)
+            rights = array.array('i')
+            payload, messages, flags, _ = rx.recvmsg(1, socket.CMSG_SPACE(rights.itemsize),
+                                                      socket.MSG_CMSG_CLOEXEC)
+            for level, kind, data in messages:
+                assert (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
+                rights.frombytes(data)
+            try:
+                assert len(payload) == len(rights) == 1 and not flags & socket.MSG_CTRUNC
+                device = os.fstat(rights[0])
+                assert stat.S_ISCHR(device.st_mode) and device.st_rdev == os.stat('/dev/fuse').st_rdev
+            finally:
+                for fd in rights:
+                    os.close(fd)
 sys.exit(42)
 ''')
                     shim.chmod(0o755)
                     env = dict(os.environ, PATH=f'{bin_dir.resolve()}:{os.environ["PATH"]}')
+                    if args.lose_mount_channel:
+                        env['TIDEFS_TEST_REAL_MOUNT_HELPER'] = str(helper.resolve(strict=True))
                 with mount_log.open('wb') as out:
                     holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env, **persona)
                 mounted.append((target, holder, mount_log))
@@ -1607,8 +1641,24 @@ sys.exit(42)
                     return mount_identity(target) is not None
 
                 if action == 'helper refusal':
-                    require(holder.wait(timeout=15) == 1 and mount_identity(target) is None,
-                            f'silent helper did not refuse attachment: {mount_log.read_text()}')
+                    require(holder.wait(timeout=15) == 1, f'helper failure did not exit 1: {mount_log.read_text()}')
+                    identity = mount_identity(target)
+                    if args.lose_mount_channel:
+                        require(identity is not None and identity[2:] == (b'fuse', b'tidefs-cluster'),
+                                f'helper did not leave the original FUSE mount attached: {identity!r}')
+                        stranded = target, identity
+                        probe = '''
+import errno, os, sys
+try:
+    os.stat(sys.argv[1] + '/source')
+except OSError as error:
+    assert error.errno == errno.ENOTCONN, error
+else:
+    raise RuntimeError('disconnected mount still serves lookups')
+'''
+                        sp.run([sys.executable, '-B', '-c', probe, target], check=True, timeout=5, **persona)
+                    else:
+                        require(identity is None, 'silent helper unexpectedly attached a mount')
                 else:
                     wait_for(mount_ready, 'unprivileged mount did not attach', seconds=8)
                     status = dict(line.split(':', 1) for line in Path(f'/proc/{holder.pid}/status').read_text().splitlines())
@@ -1656,10 +1706,17 @@ finally:
                             'fusermount exit status: 42; '
                             f'writer grant {number} returned at committed index {rows[-1][1]}',
                             f'wrong silent helper diagnostic: {mount_log.read_text()}')
-                    print(f'silent helper exit 42: no attachment, grant {number} returned at {rows[-1][1]}', flush=True)
+                    outcome = 'disconnected mount still attached' if stranded else 'no attachment'
+                    print(f'silent helper exit 42: {outcome}, grant {number} returned at {rows[-1][1]}', flush=True)
                 else:
                     print(f'unprivileged {action}: exact bytes, file and directory fsync, '
                           f'grant {number} returned at {rows[-1][1]}', flush=True)
+            if stranded:
+                target, identity = stranded
+                require(mount_identity(target) == identity, 'successors changed the disconnected mount')
+                sp.run(['umount', '-c', target], check=True, timeout=5)
+                require(mount_identity(target) is None, 'fixture did not detach the disconnected mount')
+                print('original mount stayed attached through both successor handbacks; fixture detached it', flush=True)
             return
         if args.observation_phase:
             target, holder, log = first = start_mount(1)
@@ -4480,7 +4537,8 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             # let the holder report its first EIO before killing it.
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
                       or args.observe_stream or interruptions or request_cut or args.mount_election)
-            if (report and client.poll() is None) or mount.is_mount():
+            if ((report and client.poll() is None)
+                    or (mount_identity(mount) is not None if args.lose_mount_channel else mount.is_mount())):
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:
                 try:

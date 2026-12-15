@@ -56576,9 +56576,11 @@ the helper's exit status. The unused grant still returns, and a successor
 reads the unchanged bytes. Incomplete replies are refused and any excess
 descriptors are closed.
 
-**Taken — session 6952, verify a lost device after helper attachment.**
-Cut delivery after a real `fusermount3` attachment and check the original
-mount, exact grant return, and successor readback separately.
+The [lost helper channel test](../validation/clustered-filesystem/README.md#lose-the-device-after-helper-attachment)
+left the original mount attached but disconnected after a real `fusermount3`
+attachment. The unused grant returned, and two successors read the exact
+bytes and returned their grants without changing that mount. Safe automatic
+cleanup after this failure remains open. No runtime behavior changed.
 
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before

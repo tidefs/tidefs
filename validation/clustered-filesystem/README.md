@@ -2469,6 +2469,22 @@ and truncated ancillary data. Refusal closed all received copies; the
 normal unprivileged mount and kernel-refusal controls still passed.
 These tests do not qualify teardown after mountpoint replacement.
 
+### Lose the device after helper attachment
+
+Replace `--silent-mount-helper` with `--lose-mount-channel` in the pure
+Linux CLI test. The test wrapper invokes real `fusermount3`, receives
+and closes the actual `/dev/fuse` descriptor, and exits 42 without sending
+it to TideFS. On Linux `6.8.0-147-generic`, `filesystem-mount` returned
+grant 1 at index 6, but the original mount ID stayed in the mount table
+and a file lookup failed with `ENOTCONN`. Two successors read the exact
+bytes, passed file and directory `fsync`, and returned their grants at
+indexes 9 and 12. All journals agreed, with no edits or member changes.
+The original mount ID stayed attached through both successor handbacks.
+The fixture removed that mount at its unchanged path with ordinary `umount`.
+
+Neither the missing-descriptor diagnostic nor the grant return proves
+the namespace mount is gone. This is a reproduction, not a cleanup fix.
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.

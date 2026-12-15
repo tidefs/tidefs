@@ -31,6 +31,14 @@ holder's mount namespace. Do not unmount the old pathname on the
 assumption that it still names the clustered mount. See the
 [Linux teardown tests](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping).
 
+If the mount helper reports a missing device descriptor, check the mount
+table in the same namespace before retrying or reusing the path. In the
+[lost helper channel test](../validation/clustered-filesystem/README.md#lose-the-device-after-helper-attachment),
+the helper had already attached the mount. Lookups failed with `ENOTCONN`,
+but the mount was still present after the grant returned. If you confirm
+that the intended disconnected mount is still at its unchanged path, use
+ordinary `umount` and verify removal separately from grant return.
+
 ## Inspect clustered filesystem reservations
 
 Run `tidefsctl cluster filesystem-status` with the pool and dataset IDs,
