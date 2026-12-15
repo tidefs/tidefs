@@ -200,6 +200,20 @@ pub fn observe_writer_recall<T>(
     observe_recall(client, h, o, first, shutdown, || {}, serve)
 }
 
+/// Close a second carrier's local gate after authenticated holder recall.
+/// The callback must not perform quorum work or infer that consumers drained.
+pub fn observe_native_block_recall<T>(
+    client: &Client,
+    h: &Holder,
+    o: GrantOffer,
+    first: u64,
+    shutdown: Arc<AtomicBool>,
+    stop_native: impl FnOnce() + Send,
+    serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
+) -> io::Result<T> {
+    observe_recall(client, h, o, first, shutdown, stop_native, serve)
+}
+
 fn observe_recall<T>(
     client: &Client,
     h: &Holder,

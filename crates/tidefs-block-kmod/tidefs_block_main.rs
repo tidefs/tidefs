@@ -222,6 +222,7 @@ struct TidefsBlockModule {
     _disk: Option<TidefsDisk<TidefsBlockDriver>>,
     _rw: Option<canonical_volume::writable::Disk>,
     _ordinary: Option<ordinary_member::Disk>,
+    cluster_mailbox: bool,
 }
 
 // SAFETY: Module state is created once by module init and dropped only by module
@@ -329,9 +330,39 @@ unsafe extern "C" fn tidefs_block_ioctl(
     ENOTTY
 }
 
+unsafe extern "C" {
+    fn tidefs_cluster_requested() -> bool;
+    fn tidefs_cluster_register() -> i32;
+    fn tidefs_cluster_unregister();
+}
+
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
         let ordinary_fd = module_parameters::ordinary_member_fd.value();
+        // SAFETY: immutable configuration as parsed at module load.
+        if unsafe { tidefs_cluster_requested() } {
+            let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
+            if ordinary_fd != -1 || !ordinary_member::target().is_empty()
+                || ordinary_member::write_requested() || cluster
+                || canonical_volume::writable::requested()
+                || module_parameters::canonical_member_fd.value() != -1
+                || !canonical_volume::spec().is_empty() || module_parameters::pack_fd.value() != -1
+                || module_parameters::pack_sectors.value() != 0
+                || [module_parameters::pack_id0.value(), module_parameters::pack_id1.value(),
+                    module_parameters::pack_id2.value(), module_parameters::pack_id3.value()] != [0; 4]
+            {
+                return Err(code::EINVAL);
+            }
+            // SAFETY: registration is paired with unload; config excluded every other disk.
+            let status = unsafe { tidefs_cluster_register() };
+            if status < 0 {
+                return Err(Error::from_errno(status));
+            }
+            return Ok(Self {
+                _cluster_node_id: None, _pool_core: None, _disk: None,
+                _rw: None, _ordinary: None, cluster_mailbox: true,
+            });
+        }
         if ordinary_fd != -1 || !ordinary_member::target().is_empty() || ordinary_member::write_requested() {
             // SAFETY: module configuration is immutable after parameter parsing.
             let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
@@ -350,6 +381,7 @@ impl kernel::Module for TidefsBlockModule {
                 _disk: None,
                 _rw: None,
                 _ordinary: Some(disk),
+                cluster_mailbox: false,
             });
         }
         if canonical_volume::writable::requested() {
@@ -366,7 +398,7 @@ impl kernel::Module for TidefsBlockModule {
                 return Err(code::EINVAL);
             }
             let rw = canonical_volume::writable::Disk::load(fd as u32, spec)?;
-            return Ok(Self { _cluster_node_id: None, _pool_core: None, _disk: None, _rw: Some(rw), _ordinary: None });
+            return Ok(Self { _cluster_node_id: None, _pool_core: None, _disk: None, _rw: Some(rw), _ordinary: None, cluster_mailbox: false });
         }
         Self::init_legacy_and_read_only()
     }
@@ -462,7 +494,7 @@ impl TidefsBlockModule {
             }), GFP_KERNEL)?;
             let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
             pr_info!("registered pinned read-only canonical volume: {} sectors\n", capacity);
-            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None, _ordinary: None });
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None, _ordinary: None, cluster_mailbox: false });
         }
         if fd != -1 || sectors != 0 || words != [0; 4] {
             let mut id = [0; 32];
@@ -485,7 +517,7 @@ impl TidefsBlockModule {
             }), GFP_KERNEL)?;
             let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
             pr_info!("registered read-only verified volume pack image: {} sectors\n", sectors);
-            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None, _ordinary: None });
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None, _ordinary: None, cluster_mailbox: false });
         }
         let backing_path = b"/dev/tidefs_pool_member\0";
         let (device, pool_core): (crate::device::TidefsBlockDevice, Option<crate::tidefs_kmod_bridge::kernel_types::KernelPoolCore>) = match crate::raw_block_file::RawBlockFile::open(backing_path, 512) {
@@ -629,12 +661,16 @@ impl TidefsBlockModule {
             (capacity * 512) / (1024 * 1024)
         );
 
-        Ok(Self { _cluster_node_id: cluster_node_id, _disk: Some(disk), _rw: None, _pool_core: pool_core, _ordinary: None })
+        Ok(Self { _cluster_node_id: cluster_node_id, _disk: Some(disk), _rw: None, _pool_core: pool_core, _ordinary: None, cluster_mailbox: false })
     }
 }
 
 impl Drop for TidefsBlockModule {
     fn drop(&mut self) {
+        if self.cluster_mailbox {
+            // SAFETY: this module instance owns the successful registration.
+            unsafe { tidefs_cluster_unregister() };
+        }
         pr_info!("module drop: unloading tidefs_block\n");
     }
 }

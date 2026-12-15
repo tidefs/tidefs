@@ -1,0 +1,129 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+umask 077
+bb=/bin/busybox
+trap 'rc=$?; echo "NATIVE-EXIT $rc"; poweroff -f' EXIT
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+. /role.env
+[ "$slot" = 4 ]
+[ ! -e /sys/class/block/vda ] && [ ! -e /sys/class/block/ublkb0 ]
+iface=
+for link in /sys/class/net/en* /sys/class/net/eth*; do
+    [ -e "$link" ] || continue
+    [ -z "$iface" ]
+    iface=${link##*/}
+done
+[ -n "$iface" ]
+ip link set lo up
+ip address add 192.0.2.4/24 dev "$iface"
+ip link set "$iface" up
+printf 'NATIVE-BOOT %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+mkdir -p /state/private
+chmod 0700 /state/private
+"$bb" insmod /block.ko cluster_mailbox_test=1
+"$bb" mkfifo /hold
+exec 8<>/hold
+set -- /bin/tidefsctl block cluster-native --deployment /deployment.toml --holder "$writer_holder" \
+    --private-key /cert/writer.key --state-dir /state/private
+case " $(cat /proc/cmdline) " in
+    *' tidefs_node=native-recall '*) set -- /native-hold "$@";;
+esac
+"$@" <&8 8>&- >/holder.log 2>&1 &
+pid=$!
+case " $(cat /proc/cmdline) " in
+    *' tidefs_node=native-busy '*)
+        if wait "$pid"; then cat /holder.log; exit 1; fi
+        cat /holder.log
+        grep -q '^tidefsctl block cluster-native: writer grant busy; no device attached' /holder.log
+        [ ! -e /dev/tidefs-cluster ] && [ ! -e /sys/class/block/tidefs-cluster ]
+        echo 'NATIVE-GRANT-BUSY'
+        exit 0;;
+esac
+disk=/dev/tidefs-cluster
+sys=/sys/class/block/tidefs-cluster
+i=0
+until [ -b "$disk" ] && grep -q '^cluster native block: writer serving; voter=' /holder.log; do
+    i=$((i+1)); [ "$i" -lt 400 ] && kill -0 "$pid" || { cat /holder.log; exit 1; }
+    "$bb" sleep .1
+done
+[ "$(cat "$sys/size")" = 131072 ] && [ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
+case " $(cat /proc/cmdline) " in
+    *' tidefs_node=native-write '*) /native-io write;;
+    *' tidefs_node=native-read '*) /native-io read;;
+    *' tidefs_node=native-origin '*) /native-origin;;
+    *' tidefs_node=native-after-origin '*) /native-io after-origin;;
+    *' tidefs_node=native-lose-reply '*) /native-io lose-reply;;
+    *' tidefs_node=native-after-loss '*) /native-io after-loss;;
+    *' tidefs_node=native-death '*)
+        "$bb" mkfifo /reader
+        exec 7<>/reader
+        /native-io owner-death <&7 7>&- 8>&- >/consumer.log 2>&1 &
+        reader=$!
+        i=0
+        until grep -Fxq 'NATIVE-DEATH-WARM exact' /consumer.log; do
+            i=$((i+1)); [ "$i" -lt 100 ] && kill -0 "$pid" && kill -0 "$reader" || { cat /holder.log /consumer.log; exit 1; }
+            "$bb" sleep .05
+        done
+        grep -Fx 'NATIVE-DEATH-WARM exact' /consumer.log
+        IFS= read -r decision
+        [ "$decision" = 'KILL HOLDER' ]
+        kill -KILL "$pid"
+        status=0; wait "$pid" || status=$?
+        [ "$status" = 137 ]
+        printf '%s\n' 'OWNER DIED' >&7
+        wait "$reader" || { cat /consumer.log; exit 1; }
+        grep -Fx 'NATIVE-OWNER-DIED EIO buffer unchanged' /consumer.log
+        ! grep -Eq '^Confirm consumer fencing on stdin: |writer grant returned' /holder.log
+        exit 0;;
+    *' tidefs_node=native-minority-read '*) /native-io minority-read;;
+    *' tidefs_node=native-recall '*)
+        /native-io recall >/consumer.log 2>&1 &
+        reader=$!
+        i=0
+        until [ -e /staged ]; do
+            i=$((i+1)); [ "$i" -lt 100 ] && kill -0 "$pid" && kill -0 "$reader" || { cat /holder.log /consumer.log; exit 1; }
+            "$bb" sleep .05
+        done
+        [ ! -s /consumer.log ] && kill -0 "$reader"
+        echo 'NATIVE-STAGED no completion'
+        "$bb" timeout 8 tidefsctl cluster volume-recall --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --grant 1
+        i=0
+        until grep -Fxq 'delegated block device: quorum recall observed' /holder.log; do
+            i=$((i+1)); [ "$i" -lt 100 ] && kill -0 "$pid" || { cat /holder.log /consumer.log; exit 1; }
+            "$bb" sleep .05
+        done
+        grep -Fx 'delegated block device: quorum recall observed' /holder.log
+        wait "$reader" || { cat /consumer.log; exit 1; }
+        cat /consumer.log
+        : >/resume;;
+    *' tidefs_node=native-minority-write '*)
+        /native-io minority-write
+        if wait "$pid"; then cat /holder.log; exit 1; fi
+        cat /holder.log
+        grep -E '^tidefsctl block cluster-native: (native write unresolved; grant retained|timed out|operation timed out)' /holder.log
+        ! grep -Eq '^Confirm consumer fencing on stdin: |writer grant returned' /holder.log
+        exit 0;;
+    *) exit 2;;
+esac
+case " $(cat /proc/cmdline) " in
+    *' tidefs_node=native-minority-read '*|*' tidefs_node=native-recall '*) :;;
+    *) kill -TERM "$pid";;
+esac
+i=0
+until [ ! -e "$sys" ] && grep -q '^Confirm consumer fencing on stdin: ' /holder.log; do
+    i=$((i+1)); [ "$i" -lt 160 ] && kill -0 "$pid" || { cat /holder.log; exit 1; }
+    "$bb" sleep .1
+done
+[ ! -e "$disk" ] && [ ! -e /sys/class/block/ublkb0 ]
+"$bb" sed -n '/^Confirm consumer fencing on stdin: /p' /holder.log
+IFS= read -r token
+printf '%s\n' "$token" >&8
+wait "$pid" || { cat /holder.log; exit 1; }
+"$bb" sed -n '/^cluster native block: writer grant returned at committed index /p' /holder.log
+grep -q '^cluster native block: writer grant returned at committed index ' /holder.log
+"$bb" rmmod tidefs_block_kmod

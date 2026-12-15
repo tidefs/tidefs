@@ -37,6 +37,9 @@ use tidefs_vfs_engine::LivePoolAdminArg;
 #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
 #[path = "clustered_guest_block.rs"]
 mod clustered_guest;
+#[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux", target_endian = "little", target_pointer_width = "64"))]
+#[path = "clustered_native_block.rs"]
+mod clustered_native;
 #[cfg(feature = "cluster")]
 #[path = "block_quorum.rs"]
 mod quorum;
@@ -184,6 +187,14 @@ pub enum BlockCommand {
         writer: super::cluster::quorum::block_deployment::HolderArgs,
     },
 
+    /// Private trial: serve one native block disk from an authenticated writer.
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux", target_endian = "little", target_pointer_width = "64"))]
+    #[command(hide = true)]
+    ClusterNative {
+        #[command(flatten)]
+        writer: super::cluster::quorum::block_deployment::BlockOwnerArgs,
+    },
+
     /// Serve an ordinary local Pool volume to one vhost-user-blk peer.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     Guest {
@@ -308,6 +319,14 @@ pub fn handle_block(cmd: BlockCommand) {
             let _guard = super::authz::require_local_only("block cluster-guest");
             if let Err(e) = quorum::attach_guest(writer) {
                 super::cluster::cluster_message(format_args!("tidefsctl block cluster-guest: {e}"));
+                process::exit(1);
+            }
+        }
+        #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux", target_endian = "little", target_pointer_width = "64"))]
+        BlockCommand::ClusterNative { writer } => {
+            let _guard = super::authz::require_local_only("block cluster-native");
+            if let Err(e) = clustered_native::run(writer) {
+                super::cluster::cluster_message(format_args!("tidefsctl block cluster-native: {e}"));
                 process::exit(1);
             }
         }

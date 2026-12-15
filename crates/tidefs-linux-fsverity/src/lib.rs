@@ -97,3 +97,6 @@ pub fn project_identity(file: &File) -> io::Result<(u32, bool)> {
 pub mod pack_move;
 pub mod quota;
 pub mod pool_control;
+
+#[cfg(all(target_endian = "little", target_pointer_width = "64"))]
+pub mod native_block_mailbox;

@@ -1,0 +1,154 @@
+--- a/block/bdev.c
++++ b/block/bdev.c
+@@ -977,0 +978,7 @@
++	/* The immutable policy predates disk publication. A pseudo-file on
++	 * blockdev_mnt is a kernel open, not an originating device node. */
++	if (bdev_direct_only(bdev) &&
++	    (bdev_file->f_path.mnt == blockdev_mnt || bdev_is_partition(bdev) ||
++	     !(bdev_file->f_flags & O_DIRECT)))
++		return -EOPNOTSUPP;
++
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -858 +858 @@
+-		if (!bdev_write_cache(bdev)) {
++		if (!bdev_write_cache(bdev) && !bdev_direct_only(bdev)) {
+--- a/block/blk-flush.c
++++ b/block/blk-flush.c
+@@ -406 +406,2 @@
+-	if (blk_queue_write_cache(q)) {
++	if (blk_queue_write_cache(q) ||
++	    (rq->bio && bdev_direct_only(rq->bio->bi_bdev))) {
+--- a/block/blk-sysfs.c
++++ b/block/blk-sysfs.c
+@@ -568,0 +569,2 @@
++	if (disk->flags & GENHD_FL_DIRECT_ONLY)
++		return -EOPNOTSUPP;
+--- a/block/fops.c
++++ b/block/fops.c
+@@ -615,0 +616,6 @@
++	if (bdev_direct_only(bdev)) {
++		if (!(READ_ONCE(filp->f_flags) & O_DIRECT))
++			return -EOPNOTSUPP;
++		return blkdev_issue_flush(bdev);
++	}
++
+@@ -756,0 +763,19 @@
++static int blkdev_check_one_direct(struct kiocb *iocb, struct iov_iter *iter,
++		struct block_device *bdev)
++{
++	const unsigned int bytes = 4096;
++
++	if (!(READ_ONCE(iocb->ki_filp->f_flags) & O_DIRECT) ||
++	    !(iocb->ki_flags & IOCB_DIRECT) ||
++	    (iocb->ki_flags & (IOCB_NOWAIT | IOCB_HIPRI | IOCB_ATOMIC)) ||
++	    !is_sync_kiocb(iocb) || !user_backed_iter(iter) ||
++	    (iocb->ki_flags & IOCB_HAS_METADATA) ||
++	    bio_iov_vecs_to_alloc(iter, BIO_MAX_VECS + 1) > BIO_MAX_VECS)
++		return -EOPNOTSUPP;
++	if (bdev_logical_block_size(bdev) != bytes || iov_iter_count(iter) != bytes ||
++	    !IS_ALIGNED(iocb->ki_pos, bytes) || iocb->ki_pos < 0 ||
++	    bdev_nr_bytes(bdev) < bytes || iocb->ki_pos > bdev_nr_bytes(bdev) - bytes)
++		return -EINVAL;
++	return 0;
++}
++
+@@ -773,0 +799,12 @@
++
++	if (bdev_direct_only(bdev)) {
++		ret = blkdev_check_one_direct(iocb, from, bdev);
++		if (ret)
++			return ret;
++		ret = blkdev_direct_write(iocb, from);
++		if (ret < 0)
++			return ret;
++		if (ret != 4096)
++			return -EIO;
++		return blkdev_dio_fua(iocb, bdev) ? ret : generic_write_sync(iocb, ret);
++	}
+@@ -853,0 +891,13 @@
++	if (bdev_direct_only(bdev)) {
++		ret = blkdev_check_one_direct(iocb, to, bdev);
++		if (ret)
++			return ret;
++		ret = blkdev_direct_IO(iocb, to);
++		if (ret < 0)
++			return ret;
++		if (ret != 4096)
++			return -EIO;
++		iocb->ki_pos += ret;
++		return ret;
++	}
++
+@@ -914,0 +965,2 @@
++	if (bdev_direct_only(I_BDEV(bd_inode)))
++		return -EOPNOTSUPP;
+@@ -918,0 +971,8 @@
++}
++
++static ssize_t blkdev_splice_write(struct pipe_inode_info *pipe,
++		struct file *out, loff_t *ppos, size_t len, unsigned int flags)
++{
++	if (bdev_direct_only(I_BDEV(bdev_file_inode(out))))
++		return -EOPNOTSUPP;
++	return iter_file_splice_write(pipe, out, ppos, len, flags);
+@@ -933,0 +994,3 @@
++
++	if (bdev_direct_only(bdev))
++		return -EOPNOTSUPP;
+@@ -1002,0 +1066,2 @@
++	if (bdev_direct_only(I_BDEV(bdev_file_inode(file))))
++		return -EOPNOTSUPP;
+@@ -1023 +1088 @@
+-	.splice_write	= iter_file_splice_write,
++	.splice_write	= blkdev_splice_write,
+--- a/block/ioctl.c
++++ b/block/ioctl.c
+@@ -746,0 +747,19 @@
++static bool blkdev_direct_query(unsigned int cmd)
++{
++	switch (cmd) {
++	case BLKGETSIZE64:
++	case BLKGETSIZE:
++	case BLKGETDISKSEQ:
++	case BLKROGET:
++	case BLKSSZGET:
++	case BLKPBSZGET:
++	case BLKIOMIN:
++	case BLKIOOPT:
++	case BLKALIGNOFF:
++	case BLKBSZGET:
++		return true;
++	default:
++		return false;
++	}
++}
++
+@@ -753,0 +773,2 @@
++	if (bdev_direct_only(bdev) && !blkdev_direct_query(cmd))
++		return -EOPNOTSUPP;
+@@ -814,0 +836,3 @@
++	if (bdev_direct_only(bdev) && cmd != BLKGETSIZE64_32 &&
++	    cmd != BLKBSZGET_32 && !blkdev_direct_query(cmd))
++		return -EOPNOTSUPP;
+@@ -982,0 +1007,3 @@
++	if (bdev_direct_only(I_BDEV(cmd->file->f_mapping->host)))
++		return -EOPNOTSUPP;
++
+--- a/drivers/block/loop.c
++++ b/drivers/block/loop.c
+@@ -497,0 +498,3 @@
++	if (S_ISBLK(inode->i_mode) && bdev_direct_only(I_BDEV(inode)))
++		return -EOPNOTSUPP;
++
+--- a/include/linux/blkdev.h
++++ b/include/linux/blkdev.h
+@@ -92,0 +93,2 @@
++	/* Only originating synchronous direct file I/O and ordered flush. */
++	GENHD_FL_DIRECT_ONLY		= 1 << 3,
+@@ -1417,0 +1420,5 @@
++}
++
++static inline bool bdev_direct_only(struct block_device *bdev)
++{
++	return bdev->bd_disk->flags & GENHD_FL_DIRECT_ONLY;

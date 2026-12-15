@@ -39,6 +39,10 @@ in
         sha256 = "17ec8d3147278cec49c964fab76b37e369c1fa7f35533fc5388f46697e3e9ab0";
       };
     }
+    {
+      name = "block-direct-only";
+      patch = ./patches/block-direct-only.patch;
+    }
   ];
 
   # Merge our QEMU config fragment via extraConfig string

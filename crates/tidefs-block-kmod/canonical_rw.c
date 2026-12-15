@@ -15,6 +15,7 @@
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
+#include "cluster_mailbox.h"
 
 #define TIDEFS_SECTOR 4096
 /* Private, no-pointer native admin command, also used by tidefsctl. */
@@ -31,6 +32,7 @@ struct tidefs_rw_disk {
 	void *state;
 	bool read_only;
 	bool ordinary;
+	bool clustered;
 	u8 buffer[TIDEFS_SECTOR];
 };
 
@@ -191,7 +193,7 @@ int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, b
 	return n == count ? 0 : (n < 0 ? n : -EIO);
 }
 
-static bool tidefs_copy(struct request *rq, u8 *buf, bool gather)
+bool tidefs_copy(struct request *rq, u8 *buf, bool gather)
 {
 	struct req_iterator it;
 	struct bio_vec bv;
@@ -227,6 +229,12 @@ static void tidefs_rw_run(struct work_struct *work)
 	struct tidefs_rw_disk *rw = rq->q->queuedata;
 	unsigned int noio = memalloc_noio_save();
 	int err = -EOPNOTSUPP;
+
+	if (rw->clustered) {
+		memalloc_noio_restore(noio);
+		tidefs_cluster_request(rq);
+		return;
+	}
 
 	/* Ordered worker: lower FS I/O never runs in the submitter's bio chain.
 	 * This is the only context that borrows the Rust state and sector buffer.
@@ -364,13 +372,19 @@ static const struct block_device_operations tidefs_ro_fops = {
 	.set_read_only = tidefs_ro_set,
 };
 
+static const struct block_device_operations tidefs_cluster_fops = {
+	.owner = THIS_MODULE,
+	.open = tidefs_cluster_open,
+	.release = tidefs_cluster_release,
+};
+
 static const struct blk_mq_ops tidefs_rw_mq_ops = {
 	.queue_rq = tidefs_rw_queue,
 	.init_request = tidefs_rw_init_req,
 };
 
 static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
-					    u32 physical, bool read_only, bool ordinary)
+					    u32 physical, bool read_only, bool ordinary, bool clustered)
 {
 	struct queue_limits limits = {
 		.logical_block_size = TIDEFS_SECTOR,
@@ -387,15 +401,17 @@ static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
 	rw->state = state;
 	rw->read_only = read_only;
 	rw->ordinary = ordinary;
-	rw->workqueue = alloc_ordered_workqueue(ordinary ? "tidefs-ordinary" : "tidefs-canonical",
-					       WQ_MEM_RECLAIM);
+	rw->clustered = clustered;
+	rw->workqueue = alloc_ordered_workqueue(clustered ? "tidefs-cluster" :
+					       ordinary ? "tidefs-ordinary" : "tidefs-canonical",
+					       clustered ? 0 : WQ_MEM_RECLAIM);
 	if (!rw->workqueue) {
 		err = -ENOMEM;
 		goto alloc_failed;
 	}
 	rw->tags.ops = &tidefs_rw_mq_ops;
 	rw->tags.nr_hw_queues = 1;
-	rw->tags.queue_depth = 16;
+	rw->tags.queue_depth = clustered ? 1 : 16;
 	rw->tags.numa_node = NUMA_NO_NODE;
 	rw->tags.flags = BLK_MQ_F_NO_SCHED_BY_DEFAULT;
 	rw->tags.cmd_size = sizeof(struct tidefs_rw_request);
@@ -407,11 +423,14 @@ static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
 		err = PTR_ERR(rw->disk);
 		goto clean_tags;
 	}
-	rw->disk->fops = read_only ? &tidefs_ro_fops : &tidefs_rw_fops;
+	rw->disk->fops = clustered ? &tidefs_cluster_fops :
+			read_only ? &tidefs_ro_fops : &tidefs_rw_fops;
 	if (read_only)
 		set_bit(GD_READ_ONLY, &rw->disk->state);
 	rw->disk->flags |= GENHD_FL_NO_PART;
-	strscpy(rw->disk->disk_name, "tidefs");
+	if (clustered)
+		rw->disk->flags |= GENHD_FL_DIRECT_ONLY;
+	strscpy(rw->disk->disk_name, clustered ? "tidefs-cluster" : "tidefs");
 	set_capacity(rw->disk, capacity / 512);
 	err = add_disk(rw->disk);
 	if (!err)
@@ -428,12 +447,17 @@ alloc_failed:
 
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
 {
-	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false, false);
+	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false, false, false);
 }
 
 struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write)
 {
-	return tidefs_disk_add(state, capacity, physical, !write, true);
+	return tidefs_disk_add(state, capacity, physical, !write, true, false);
+}
+
+struct tidefs_rw_disk *tidefs_cluster_disk_add(u64 capacity)
+{
+	return tidefs_disk_add(NULL, capacity, TIDEFS_SECTOR, false, false, true);
 }
 
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw)

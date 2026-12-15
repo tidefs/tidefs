@@ -87,7 +87,7 @@ pub(super) fn run(
     })?;
     guest.queue.finish_quiesced(|| confirm(scope, o.serial))
 }
-fn confirm(scope: Scope, serial: Nz) -> io::Result<()> {
+pub(super) fn confirm(scope: Scope, serial: Nz) -> io::Result<()> {
     let encode = |id: [u8; 16]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let token = format!(
         "quiesced {} {} {} {} {serial}\n",
