@@ -32223,6 +32223,11 @@ One owner hit before the scan let the metadata request finish while
 the worker held the read. Keep runtime policy unchanged. Compare any
 new admission signal with isolated scans as well as this hold.
 
+**Taken — session 1550, metadata signal for fixed reads.**
+Test whether a recent successful xattr value reply on another inode can
+protect owner progress without extending worker admission to isolated
+sparse scans. Keep the existing worker, view and reply bounds.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.

@@ -199,6 +199,24 @@ Clip the reply to the pinned file size. The worker needs at least 2 KiB
 of data; shorter tails and reads at EOF stay inline. This leaves the
 FUSE round trip for an isolated warm read unchanged.
 
+### Trial: protect active metadata readers on a fixed import
+
+A resident kernel page does not announce a competing owner workload.
+Before an aligned fixed-page miss might block the dispatcher, use a
+recent successful xattr value reply for another inode as evidence of
+metadata demand. Keep one mount-local witness, under the existing cache
+lock, with the same 25 ms horizon as the warm page signal. A failed or
+size-only request does not refresh it. The signal does not predict the
+first later request, grant credit, or attest to any data.
+
+Do not change the FUSE dispatcher, read authority, worker count, or
+close and export joins. Reject the trial if it fails to let the next
+xattr finish during a held member read, defers scans with no qualifying
+signal, or regresses isolated scans. Test aged and same-file signals,
+credit refusal, existing warm hits, and exact bytes after fresh import.
+Avoid sending every miss to a worker: the matched credit control found
+higher batch cost at 32 KiB. No disk or migration change is needed.
+
 ### Keep fixed reads moving when retained views fill
 
 Two idle open files can occupy both retained read views. If a third
