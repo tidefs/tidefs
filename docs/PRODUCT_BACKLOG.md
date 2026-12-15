@@ -42499,14 +42499,24 @@ short of the first fill. The upstream `generic/077` row finished in both
 modes, but the pinned companion could not flush the accepted tree before
 the recovery cut. Neither implementation landed.
 
-The next implementation must quote accepted file bodies and the signed
-filesystem closure in the same selecting publication. The current drain
-selects the immutable content dependencies separately; the later signed
-checkpoint first encounters them as already-written objects. Start with
-the existing bounded plain-content group and do not spend a retired range
-until its selection settles. Keep the first-copy floor and recovery reserve.
+The current drain selects immutable content separately from the signed
+filesystem checkpoint, so each publication needs its own placement work.
+Combining them may remove a selection but cannot make a body fit an
+undersized run. Start with the shared Store bound below before changing
+filesystem checkpoint authority. Keep the first-copy floor and recovery
+reserve.
 Uniform-copy log SHA-256:
 `06e98d3d990cecd8f69fb7d69a8a03806c3f4560f8518f23ead5bc6fee857116`.
+
+**Taken — session three, bounded run lists for mapped detached bodies.**
+Exercise the [existing placement proposal](design/foreground-storage-redesign.md#mapped-singleton-turnover-at-saturation)
+through the ordinary FUSE and named ublk carriers. Store owns the exact
+physical ranges; native and userspace readers share descriptor checks.
+Keep contiguous bodies and framed controls on their existing paths. A
+candidate must recover both selector cuts, refuse corrupted or overlapping
+runs, and keep the mixed refill's capacity, named flushes and cold bytes.
+This does not claim changes to mounted admission or the signed filesystem
+closure, and does not enable mapped placement on newly created pools.
 
 **Measured — separate control space removes the early truncate refusal.**
 On the private mapped singleton, a Linux syscall trace caught the old
