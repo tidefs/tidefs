@@ -23677,11 +23677,11 @@ candidate. Both cold reopens matched. The candidate stays off `master`:
 ordinary same-mount dispatch remains serial, and the matched file-write
 row reached 33.69 MiB/s against OpenZFS at 160.49 MiB/s.
 
-**Taken — Pavel Snajdr, hosted `fsync` manifest custody.** Exercise loss
-of a worker's status connection while its exact manifest read still
-holds the raw range. A failed reply must not free that range or start
-the next queued `fsync` until physical custody returns. Keep the scope
-on the opt-in carrier; do not change ordinary write publication.
+**Measured — hosted `fsync` manifest custody.** In the
+[mounted fault runs](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md#retire-the-manifest-read-after-losing-its-status-connection),
+a lost status failed the caller without releasing its raw range or
+posting the next sync. The queued sync progressed after worker release.
+Keep the runtime experimental; the ordinary publisher is unchanged.
 
 The [host manifest read trial](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md)
 held the first cold manifest read of an ordinary `fsync`. With the host

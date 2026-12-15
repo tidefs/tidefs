@@ -71,6 +71,51 @@ unrelated read still completed. After release, all parked callers completed
 and the refused caller retried successfully. This refusal is an experiment
 limit, not the final product backpressure policy.
 
+## Retire the manifest read after losing its status connection
+
+The earlier worker-kill test proved that the worker had exited before a
+retry. A closed status connection alone does not prove that the worker
+has released the member. In the older experiment, an error could consume
+the pending manifest and free its raw range. The teardown drain also
+accepted end-of-file without a status as success. Neither path is on
+`master`.
+
+The new experiment fails the original `fsync` once and keeps the raw
+range and manifest credit charged. With per-request pipe custody, the
+adapter polls that pipe after status loss. It starts the next queued
+`fsync` only after release. Without release evidence it fences further
+mutation and leaves the raw range charged until reopen. In either case
+the abandoned manifest cannot materialize the write. The Pool still
+owns selection and both barriers.
+
+In two mounted status-loss runs, A received `EIO` while the worker still
+held the manifest read. An unrelated read on the same mount completed.
+The trace found only A's manifest submission before release. B then
+submitted its own read and synced before A retried. The other four
+mounted runs covered a terminal worker error, the ordinary queue,
+its 32-request limit, and progress on another Pool using the second
+shared worker. All six exported and reopened with exact writer and
+guard bytes. In a separate owner-kill control, import refused takeover
+while the worker held the delegated claim. After release it reopened the
+exact predecessor and guard without changing the member.
+
+Four focused Linux transport tests covered early status loss, an early
+success status, untracked end-of-file, and a terminal worker error.
+[HostedFsyncManifestRetirement.v](../../../proofs/local-root/HostedFsyncManifestRetirement.v)
+checks the credit, successor, and single-reply rules given a correct
+release observation. The mounted rows do not test graceful teardown
+while the status is lost and the worker remains held. They do not measure
+handoff cost or power-loss recovery. Keep the runtime experimental.
+
+| Custody evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment and fixtures | `f67ab4ccfd9ed87d1514659907c054cfb91bc0a3` |
+| Six mounted queue and worker cases | `bccf3cbfd5a5ea3332e17f064dd18f6d08cf665369af16145a064beb1430fd7f` |
+| Mounted owner-kill control | `3864444dce75f444b5756dfff2ef8752228120159b2959abc01298d89c9f465f` |
+| Focused Linux transport tests | `2885f4b669a6d34cbe4a36a209fbb055c42d197fdab5c3dadcb2c408b8496511` |
+| Rocq compile and kernel check | `4e6e23b69747d3a217c0e11ef7103537249f7faaf03bab475c9da54cf2e3d32a` |
+
+
 ## Scope and next gate
 
 The experiment covers the initial predecessor read for a bounded, plain
