@@ -32158,10 +32158,10 @@ verifies the size counter, Pool isolation, and activity reset. The
 owner test forces insufficient credit and verifies that the read still
 returns exact bytes. Admission and fallback stay unchanged.
 
-**Taken — session 1550, pinned manifest row lookup.**
-Test bounded row lookup on fully checked cached bytes. Keep exact
-payload and receipt stamps, independent chunk verification, and the same
-slot and governor budget. Gate on untraced mounted sparse reads.
+**Rejected — seeking pinned manifest rows did not establish a mounted gain.**
+The [same-media trial](../validation/local-read-progress/README.md#test-seeking-within-pinned-manifests)
+kept the cache charge and verification checks. Mixed-read timing ranges
+overlapped at both widths. Keep the existing manifest lookup.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

@@ -411,6 +411,33 @@ elapsed intervals include any scheduling delays; syscall time is not
 physical I/O. Use the untraced workload to measure changes to the
 verifier and retain the independent frame and placement checks.
 
+### Test seeking within pinned manifests
+
+Run `mixed-read-stages.py ORIGINAL SCRATCH --compare CANDIDATE --rounds
+12 --samples` in the same private mount runtime. Both readers import
+media from `ORIGINAL`. Each batch checks 128 sparse 4 KiB reads beside
+128 warm reads, plus the tail and EOF. Alternate build order and run
+without tracing. The original build used the pinned read path from
+`tidefs/tidefs@cc42e2c686`.
+
+The candidate validated every row on insertion. On a hit it checked
+both stamped locations under the read pin, sought the first requested
+row, and used the same member verification as the original. It kept the
+same retained allocation and status fields. The mounted direct,
+buffered, oversized, and child controls passed. The owner tests checked
+projection with gaps, malformed rows outside the window, and open-view
+withdrawal after a write.
+
+| Chunk width | Original, median (range), ms | Candidate, median (range), ms |
+| --- | ---: | ---: |
+| 32 KiB | 48.43 (44.61–68.18) | 47.59 (41.86–108.38) |
+| 128 KiB | 100.25 (84.72–124.62) | 97.85 (91.57–188.63) |
+
+The median changes were small relative to the spread. An occasional
+128 KiB candidate read completed inline instead of on a worker. The
+batch timings include those runs and did not establish a repeatable
+gain. No runtime change landed.
+
 ### Test grouped frame digest inputs
 
 Run `mixed-read-stages.py WRITER SCRATCH --compare OTHER --rounds 12
