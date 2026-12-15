@@ -374,6 +374,14 @@ descriptors. It checks the launcher and both owner process trees for zero
 capabilities and `NoNewPrivs`, then exercises both guest devices across a
 cold reattach. Neither test qualifies physical SFP+.
 
+To test two quorum-backed ports over those `veth` pairs, add
+`--litex-card-packet` to the clustered filesystem `voter.py` run with
+`--litex-card-both`. Run the fixture with `sudo` in the private mount and
+network namespaces, using the installed profile and a kernel with both
+virtio drivers built in. Keep `lo` up for voter traffic. The fixture
+starts the unprivileged carrier with `CAP_NET_RAW` and checks that the
+installed launcher and its storage workers drop their capabilities.
+
 Run `--bridge-loss` in that same private namespace with a fresh rule
 dropping stable block write replies for sector 32 on the card-facing TAP:
 
