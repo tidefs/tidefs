@@ -31999,6 +31999,10 @@ The existing slot charged 20,660 bytes in the direct-read check and
 released them on close. Larger manifests still use the fetch path.
 The Pool budget and chunk default stay unchanged.
 
+**Taken — session 1550, vectored pinned reads for 32 KiB chunks.**
+Extend the existing bounded payload transfer to 32 KiB. Check exact
+replies, short transfers, and member-call counts on the mounted owner.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
