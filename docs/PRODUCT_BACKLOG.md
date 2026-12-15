@@ -32898,6 +32898,10 @@ are separate from Pool cache charges. The [mounted check](../validation/local-re
 verified fixed and strict Pools at the same time, a read-only child of
 a writable Pool, detach, and offline status.
 
+**Taken — session 1550, strict descriptor-stat latency attribution.**
+Time the warm strict descriptor-relative requests at the kernel and
+daemon boundaries before selecting another cache change.
+
 **Measured — a directory descriptor removes repeated path walks in strict listings.**
 The [mounted trace](../validation/local-read-progress/README.md#attribute-strict-directory-stat-requests)
 removed 2,048 of 5,124 lookup and attribute requests for a warm listing
