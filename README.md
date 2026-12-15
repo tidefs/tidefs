@@ -511,6 +511,12 @@ status, look for `uncharged history` and `uncharged activity`. An empty
 the owner couldn't sample all mounts. Charges and history can change
 between samples. To check for cached file data, use `residency`.
 
+For other uncharged datasets that still have read counters, use
+`mounted_read_cache.uncharged_activity[]`. Each row shows
+`dataset_id` and `mount_activity` for the live mount. These rows report
+no residency or charge. `[]` means no such datasets; `null` means
+the Pool could not collect a complete sample.
+
 To check whether the owner remembers enough files, compare these
 counters under `mounted_read_cache.activity` or a dataset's
 `mount_activity`:

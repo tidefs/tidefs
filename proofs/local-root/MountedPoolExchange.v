@@ -355,3 +355,17 @@ Print Assumptions one_pressure_outcome.
 Print Assumptions refused_pressure_has_no_credit.
 Print Assumptions reported_transfer_is_recipient_growth.
 Print Assumptions pressure_sum_saturates.
+
+(* The added section contains only activity from a live dataset that
+   neither of the existing sections represents. It carries no charge. *)
+Definition uncharged_activity (keys history active : list nat) :=
+  without_charge (keys ++ history) active.
+
+Theorem uncharged_activity_is_live_and_not_duplicated keys history active k :
+  In k (uncharged_activity keys history active) <->
+    In k active /\ ~ In k keys /\ ~ In k history.
+Proof.
+  unfold uncharged_activity. rewrite uncharged_history_exact, in_app_iff. tauto.
+Qed.
+
+Print Assumptions uncharged_activity_is_live_and_not_duplicated.

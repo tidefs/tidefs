@@ -508,7 +508,7 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
-def last_close(cli, scratch, control):
+def last_close(cli, scratch, control, activity_control=False):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='read-close-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -541,10 +541,26 @@ def last_close(cli, scratch, control):
               cache['retained_bytes'], flush=True)
         if not control:
             assert cache['retained_bytes'] == 0, cache
+            assert cache['datasets'] == cache['uncharged_history'] == [], cache
+            text = pool.status(text=True)
+            needle = f'uncharged activity {ROOT}: '
+            if activity_control:
+                assert 'uncharged_activity' not in cache and needle not in text, cache
+                print('Control: the import retains the counters but the dataset is missing', flush=True)
+            else:
+                [row] = cache['uncharged_activity']
+                assert row == {'dataset_id': ROOT, 'mount_activity': after}, row
+                [line] = [line.strip() for line in text.splitlines() if needle in line]
+                assert line.startswith(needle) and 'hits=1' in line.split() and 'invalidations=1' in line.split(), line
+                print('Dataset: 1 hit, 1 invalidation, no retained charge', flush=True)
         pool.export()
         pool.mount('reopen')
         assert not pool.file.exists()
         pool.payload_residency()
+        if not control and not activity_control:
+            cache = pool.status()['mounted_read_cache']
+            assert cache['uncharged_activity'] == [], cache
+            assert 'uncharged activity ' not in pool.status(text=True)
         pool.export()
 
 
@@ -2882,8 +2898,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if attributes:
         attribute_budget(cli, scratch)
         return
-    if replacement_expected in ('last-close', 'last-close-before'):
-        last_close(cli, scratch, replacement_expected == 'last-close-before')
+    if replacement_expected in ('last-close', 'last-close-before', 'last-close-activity-before'):
+        last_close(cli, scratch, replacement_expected == 'last-close-before',
+                   replacement_expected == 'last-close-activity-before')
         return
     if replacement_expected in ('read-fences', 'read-tickets'):
         read_after_writes(cli, scratch, tickets=replacement_expected == 'read-tickets')
@@ -3059,7 +3076,7 @@ if __name__ == '__main__':
                                                 'returning', 'returning-before',
                                                 'slot-stats', 'slot-fallback', 'slot-fallback-before',
                                                 'long-rotation', 'long-rotation-before', 'read-fences', 'read-tickets',
-                                                'last-close', 'last-close-before',
+                                                'last-close', 'last-close-before', 'last-close-activity-before',
                                                 'file-history-loss', 'file-history-loss-before',
                                                 'sparse-rotation', 'sparse-rotation-before'],
                         help='test for the selected eviction victim on a live mount')

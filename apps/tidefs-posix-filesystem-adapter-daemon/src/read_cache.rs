@@ -542,7 +542,7 @@ pub struct ReadCache {
 
 // Written under the existing adapter lock. Only status and unmount combine
 // mounts, so independent readers never contend on a Pool-wide counter.
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ReadCacheStats {
     hits: u64,
     misses: u64,
@@ -750,24 +750,31 @@ impl ReadCacheReport {
         self.pool.include(mount);
     }
 
-    // The governor returns sorted, positive charges. Use that same snapshot
-    // to show history once, even when a first fill races with pool status.
-    pub(crate) fn uncharged_history<'a>(
+    // The governor returns sorted, positive charges. Classify both
+    // uncharged sections against the same snapshot used for dataset rows.
+    fn without_charge<'a>(
         &'a self,
         charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.by_dataset.iter().filter_map(move |(key, sample)| {
-            let h = &sample.history;
-            let a = &sample.activity;
-            if h.pending_fills == 0 && h.fixed_reads_pending == 0
-                && h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0
-                && a.fixed_reads_deferred == 0 && a.fixed_reads_inline_busy == 0
-                && a.fixed_reads_inline_unavailable == 0
-            {
-                return None;
-            }
             charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
                 .is_err().then_some((BudgetPartitionKey::from_bytes(*key), sample))
+        })
+    }
+
+    pub(crate) fn uncharged_history<'a>(
+        &'a self,
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+    ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
+        self.without_charge(charges).filter(|(_, sample)| sample.in_uncharged_history())
+    }
+
+    pub(crate) fn uncharged_activity<'a>(
+        &'a self,
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+    ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
+        self.without_charge(charges).filter(|(_, sample)| {
+            !sample.in_uncharged_history() && sample.activity != ReadCacheStats::default()
         })
     }
 }
@@ -781,6 +788,15 @@ pub(crate) struct ReadCacheSample {
 }
 
 impl ReadCacheSample {
+    fn in_uncharged_history(&self) -> bool {
+        let h = &self.history;
+        let a = &self.activity;
+        h.pending_fills != 0 || h.fixed_reads_pending != 0
+            || h.detailed_files != 0 || h.summary_files != 0 || h.refusal_groups != 0
+            || a.fixed_reads_deferred != 0 || a.fixed_reads_inline_busy != 0
+            || a.fixed_reads_inline_unavailable != 0
+    }
+
     fn include(&mut self, mount: Self) {
         self.dataset = None;
         self.activity = self.activity.plus(mount.activity);
@@ -2858,6 +2874,26 @@ mod tests {
         assert_eq!(retired.fixed_reads_inline_pool_credit, 2);
         assert_eq!(retired.fixed_reads_inline_host_credit, 2);
         assert_eq!(retired.fixed_reads_inline_unconfigured, 2);
+    }
+
+    #[test]
+    fn uncharged_activity_excludes_charged_history_and_idle_rows() {
+        let governor = Governor::mounted_read_cache();
+        let category = BudgetCategory::DataCache;
+        let charged = BudgetPartitionKey::from_bytes([1; 16]);
+        governor.admit_for_partition(charged, category, 4096).unwrap();
+        let charges = governor.partition_pressure_states(category);
+        let mut report = ReadCacheReport::default();
+        for (byte, hits, hints) in [(1, 1, 0), (2, 2, 1), (3, 3, 0), (4, 0, 0)] {
+            let mut sample = ReadCacheSample { dataset: Some([byte; 16].into()), ..ReadCacheSample::default() };
+            sample.activity.hits = hits;
+            sample.history.detailed_files = hints;
+            report.include(sample);
+        }
+        let rows: Vec<_> = report.uncharged_activity(&charges).map(|(key, row)| (key, row.activity.hits)).collect();
+        assert_eq!(rows, vec![([3; 16].into(), 3)]);
+        assert_eq!(report.uncharged_history(&charges).map(|(key, _)| key).collect::<Vec<_>>(), vec![[2; 16].into()]);
+        assert_eq!(report.pool.activity.hits, 6);
     }
 
     #[test]

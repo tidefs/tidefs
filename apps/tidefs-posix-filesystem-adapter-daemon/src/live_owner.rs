@@ -4348,6 +4348,11 @@ fn pool_status(
                         "mount_activity": sample.activity,
                     })).collect())
                 });
+                status[name]["uncharged_activity"] = read_stats.map_or(serde_json::Value::Null, |stats| {
+                    serde_json::Value::Array(stats.uncharged_activity(rows).map(|(key, sample)| json!({
+                        "dataset_id": key.to_string(), "mount_activity": sample.activity,
+                    })).collect())
+                });
             } else if let Some(stats) = arc {
                 status[name]["getattr"] = json!(attr_stats);
                 status[name]["activity"] = json!(stats.activity);
@@ -4411,6 +4416,9 @@ fn pool_status(
                     let _ = write!(text, "\n    read history: {}", stats.history);
                     for (key, sample) in report.uncharged_history(rows) {
                         let _ = write!(text, "\n    uncharged history {key}: {}", sample.history);
+                        let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
+                    }
+                    for (key, sample) in report.uncharged_activity(rows) {
                         let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
                     }
                 } else {

@@ -2152,6 +2152,17 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Keep dataset activity after releasing the last copy
+
+Run `run.py TIDEFSCTL SCRATCH --replacement last-close` in a private
+runtime. Closing the last handle to the unlinked file returns its cache
+charge. The root dataset still shows one hit and one invalidation under
+`uncharged_activity` in JSON and `uncharged activity` in text. It has no
+charge row or history row. Export and reimport to check the reset.
+
+Use `--replacement last-close-activity-before` with
+`tidefs/tidefs@9dba62a3c0` to reproduce the missing dataset counters.
+
 ### Close an unlinked file
 
 Run `--replacement last-close-before` with the release CLI at

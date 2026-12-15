@@ -1318,6 +1318,14 @@ come from the governor and remain separate. Zero retained bytes with a
 complete sample means the cache is empty; check
 `mounted_cache_host_admission` to see whether it can retain data.
 
+### Show counters after the last charge is released
+
+`pool status --json` lists remaining counters for active datasets in
+`mounted_read_cache.uncharged_activity`. A dataset already in `datasets`
+or `uncharged_history` does not appear there. Use the same governor rows
+for all three sections. Show no retained bytes or payload gauges in the
+new list. The text view labels these rows `uncharged activity`.
+
 ### Show the buffered manifest charge
 
 `mounted_read_cache.buffered_manifest_bytes` is the charge for the
