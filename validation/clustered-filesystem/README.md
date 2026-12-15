@@ -242,8 +242,8 @@ the first election and did not reach acquisition.
 Pass `--interrupt-waiter` to stop a queued FUSE successor with
 `SIGTERM`. It must confirm withdrawal before the existing mount is
 unmounted. A third, separately enrolled holder must then mount and
-read the unchanged file. To shut down an already mounted writer, use
-`umount`; the handoff signal handling only covers the queued wait.
+read the unchanged file. For an attached writer, see [native clustered
+FUSE shutdown and recovery](../../docs/CLUSTERED_FILESYSTEM_OPERATIONS.md).
 
 <a id="withdraw-without-a-ticket"></a>
 **Withdraw without a ticket number.** Pass `--lost-ticket` to withhold
@@ -1364,38 +1364,11 @@ receipt confirms quorum or starts a voter.
 
 ## Inspect clustered filesystem reservations
 
-Run `tidefsctl cluster filesystem-status` with the original pool, filesystem,
-holder, and voter service flags from `filesystem-mount`. Use an enrolled
-writer's certificate and key. Omit the mountpoint, `--state-dir`, and
-`--handoff-timeout`; add `--json` for machine-readable output. This command
-neither activates the writer nor consumes its first acquisition attempt.
-
-Exit `0` reports the reservations at a quorum-confirmed applied index. A
-confirmed empty list means no committed grants at that index. Exit `2`
-reports an unknown view, for example when only a minority is reachable;
-it does not report an empty list. Exit `1` reports a local error, including
-failure to write the report. Status does not fence a holder, confirm a
-return, or authorize a mount. Upgrade the filesystem voters and CLI
-together to use this status operation.
+Use the [reservation status procedure](../../docs/CLUSTERED_FILESYSTEM_OPERATIONS.md#inspect-clustered-filesystem-reservations).
 
 ## Recover a drained filesystem writer return
 
-If handback stopped after local drain, use the original holder's private
-state directory, key, and certificate. Run `tidefsctl cluster
-filesystem-recover-return --grant SERIAL` with the same pool, filesystem,
-holder, and voter service flags as `filesystem-mount`, omitting the mountpoint
-and `--handoff-timeout`. Use an absolute `--state-dir`. Take the exact serial
-from the holder's diagnostic or the blocking reservation reported by quorum.
-Do not delete or recreate state, or copy it to a different holder.
-
-Exit `0` reports the quorum-committed return index. Exit `2` means unconfirmed;
-keep the checkpoint and retry with the same inputs after restoring quorum.
-Exit `1` reports a local error, including a missing or invalid checkpoint.
-If stdout could not deliver a confirmed receipt, the same retry retrieves its
-index. The command can save a newer authenticated recall for the same grant;
-it cannot mount, acquire a grant, start recall, or unblock an unresolved edit.
-A dead holder or an absent mount does not prove drain. If the holder never
-saved a checkpoint, this command cannot recover its grant.
+Use the [checkpoint recovery procedure](../../docs/CLUSTERED_FILESYSTEM_OPERATIONS.md#recover-a-drained-filesystem-writer-return).
 
 The debug CLI previously panicked because the command was missing from
 the local-only registry. With the registration, the command refused a

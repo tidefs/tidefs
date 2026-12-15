@@ -22,6 +22,7 @@ statement.
   [FUSE adapter assumptions](FUSE_ADAPTER_CONTRACT_ASSUMPTIONS.md),
   [kernel residency](KERNEL_RESIDENCY_AUTHORITY.md),
   [clustered Linux block operations](CLUSTERED_BLOCK_OPERATIONS.md),
+  [native clustered FUSE shutdown and recovery](CLUSTERED_FILESYSTEM_OPERATIONS.md),
   [operator product surface](OPERATOR_PRODUCT_SURFACE_DECISION.md), and
   [operator UAPI](OPERATOR_UAPI_AUTHORITY.md).
 - Security: [kernel unsafe boundary](security/kernel-unsafe-boundary-inventory.md),

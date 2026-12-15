@@ -56338,9 +56338,9 @@ ordinary public unmount, retiring the hidden original still detached a
 replacement on the placeholder. A private guard hid the propagated
 original at setup. Exact teardown remains open.
 
-**Taken — session 6952, document native clustered FUSE shutdown and recovery.**
-Explain ordinary unmount, pathname reuse, reservation status and exact
-checkpoint replay. Do not change mount or grant behavior.
+The [native clustered FUSE operations guide](CLUSTERED_FILESYSTEM_OPERATIONS.md)
+describes ordinary unmount, the pathname reuse hazard, reservation status,
+and exact checkpoint replay. No mount or grant behavior changed.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
