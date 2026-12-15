@@ -60542,10 +60542,15 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
-**Taken — FPGA gateware maintainer: honor live Linux descriptor status on local virtio-fs.**
-Check ordinary READ and WRITE on a registered handle after `F_SETFL`
-changes `O_APPEND` or `O_DIRECT`. Keep handle permissions, mmap writeback,
-`COPY_FILE_RANGE`, and quorum exports unchanged.
+**Fixed: local virtio-fs honors live append and direct I/O flags.**
+Clearing `O_APPEND` with `F_SETFL` could leave a successful positioned write
+at the wrong offset. Ordinary reads and writes now use the current flags
+without changing the original handle's access rights. In the wide-DDR LiteX
+model with installed TideFS, Linux verified append placement and direct I/O
+alignment after changing the flags on a live descriptor. A cold shared-Pool
+reopen verified exact file and sibling volume bytes. This does not change
+mapped writeback, `COPY_FILE_RANGE`, or quorum export semantics, and does
+not qualify a physical card.
 
 **Fixed: local virtio-fs writes mapped pages at their original offsets.**
 Linux reported successful syncs but extended the file when `MAP_SHARED`
