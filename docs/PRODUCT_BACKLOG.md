@@ -54890,9 +54890,13 @@ With 12, takeover, overwrite and rename fit, and the full voter reopened.
 A separate journal test crossed the replay batch boundary with retries,
 conflicts and a refusal. Only the two original edits consumed space.
 
-**Taken — session 6952, verify a lost warm FUSE write reply on separate voter kernels.**
-Stop the leader VM after the reply is withheld, then verify exact retry,
-cold readback, and grant return on the original raw member disks.
+**Clustered FUSE overwrite reply cut on separate kernels.** The
+[ordinary reply cut](../validation/clustered-filesystem/README.md#overwrite-reply-loss-on-linux-680-155)
+passed on Linux `6.8.0-155-generic` guests. The original descriptor
+recovered through the surviving pair. All three original raw members
+verified one overwrite after cold restart, and both holders returned
+their grants. The two warm trials opened a new connection before the
+cut, so warm-stream reuse remains unverified on this build.
 
 **Clustered FUSE retry after a second interruption.** An append-only
 voter that skips an abandoned window now seals just the takeover allocator

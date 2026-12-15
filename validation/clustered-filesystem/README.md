@@ -1584,6 +1584,24 @@ not signed package or physical power-cut qualification.
 | Lost warm overwrite reply log | `897adbbdf8c349b378169787a272d552ccff0e32e9f4e5056acbb9c607624208` |
 | Resize log | `70d2b3648014069d845a8b3828cc240c0ec6426c72577f12b4dc4252fedcfe49` |
 
+#### Overwrite reply loss on Linux 6.8.0-155
+
+With the clustered FUSE sources through `tidefs/tidefs@134b26124`, run
+`machine.py --raw-members --overwrite --reply-cut` on Linux
+`6.8.0-155-generic` guests. The switch withheld the committed overwrite
+reply and stopped voter VM 1. The original FUSE descriptor saw `EIO`,
+recovered the write through the surviving pair, and read the exact bytes
+after all three voters restarted. The original and replacement holders
+both returned their grants. Each original raw member and journal
+verified exactly one overwrite at index 3.
+
+This verifies the ordinary reply cut, not reuse of an authenticated
+TCP connection. In two separate `--warm-reply-cut` runs, the second
+reply arrived on a new connection and the warm-stream assertion failed.
+Another ordinary run stopped before FUSE started: all three listeners
+came up, but no voter reported a fresh majority before the deadline.
+These are VM cuts on one physical host, not power-loss tests.
+
 ### Lost reply during follower replay
 
 Run `machine.py` with `--raw-members --replay-cut --repair-full-window
