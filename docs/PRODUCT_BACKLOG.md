@@ -42575,7 +42575,7 @@ contents, and do not write on read-only reopen. This covers the private
 Store allocator, not FUSE transport, buffered manifest charging, or
 clustered block handback.
 
-**Taken — session three, try a second physical layout for an exact mapped volume replacement.**
+**Trial complete — a second layout for an exact mapped volume replacement.**
 The private VM 104 Strict run found a named overwrite whose exact successor
 missed the unchanged recovery-plus-peer floor by 217 bytes. Test one bounded
 alternative over the same free sectors before reporting a clean refusal.
@@ -42584,6 +42584,16 @@ barriers. This is the Store quote for an already assembled replacement, not
 new file credit, a cold sibling victim search, or an extra publication.
 Exercise repeated actual ublk writes with FUSE refill and compare exact cold
 recovery. Do not claim that a passing named arm fixes short file lengths.
+
+Neither profile needed the second layout, so continuing Strict named
+writes in this run does not show a benefit from the retry. Writeback
+accepted a named write whose `fsync` returned `ENOSPC`; that arm stopped
+before cold verification. Strict recovered the accepted image exactly.
+The first fill remained 258,080,768 bytes in both modes, but all five
+refills were short in each. Leave the alternate layout private and
+investigate the admitted Writeback write separately from a clean refusal
+before accepting bytes. VM 104 combined log SHA-256:
+`ba05f4c0fb51177c147c7e1f399485a64e69956c6811abacafd1b3a24666254b`.
 
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
