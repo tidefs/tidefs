@@ -23683,6 +23683,12 @@ a lost status failed the caller without releasing its raw range or
 posting the next sync. The queued sync progressed after worker release.
 Keep the runtime experimental; the ordinary publisher is unchanged.
 
+**Taken — Pavel Snajdr, hosted `fsync` export drain.** Cut the manifest
+status connection while the worker holds its member, then exercise
+ordinary `pool export` with the last open handle closed. Distinguish
+kernel unmount refusal from the adapter's drain deadline and verify the
+on-media result. Qualification only; no default path change.
+
 The [host manifest read trial](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md)
 held the first cold manifest read of an ordinary `fsync`. With the host
 worker enabled, an unrelated read on the same mount completed during the
