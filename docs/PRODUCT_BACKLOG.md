@@ -31981,9 +31981,13 @@ hits. Fewer speculative pages fit, so nearby target reads took longer
 than before under pressure, but still gained hits over one-page fills.
 With spare space, the eight-page fills retained the same hits.
 
-**Taken — session 1550, fixed read chunk-width comparison.**
-Compare 32, 64, and 128 KiB chunks on sparse page reads and full-file
-reads. Separate member-call counts from timings and keep the default.
+**Measured — narrower content chunks help sparse reads.**
+The [fixed read comparison](../validation/local-read-progress/README.md#compare-content-chunk-widths)
+measured 4.62, 8.33, and 10.86 MiB/s on sparse reads with 128, 64, and
+32 KiB chunks. The default had the highest median full-file scan rate.
+At 32 KiB, the larger manifest exceeded the pinned cache limit and the
+mixed-read trace fetched it again for each page. Keep the default and
+measure the cost of retaining larger manifests separately.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

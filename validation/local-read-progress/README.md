@@ -440,6 +440,56 @@ forward builds served the same number of first hits. These are owner
 cache results for the tested sequences, not physical I/O or general
 throughput claims.
 
+### Compare content chunk widths
+
+Run `fixed-read-chunk-width.py TIDEFSCTL SCRATCH --rounds 6` in a private
+runtime. Use a release build with the local read path from
+`tidefs/tidefs@2bf890cc11`. The fixture writes the same 16 MiB file and
+97-byte tail to three disposable Pools, using
+`TIDEFS_CONTENT_CHUNK_SIZE` to set the width at creation. It removes the
+override before reopening each Pool read-only. Each timed batch starts
+on a fresh mount, with the same offsets and expected bytes across widths.
+
+The sparse reader samples a 4 KiB page in each 128 KiB region in shuffled
+order. The mixed reader runs the same scan beside a warm file, asking
+Linux to drop the warm file's page-cache range between requests. The
+full-file scan reads in 256 KiB requests; Linux split each into two owner
+reads. The fixture checks the bytes, short tail, and EOF, and verifies
+that the timed reads do not install forward windows. It excludes seeding
+and mounting from the timing.
+
+Six rounds on Linux 7.0.0-44 rotated width and mode order. Rates count
+bytes returned to the scan reader divided by the batch time. Mixed
+rates include coordination with the warm reader.
+
+| Chunk width | Sparse scan, median (range), MiB/s | Mixed scan, median (range), MiB/s | Full-file scan, median (range), MiB/s | Warm p95 in mixed reads, median (range), µs |
+| --- | ---: | ---: | ---: | ---: |
+| 128 KiB | 4.62 (3.19–5.49) | 4.70 (3.99–5.10) | 106.97 (75.88–113.99) | 114 (99–121) |
+| 64 KiB | 8.33 (6.18–9.36) | 7.04 (4.92–7.94) | 91.20 (71.76–107.92) | 116 (95–168) |
+| 32 KiB | 10.86 (7.28–13.92) | 7.14 (4.81–8.18) | 91.62 (76.39–94.15) | 114 (94–521) |
+
+For member traffic, run the fixture again with `--trace` and `strace`
+available. It counts successful read calls by the owner and its workers
+to the exact file-backed member during each workload. It discards timing
+from those batches. Kernel caching can satisfy these calls, so the
+returned bytes do not measure physical device I/O.
+
+| Chunk width | Sparse member calls / MiB returned | Mixed member calls / MiB returned | Full-file member calls / MiB returned |
+| --- | ---: | ---: | ---: |
+| 128 KiB | 516 / 16.16 | 387 / 16.16 | 387 / 16.16 |
+| 64 KiB | 516 / 8.16 | 387 / 8.16 | 1031 / 16.33 |
+| 32 KiB | 516 / 4.17 | 896 / 6.75 | 2436 / 19.23 |
+
+Narrower chunks reduced member bytes and elapsed time on the sparse
+scan. The 64 KiB and 32 KiB mixed rates overlapped, and their warm p95
+ranges overlapped the default. The 32 KiB layout produced a 20,700-byte
+manifest read, above the pinned manifest cache's 16 KiB limit. The
+mixed trace contained 128 such reads, compared with one manifest read
+at each larger width. The default had the highest median full-file
+scan rate and the fewest member calls in that scan. This comparison
+changes no default and does not measure write cost, mixed-size files,
+or other filesystems.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
