@@ -6848,11 +6848,6 @@ Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
 [stock result](../validation/local-dataset-identity/README.md#space-after-destroy).
-**Taken — snajpagent a013, check buffered named-file payload custody at the existing durability cut.**
-Exercise ordinary `VfsEngine` write and fsync on a file-backed singleton;
-check exact receipts against the cold selected root, intent, and reclaim
-queue. Do not change publication, mounted sync costs, or native intent work.
-
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
@@ -7013,6 +7008,14 @@ On Linux `6.8.0-147-generic`, collapse and insert both returned
 path uses the mounted writeback carrier, not the trial's `replace_content`.
 No timing comparison was run. Keep the trial off; the mounted gate needs
 ownership on ordinary writeback rather than a new FUSE operation.
+
+**Ordinary buffered writeback leaves exact receipts after a failed `fsync`.**
+On a Linux file-backed singleton, a VFS overwrite crossed a chunk boundary.
+The named filesystem reopened read-only with the exact predecessor after
+an injected failure before root selection. The new descriptor and two
+chunks retained their exact receipts, but no selected manifest, intent, or
+reclaim-queue row covered them. The file-data batch itself made those
+receipts durable; the fixture added no Store sync. Production is unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
