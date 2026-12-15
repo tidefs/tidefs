@@ -1052,7 +1052,7 @@ impl RefusalHistory {
 /// The requesting mount has already priced its local replacements and tables.
 #[derive(Clone, Copy)]
 pub(crate) struct FundingRequest {
-    recipient: BudgetPartitionKey,
+    pub(crate) recipient: BudgetPartitionKey,
     growth: usize,
     max_victim: usize,
 }

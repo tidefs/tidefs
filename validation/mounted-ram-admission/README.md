@@ -2058,6 +2058,17 @@ In both runs, check for two 96 KiB donor evictions, two hits after a
 sibling unmounts and a drop in group capacity from 12 to 8. After
 reimport, check that both lists are empty before the first read.
 
+### Spend all four probes on sibling mounts
+
+Run `four-sibling-probes.py TIDEFSCTL SCRATCH` in a fresh private runtime.
+The root and four children share one full Pool. Only the fourth sibling
+has a cold copy large enough to fund the root refill. The first refusal
+leaves every charge unchanged. The next read reaches that donor and the
+following read hits the owner cache. Use `--control` with
+`tidefs/tidefs@8baf981df6` to check that counting the requesting mount
+costs one extra read. The fixture checks the bytes, EOF, and unchanged
+charges on the other siblings.
+
 ### Choose a fundable cold sibling victim
 
 Run `fundable-cold.py TIDEFSCTL SCRATCH` in a fresh private runtime.

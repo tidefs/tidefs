@@ -2058,3 +2058,37 @@ Print Assumptions pair_refused_exchange_preserves_paid_page.
 Print Assumptions pair_first_refusal_preserves_paid_page.
 Print Assumptions pair_exact_repeat_installs_both_pages.
 Print Assumptions pair_failed_allocation_preserves_paid_page.
+
+(* Restrict enumeration to the first five registry rows: four real probes
+   plus room to skip the one requesting carrier. The caller supplies one
+   rotation of the current inventory, without duplicate mounted datasets. *)
+Definition sibling_probes (requester : nat) (mounts : list nat) :=
+  firstn 4 (filter (fun donor => negb (donor =? requester)) (firstn 5 mounts)).
+
+Theorem sibling_probes_are_bounded requester mounts :
+  length (sibling_probes requester mounts) <= 4.
+Proof. unfold sibling_probes. rewrite length_firstn. lia. Qed.
+
+Theorem requester_is_not_a_sibling_probe requester mounts :
+  ~ In requester (sibling_probes requester mounts).
+Proof.
+  unfold sibling_probes. intro H.
+  assert (Member : In requester (filter (fun donor => negb (donor =? requester)) (firstn 5 mounts))).
+  { rewrite <- (firstn_skipn 4 (filter (fun donor => negb (donor =? requester)) (firstn 5 mounts))).
+    apply in_or_app. now left. }
+  apply filter_In in Member as [_ Different].
+  now rewrite Nat.eqb_refl in Different.
+Qed.
+
+Theorem fourth_sibling_after_requester_is_probed self a b c d rest :
+  a <> self -> b <> self -> c <> self -> d <> self ->
+  sibling_probes self (self :: a :: b :: c :: d :: rest) = [a; b; c; d].
+Proof.
+  intros A B C D. apply Nat.eqb_neq in A, B, C, D.
+  unfold sibling_probes. cbn [firstn filter].
+  now rewrite Nat.eqb_refl, A, B, C, D.
+Qed.
+
+Print Assumptions sibling_probes_are_bounded.
+Print Assumptions requester_is_not_a_sibling_probe.
+Print Assumptions fourth_sibling_after_requester_is_probed.

@@ -1023,14 +1023,23 @@ struct SecondaryFilesystemMounts {
 #[cfg(target_os = "linux")]
 impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
     fn try_fund(&mut self, request: crate::read_cache::FundingRequest) -> bool {
-        // Bound work even on an owner serving thousands of datasets. The
-        // requesting cache is locked, so its own slot is naturally skipped.
-        for _ in 0..self.mounts.len().min(4) {
+        // Allow four donor probes, plus one registry row for the requester.
+        // Scan at most one rotation even when fewer mounts are present.
+        let mut probes = 0;
+        let requester = request.recipient.as_bytes();
+        for _ in 0..self.mounts.len().min(5) {
             let index = self.next_donor % self.mounts.len();
             self.next_donor = index + 1;
             let mount = &self.mounts[index];
+            if &mount.dataset_id == requester {
+                continue;
+            }
             if mount.dataset_replacement.try_donate(request) {
                 return true;
+            }
+            probes += 1;
+            if probes == 4 {
+                break;
             }
         }
         false

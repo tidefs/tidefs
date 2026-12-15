@@ -1798,7 +1798,8 @@ rotation as controls.
 
 For a window, skip cold victims larger than twice the
 net growth, including table charges and local replacement credit. The
-owner still tries at most four mounts and eight entries per mount.
+owner still tries at most four sibling mounts and eight entries per
+mount. The requesting dataset does not count toward the four probes.
 One governor turn checks the cold candidates from a donor in probe order.
 Skip a candidate if losing the whole entry would leave that donor smaller
 than the recipient after the refill. Move credit for the first candidate
