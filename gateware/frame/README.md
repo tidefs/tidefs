@@ -388,6 +388,13 @@ unavailable, then syncs another block on the same attachment after a new
 leader confirms its writer. A cold guest verifies both writes, the hole,
 and the file. The cut is between block requests, not during a write.
 
+Use `--litex-card-cut-write` instead of `--litex-card-failover` to stop
+the block leader after it commits the second write, before the holder
+receives the reply. The fixture checks the committed records, a receipt
+exchange with a surviving voter, and no new write submission. The same
+guest syncs both devices; a fresh guest checks both blocks, the untouched
+hole, and the renamed file.
+
 Run `--bridge-loss` in that same private namespace with a fresh rule
 dropping stable block write replies for sector 32 on the card-facing TAP:
 

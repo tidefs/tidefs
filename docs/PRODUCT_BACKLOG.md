@@ -58952,11 +58952,16 @@ booted a fresh guest and card model, read both exact blocks, the untouched
 hole and the file, and returned at index 10. The test stopped voters
 between block writes; it did not test a write in flight or physical I/O.
 
-**Taken — FPGA gateware maintainer: recover an in-flight quorum block
-write after leader loss.** Hold the authenticated reply after the second
-guest block write, verify its exact committed record, and stop the block
-leader. Check receipt recovery on the same LiteX attachment and exact
-cold readback without a duplicate write.
+Linux 7.3.8 completed a block write and sync on the original LiteX
+attachment after losing the leader's full reply. The test stopped the
+leader after verifying both exact writes in its committed journal and
+before the holder received the second reply. The holder queried a
+surviving voter for the receipt without resubmitting the write. The new
+leader's journal contained the same two write records at the same indexes.
+The guest also synced and renamed a file on the independent file quorum.
+Different holders booted a fresh guest and card model, read both exact
+blocks, the untouched hole and the file, and returned both grants. This
+used raw Ethernet links and the wide-DDR LiteX model, not physical I/O.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
