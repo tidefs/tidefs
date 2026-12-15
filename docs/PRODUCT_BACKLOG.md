@@ -32125,6 +32125,11 @@ verifies the size counter, Pool isolation, and activity reset. The
 owner test forces insufficient credit and verifies that the read still
 returns exact bytes. Admission and fallback stay unchanged.
 
+**Taken — session 1550, pinned manifest row lookup.**
+Test bounded row lookup on fully checked cached bytes. Keep exact
+payload and receipt stamps, independent chunk verification, and the same
+slot and governor budget. Gate on untraced mounted sparse reads.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.

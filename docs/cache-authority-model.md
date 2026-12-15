@@ -931,6 +931,24 @@ returned bytes, or retains an entry after the last open binding leaves.
 Compare the ordinary read stream, but do not infer a throughput gain
 from fewer member reads.
 
+### Trial: seek within a validated pinned manifest
+
+A worker cache hit already proves that the stored bytes name the same
+payload and receipt under the pin, but it walks all manifest rows again.
+Test a lower-bound seek on the strictly ordered fixed-width rows of the
+same immutable allocation. The initial fetch must validate the entire
+manifest, including rows outside the requested range. On a hit, read
+only the requested rows. Leave stamp mismatch, malformed manifests,
+budget denial, unsupported formats, and chunk verification on their
+existing paths. Retain the same byte allocation and slot limit. No disk
+format or authority change is needed.
+
+Test dense and sparse manifests, bad rows outside the requested window,
+and exact mounted read-only and mutable reads. Compare untraced mixed
+reads on the same media before and after the change. Keep the trial only
+if it saves user-visible time without regressing the smaller manifest
+control or changing the mounted status and release behavior.
+
 ### Fetch a pinned chunk without moving its payload
 
 The contiguous trial reduced worker read syscalls but did not improve
