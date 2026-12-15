@@ -392,29 +392,15 @@ fn write_u64(out: &mut [u8], value: u64) {
 }
 
 /// Seed the exact shared production-integrity prefix.
-pub(crate) fn integrity_prefix(mut update: impl FnMut(&[u8]), record: Header) {
-    update(&record.format_version.to_le_bytes());
-    update(&record.kind.as_u16().to_le_bytes());
-    update(&record.sequence.to_le_bytes());
-    update(&record.payload_len.to_le_bytes());
-    update(&record.payload_checksum.to_le_bytes());
-    update(&record.key);
-}
-
-/// Bind the verified payload digest and the original wire framing.
-pub(crate) fn integrity_record_suffix(
-    mut update: impl FnMut(&[u8]),
-    payload_digest: &[u8; 32],
-    header: &[u8; RECORD_HEADER_LEN],
-    payload: &[u8],
-    footer: &[u8; RECORD_FOOTER_LEN],
-) {
-    update(payload_digest);
-    update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
-    update(header);
-    update(payload);
-    update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
-    update(footer);
+fn integrity_prefix(record: Header) -> [u8; 60] {
+    let mut prefix = [0; 60];
+    prefix[..2].copy_from_slice(&record.format_version.to_le_bytes());
+    prefix[2..4].copy_from_slice(&record.kind.as_u16().to_le_bytes());
+    prefix[4..12].copy_from_slice(&record.sequence.to_le_bytes());
+    prefix[12..20].copy_from_slice(&record.payload_len.to_le_bytes());
+    prefix[20..28].copy_from_slice(&record.payload_checksum.to_le_bytes());
+    prefix[28..].copy_from_slice(&record.key);
+    prefix
 }
 
 /// Compute both full digests. `record_hasher` starts at the per-kind domain;
@@ -427,10 +413,65 @@ pub(crate) fn integrity_digests(
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
 ) -> ([u8; 32], [u8; 32]) {
-    integrity_prefix(|bytes| { record_hasher.update(bytes); }, record);
+    record_hasher.update(&integrity_prefix(record));
     let payload_digest = hash_seeded(record_hasher, payload);
-    integrity_record_suffix(|bytes| { record_hasher.update(bytes); }, &payload_digest, header, payload, footer);
+    // Group the small fields without moving or copying the payload. The
+    // two digests still consume their original, different byte sequences.
+    let mut head = [0; 40 + RECORD_HEADER_LEN];
+    head[..32].copy_from_slice(&payload_digest);
+    head[32..40].copy_from_slice(&(RECORD_HEADER_LEN as u64).to_le_bytes());
+    head[40..].copy_from_slice(header);
+    let mut tail = [0; 8 + RECORD_FOOTER_LEN];
+    tail[..8].copy_from_slice(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
+    tail[8..].copy_from_slice(footer);
+    record_hasher.update(&head).update(payload).update(&tail);
     (payload_digest, *record_hasher.finalize().as_bytes())
+}
+
+#[cfg(test)]
+#[test]
+fn grouped_integrity_inputs_preserve_both_digests() {
+    for (kind, context) in [
+        (RecordKind::Put, DOMAIN_CONTEXT_PUT_RECORD),
+        (RecordKind::Delete, DOMAIN_CONTEXT_DELETE_RECORD),
+        (RecordKind::Retire, DOMAIN_CONTEXT_DELETE_RECORD),
+    ] {
+        for size in [0, 3, 963, 964, 965, 32 * 1024, 128 * 1024] {
+            let payload: Vec<_> = (0..size).map(|i| (i * 13 + i / 11) as u8).collect();
+            let record = Header {
+                format_version: 3,
+                raw_window_epoch: 7,
+                raw_receipt_parent: Some(11),
+                raw_receipt_prepared: false,
+                kind,
+                sequence: 23,
+                key: [0x90; 32],
+                payload_len: size as u64,
+                payload_checksum: checksum64(&payload),
+                compression_algorithm: 0,
+            };
+            let header = [0x47; RECORD_HEADER_LEN];
+            let footer = [0x59; RECORD_FOOTER_LEN];
+            let mut reference = blake3::Hasher::new_derive_key(context);
+            reference.update(&record.format_version.to_le_bytes());
+            reference.update(&record.kind.as_u16().to_le_bytes());
+            reference.update(&record.sequence.to_le_bytes());
+            reference.update(&record.payload_len.to_le_bytes());
+            reference.update(&record.payload_checksum.to_le_bytes());
+            reference.update(&record.key);
+            let digest = |h: &blake3::Hasher, p: &[u8]| *h.clone().update(p).finalize().as_bytes();
+            let payload_digest = digest(&reference, &payload);
+            reference.update(&payload_digest);
+            reference.update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
+            reference.update(&header);
+            reference.update(&payload);
+            reference.update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
+            reference.update(&footer);
+            assert_eq!(integrity_digests(&mut blake3::Hasher::new_derive_key(context), digest,
+                                        record, &header, &payload, &footer),
+                       (payload_digest, *reference.finalize().as_bytes()));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

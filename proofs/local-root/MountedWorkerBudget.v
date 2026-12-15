@@ -264,3 +264,20 @@ Proof.
 Qed.
 
 Print Assumptions complete_vectored_frame_stays_within_index.
+
+(* Same ordered byte stream, regardless of update boundaries. *)
+Import ListNotations.
+
+Definition digest_updates (groups : list (list nat)) := concat groups.
+
+Theorem grouped_frame_transcript_unchanged version kind seq len checksum key
+    payload_hash header_len header payload footer_len footer :
+  let prefix := version ++ kind ++ seq ++ len ++ checksum ++ key in
+  digest_updates [prefix; payload] =
+    digest_updates [version; kind; seq; len; checksum; key; payload] /\
+  digest_updates [prefix; payload_hash ++ header_len ++ header; payload; footer_len ++ footer] =
+    digest_updates [version; kind; seq; len; checksum; key;
+                    payload_hash; header_len; header; payload; footer_len; footer].
+Proof. simpl. repeat rewrite app_nil_r. repeat rewrite <- app_assoc. now split. Qed.
+
+Print Assumptions grouped_frame_transcript_unchanged.
