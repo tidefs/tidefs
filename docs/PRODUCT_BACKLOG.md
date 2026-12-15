@@ -60121,11 +60121,16 @@ file's exact bytes, link count, and sibling block payload. This exercises
 the existing local adapter in the wide-DDR LiteX model, not quorum
 namespace creation or a physical card.
 
-**Taken — FPGA gateware maintainer: remount the quorum LiteX filesystem export.**
-Check the same Linux unmount and second mount on the quorum file port. Keep
-the authenticated transport and exact writer grant through a clean remount;
-an unresolved edit must still prevent a new mount and grant return. Do not
-change the native `/dev/fuse` mount lifecycle.
+**Linux can remount the quorum LiteX filesystem without replacing its writer grant.**
+Linux 7.3.8 unmounted virtio-fs, read the unchanged sibling block payload,
+and mounted the same tag without detaching either function. It verified the
+pre-unmount file, wrote and synced again, then retired the attachment. All
+three installed voters recorded the five intended edits under one writer
+grant, with no recall or release between mounts. A cold guest with a
+separate holder verified the exact file and block data. In the lost-edit
+control, Linux received `EIO` and synced the block device; the file grant
+remained busy and a cold successor was refused. This used the wide-DDR
+LiteX model, not a physical board. The native FUSE mount is unchanged.
 
 **Linux can remount a local LiteX virtio-fs export without resetting either device.**
 On the wide-DDR LiteX model with the installed TideFS launcher and owner,
