@@ -32829,6 +32829,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, warm xattr daemon timing.**
+Compare warm pathname and descriptor calls. Bound the daemon's receive-to-reply
+interval separately from FUSE ingress and caller return.
+
 **Measured — fixed-root scan protection leaves a warm xattr latency gap.**
 The [reference rerun](../validation/local-read-progress/README.md#rerun-the-xattr-reference-with-confirmed-refills)
 kept all 32 warm TideFS records through the scan. Return p95 was 101.1 µs,
