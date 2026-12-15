@@ -56521,6 +56521,9 @@ reproduced inheritance by an unrelated child. TideFS now clears close-on-exec
 only in the mount helper's child process. Unprivileged clustered attachment
 and exact grant return still pass.
 
+**Taken — session 6952, refuse incomplete pure Linux fusermount replies.**
+Validate descriptor receipt and preserve helper failure diagnostics and clustered handback.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
