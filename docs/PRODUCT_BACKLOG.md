@@ -44976,6 +44976,20 @@ write calls the joined path yet. Require the uncapped six-pass Strict and
 Writeback refill with overlapping block flush and cold recovery before
 shipping it.
 
+The archived VM 104 Writeback binary isolates this choice. With the
+same serialized named-control quote in both arms, joining file data and
+its signed root kept all 61 files in every refill. Disabling only the
+joined publication gave 61, 60, 60, 60 and 59 complete files. Both arms
+started at 257,687,552 bytes, completed at least 308 overlapping named
+flushes per refill, and recovered the exact acknowledged image after
+owner loss. The archived Strict trace also records 310 joined
+selections. Port the publication boundary, not the archived wire or a
+smaller reserve. Keep the existing mounted and Pool ownership split;
+this experiment does not qualify the current caller or native handoff.
+VM archive SHA-256 (on / off):
+`26fd6bede154c96bf242c62d0f5f6d91909660d7ee6af60e09507c8fb3a887e5` /
+`eb62c917280c8467f99684cb9d83bd05d15e4d62b63ab39340d14113f2cb0997`.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
