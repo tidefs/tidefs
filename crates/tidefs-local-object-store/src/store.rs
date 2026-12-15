@@ -431,11 +431,17 @@ impl RawMutationGate {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
     }
 
+    #[track_caller]
     pub(crate) fn set_receipt_allowed(&self, allowed: bool) {
-        if allowed {
-            self.0.fetch_or(Self::RECEIPT_ALLOWED, Ordering::SeqCst);
+        let prior = if allowed {
+            self.0.fetch_or(Self::RECEIPT_ALLOWED, Ordering::SeqCst)
         } else {
-            self.0.fetch_and(!Self::RECEIPT_ALLOWED, Ordering::SeqCst);
+            self.0.fetch_and(!Self::RECEIPT_ALLOWED, Ordering::SeqCst)
+        };
+        if (prior & Self::RECEIPT_ALLOWED != 0) != allowed
+            && std::env::var_os("TIDEFS_TEST_TRACE_READ_GATE").is_some()
+        {
+            eprintln!("receipt transition: allowed={allowed} caller={}", std::panic::Location::caller());
         }
     }
 

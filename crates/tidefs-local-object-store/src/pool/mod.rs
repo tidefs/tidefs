@@ -5246,7 +5246,11 @@ impl Pool {
             .set_receipt_allowed(allowed);
     }
 
+    #[track_caller]
     fn set_receipt_generation_authority_state(&mut self, state: ReceiptGenerationAuthorityState) {
+        if std::env::var_os("TIDEFS_TEST_TRACE_READ_GATE").is_some() {
+            eprintln!("receipt authority state: {state:?} caller={}", std::panic::Location::caller());
+        }
         self.receipt_generation_authority_state = state;
         self.raw_store_mutation_allowed
             .set_receipt_allowed(false);
