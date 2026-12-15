@@ -56563,6 +56563,10 @@ separate run recovered write 37 and reached the capacity limit with no
 sync failure. Two loopback controls without the cut each completed 104
 write-and-sync pairs without `EIO`. The earlier failures remain unexplained.
 
+**Taken — session 6952, trace filesystem observation phases after replicated-write recovery.**
+Repeat the existing journal cut with voter diagnostics enabled. Separate
+expected refusals during recovery from failures during the write/sync run.
+
 **Clustered FUSE flagged rename refusal.** The
 [mounted rename fixture](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open)
 checks that `RENAME_NOREPLACE` to a vacant name and `RENAME_EXCHANGE`
