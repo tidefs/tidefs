@@ -61563,7 +61563,7 @@ no longer required recovery. Both successor grants also returned. Run
 the [guest-loss check](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 with `--litex-card-guest-loss`. This does not qualify FPGA or voter power loss.
 
-**Open: quorum virtio-fs recovery after abrupt guest loss.** A separate
+**Taken — snajpagent a9a267b5: fenced quorum virtio-fs recovery after abrupt guest loss.** A separate
 run left virtio-fs mounted at the same guest cut. The file owner correctly
 refused clean handback without `FUSE_DESTROY`, even after the platform
 drained the function. The lost-receipt recovery command cannot create the
