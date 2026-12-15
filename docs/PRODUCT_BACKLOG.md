@@ -29597,6 +29597,11 @@ when a scrub worker held the exclusive pin. Fresh admission waited in both
 arms. All six scrubs passed and both files reopened exactly. This isolates
 a software wait, not storage-queue interference. No runtime change.
 
+**Taken — Pavel Snajdr, writable singleton scrub service.** Compare
+ordinary preopened direct reads and complete mounted scrubs under paced
+mixes, with foreground-only and scrub-only controls. Compare the shared
+and exclusive pin policies with the same backing and exact reopen.
+
 **Verified on an experimental branch — writable singleton scrub pin.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-a-pin-on-a-quiet-writable-singleton),
 a preopened direct READ finished during a held scrub wave with a shared
