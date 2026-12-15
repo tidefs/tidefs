@@ -60955,10 +60955,17 @@ board console. The Linux carrier checked launcher and owner credentials,
 synced both devices, and read the retained data after cold reattach. A
 missing second interface sent no command and changed neither Pool nor history.
 
-**Taken — FPGA gateware maintainer: check both quorum card histories before startup.**
-Refuse an already busy, damaged or mismatched quorum history before starting
-either storage worker. Keep the manager's later lock and authority checks,
-and do not change grant, serial boot or handback semantics.
+The dual-quorum SUME launcher checks both saved attachment histories
+before either owner starts. With a truncated file history, the previous
+launcher advanced the block session even though it sent no BOOT. The fixed
+launcher left both histories unchanged and sent no BOOT. The owners still
+check their own histories under exclusive lock, and the quorum authorizes
+each grant separately. The existing grant-floor refusal and an unacknowledged
+BOOT kept their respective unused-return and busy-history behavior.
+
+Linux synced both devices and new holders read the retained data after
+cold handback over the wide-DDR LiteX model with raw virtual Ethernet.
+This verifies Linux deployment and recovery, not a physical board.
 
 The SUME launcher checked both inherited raw Ethernet bindings before
 admission. Swapped, unbound, wrong-protocol and outgoing-copy-enabled
