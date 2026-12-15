@@ -2305,6 +2305,18 @@ the holder returns its grant, even with the file descriptor still open.
 All three journals contain exactly one overwrite before the release.
 A successor reads the updated file and returns its own grant.
 
+#### Interrupt setup before attachment
+
+In a disposable Linux 6.8.0-147 run, the setup gate held the writer
+after grant acquisition and before the quorum-view check. The fixture
+sent `SIGINT`, confirmed it was pending, and released the gate. The
+older CLI called `mount(2)` and then exited successfully. The current
+CLI reported that setup was interrupted and returned the unused grant
+without calling `mount(2)`. All three voters recorded the release at
+index 6. In both runs a successor read the exact bytes and returned its
+own grant. The test did not interrupt a mounted edit or change the
+quorum deadline.
+
 #### Rename the parent of an attached mount before stopping
 
 In a private Linux mount namespace, renaming the parent directory

@@ -55468,9 +55468,10 @@ The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
 
-**Taken — session 6952, verify clustered FUSE SIGINT during mount setup.**
-Interrupt an acquired writer before the pre-mount quorum check finishes.
-Check that attachment is never attempted and the unused grant returns.
+The [setup interruption check](../validation/clustered-filesystem/README.md#interrupt-setup-before-attachment)
+sent `SIGINT` after grant acquisition. The older CLI still called
+`mount(2)`; the current CLI returned the unused grant without trying
+to attach. The successor read the exact bytes.
 
 The [SIGTERM release-reply cut](../validation/clustered-filesystem/README.md#lose-the-release-reply-after-sigterm)
 confirmed the original release after leader loss, both with the holder
