@@ -2342,6 +2342,23 @@ With the environment variable unset, the local-view test still returned
 `EIO` and recovered, without a voter trace. These tests do not establish
 the cause of the earlier sustained-run failure.
 
+#### Repeat the replicated-write cut with voter tracing
+
+With `TIDEFS_TRACE_FILESYSTEM_OBSERVATION=1`, three runs of the
+replicated-write cut on Linux 6.8 used the diagnostic CLI from
+`tidefs/tidefs@63367a6ba3`. Each recovered write 37 on the original
+descriptor, completed 104 writes, refused write 105 with `ENOSPC`, and
+passed cold readback and grant return. In one run, voter 2 logged an
+inode observation failure at the quorum check. The mounted operation
+still succeeded. None of the holders reported a sync failure, so this
+does not explain the earlier `EIO` after write 61.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| 1 | `dbc411f9b7735208d443bd3d942aff1cdc6691f09f073870ace5c8c3f032bda4` |
+| 2 | `bea716b17dcd9a7c076c75adac5dc83b6d237b8d1cf99b101e51c7453eedbed6` |
+| 3 | `2461cb82287ee162e64c4fd7d6c616e30f484536958f3c81b4e22871ab21be73` |
+
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.
