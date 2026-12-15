@@ -43019,7 +43019,7 @@ leaves the unfunded drain unresolved. Do not enable the trial on `master`.
 Trace archive SHA-256:
 `ee1ddd02fc66047462d6f2a5f46b4df31403bec0708244c603f1ce8d5e17fe56`.
 
-**Taken — session three, fund the first refused named overwrite after mounted fill.**
+**Trial complete — exact-demand retry of the first named overwrite after mounted fill.**
 VM 104 at `5391d874bd` with refusal tracing: both the mixed copy and the
 idle FUSE post-fill test refused the first aligned 4 KiB named write
 with zero Data credit. The mounted protection walk did not finish in one
@@ -43040,6 +43040,18 @@ short first fill, a failed post-fill gate, or damage after a fresh import.
 The mixed six-pass refill still needs its separate gate. Session three
 owns local Pool publication and the retry, not the mounted file writer
 or clustered block path.
+
+The private exact-demand fallback (base `211f0f975b`) did not admit the
+first named write in either VM 104 test. Both still filled 253,231,104
+bytes initially, then reopened the exact files and unchanged named
+volume. In the mixed run, the last two passes wrote zero bytes. Keep
+this candidate private; the result does not distinguish an exhausted
+attempt budget from a geometric no-fit in the exact quote. Reuse now
+needs a checkpoint unit with its own funded successor placement, not
+another retry of the same inventory. Continue under the existing raw
+body and control turnover claim. Archives: mixed
+`1a3fb3b1486fa439cee3fb3e22587048912d4f41d8a2ca2a84dfc4ecc89191a7`,
+idle `6f24e54ae3de3640eb2582f73393a26bb8c3003995be1f066a80333741b8eee8`.
 
 **Taken — session three, plan file receipts for one mapped Pool checkpoint.**
 The current mapped singleton publishes the data/receipt batch, then the
