@@ -7303,6 +7303,57 @@ publish the entire transaction atomically without weakening the
 acknowledgment or torn-write contract. Do not co-submit the two phases
 under the existing witness recovery rule or defer a promised sync.
 
+##### Price split metadata packs before changing the format
+
+The existing native carrier supplied exact selected inventories before
+and after one acknowledged rename, with 1, 32 and 128 nonempty files.
+A separate 32-file arm added `/other/sparse`, seeded through FUSE and
+verified through native VFS (two data chunks and a hole). All four cold
+boots after QEMU process cuts verified the exact namespace and payloads.
+This inventory run was not a throughput comparison.
+
+| Live setup | Eligible object/receipt pairs | Logical payload bytes | Existing framed bytes | Estimated 4 KiB packs and framed bytes | Estimated 32 KiB packs and framed bytes | Body pairs outside the packs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 file | 4 | 445 | 3,313 | 1 / 1,482 | 1 / 1,482 | 1 |
+| 32 files | 66 | 8,660 | 55,982 | 4 / 16,008 | 1 / 13,665 | 32 |
+| 128 files | 259 | 34,165 | 219,868 | 13 / 60,894 | 2 / 52,303 | 128 |
+| 32 files plus off-path directory and sparse file | 70 | 9,175 | 59,365 | 4 / 16,779 | 1 / 14,436 | 34 |
+
+Manifest: `ed81fc70687e7ebca29af8753cace99823917556498075850bbbc224cfb71965`.
+Eligible rows are inodes, directories, directory pages and content layouts.
+The selected manifest, superblock, extent maps, body placements and other
+Pool metadata are excluded from the estimate. The arithmetic charges a
+64-byte pack header, 64 bytes per row, and 717 bytes for each pack's
+framing and placement. These are counts from a proposed layout, not
+implemented bytes, block I/O counts or a measured speedup. Current
+selected manifest sizes were 344, 5,800 and 22,740 bytes as breadth grew.
+The ordinary one-rename arms made five lower writes and two flushes
+(24, 28 and 48 KiB written on those runs).
+
+Do not rewrite one complete metadata pack per rename: at 128 files its
+estimated framed size alone is 51,522 bytes, more than the full current
+48 KiB of lower writes, before manifest, Pool selectors or readback. A
+small-pack scheme may instead keep immutable inode/layout pages separate
+from the directory pages and changed inode records. Give each page one
+selected typed key and birth, and bind row roles, identities and byte
+ranges inside it. A rename checks all required metadata pages before
+publication but only replaces changed units. Keep the affected child
+and parent writable as separate bounded units until the accounting shows
+that replacing a shared page pays. Do not copy unchanged metadata into
+new pages as part of normal rename. Check page reuse against still-held
+roots separately from selection. At each stage count page reads,
+expanded logical rows, rewritten bytes and append debt separately.
+
+Before any packed writer, check that the authoritative decoder reconstructs
+one complete logical graph and rejects missing, duplicated, misbound and
+stale rows without alternate storage lookup. Price a no-format-change
+alternative that batches current selected header/receipt observations in
+bounded windows. It must keep the same checks and surface the same damaged
+member error. Neither candidate has a latency budget until both barriers
+and the unchanged per-file body-placement probes are measured separately.
+Keep the small-member case in the comparison; saving work at 128 files
+cannot make the one-file path pass by itself.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
