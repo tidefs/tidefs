@@ -24065,6 +24065,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — Pavel Snajdr, pre-selector data sync cost.** Attribute the
+continued path's synchronous commit to body and intent drain, allocator
+work, metadata staging and persistence, and Pool checkpoint preparation.
+Keep the existing recovery and publication order.
+
 **Measured — pre-selector commit dominates continued `fdatasync`.**
 [Joined mounted traces](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#where-data-sync-still-spends-time)
 put 54–56% of dirty continuation latency in the synchronous commit
