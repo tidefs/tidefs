@@ -190,7 +190,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             ));
         }
         let grant = s.grant(opened, key)?;
-        let mut file = Filesystem::new(grant);
+        let mut file = Filesystem::remountable(grant);
         let mut queue = match client.attach_filesystem_queue(holder, offer, slot) {
             Ok(queue) => queue,
             Err(error) => return Err(unused_refusal(

@@ -71,6 +71,7 @@ struct Adapter<'q, 'h> {
     directories: DirectoryCaptures,
     last: u64,
     atomic_trunc: bool,
+    card_unmounted: bool,
 }
 
 // A sync-only handle keeps no listing and needs no node RAM cell. Authenticated
@@ -153,6 +154,7 @@ impl<'q, 'h> Adapter<'q, 'h> {
             directories: DirectoryCaptures::default(),
             last: 0,
             atomic_trunc: false,
+            card_unmounted: false,
         }
     }
 
@@ -352,11 +354,28 @@ fn mutation_errno(e: std::io::Error) -> i32 {
 
 impl Filesystem for Adapter<'_, '_> {
     fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
+        if self.card_unmounted {
+            if !self.handles.is_empty() || !self.directories.handles.is_empty() {
+                return Err(libc::EIO);
+            }
+            // This observes the existing grant and refuses a pending edit.
+            // It must not confirm an unknown edit or open a replacement grant.
+            self.runtime
+                .block_on(self.queue.check_mounted_view())
+                .map_err(|_| libc::EIO)?;
+            self.report.writes_need_remount = false;
+            self.card_unmounted = false;
+        }
         self.atomic_trunc = config
             .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
             .is_ok();
         // Without this opt-in Linux can complete syncfs without asking the quorum.
         config.request_syncfs();
+        Ok(())
+    }
+    fn destroy(&mut self) -> Result<(), i32> {
+        // The native mount has its own stop descriptor and ends on DESTROY.
+        self.card_unmounted = self.stop.is_none();
         Ok(())
     }
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
@@ -930,7 +949,7 @@ pub fn serve_quorum_guest<T>(
     *report = QuorumMountReport::default();
     runtime.block_on(queue.check_mounted_view())?;
     let adapter = Adapter::new(queue, runtime, report, owner, None);
-    let mut guest = fuser::GuestSession::new(adapter, owner.0, owner.1, 128 * 1024);
+    let mut guest = fuser::GuestSession::new(adapter, owner.0, owner.1, 128 * 1024).allow_remount();
     serve(&mut |frame, priority, capacity| guest.dispatch(frame, priority, capacity))
 }
 

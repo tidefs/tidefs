@@ -52,3 +52,18 @@ Proof.
   - now apply recalled_or_unmapped_refuses_reply; right.
   - apply IH. now apply stopped_worker_never_maps_again.
 Qed.
+
+(* Guest unmount drains the FUSE session, not the writer pin. Continuation
+   needs a fresh verified quorum view, and cannot reconcile pending edits. *)
+Definition remount_on_grant s (handles_closed fresh_view : bool) (grant : nat) :=
+  if success_allowed s && negb (busy s) && handles_closed && fresh_view
+  then Some (s, grant) else None.
+
+Theorem remount_retains_the_exact_idle_writer s closed verified grant next actual :
+  remount_on_grant s closed verified grant = Some (next, actual) ->
+  next = s /\ actual = grant /\ mapped s = true /\ recalled s = false /\
+  busy s = false /\ uncertain s = false /\ closed = true /\ verified = true.
+Proof.
+  destruct s as [[] [] [] [] []], closed, verified; cbn; try discriminate.
+  all: intros [= <- <-]; repeat split; reflexivity.
+Qed.

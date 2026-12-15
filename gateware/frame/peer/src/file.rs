@@ -29,9 +29,13 @@ impl Filesystem {
             failed: false,
         }
     }
-    #[cfg(all(target_os = "linux", feature = "named-pool"))]
-    pub(crate) fn remountable(grant: Grant) -> Self {
-        Self { remount: true, ..Self::new(grant) }
+    /// Allow a fresh ordinary INIT after DESTROY and both reply lanes drain.
+    /// The dispatcher must validate the new mount on the same grant.
+    pub fn remountable(grant: Grant) -> Self {
+        Self {
+            remount: true,
+            ..Self::new(grant)
+        }
     }
     pub fn finished(&self) -> bool {
         !self.failed && self.destroyed && self.lanes.iter().all(|l| !l.fetching && l.next == 0)

@@ -957,7 +957,8 @@ again without detaching either virtio device. Keep the launcher running. The
 owner starts a fresh FUSE session only after a successful unmount and drained
 queues. Remounting does not return the Pool grant or reset either transport.
 To retire the attachment, still unbind the guest driver and fence the card
-before requesting handback. This does not apply to a quorum filesystem.
+before requesting handback. See the [quorum filesystem procedure](#attach-virtio-fs-to-a-quorum-filesystem)
+for the additional quorum check on remount.
 
 For two datasets in one Pool, set top-level `shared_pool`
 to `true`. Both selections must name the same Pool UUID, name, and member
@@ -1017,6 +1018,11 @@ admit directory captures.
    attachment. The launcher reports clean handback only after quorum commits
    the return of that grant. Verify the reported closing index before
    handing the filesystem to another holder.
+
+After a clean Linux unmount, mount the same tag again without unbinding
+both devices or restarting the launcher. The file owner checks a fresh
+quorum view under the same writer grant before accepting the new mount.
+An unresolved edit blocks remount and grant return.
 
 If the file owner reports an unresolved edit or the launcher loses the
 handback receipt, do not erase or re-enroll its history. The local
