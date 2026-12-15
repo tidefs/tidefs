@@ -97,3 +97,38 @@ entered with 127 evictions and hit on the following pass. Pool and
 mount counters agreed. Both builds retained 16,657,680 charged bytes.
 This comparison isolates the TideFS policy change. It does not rerun
 OpenZFS or CephFS or establish a cross-filesystem performance ranking.
+
+
+## Interleave a scan with warm reads
+
+Run `python3 -B validation/owner-cache-scan/interleaved.py TIDEFSCTL SCRATCH`
+in the [same private mount namespace](#run-the-workload). The fixture
+opens two writable Pools with separate cache reservations. It fills
+and warms 127 complete 128 KiB copies in the first Pool. Then it revisits
+all 127 files after each of nine batches. The idle control runs no
+scan. The other cases read 127 new 128 KiB files per batch, either in
+the hot Pool or in the second Pool. Only one reader runs at a time.
+Each read uses random access advice and drops that file's clean kernel
+pages before `pread`, which the fixture times on its own.
+
+One six-round run on Linux `7.0.0-44-generic` used
+`tidefs/tidefs@6b0ee7b8c3`. The fixture checked 20,574 timed hot reads,
+13,716 scan reads, and 2,286 hot files after read-only reimport. Every
+timed hot read hit the owner cache. The hot Pool kept 16,657,680 charged
+bytes in every batch. In each same-Pool trial, the owner bypassed 1,143
+cold fills and evicted no files. The peer Pool recorded 1,143 fills and
+1,016 evictions per trial without changing the hot Pool's sampled
+counters or charge during its scan batches. The fixture also checked
+that each Pool's activity and residency agreed with its mounted dataset.
+
+Each cell gives the median of 27 per-batch `pread` p50 and p95 values,
+in milliseconds, for each half of the run. The fixture measures
+alternating batches, not simultaneous
+read throughput or tail latency under concurrent load. They do not rank
+TideFS against OpenZFS or CephFS for this workload.
+
+| Scan placement | Rounds 1–3 p50 / p95 | Rounds 4–6 p50 / p95 |
+| --- | ---: | ---: |
+| No scan | 0.68 / 4.88 | 0.68 / 7.73 |
+| Same Pool | 0.64 / 6.40 | 0.66 / 5.88 |
+| Other Pool | 0.65 / 3.68 | 0.66 / 9.88 |

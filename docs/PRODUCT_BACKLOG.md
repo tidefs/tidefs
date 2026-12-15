@@ -32643,9 +32643,11 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
-**Taken — session 1550, interleave a one-pass scan with a hot Pool.**
-Compare idle, same-Pool, and other-Pool scan traffic while revisiting
-the same warm files. Check counters beyond the scan history epoch.
+**Interleaved one-pass scans left the tested hot set intact.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)
+kept all 127 hot files at the same charge through 1,143 cold reads per
+trial. The same Pool bypassed the cold fills. A second Pool admitted
+and replaced its own entries without evicting any warm files.
 
 **A long one-pass buffered scan leaves the mounted Pool's hot set in place.**
 In the [matched mounted check](../validation/owner-cache-scan/README.md#check-long-scan-protection-and-reuse),
