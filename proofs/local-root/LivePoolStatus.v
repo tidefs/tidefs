@@ -154,10 +154,10 @@ Fixpoint unavailable_mounts (mounts : list (option nat)) : nat :=
   | None :: rest => S (unavailable_mounts rest)
   end.
 
-Fixpoint pool_read_activity (mounts : list (option nat)) (retired : option nat) : option nat :=
+Fixpoint pool_cache_activity (mounts : list (option nat)) (retired : option nat) : option nat :=
   match mounts with
   | [] => retired
-  | Some current :: rest => option_map (Nat.add current) (pool_read_activity rest retired)
+  | Some current :: rest => option_map (Nat.add current) (pool_cache_activity rest retired)
   | None :: _ => None
   end.
 
@@ -165,17 +165,39 @@ Theorem coverage_accounts_for_each_mount mounts :
   sampled_mounts mounts + unavailable_mounts mounts = length mounts.
 Proof. induction mounts as [|[sample|] rest IH]; simpl; lia. Qed.
 
-Theorem pool_total_requires_complete_read_sampling mounts retired :
-  pool_read_activity mounts retired <> None <->
+Theorem pool_total_requires_complete_cache_sampling mounts retired :
+  pool_cache_activity mounts retired <> None <->
     unavailable_mounts mounts = 0 /\ retired <> None.
 Proof.
   induction mounts as [|[sample|] rest IH]; simpl.
   - tauto.
-  - destruct (pool_read_activity rest retired) eqn:Result; simpl in *.
+  - destruct (pool_cache_activity rest retired) eqn:Result; simpl in *.
     + split; [intros _; apply IH; discriminate | intros _; discriminate].
     + split; [tauto | intros Complete; apply IH in Complete; contradiction Complete; reflexivity].
   - split; [tauto | intros [Impossible _]; discriminate].
 Qed.
 
 Print Assumptions coverage_accounts_for_each_mount.
-Print Assumptions pool_total_requires_complete_read_sampling.
+Print Assumptions pool_total_requires_complete_cache_sampling.
+
+(* Payload and GETATTR use the same coverage rule on separate samples. *)
+Definition cache_totals reads attrs retired_reads retired_attrs :=
+  (pool_cache_activity reads retired_reads, pool_cache_activity attrs retired_attrs).
+
+Theorem getattr_unavailable_keeps_complete_read_total reads attrs retired_reads retired_attrs :
+  unavailable_mounts reads = 0 -> retired_reads <> None ->
+  unavailable_mounts attrs <> 0 \/ retired_attrs = None ->
+  exists total, cache_totals reads attrs retired_reads retired_attrs = (Some total, None).
+Proof.
+  intros Live Retired Failed.
+  assert (Read := proj2 (pool_total_requires_complete_cache_sampling reads retired_reads)
+    (conj Live Retired)).
+  assert (Attr : pool_cache_activity attrs retired_attrs = None).
+  { destruct (pool_cache_activity attrs retired_attrs) eqn:E; [|reflexivity].
+    assert (Complete : pool_cache_activity attrs retired_attrs <> None) by congruence.
+    apply pool_total_requires_complete_cache_sampling in Complete. tauto. }
+  unfold cache_totals. rewrite Attr.
+  destruct (pool_cache_activity reads retired_reads); [eauto | contradiction].
+Qed.
+
+Print Assumptions getattr_unavailable_keeps_complete_read_total.

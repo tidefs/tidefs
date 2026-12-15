@@ -1456,6 +1456,22 @@ come from the governor and remain separate. Zero retained bytes with a
 complete sample means the cache is empty; check
 `mounted_cache_host_admission` to see whether it can retain data.
 
+### Show the coverage of the Pool GETATTR sample
+
+`pool status --json` reports `mounted_inode_cache.getattr_sampling`
+next to the GETATTR reply-cache totals. `sampled_mounts` counts live
+mounts whose reply cache responded. `unavailable_mounts` counts those
+that could not be sampled without waiting. `retired_activity_complete`
+reports whether the owner collected the final counters for every mount
+it closed during this import. The text view labels these fields
+`GETATTR sampling`.
+
+If a live table or retired activity is missing, `getattr` remains null.
+The coverage still includes each live mount. Zero sampled mounts and
+complete retired activity can mean the Pool is live with no mounts:
+activity remains, but no reply entries or table bytes remain. Payload
+sampling, inode ARC counters, and governor charges stay independent.
+
 ### Show counters after the last charge is released
 
 `pool status --json` lists remaining counters for active datasets in

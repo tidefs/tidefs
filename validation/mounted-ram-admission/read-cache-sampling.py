@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Check read-cache sample coverage through the live Pool status command."""
+"""Check read and GETATTR cache sample coverage through live Pool status."""
 
 import argparse
 from contextlib import ExitStack
@@ -20,13 +20,26 @@ def check(pool, phase, mounts, admission):
     sampling = dict(sampled_mounts=mounts, unavailable_mounts=0, retired_activity_complete=True)
     assert report['sampling'] == sampling, report
     assert all(report[k] is not None for k in ('activity', 'residency', 'history')), report
+    inode = status['mounted_inode_cache']
+    assert inode['getattr_sampling'] == sampling, inode
+    attrs = inode['getattr']
+    assert attrs is not None, inode
     text = pool.status(text=True)
     fields = ' '.join(f'{k}={str(v).lower()}' for k, v in sampling.items())
     assert f'cache sampling: {fields}\n' in text, text
+    assert f'GETATTR sampling: {fields}\n' in text, text
+    attr_fields = ' '.join(f'{k}={v}' for k, v in (attrs['activity'] | {
+        k: attrs[k] for k in ('entries', 'table_bytes')
+    }).items())
+    # JSON object iteration order is not the text format's order.
+    [line] = [line for line in text.splitlines() if line.strip().startswith('GETATTR replies: ')]
+    assert set(attr_fields.split()) == set(line.split()[2:]), (attrs, line)
     assert f'mounted cache host admission: {admission}\n' in text, text
-    print(json.dumps(dict(phase=phase, sampling=sampling, retained_bytes=report['retained_bytes'],
+    print(json.dumps(dict(phase=phase, sampling=sampling, getattr_sampling=inode['getattr_sampling'],
+                          getattr_activity=attrs['activity'], getattr_entries=attrs['entries'],
+                          getattr_table_bytes=attrs['table_bytes'], retained_bytes=report['retained_bytes'],
                           admission=admission, hits=report['activity']['hits'])), flush=True)
-    return report
+    return report, attrs
 
 
 def run(cli, scratch):
@@ -52,13 +65,13 @@ def run(cli, scratch):
         pool.mount('admitted', '--options', 'noatime')
         if mounted(child_mount):
             pool.ctl('fs', 'umount', child)
-        report = check(pool, 'empty root', 1, 'reserved')
+        report, _ = check(pool, 'empty root', 1, 'reserved')
         assert report['retained_bytes'] == 0 and not report['datasets'], report
         with pool.file.open('rb', buffering=0) as f:
             assert f.read() == pool.payload
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             assert os.pread(f.fileno(), len(pool.payload), 0) == pool.payload
-            root_report = check(pool, 'warm root', 1, 'reserved')
+            root_report, _ = check(pool, 'warm root', 1, 'reserved')
             assert root_report['activity']['hits'] == 1, root_report
             assert root_report['retained_bytes'] >= len(pool.payload), root_report
 
@@ -67,30 +80,37 @@ def run(cli, scratch):
         check(pool, 'root and empty child', 2, 'reserved')
         with child_file.open('rb', buffering=0) as f:
             assert f.read() == b'child'
-            warm = check(pool, 'root and warm child', 2, 'reserved')
+            warm, warm_attrs = check(pool, 'root and warm child', 2, 'reserved')
             assert len(warm['datasets']) == 2, warm
         pool.ctl('fs', 'umount', child)
         assert not mounted(child_mount)
-        detached = check(pool, 'child detached', 1, 'reserved')
+        detached, detached_attrs = check(pool, 'child detached', 1, 'reserved')
         assert detached['activity'] == warm['activity'], (detached, warm)
         assert detached['retained_bytes'] == root_report['retained_bytes'], detached
+        assert detached_attrs['activity'] == warm_attrs['activity'], (detached_attrs, warm_attrs)
 
         peer.mount('bypassed', '--options', 'noatime')
         assert peer.file.read_bytes() == peer.payload
-        bypassed = check(peer, 'other Pool bypasses', 1, 'bypassed')
+        bypassed, _ = check(peer, 'other Pool bypasses', 1, 'bypassed')
         assert bypassed['retained_bytes'] == 0 and bypassed['limit_bytes'] == 0, bypassed
-        assert check(pool, 'first Pool unchanged', 1, 'reserved')['activity'] == detached['activity']
+        unchanged, unchanged_attrs = check(pool, 'first Pool unchanged', 1, 'reserved')
+        assert unchanged['activity'] == detached['activity'], unchanged
+        assert unchanged_attrs == detached_attrs, (unchanged_attrs, detached_attrs)
         peer.export()
         sp.run(['umount', '--no-canonicalize', pool.mnt], check=True, timeout=15)
         pool.ctl('fs', 'umount', pool.name + '/root')
-        unmounted = check(pool, 'owner without mounts', 0, 'reserved')
+        unmounted, unmounted_attrs = check(pool, 'owner without mounts', 0, 'reserved')
         assert unmounted['retained_bytes'] == 0 and unmounted['activity'] == detached['activity'], unmounted
+        assert unmounted_attrs['activity'] == detached_attrs['activity'], unmounted_attrs
+        assert unmounted_attrs['entries'] == unmounted_attrs['table_bytes'] == 0, unmounted_attrs
         pool.export()
         pool.mount('fresh', '--read-only')
         if mounted(child_mount):
             pool.ctl('fs', 'umount', child)
-        fresh = check(pool, 'fresh import', 1, 'reserved')
+        fresh, fresh_attrs = check(pool, 'fresh import', 1, 'reserved')
         assert fresh['retained_bytes'] == 0 and fresh['activity']['hits'] == 0, fresh
+        # Mount setup can miss and fill before the first status query.
+        assert unmounted_attrs['activity']['hits'] > fresh_attrs['activity']['hits'] == 0, fresh_attrs
         pool.export()
 
 

@@ -841,6 +841,17 @@ coverage and zero retained bytes. The focused owner test covers an
 unavailable table and a missing retired sample: both withhold totals
 without discarding the other mounts' coverage counts.
 
+### Check GETATTR reply-cache sample coverage
+
+`read-cache-sampling.py` compares `mounted_inode_cache.getattr_sampling`
+with the `GETATTR sampling` line in text status. It checks the reserved
+Pool with its root and child mounted, after each detach, and after
+reimport. Detach preserves the activity counts, not table entries or
+charges. A second Pool without a host cache reservation reports its
+own coverage. The focused owner test supplies a missing live sample and
+missing retirement activity separately. Each withholds the GETATTR
+totals without hiding payload statistics.
+
 ### Reopen a retained snapshot
 
 Run `fixed-snapshot-reopen.py TIDEFSCTL SCRATCH MODE` in the same

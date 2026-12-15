@@ -955,10 +955,23 @@ struct RetiredCacheActivity {
 }
 
 #[derive(Clone, Copy, Serialize)]
-struct ReadCacheSampling {
+struct CacheSampling {
     sampled_mounts: usize,
     unavailable_mounts: usize,
     retired_activity_complete: bool,
+}
+
+impl CacheSampling {
+    fn complete_empty() -> Self {
+        Self { sampled_mounts: 0, unavailable_mounts: 0, retired_activity_complete: true }
+    }
+}
+
+impl std::fmt::Display for CacheSampling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sampled_mounts={} unavailable_mounts={} retired_activity_complete={}",
+            self.sampled_mounts, self.unavailable_mounts, self.retired_activity_complete)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -972,24 +985,22 @@ struct KernelDirectoryCacheReport {
 // A busy cache must not turn its Pool total into a partial sum.
 struct MountedCacheReport {
     reads: Option<ReadCacheReport>,
-    read_sampling: ReadCacheSampling,
+    read_sampling: CacheSampling,
     #[cfg(target_os = "linux")]
     kernel_directory_cache: KernelDirectoryCacheReport,
     attrs: Option<GetattrSample>,
+    attr_sampling: CacheSampling,
 }
 
 impl MountedCacheReport {
     fn empty() -> Self {
         Self {
             reads: Some(ReadCacheReport::default()),
-            read_sampling: ReadCacheSampling {
-                sampled_mounts: 0,
-                unavailable_mounts: 0,
-                retired_activity_complete: true,
-            },
+            read_sampling: CacheSampling::complete_empty(),
             #[cfg(target_os = "linux")]
             kernel_directory_cache: KernelDirectoryCacheReport::default(),
             attrs: Some(GetattrSample::default()),
+            attr_sampling: CacheSampling::complete_empty(),
         }
     }
 
@@ -1014,6 +1025,25 @@ impl MountedCacheReport {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn include_retired_attrs(&mut self, retired: Option<GetattrActivity>) {
+        self.attr_sampling.retired_activity_complete = retired.is_some();
+        self.attrs = self.attrs.zip(retired).map(|(mut attrs, previous)| {
+            attrs.activity = attrs.activity.plus(previous);
+            attrs
+        });
+    }
+
+    fn include_attr(&mut self, mount: Option<GetattrSample>) {
+        if let Some(sample) = mount {
+            self.attr_sampling.sampled_mounts += 1;
+            self.attrs = self.attrs.map(|total| total.plus(sample));
+        } else {
+            self.attr_sampling.unavailable_mounts += 1;
+            self.attrs = None;
+        }
+    }
+
     fn include(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
         #[cfg(target_os = "linux")]
         if let Some(policy) = mount.kernel_directory_cache_policy() {
@@ -1023,7 +1053,7 @@ impl MountedCacheReport {
         }
         // Sample remaining caches even after a refusal to report coverage.
         self.include_read(mount.read_cache_stats());
-        self.attrs = self.attrs.and_then(|total| Some(total.plus(mount.getattr_cache_stats()?)));
+        self.include_attr(mount.getattr_cache_stats());
     }
 }
 
@@ -1079,10 +1109,7 @@ impl SecondaryFilesystemMounts {
             MountedCacheReport::empty()
         };
         report.include_retired_reads(self.retired.reads);
-        report.attrs = report.attrs.zip(self.retired.attrs).map(|(mut attrs, previous)| {
-            attrs.activity = attrs.activity.plus(previous);
-            attrs
-        });
+        report.include_retired_attrs(self.retired.attrs);
         for mount in &self.mounts {
             report.include(&mount.dataset_replacement);
         }
@@ -4228,6 +4255,7 @@ fn pool_status(
     #[cfg(target_os = "linux")]
     let kernel_directory_cache = cache_report.as_ref().map(|report| &report.kernel_directory_cache);
     let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
+    let attr_sampling = cache_report.as_ref().map(|report| report.attr_sampling);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
         data_rows, inode_rows, buffered_manifest, release_debt) = match admin {
@@ -4385,6 +4413,7 @@ fn pool_status(
                 });
             } else if let Some(stats) = arc {
                 status[name]["getattr"] = json!(attr_stats);
+                status[name]["getattr_sampling"] = json!(attr_sampling);
                 status[name]["activity"] = json!(stats.activity);
                 status[name]["residency"] = json!(stats.residency);
                 status[name]["allocation_maps"] = json!(stats.allocation_maps);
@@ -4441,8 +4470,7 @@ fn pool_status(
             if category == DataCache {
                 let _ = write!(text, "\n    buffered manifest: {pool_manifest_bytes} bytes");
                 if let Some(sample) = read_sampling {
-                    let _ = write!(text, "\n    cache sampling: sampled_mounts={} unavailable_mounts={} retired_activity_complete={}",
-                        sample.sampled_mounts, sample.unavailable_mounts, sample.retired_activity_complete);
+                    let _ = write!(text, "\n    cache sampling: {sample}");
                 } else {
                     text.push_str("\n    cache sampling: unavailable");
                 }
@@ -4466,6 +4494,11 @@ fn pool_status(
                 let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);
                 let _ = write!(text, "\n    inode ARC now: {}", stats.residency);
                 let _ = write!(text, "\n    allocation maps: {}", stats.allocation_maps);
+                if let Some(sampling) = attr_sampling {
+                    let _ = write!(text, "\n    GETATTR sampling: {sampling}");
+                } else {
+                    text.push_str("\n    GETATTR sampling: unavailable");
+                }
                 if let Some(attrs) = attr_stats {
                     let _ = write!(text, "\n    GETATTR replies: {attrs}");
                 } else {
@@ -5481,6 +5514,31 @@ mod tests {
         report.include_read(Some(ReadCacheSample::default()));
         assert!(report.reads.is_none());
         assert_eq!(json!(report.read_sampling), json!({
+            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
+        }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn getattr_sampling_counts_all_mounts_and_does_not_hide_payload_totals() {
+        let mut report = MountedCacheReport::empty();
+        report.include_retired_attrs(Some(GetattrActivity::default()));
+        report.include_attr(Some(GetattrSample::default()));
+        assert!(report.attrs.is_some());
+        report.include_attr(None);
+        report.include_attr(Some(GetattrSample::default()));
+        assert!(report.attrs.is_none());
+        assert!(report.reads.is_some());
+        assert_eq!(json!(report.attr_sampling), json!({
+            "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
+        }));
+
+        let mut report = MountedCacheReport::empty();
+        report.include_retired_attrs(None);
+        report.include_attr(Some(GetattrSample::default()));
+        assert!(report.attrs.is_none());
+        assert!(report.reads.is_some());
+        assert_eq!(json!(report.attr_sampling), json!({
             "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
         }));
     }

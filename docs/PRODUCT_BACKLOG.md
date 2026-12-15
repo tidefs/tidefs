@@ -32156,9 +32156,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, GETATTR cache sample coverage.**
-Expose sampled and unavailable live mounts and final retirement coverage
-in live Pool status without publishing partial reply-cache totals.
+**Pool status shows GETATTR reply-cache sample coverage.** Text and JSON
+identify unavailable live tables and incomplete retirement separately.
+In two [mounted checks](../validation/mounted-ram-admission/README.md#check-getattr-reply-cache-sample-coverage),
+the sampled mount count fell from two to one to zero after detach.
+Activity survived detach and table bytes fell to zero. A missing GETATTR
+sample does not hide payload statistics or turn a partial sum into a total.
 
 **Pool status shows read-cache sample coverage.** The
 [Linux mount check](../validation/mounted-ram-admission/README.md#check-read-cache-sample-coverage)
