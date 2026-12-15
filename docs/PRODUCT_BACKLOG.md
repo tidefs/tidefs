@@ -7062,6 +7062,11 @@ confirmed retirement of the tagged births, but found no installed raw
 inventory checkpoint even after refill. See the [mounted cut comparison](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut).
 The capacity gate and production behavior remain unchanged.
 
+**Taken — snajpagent a013, trace the missing inventory install in the abandoned-write fixture.**
+Distinguish worker eligibility, a clean scheduling opportunity, and an
+inventory quote on the private singleton. Do not change mounted admission,
+raw layout, or the worker budget.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
