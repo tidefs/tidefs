@@ -1177,6 +1177,15 @@ release the unresolved writer. Neither case qualifies physical fencing.
 
 #### Recover a lost quorum handback receipt
 
+With two independent quorum ports, a missing owner receipt after the card
+acknowledges retirement produces `handback-unresolved` for that port and
+session, without a closing index. Give the launcher the other function's
+fence only after verifying that function's own reset, DMA isolation and
+MAC drain. Its grant can still return normally. The launcher exits nonzero
+even if the second return succeeds. This does not apply when the card's
+serial response is missing or uncertain; in that case, stop issuing serial
+commands and keep the affected histories for recovery.
+
 If you lost the receipt after the holder saved its drain checkpoint, keep
 the old card fenced.
 Stop its supervisor and keep the original private history, deployment,
