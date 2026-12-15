@@ -32835,6 +32835,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, mounted directory carrier comparison.**
+Compare names-only and attribute listings against OpenZFS and both CephFS
+clients. Separate the fixed buffered TideFS mode from strict owner reads.
+
 **Directory page reads no longer clone inode records to check their kind.**
 In the [mounted comparison](../validation/local-read-progress/README.md#check-directory-page-inode-projection),
 median listing p95 fell from 5.08 to 4.36 ms for a directory with
