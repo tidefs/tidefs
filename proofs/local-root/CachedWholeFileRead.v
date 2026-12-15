@@ -2239,3 +2239,30 @@ Proof.
 Qed.
 
 Print Assumptions complete_refresh_preserves_extent_and_replaces_exact_range.
+
+(* The initial observation is not a write witness. A resize can run
+   before the writer takes the owner lock for its accepted write. *)
+Definition refresh_extent_witness (seen current offset accepted requested : nat) : bool :=
+  (seen =? current) && (offset + requested <=? current) && (accepted =? requested).
+
+Theorem refresh_witness_requires_the_current_extent seen current offset accepted requested :
+  refresh_extent_witness seen current offset accepted requested = true ->
+  seen = current /\ offset + accepted <= current /\ accepted = requested.
+Proof.
+  unfold refresh_extent_witness. intros H.
+  apply andb_true_iff in H as [H Accepted].
+  apply andb_true_iff in H as [Same Bound].
+  apply Nat.eqb_eq in Same, Accepted. apply Nat.leb_le in Bound. subst. auto.
+Qed.
+
+Theorem refresh_witness_rejects_growth_after_shrink seen current offset requested :
+  current < offset + requested <= seen ->
+  refresh_extent_witness seen current offset requested requested = false.
+Proof.
+  intro Limits. unfold refresh_extent_witness.
+  assert ((offset + requested <=? current) = false) as Outside by (apply Nat.leb_gt; lia).
+  rewrite Outside. now destruct (seen =? current).
+Qed.
+
+Print Assumptions refresh_witness_requires_the_current_extent.
+Print Assumptions refresh_witness_rejects_growth_after_shrink.

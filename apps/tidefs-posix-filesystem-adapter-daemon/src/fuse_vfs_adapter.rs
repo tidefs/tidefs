@@ -1401,6 +1401,12 @@ struct WriteDispatchFlags {
     host_callback: bool,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static BEFORE_BUFFERED_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
 impl InodeOpenState {
     fn observe(&mut self, handle: AdapterFileHandle) {
         let flags = handle.engine_handle.open_flags;
@@ -6770,7 +6776,7 @@ impl FuseVfsAdapter {
             let efh = resolved_efh.ok_or(Errno::EBADF)?;
             // Inspect the optional carrier before taking the engine lock.
             // A block-volume barrier takes those locks in that order.
-            let bounded_end = (flags.host_callback
+            let refresh_candidate = flags.host_callback
                 && self.local_linux_request_flags
                 && !self.guest_transport
                 && !self.force_direct_io
@@ -6784,10 +6790,25 @@ impl FuseVfsAdapter {
                 && self.timestamp_policy == TimestampPolicy::NoAtime
                 && write_kind == NodeKind::File
                 && requested_size <= pre_write_size
-                && self.block_volume.lock().is_ok_and(|volume| volume.is_none()))
-                .then_some(requested_size);
+                && !data.is_empty()
+                && self.block_volume.lock().is_ok_and(|volume| volume.is_none());
+            #[cfg(all(test, target_os = "linux"))]
+            if refresh_candidate {
+                let interleave = BEFORE_BUFFERED_WRITE.with(|slot| slot.borrow_mut().take());
+                if let Some(interleave) = interleave {
+                    interleave();
+                }
+            }
             let write_result = {
                 let e = self.engine.lock().unwrap();
+                // SETATTR and dataset replacement can change the extent
+                // after the initial observation. Only this guard covers
+                // both the authoritative write and cache publication.
+                let bounded_end = (refresh_candidate
+                    && e.getattr(InodeId::new(ino), Some(&efh), ctx).is_ok_and(|attr| {
+                        attr.kind == NodeKind::File && attr.posix.size == pre_write_size
+                    }))
+                    .then_some(requested_size);
                 // Capacity admission and allocation tracking are handled by the
                 // engine's CapacityAuthority during write dispatch; the adapter
                 // no longer maintains a parallel reservation lifecycle on
@@ -30688,6 +30709,59 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), fh, 16 * 1024, tail.len() as u32, None)
             .expect("read sparse tail back");
         assert_eq!(tail_readback, tail);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn overwrite_refresh_rechecks_extent_when_setattr_interleaves() {
+        const PAGE: usize = 4096;
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let adapter = Arc::new(adapter.with_writeback_cache_disabled()
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_local_linux_request_flags()
+            .with_local_read_cache_retention(false));
+        let ctx = root_ctx();
+        let (inode, writer, _) = create_adapter_file_handle(
+            &adapter, &ctx, b"refresh-extent", libc::O_RDWR as u32,
+        );
+        let ino = inode.get();
+        let body = vec![0x42; 128 * PAGE];
+        adapter.dispatch_write(&ctx, ino, writer, 0, &body, 0).unwrap();
+        let reader = adapter.dispatch_open(&ctx, ino, libc::O_RDONLY as u32).unwrap().adapter_fh;
+        let interrupted = Arc::clone(&adapter);
+        BEFORE_BUFFERED_WRITE.with(|slot| {
+            assert!(slot.borrow_mut().replace(Box::new(move || {
+                let ctx = root_ctx();
+                let mut resize = SetAttr::new();
+                resize.valid = FATTR_SIZE | FATTR_FH;
+                resize.size = (80 * PAGE) as u64;
+                let resized = interrupted.dispatch_setattr(&ctx, 1, ino, &resize, Some(writer)).unwrap();
+                assert_eq!(resized.attr.size, resize.size);
+                // Return to eight existing windows while the old write
+                // observation is still pending. These reads use the real
+                // adapter fill path against the shortened file.
+                for _ in 0..3 {
+                    for page in [64, 69, 66, 71, 68, 65, 70, 67] {
+                        assert_eq!(interrupted.dispatch_read(&ctx, ino, reader,
+                            (page * PAGE) as i64, PAGE as u32, None).unwrap(), vec![0x42; PAGE]);
+                    }
+                }
+                let now = interrupted.page_cache.lock().unwrap().sample();
+                assert_eq!(serde_json::to_value(now.residency).unwrap()["cluster_windows"], 8);
+            })).is_none());
+        });
+        // This was an overwrite of the original file but extends the
+        // current file. The old guard would keep the disjoint cluster.
+        let offset = (96 * PAGE) as i64;
+        let flags = WriteDispatchFlags { write: 0, request_open: libc::O_RDWR as u32, host_callback: true };
+        assert_eq!(adapter.dispatch_write_with_request_flags(&ctx, ino, writer, offset,
+            b"new", flags).unwrap(), 3);
+        let after = adapter.page_cache.lock().unwrap().sample();
+        assert_eq!(serde_json::to_value(after.residency).unwrap()["windows"], 0);
+        assert_eq!(serde_json::to_value(after.activity).unwrap()["invalidations"], 1);
+        assert_eq!(adapter.dispatch_read(&ctx, ino, reader, (80 * PAGE) as i64,
+            PAGE as u32, None).unwrap(), vec![0; PAGE]);
+        assert_eq!(adapter.dispatch_read(&ctx, ino, reader, offset, PAGE as u32, None).unwrap(), b"new");
     }
 
     #[test]

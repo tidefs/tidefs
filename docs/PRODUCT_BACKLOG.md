@@ -32527,9 +32527,11 @@ verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
 TideFS hit on every reopened read but took longer per write–sync–read
 cycle than OpenZFS and kernel CephFS in both runs.
 
-**Taken — session 1550, fence the extent for cached overwrite refresh.**
-Recheck file size under the same owner lock as the write and refresh.
-Keep eviction when the current extent does not contain the accepted range.
+**Recheck the file extent before refreshing cached overwrite bytes.**
+The adapter test shrinks a file and repopulates its packed windows after
+the writer's initial size observation. The accepted write grows the new
+extent, evicts the packed entry, and reads back the new hole and data.
+Mounted refresh and rollback checks also pass.
 
 **Refresh complete cached files after bounded overwrites.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-complete-file-refresh-after-an-overwrite)

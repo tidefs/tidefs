@@ -825,9 +825,12 @@ OpenZFS, and label any concurrency ceiling observed only in a unit test.
 
 On a local Linux FUSE root, an ordinary buffered write can leave a
 complete or plain packed owner-cache entry in place. Require a fully
-accepted write within the size the serialized callback observed.
-Exclude append, direct I/O, writeback, strict mode, guest transport,
-attached datasets, and block-volume mirrors.
+accepted write within the initially observed file size. Recheck that
+size and the file kind under the same owner lock that covers the write
+and cache publication. A changed size or failed recheck disables refresh;
+it does not turn an otherwise valid write into an error. Exclude append,
+direct I/O, writeback, strict mode, guest transport, attached datasets,
+and block-volume mirrors.
 
 For a complete file, replace the accepted subrange in place for writes
 up to 16 KiB, and require the entire write to fit the cached extent.
