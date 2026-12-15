@@ -31554,6 +31554,11 @@ the Pool- and host-credit controls waited for release. Pool status counted
 the two pending workers as they finished independently, and both files
 returned exact bytes. This does not qualify mixed-load throughput.
 
+**Taken — session 1550, opt-in io_uring transport for fixed local FUSE.**
+Keep the existing dispatcher and owner cache. Compare the Linux ring
+with `/dev/fuse` on the same kernel, and qualify bounded buffers, the
+legacy control path, failure, and teardown. Do not enable it by default.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
