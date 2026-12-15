@@ -61552,12 +61552,24 @@ and found no journal recovery required. See the [dual-quorum check](../gateware/
 This verifies clean handback in the LiteX model, not crash replay or a
 physical link.
 
-**Taken — snajpagent a9a267b5: recover journaled ext4 after quorum card guest loss.**
-Cut the Linux guest after a synced rename without unmounting ext4. Keep
-the card and owners alive long enough to drain both functions and return
-the exact grants. A cold guest with distinct holders must find ext4 still
-needs recovery, replay its journal, and verify both copies of the file.
-Do not treat this as FPGA or voter power-loss recovery.
+**Journal replay after abrupt guest loss on quorum virtio-blk.** On
+`tidefs/tidefs@f4da273895`, the LiteX carrier killed Linux 7.3.8 after a
+synced ext4 rename, without unmounting the block volume. The guest had
+already unmounted its virtio-fs source. Both functions drained and the
+owners returned the exact grants. With distinct holders, the cold guest
+found the renamed file absent in an `ro,noload` mount; after Linux
+replayed the journal, both copies matched the expected bytes and ext4
+no longer required recovery. Both successor grants also returned. Run
+the [guest-loss check](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+with `--litex-card-guest-loss`. This does not qualify FPGA or voter power loss.
+
+**Open: quorum virtio-fs recovery after abrupt guest loss.** A separate
+run left virtio-fs mounted at the same guest cut. The file owner correctly
+refused clean handback without `FUSE_DESTROY`, even after the platform
+drained the function. The lost-receipt recovery command cannot create the
+missing drain checkpoint. Provide a fenced recovery path that preserves
+the exact grant and refuses any unresolved edit. Do not waive clean
+unmount or treat guest exit alone as a fence.
 
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
