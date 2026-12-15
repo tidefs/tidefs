@@ -8343,12 +8343,13 @@ fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn live_filesystem_destroy_reports_read_only_pool() {
+fn live_dataset_destroy_reports_read_only_pool() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-destroy-read-only");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     let victim = format!("{}/victim", pool.name);
     let sibling = format!("{}/sibling", pool.name);
+    let volume = format!("{}/volume", pool.name);
     for path in [&pool.name, &victim, &sibling] {
         success(
             ctl()
@@ -8358,16 +8359,21 @@ fn live_filesystem_destroy_reports_read_only_pool() {
                 .unwrap(),
         );
     }
-    let identity = |pool: &Pool<'_>, path: &str| {
+    let volume_id = json(
+        ctl()
+            .args(["volume", "create", &volume, "--size", "1MiB", "--devices"])
+            .arg(&pool.member),
+    )["id"].clone();
+    let identity = |pool: &Pool<'_>, kind: &str, path: &str| {
         json(
             ctl()
-                .args(["filesystem", "get", path, "identity.guid", "--devices"])
+                .args([kind, "get", path, "identity.guid", "--devices"])
                 .arg(&pool.member),
         )["value"]
             .clone()
     };
-    let victim_id = identity(&pool, &victim);
-    let sibling_id = identity(&pool, &sibling);
+    let victim_id = identity(&pool, "filesystem", &victim);
+    let sibling_id = identity(&pool, "filesystem", &sibling);
 
     for options in [&["--read-only"][..], &[][..]] {
         if options.is_empty() {
@@ -8393,37 +8399,28 @@ fn live_filesystem_destroy_reports_read_only_pool() {
                 .finalize()
         };
         let before = digest();
-        let output = ctl()
-            .args(["filesystem", "destroy", &victim])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("filesystem destroy: imported Pool is read-only"),
-            "{output:?}"
-        );
-        let output = ctl()
-            .args(["filesystem", "destroy", &victim, "--force", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let refusal: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(refusal["ok"], false, "{refusal}");
-        assert_eq!(refusal["operation"], "destroy", "{refusal}");
-        assert_eq!(
-            refusal["error"], "filesystem destroy: imported Pool is read-only",
-            "{refusal}"
-        );
-        assert!(
-            refusal.get("id").is_none() && refusal.get("destroyed_entries").is_none(),
-            "{refusal}"
-        );
+        for (kind, path) in [("filesystem", &victim), ("volume", &volume)] {
+            let reason = format!("{kind} destroy: imported Pool is read-only");
+            let output = ctl().args([kind, "destroy", path]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(&reason), "{output:?}");
+            let output = ctl().args([kind, "destroy", path, "--force", "--json"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let refusal: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(refusal["ok"], false, "{refusal}");
+            assert_eq!(refusal["operation"], "destroy", "{refusal}");
+            assert_eq!(refusal["error"], reason, "{refusal}");
+            assert!(
+                refusal.get("id").is_none() && refusal.get("destroyed_entries").is_none(),
+                "{refusal}"
+            );
+        }
         assert_eq!(digest(), before, "refused destroy changed the member");
         pool.export();
-        assert_eq!(identity(&pool, &victim), victim_id);
-        assert_eq!(identity(&pool, &sibling), sibling_id);
+        assert_eq!(identity(&pool, "filesystem", &victim), victim_id);
+        assert_eq!(identity(&pool, "filesystem", &sibling), sibling_id);
+        assert_eq!(identity(&pool, "volume", &volume), volume_id);
     }
 
     success(
@@ -8442,10 +8439,12 @@ fn live_filesystem_destroy_reports_read_only_pool() {
     pool.mount_again(&[]);
     let receipt = json(ctl().args(["filesystem", "destroy", &victim]));
     assert_eq!(receipt["id"], victim_id, "{receipt}");
+    let receipt = json(ctl().args(["volume", "destroy", &volume]));
+    assert_eq!(receipt["id"], volume_id, "{receipt}");
     pool.export();
     let inventory = json(
         ctl()
-            .args(["filesystem", "list", "--pool", &pool.name, "--devices"])
+            .args(["dataset", "list", "--pool", &pool.name, "--devices"])
             .arg(&pool.member),
     );
     assert!(
@@ -8453,9 +8452,9 @@ fn live_filesystem_destroy_reports_read_only_pool() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["name"] == victim)
+            .any(|row| row["name"] == victim || row["name"] == volume)
     );
-    assert_eq!(identity(&pool, &sibling), sibling_id);
+    assert_eq!(identity(&pool, "filesystem", &sibling), sibling_id);
 }
 
 #[test]
