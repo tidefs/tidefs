@@ -20413,9 +20413,11 @@ impl PoolDatasetOwner {
             let pool = self.store.pool_mut();
             let key = keyspace.orphan_index();
             if pool.raw_primary_store().contains_key(key) {
-                if matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1) {
-                    // Clearing only the primary leaves a live receipt and a
-                    // recovery marker on the other replica.
+                if pool.has_single_raw_filesystem_intent_lane()
+                    || matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
+                {
+                    // Clearing only the payload leaves the Pool receipt live,
+                    // even when there is no second copy of the marker.
                     pool.delete(DeviceIoClass::Data, key)?;
                 } else {
                     let _ = pool.raw_primary_store_mut().delete(key);
