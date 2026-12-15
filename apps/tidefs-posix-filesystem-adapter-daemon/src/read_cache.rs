@@ -1614,22 +1614,25 @@ impl ReadCache {
         if *donor == recipient || self.data.len() < 2 {
             return false;
         }
-        // Continue past a hot or undersized prefix on later probes, without
-        // moving the local clock hand or consuming any second chances.
+        // Advance the donor cursor without moving its local clock or
+        // consuming chances. Price nearby cold candidates in one governor turn.
         let len = self.order.len();
-        let Some(index) = (0..len.min(8)).find_map(|_| {
-            let index = self.next_candidate % len;
-            self.next_candidate = index + 1;
-            let entry = &self.data[&self.order[index]];
-            (entry.chances == 0 && (growth..=max_victim).contains(&entry.bytes.len())).then_some(index)
-        }) else {
+        let next = &mut self.next_candidate;
+        let order = &self.order;
+        let data = &self.data;
+        let victims = (0..len.min(8)).filter_map(|_| {
+            let index = *next % len;
+            *next = index + 1;
+            let entry = &data[&order[index]];
+            let bytes = entry.bytes.len();
+            (entry.chances == 0 && (growth..=max_victim).contains(&bytes))
+                .then_some((index, bytes as u64))
+        });
+        let Some(index) = governor.exchange_cold_data(*donor, recipient, growth as u64, victims) else {
             return false;
         };
         let ino = self.order[index];
         let bytes = self.data[&ino].bytes.len();
-        if !governor.exchange_cold_data(*donor, recipient, bytes as u64, growth as u64) {
-            return false;
-        }
         self.order.remove(index);
         self.next_candidate = index;
         self.discard(ino).expect("queue tracks resident entries");

@@ -1799,7 +1799,11 @@ rotation as controls.
 For a window, skip cold victims larger than twice the
 net growth, including table charges and local replacement credit. The
 owner still tries at most four mounts and eight entries per mount.
-A scan, a busy donor or a failed exchange leaves resident copies intact.
+One governor turn checks the cold candidates from a donor in probe order.
+Skip a candidate if losing the whole entry would leave that donor smaller
+than the recipient after the refill. Move credit for the first candidate
+that satisfies both budgets. A busy donor, a scan or a failed exchange
+leaves resident copies intact.
 No capacity is reserved between misses.
 
 A header starts on page zero, just like a complete file. Keep the copy type

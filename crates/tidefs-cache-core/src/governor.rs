@@ -1206,37 +1206,36 @@ impl Governor {
         Ok(())
     }
 
-    /// Reassign already funded data bytes between two mounts of this Pool.
-    /// Both caches are locked by the caller. A single cold entry must fund
-    /// all growth and leave its donor at least as large as the recipient.
-    /// Surplus stays charged to the donor until the caller drops the copy.
-    pub fn exchange_cold_data(
+    /// Reassign funded data bytes between two mounts of this Pool.
+    /// Both caches are locked by the caller, which supplies a bounded sequence
+    /// of cold victims. Pick the first one that funds all growth and leaves
+    /// its donor at least as large as the recipient. The caller drops that
+    /// copy before releasing any surplus.
+    pub fn exchange_cold_data<T>(
         &self,
         donor: BudgetPartitionKey,
         recipient: BudgetPartitionKey,
-        victim: u64,
         growth: u64,
-    ) -> bool {
-        if donor == recipient || growth == 0 || growth > victim {
-            return false;
+        victims: impl Iterator<Item = (T, u64)>,
+    ) -> Option<T> {
+        if donor == recipient || growth == 0 {
+            return None;
         }
-        let Ok(mut inner) = self.inner.try_lock() else {
-            return false;
-        };
+        let mut victims = victims.peekable();
+        victims.peek()?;
+        let mut inner = self.inner.try_lock().ok()?;
         let idx = Self::category_index(BudgetCategory::DataCache);
         let available = Self::partition_used_locked(&inner, donor, idx);
         let current = Self::partition_used_locked(&inner, recipient, idx);
-        let Some(next) = current.checked_add(growth) else {
-            return false;
-        };
-        if next > Self::partition_limit_locked(&inner, recipient, idx).limit
-            || next > available.saturating_sub(victim)
-        {
-            return false;
+        let next = current.checked_add(growth)?;
+        if next > Self::partition_limit_locked(&inner, recipient, idx).limit {
+            return None;
         }
+        let max_victim = available.checked_sub(next)?;
+        let (victim, _) = victims.find(|(_, bytes)| (growth..=max_victim).contains(bytes))?;
         inner.partitions.entry(recipient).or_default().categories[idx].used = next;
         inner.partitions.get_mut(&donor).expect("funded donor").categories[idx].used -= growth;
-        true
+        Some(victim)
     }
 
     /// Move an already-admitted allocation between categories while preserving
@@ -2340,6 +2339,22 @@ mod tests {
     use tidefs_types_incremental_job_core::{
         Checkpoint, CursorState, JobError, JobId, JobKind, JobProgress, StepResult, WorkBudget,
     };
+
+    #[test]
+    fn cold_exchange_skips_unfundable_victim_without_changing_refused_charges() {
+        let budget = Governor::mounted_read_cache();
+        let cat = BudgetCategory::DataCache;
+        let (donor, recipient) = ([1; 16].into(), [2; 16].into());
+        budget.admit_for_partition(donor, cat, 216).unwrap();
+        budget.admit_for_partition(recipient, cat, 64).unwrap();
+        let used = || (budget.partition_used(donor, cat), budget.partition_used(recipient, cat), budget.category_used(cat));
+        assert_eq!(budget.exchange_cold_data(donor, recipient, 68, [(0, 96), (2, 44)].into_iter()), None);
+        assert_eq!(used(), (216, 64, 280));
+        assert_eq!(budget.exchange_cold_data(donor, recipient, 68, [(0, 96), (1, 76), (2, 44)].into_iter()), Some(1));
+        assert_eq!(used(), (148, 132, 280));
+        budget.release_for_partition(donor, cat, 76 - 68);
+        assert_eq!(used(), (140, 132, 272));
+    }
 
     fn test_config() -> GovernorConfig {
         GovernorConfig::default()

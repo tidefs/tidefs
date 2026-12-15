@@ -2058,6 +2058,18 @@ In both runs, check for two 96 KiB donor evictions, two hits after a
 sibling unmounts and a drop in group capacity from 12 to 8. After
 reimport, check that both lists are empty before the first read.
 
+### Choose a fundable cold sibling victim
+
+Run `fundable-cold.py TIDEFSCTL SCRATCH` in a fresh private runtime.
+The fixture fills the Pool through four mounted datasets. A 96 KiB
+cold copy could fund the requested growth but would leave its donor
+smaller than the recipient. The next 76 KiB copy fits both constraints.
+The first read records demand without evicting either copy. The next
+read should transfer 69,640 bytes, evict only the smaller copy, and
+leave both unrelated datasets unchanged. The next read hits the owner
+cache with exact bytes. Use `--control` with `tidefs/tidefs@f7fe9509c0`
+to reproduce one failed retry before the same transfer.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare

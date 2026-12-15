@@ -1998,3 +1998,34 @@ Proof. reflexivity. Qed.
 Print Assumptions buffered_worker_preserves_eof.
 Print Assumptions revoked_buffered_worker_cannot_fill.
 Print Assumptions writable_buffered_read_stays_inline.
+
+(* Candidate filtering runs under the donor cache guard. The governor
+   checks the post-transfer balance for the whole discarded copy, not
+   just the credit moved to the recipient. *)
+Definition cold_victim_fundable donor used limit growth victim :=
+  (growth <=? victim) && (used + growth <=? limit) &&
+  (used + growth + victim <=? donor).
+
+Definition select_cold_victim donor used limit growth victims :=
+  find (cold_victim_fundable donor used limit growth) (firstn 8 victims).
+
+Theorem selected_cold_victim_preserves_balance donor used limit growth victims victim :
+  select_cold_victim donor used limit growth victims = Some victim ->
+  In victim (firstn 8 victims) /\ growth <= victim /\
+  used + growth <= limit /\ used + growth <= donor - victim.
+Proof.
+  unfold select_cold_victim. intro Found.
+  apply find_some in Found as [Member Valid].
+  unfold cold_victim_fundable in Valid. repeat rewrite andb_true_iff in Valid.
+  destruct Valid as [[Enough Limit] Balance].
+  apply Nat.leb_le in Enough, Limit, Balance. intuition lia.
+Qed.
+
+Theorem skip_unfundable_cold_copy donor used limit growth large small rest :
+  cold_victim_fundable donor used limit growth large = false ->
+  cold_victim_fundable donor used limit growth small = true ->
+  select_cold_victim donor used limit growth (large :: small :: rest) = Some small.
+Proof. unfold select_cold_victim; cbn [firstn find]; now intros -> ->. Qed.
+
+Print Assumptions selected_cold_victim_preserves_balance.
+Print Assumptions skip_unfundable_cold_copy.
