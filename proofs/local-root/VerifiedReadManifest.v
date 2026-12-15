@@ -86,3 +86,38 @@ Proof.
 Qed.
 
 Print Assumptions fixed_buffered_manifest_reply_uses_exact_pin.
+
+(* The owner observes the charge carried by its actual slot. The governor
+   snapshot comes from the same owner turn; a slot cannot change partitions
+   between the two observations. *)
+Definition manifest_charge (slot : option (Selection * nat)) :=
+  match slot with
+  | Some (key, bytes) => Some (dataset key, bytes)
+  | None => None
+  end.
+
+Definition manifest_partition_charge slot partition :=
+  match manifest_charge slot with
+  | Some (owner, bytes) => if owner =? partition then bytes else 0
+  | None => 0
+  end.
+
+Theorem no_manifest_charge_without_slot partition :
+  manifest_partition_charge None partition = 0.
+Proof. reflexivity. Qed.
+
+Theorem retained_charge_belongs_to_selected_dataset key bytes partition :
+  manifest_partition_charge (Some (key, bytes)) partition <> 0 ->
+  partition = dataset key /\ manifest_partition_charge (Some (key, bytes)) partition = bytes.
+Proof.
+  cbn. destruct (dataset key =? partition) eqn:E; [|congruence].
+  apply Nat.eqb_eq in E. auto.
+Qed.
+
+Theorem manifest_charge_does_not_add_to_governor key bytes other :
+  manifest_partition_charge (Some (key, bytes)) (dataset key) <= bytes + other.
+Proof. cbn. rewrite Nat.eqb_refl. apply Nat.le_add_r. Qed.
+
+Print Assumptions no_manifest_charge_without_slot.
+Print Assumptions retained_charge_belongs_to_selected_dataset.
+Print Assumptions manifest_charge_does_not_add_to_governor.

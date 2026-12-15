@@ -4195,7 +4195,9 @@ fn pool_status(
     let read_stats = cache_report.as_ref().and_then(|report| report.reads.as_ref());
     let read_sampling = cache_report.as_ref().map(|report| report.read_sampling);
     let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
-    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats, release_debt) = match admin {
+    use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
+        data_rows, buffered_manifest, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -4207,13 +4209,20 @@ fn pool_status(
                 owner.status_statfs()
                     .map_err(|errno| format!("live owner statfs failed with {errno:?}"))
             });
+            let budget = pool_owner.read_cache_budget().0;
+            // The same owner turn keeps manifest install/eviction from racing
+            // either the observed slot or the governor's dataset rows.
+            let buffered_manifest = owner.buffered_read_manifest_charge();
+            let data_rows = budget.partition_pressure_states(DataCache);
             (
                 owner.pool_topology_status(),
                 owner.mutation_requires_reopen(),
                 statfs,
                 owner.pool_runtime().physical_capacity(),
-                Some(pool_owner.read_cache_budget().0),
+                Some(budget),
                 Some(owner.inode_arc_stats()),
+                data_rows,
+                buffered_manifest,
                 owner.pool_runtime().volume_reclaim_debt(),
             )
         }
@@ -4225,6 +4234,8 @@ fn pool_status(
                 None,
                 runtime.physical_capacity(),
                 None,
+                None,
+                Vec::new(),
                 None,
                 runtime.volume_reclaim_debt(),
             ),
@@ -4248,14 +4259,16 @@ fn pool_status(
         .as_ref()
         .map(|result| result.as_ref().map_err(String::as_str));
     let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
-    use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
+    let inode_rows = read_cache_budget.as_ref().map(|budget| budget.partition_pressure_states(InodeState));
     let cache_status = |category| read_cache_budget.as_ref().map(|budget| {
-        // All rows come from one lock acquisition. The policy limits are
-        // fixed for the life of this Pool owner.
-        let rows = budget.partition_pressure_states(category);
+        let rows = if category == DataCache { data_rows.as_slice() } else { inode_rows.as_deref().unwrap_or(&[]) };
         let used = rows.iter().map(|row| row.used).sum::<u64>();
         (used, budget.category_cap(category), budget.partition_protected_limit(category), rows)
     });
+    let pool_manifest_bytes = buffered_manifest.map_or(0, |(_, bytes)| bytes);
+    let dataset_manifest_bytes = |partition| {
+        buffered_manifest.filter(|(dataset, _)| *dataset == partition).map_or(0, |(_, bytes)| bytes)
+    };
     #[cfg(feature = "block-volume")]
     let attachments = match block_export.state.try_lock() {
         Ok(state) => state.active.iter().map(|(name, attachment)| {
@@ -4300,6 +4313,7 @@ fn pool_status(
                 // another engine's gauges for a dataset missing at sample time.
                 if category == DataCache {
                     let active = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes()));
+                    dataset["buffered_manifest_bytes"] = json!(dataset_manifest_bytes(row.partition));
                     dataset["mount_activity"] = json!(active.map(|s| s.activity));
                     dataset["mount_residency"] = json!(active.map(|s| s.residency));
                     dataset["mount_history"] = json!(active.map(|s| s.history));
@@ -4314,12 +4328,13 @@ fn pool_status(
             });
             status[name]["datasets"] = serde_json::Value::Array(datasets);
             if category == DataCache {
+                status[name]["buffered_manifest_bytes"] = json!(pool_manifest_bytes);
                 status[name]["sampling"] = json!(read_sampling);
                 status[name]["activity"] = json!(read_stats.map(|s| s.pool.activity));
                 status[name]["residency"] = json!(read_stats.map(|s| s.pool.residency));
                 status[name]["history"] = json!(read_stats.map(|s| s.pool.history));
                 status[name]["uncharged_history"] = read_stats.map_or(serde_json::Value::Null, |stats| {
-                    serde_json::Value::Array(stats.uncharged_history(&rows).map(|(key, sample)| json!({
+                    serde_json::Value::Array(stats.uncharged_history(rows).map(|(key, sample)| json!({
                         "dataset_id": key.to_string(), "mount_history": sample.history,
                         "mount_activity": sample.activity,
                     })).collect())
@@ -4373,6 +4388,7 @@ fn pool_status(
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
             let arc = inode_stats.as_ref().filter(|_| category == InodeState);
             if category == DataCache {
+                let _ = write!(text, "\n    buffered manifest: {pool_manifest_bytes} bytes");
                 if let Some(sample) = read_sampling {
                     let _ = write!(text, "\n    cache sampling: sampled_mounts={} unavailable_mounts={} retired_activity_complete={}",
                         sample.sampled_mounts, sample.unavailable_mounts, sample.retired_activity_complete);
@@ -4384,7 +4400,7 @@ fn pool_status(
                     let _ = write!(text, "\n    activity since import: {}", stats.activity);
                     let _ = write!(text, "\n    payload now: {}", stats.residency);
                     let _ = write!(text, "\n    read history: {}", stats.history);
-                    for (key, sample) in report.uncharged_history(&rows) {
+                    for (key, sample) in report.uncharged_history(rows) {
                         let _ = write!(text, "\n    uncharged history {key}: {}", sample.history);
                         let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
                     }
@@ -4412,6 +4428,8 @@ fn pool_status(
                         text.push_str(", active mounts: unavailable\n      mounted payload: unavailable");
                         text.push_str("\n      mounted history: unavailable");
                     }
+                    let bytes = dataset_manifest_bytes(row.partition);
+                    let _ = write!(text, "\n      buffered manifest: {bytes} bytes");
                 } else if let Some(stats) = arc {
                     if let Some(balance) = stats.by_dataset.get(row.partition.as_bytes()) {
                         let _ = write!(text, ", {balance}");

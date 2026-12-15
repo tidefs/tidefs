@@ -290,6 +290,21 @@ Three fault trials plus a run of the committed fixture checked cold
 manifest refusal, chunk refusal with metadata retained, eviction, and
 exact reopen after restoration. The fixture landed at `3128744d9`.
 
+## Inspect buffered manifest residency
+
+On a live read-only import, check `pool status --json` for
+`mounted_read_cache.buffered_manifest_bytes`. The owning dataset row
+reports the same field. The cache total already includes those bytes.
+The ordinary text output shows the charge in the Pool and dataset rows.
+
+Run `buffered-manifest-fault.py TIDEFSCTL SCRATCH --admission reserved`
+as root on a disposable Linux guest with a fresh private tmpfs at
+`/run` and an empty `/run/tidefs`. Run again in a fresh namespace with
+`--admission bypassed`. On Linux 7.0.0-44 the verified manifest cost
+648 bytes with credit. The charge cleared on eviction and started at
+zero after reimport. It stayed zero without credit. Both runs refused
+damaged data and reopened with exact file bytes.
+
 ## Two interleaved files
 
 Keep the one-entry cache. A two-entry trial retained both verified

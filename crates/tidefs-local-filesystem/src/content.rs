@@ -1124,6 +1124,10 @@ impl Drop for BufferedManifestCharge {
 impl BufferedReadManifest {
     const MAX_ENTRY_BYTES: usize = 32 * 1024;
 
+    pub(crate) fn retained_charge(&self) -> Option<(BudgetPartitionKey, u64)> {
+        self.entry.as_ref().map(|entry| (entry._charge.dataset, entry._charge.bytes))
+    }
+
     pub(crate) fn read_range(
         &mut self,
         reader: &MountedContentReadAuthority<'_>,

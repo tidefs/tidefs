@@ -22671,9 +22671,11 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
-**Taken — session 1550, show the buffered manifest charge in live Pool status.**
-Report the retained manifest bytes separately from sampled mount payload,
-using the owning dataset and existing governor.
+**Live Pool status identifies the buffered manifest charge.**
+The [mounted check](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#inspect-buffered-manifest-residency)
+reported 648 bytes in the Pool and its owning dataset. It returned to
+zero on eviction and reimport, and stayed zero without host credit. The
+existing data-cache total already includes those bytes.
 
 **Shipped — charge the read-only FUSE manifest to the mounted RAM budget.**
 The manifest uses the existing Pool and dataset limits. In a Linux FUSE

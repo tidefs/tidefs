@@ -1318,6 +1318,15 @@ come from the governor and remain separate. Zero retained bytes with a
 complete sample means the cache is empty; check
 `mounted_cache_host_admission` to see whether it can retain data.
 
+### Show the buffered manifest charge
+
+`mounted_read_cache.buffered_manifest_bytes` is the charge for the
+Pool-owned buffered manifest slot. The owning dataset row reports the same
+bytes; other rows report zero. `retained_bytes` already includes this
+charge. The owner samples the slot and the data governor rows together.
+The separately sampled mount payload still describes file bytes and tables,
+not the decoded manifest.
+
 ### Show refused files and windows before a first charge
 
 At `tidefs/tidefs@a00ba7722` a dataset could have eight refused files

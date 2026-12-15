@@ -99,14 +99,29 @@ def run(cli, scratch, admission):
             status = json.loads(command(cli, 'pool', 'status', name, '--json', env=env))
             assert status['mounted_cache_host_admission'] == admission, status
             data = status['mounted_read_cache']
-            used = data['retained_bytes']
-            assert data['datasets'] == ([{'dataset_id': '0' * 32, 'retained_bytes': used}] if used else []), data
-            return used
+            manifest_bytes = data['buffered_manifest_bytes']
+            assert 0 <= manifest_bytes <= data['retained_bytes'], data
+            rows = {row['dataset_id']: row for row in data['datasets']}
+            assert sum(row['retained_bytes'] for row in rows.values()) == data['retained_bytes'], data
+            assert sum(row['buffered_manifest_bytes'] for row in rows.values()) == manifest_bytes, data
+            if manifest_bytes:
+                row = rows['0' * 32]
+                assert row['buffered_manifest_bytes'] == manifest_bytes <= row['retained_bytes'], row
+            text = command(cli, 'pool', 'status', name, env=env)
+            line = f'buffered manifest: {manifest_bytes} bytes'
+            assert f'    {line}' in text.splitlines(), text
+            if manifest_bytes:
+                assert f'      {line}' in text.splitlines(), text
+            return manifest_bytes
 
         def probe(path, chunk, damaged=False):
             fd = os.open(path, os.O_RDONLY)
             try:
+                # One advised read per offset, so Linux does not prefetch a
+                # later fault witness or warm the daemon's repeated window.
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
                 offset = chunk * CHUNK
+                os.posix_fadvise(fd, offset, CHUNK, os.POSIX_FADV_DONTNEED)
                 try:
                     data = os.pread(fd, CHUNK, offset)
                 except OSError as error:
@@ -162,7 +177,7 @@ def run(cli, scratch, admission):
                 flip(disk.fileno(), manifest)
                 probe(a, 1)
                 retained = charge()
-                print(f'{admission}: retained {retained} bytes after verified read', flush=True)
+                print(f'{admission}: buffered manifest charged {retained} bytes after verified read', flush=True)
                 if admission == 'bypassed':
                     assert retained == 0
                     flip(disk.fileno(), manifest)
@@ -192,6 +207,7 @@ def run(cli, scratch, admission):
                 probe(a, 7)
             export()
             owner = mount('recovery')
+            assert charge() == 0
             for path, data in files.items():
                 assert path.read_bytes() == data
             export()
