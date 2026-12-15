@@ -321,6 +321,8 @@ def main():
                    help='hold pending rename confirmation before allowing native sync to stop')
     p.add_argument('--fuse-device-preflight', action='store_true',
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
+    p.add_argument('--mount-identity-preflight', action='store_true',
+                   help='refuse an unavailable mount identity before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -364,6 +366,10 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.mount_identity_preflight:
+        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--mount-identity-preflight'])
+        if args != standalone:
+            p.error('--mount-identity-preflight requires its own --mounted run')
     if args.silent_mount_helper and args.lose_mount_channel:
         p.error('choose one mount helper failure')
     if (args.silent_mount_helper or args.lose_mount_channel) and args.unprivileged_holder is None:
@@ -2138,6 +2144,35 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             if args.stop_during_edit:
                 print(f'SIGTERM finished the dispatched write at index {edit[0][0]} before teardown', flush=True)
             print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
+            return
+        if args.mount_identity_preflight:
+            require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                    'mount identity preflight needs a private mount namespace')
+            launcher = args.work / 'refuse-mount-identity'
+            sp.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror',
+                    Path(__file__).with_name('refuse_mount_identity.c'), '-o', launcher], check=True)
+            before = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+            wait_for(lambda: all(tuple(journal_commands(journal(i), committed_only=b)) == before
+                                 for i in SLOTS for b in (True, False)), 'journals did not settle')
+            saved = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            target, argv = mount_cmd(1)
+            state = args.work / 'holder-1'
+            for mode, extra in [('direct', []), ('queued', ['--handoff-timeout', '2'])]:
+                result = sp.run([launcher, args.cli, *argv, *extra], capture_output=True, text=True, timeout=16)
+                require(result.returncode == 1 and mount_identity(target) is None,
+                        f'{mode} mount did not refuse incompatible identity: {result.stderr}')
+                require(not any(state.iterdir()), f'{mode} preflight consumed holder state: {result.stderr}')
+                for i in SLOTS:
+                    check_retry_commands(journal(i), before)
+                    require(fingerprint(seeded[i][1][0]) == saved[i], 'preflight changed a member')
+                require('cannot verify mount target identity: Operation not supported' in result.stderr,
+                        f'{mode} preflight reported the wrong error: {result.stderr}')
+                print(f'{mode} mount refused unavailable identity without a writer request', flush=True)
+            mounted.append(retry := start_mount(1))
+            require((retry[0] / 'source').read_bytes() == DATA, 'compatible retry read different bytes')
+            sp.run(['umount', '-c', retry[0]], check=True, timeout=10)
+            require(retry[1].wait(timeout=15) == 0, 'compatible retry did not return')
+            print('same holder incarnation mounted, read exact bytes, and returned its grant', flush=True)
             return
         if args.fuse_device_preflight:
             bogus_device = args.work / 'not-a-fuse-device'

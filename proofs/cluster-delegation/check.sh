@@ -19,6 +19,7 @@ set -- "$@" size_report_before_return exact_refusal_silences_size_report
 set -- "$@" full_pipe_preserves_stopped_mount_return
 set -- "$@" unusable_fuse_device_sends_no_writer_request mounted_device_requires_second_check
 set -- "$@" fuse_open_failure_sends_no_writer_request
+set -- "$@" unverified_mount_target_sends_no_writer_request
 set -- "$@" replaced_mountpoint_refuses_attachment_and_permits_idle_return
 set -- "$@" native_mount_needs_empty_post_view_directory_and_clear_stop
 set -- "$@" bind_cover_refuses_attachment_and_permits_idle_return

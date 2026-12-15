@@ -56601,9 +56601,10 @@ holder refused the cover and returned the unused grant. The cover remained
 in place while a successor read the exact bytes and returned its own grant.
 The check does not close the race between the observation and attachment.
 
-**Taken — session 6952, verify clustered FUSE target identity before requesting a grant.**
-Reject a host that cannot verify the mount target without consuming holder
-state; retain the final post-quorum identity check.
+The [target identity preflight](../validation/clustered-filesystem/README.md#refuse-an-unverifiable-mount-target)
+refuses direct and queued mounts before requesting a writer if the local
+host cannot verify the mount target. Holder state and voter journals stay
+unchanged. The final post-quorum identity check still rejects a bind cover.
 
 The [pre-mount quorum check](../validation/clustered-filesystem/README.md#enrolled-voters)
 now names the failed check and first failed route when available. The

@@ -193,6 +193,17 @@ these checks, `/dev/null` and a permission-denied FUSE node still caused
 a queue and withdrawal. A successful open does not prove that the mount
 will succeed or that the device will stay available during handoff.
 
+### Refuse an unverifiable mount target
+
+Run `--mounted --mount-identity-preflight` in a private Linux namespace.
+The fixture makes the mount identity query fail with `EOPNOTSUPP` for
+the holder, without blocking ordinary metadata calls. The old CLI
+created holder state, acquired grant 1, and returned it at index 6.
+With preflight, both direct and queued mounts fail before changing
+holder state, voter journals, or member bytes. The same holder incarnation
+then mounts without the restriction, reads the exact bytes, and returns
+its grant. The post-quorum identity check still rejects a bind cover.
+
 <a id="lost-direct-grant"></a>
 **Recover after losing every acquisition reply.** Run `voter.py` with
 `--recover-lost-grant` to drop the direct acquisition replies while still

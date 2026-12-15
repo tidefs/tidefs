@@ -143,7 +143,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             "need an empty mountpoint outside the holder state directory",
         ));
     }
-    tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_device()?;
+    tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_mount(&path, &target)?;
     // Keep signal delivery blocked across acquisition, the request loop, and
     // the authenticated return. Do not lose a stop between those phases.
     let signals = HandoffSignals::new()?;

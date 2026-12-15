@@ -816,8 +816,13 @@ pub struct QuorumMountReport {
 
 const FUSE_DEVICE: &str = "/dev/fuse";
 
-/// Verify that the Linux FUSE character device opens read/write.
-pub fn check_quorum_fuse_device() -> io::Result<()> {
+/// Verify local device access and mount target identity before requesting a writer.
+pub fn check_quorum_fuse_mount(path: &Path, original: &fs::File) -> io::Result<()> {
+    check_fuse_device()?;
+    check_fuse_target_identity(path, original)
+}
+
+fn check_fuse_device() -> io::Result<()> {
     check_fuse_path()?;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -859,6 +864,43 @@ fn check_fuse_identity(device: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+fn check_fuse_target_identity(path: &Path, original: &fs::File) -> io::Result<()> {
+    use rustix::fs::{statx, AtFlags, FileType, StatxFlags, CWD};
+
+    let mask = StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID;
+    let cannot_verify = |error: rustix::io::Errno| {
+        let error = io::Error::from(error);
+        io::Error::new(error.kind(), format!("cannot verify mount target identity: {error}"))
+    };
+    let expected = statx(original, "", AtFlags::EMPTY_PATH, mask).map_err(cannot_verify)?;
+    let current = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, mask).map_err(cannot_verify)?;
+    if expected.stx_mask & mask.bits() != mask.bits()
+        || current.stx_mask & mask.bits() != mask.bits()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot verify mount target identity: statx did not report inode, type and mount ID",
+        ));
+    }
+    if FileType::from_raw_mode(current.stx_mode.into()) != FileType::Directory
+        || expected.stx_dev_major != current.stx_dev_major
+        || expected.stx_dev_minor != current.stx_dev_minor
+        || expected.stx_ino != current.stx_ino
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount directory changed before attachment",
+        ));
+    }
+    if expected.stx_mnt_id != current.stx_mnt_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount identity changed before attachment",
+        ));
+    }
+    Ok(())
+}
+
 /// The blocking FUSE session returns only after the mount has stopped.
 /// Caller retains the queue and can then perform an authenticated return.
 pub fn run_quorum_mount(
@@ -869,8 +911,6 @@ pub fn run_quorum_mount(
     report: &mut QuorumMountReport,
     signals: &HandoffSignals,
 ) -> io::Result<()> {
-    use rustix::fs::{statx, AtFlags, FileType, StatxFlags, CWD};
-
     *report = QuorumMountReport::default();
     // The device may have changed during handoff.
     check_fuse_path()?;
@@ -906,33 +946,7 @@ pub fn run_quorum_mount(
     // Compare with the pinned path after the quorum wait. Mount ID also
     // distinguishes a bind cover of the same inode. The kernel still
     // looks up the pathname again when it attaches FUSE.
-    let mask = StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID;
-    let expected = statx(original, "", AtFlags::EMPTY_PATH, mask)?;
-    let current = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, mask)?;
-    if expected.stx_mask & mask.bits() != mask.bits()
-        || current.stx_mask & mask.bits() != mask.bits()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "cannot verify mount target identity: statx did not report inode, type and mount ID",
-        ));
-    }
-    if FileType::from_raw_mode(current.stx_mode.into()) != FileType::Directory
-        || expected.stx_dev_major != current.stx_dev_major
-        || expected.stx_dev_minor != current.stx_dev_minor
-        || expected.stx_ino != current.stx_ino
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "mount directory changed before attachment",
-        ));
-    }
-    if expected.stx_mnt_id != current.stx_mnt_id {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "mount identity changed before attachment",
-        ));
-    }
+    check_fuse_target_identity(path, original)?;
     let adapter = Adapter::new(
         queue,
         runtime,
