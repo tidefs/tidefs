@@ -38050,6 +38050,13 @@ Guest b851 combined source `85e33dd6193c4241c55d63347cfd16864ce5a945`:
   3+3 run, checkset
   `e03328169e7d99ce5c94d9641ecebe289854313641e359e5b22038c244656bbb`.
 
+**Taken — session b851, `generic/005` lower I/O attribution.** On the
+same kernel, CLI and tested symlink module, bracket the unchanged
+xfstests row with lower-device counters on native VFS and ext4. Measure
+stable write and flush load without changing member selection, the
+publication protocol, or the test. Use the result to bound, not infer,
+the contribution of the current publisher to the missed timing gate.
+
 **Native ordinary VFS removes the last name of an existing symlink.**
 The shared signed unlink publishes the new directory, inode membership and
 byte accounting before success. An open nofollow handle retains the exact
