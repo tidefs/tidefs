@@ -6847,9 +6847,15 @@ handoff on the same off-owner implementation refilled 87/90 MiB in both
 orders, below the 8 MiB gain required by the fixture. The mandatory extra
 turn was not enough to explain the shortfall. Keep payload checks under
 the owner. [Separate worker admission, durable handoff, and inventory reuse](design/pool-writeback-and-reuse.md#measure-detached-reclaim-before-moving-it-into-writer-admission)
-before testing a pressure hint. Do not extend the stock singleton write
-admission hook in this slice. Reclaim latency, remaining abandoned objects,
-larger manifests, and native admission remain open. No production reclaim
+before testing a pressure hint. The original worker's diagnostic runs
+verified 61 and 129 handoffs before refill under paced syncs; the first
+inventory installs that dropped retirement records came 17.7 and 15.7
+seconds into refill. With 30 seconds idle, 129 handoffs still preceded
+refill but the first inventory install waited until refill. No funding
+refusal was observed. Measure what delays inventory installation before
+adding a writer retry. Do not extend the stock singleton admission hook
+in this slice. Reclaim latency, remaining abandoned objects, larger
+manifests, and native admission remain open. No production reclaim
 behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux

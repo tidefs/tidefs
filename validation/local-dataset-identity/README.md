@@ -508,3 +508,26 @@ missed the 8 MiB gate. Removing the mandatory extra turn was not enough;
 these runs did not measure how often reacquisition succeeded or which
 phase limited refill. Keep the existing worker rather than adopting
 either off-owner trial.
+
+A diagnostic build of the original worker at `fa899b0782` distinguished
+verified deletion from allocation reuse. It logged completed handoffs,
+failed funding checks, and raw inventory installations without changing
+eligibility, batch sizes, or scheduling. The fixture marked the transition
+to refill in the same clock as the worker trace.
+
+| Pair | Payload bytes retired before refill | First inventory install after refill started | Raw retirement records dropped at that install | Keep / destroy refill (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Loaded, keep first | 7,998,076 | 17.683 s | 279 | 87 / 101 |
+| Loaded, destroy first | 16,787,455 | 15.674 s | 387 | 87 / 103 |
+| Idle | 16,787,455 | 9.961 s | 387 | 98 / 109 |
+
+Before refill, the destroy arms had verified 61, 129, and 129 object
+handoffs, respectively. The first loaded arm verified 32 more handoffs
+during refill. None logged a funding refusal. The first inventory install
+in each destroy arm increased contiguous append credit, but neither a
+handoff nor the number of records dropped measures writable file bytes.
+The keep arms logged no inventory installation. All three pairs passed
+the refill gate and preserved their witnesses. The trace did not record
+polls that could not acquire the owner, or why an earlier inventory
+installation did not run. It does not explain the earlier off-owner
+failures or qualify a change to admission.
