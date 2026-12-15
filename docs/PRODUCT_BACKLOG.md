@@ -56295,6 +56295,10 @@ ordinary public unmount, retiring the hidden original still detached a
 replacement on the placeholder. A private guard hid the propagated
 original at setup. Exact teardown remains open.
 
+**Taken — session 6952, document native clustered FUSE shutdown and recovery.**
+Explain ordinary unmount, pathname reuse, reservation status and exact
+checkpoint replay. Do not change mount or grant behavior.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
