@@ -1531,16 +1531,25 @@ with the marker and 12.12 ms without it. These short runs measure the whole
 trial, including prior-marker retirement, not one barrier or a general
 latency bound. Do not enable that design.
 
-Next test custody within the raw replay unit, not just another object in
-the same write. The ordinary scan validates Put framing before indexing;
-selected inventories can also restore entries without replaying the old
-prefix. Prove that a torn custody body with intact framing and valid later
-receipt bytes cannot expose those births. Test both recovery paths, and
-reject the mechanism if a selected later root can become readable without
-its exact dependencies or if the new path needs another foreground barrier.
-A format that cannot carry required custody must refuse writable import;
-legacy births still need separate accounting. Repeat the matched mounted
-latency and refill check before enabling the new path.
+A Linux fault fixture wrote two ordinary objects in one metadata batch,
+then changed one byte in the earlier marker body without touching its
+framing or any later bytes. Both tail replay and recovery from a selected
+inventory kept the predecessor root, rejected a strict read of the marker,
+and returned the later dependency with its exact receipt. A marker written
+earlier in the same batch does not bind that receipt to its owner.
+
+Test putting the ownership identity inside the receipt's integrity boundary
+for fresh immutable named-filesystem metadata. Tie it to the dataset and
+exact attempted typed root. That can avoid a separately durable marker and
+let replay and inventory use the same verified receipt. This does not yet
+establish how to enumerate or settle all pending receipts: test a bounded
+way to find them without scanning ordinary objects on every checkpoint.
+A selected successor must preserve all its exact dependencies. A corrupt
+or unsupported ownership field must not be interpreted as an ordinary,
+unowned receipt. Verify strict import, selected inventory, relocation, and
+exact receipt replacement before enabling the format. Legacy births still
+need separate accounting. Reject the design if it needs another foreground
+barrier or fails the matched mounted latency and refill check.
 
 #### Fund reclaim to the next safe stop
 

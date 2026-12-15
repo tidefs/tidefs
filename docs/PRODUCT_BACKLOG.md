@@ -6785,9 +6785,10 @@ regular-file test failed the shared checkpoint after its prefix was synced.
 Reopen kept the predecessor root but exposed the new dependency's receipt.
 Reusing the shared checkpoint alone cannot account for all births during
 retirement. An opt-in marker trial worked after cold reopen but materially
-slowed named-file fsync without improving refill capacity. Keep it off
-and evaluate custody within the raw replay unit. No reclaim behavior has
-changed on `master`.
+slowed named-file fsync without improving refill capacity. A torn marker
+body in the same append still exposed the later receipt after both tail
+replay and inventory recovery. Keep the trial off and test binding
+ownership to the receipt itself. No reclaim behavior has changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

@@ -39891,6 +39891,111 @@ mod tests {
     }
 
     #[test]
+    fn raw_recovery_exposes_later_receipt_with_torn_earlier_body() {
+        use std::os::unix::fs::FileExt;
+
+        for inventory in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            let marker = ObjectKey::from_bytes32([0x31; 32]);
+            let dependency = ObjectKey::from_bytes32([0x32; 32]);
+            let evidence = b"fixture marker for an unselected dependency";
+            let body = b"later dependency";
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            assert!(
+                pool.raw_primary_store()
+                    .ingest_inventory_identity_for_test()
+                    .is_err()
+            );
+            pool.put_prepublication_metadata_batch(&[
+                (marker, evidence.to_vec()),
+                (dependency, body.to_vec()),
+            ])
+            .unwrap();
+            let (_, expected) = pool
+                .get_with_current_receipt(IoClass::Metadata, dependency)
+                .unwrap()
+                .unwrap();
+            if inventory {
+                let report = pool
+                    .raw_primary_store_mut()
+                    .compact_retaining(&[], &[])
+                    .unwrap();
+                assert!(report.raw_checkpoint_bytes > 0);
+            }
+            let store = pool.raw_primary_store();
+            let inventory_identity = store.ingest_inventory_identity_for_test().ok();
+            assert_eq!(inventory_identity.is_some(), inventory);
+            let marker_body = store.location_of(marker).unwrap();
+            let later_receipt = store
+                .location_of(placement_receipt_object_key(dependency))
+                .unwrap();
+            assert!(marker_body.sequence < later_receipt.sequence);
+            drop(pool);
+
+            let open = || {
+                Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap()
+            };
+            let intact = open();
+            assert_eq!(
+                intact
+                    .get_with_current_receipt(IoClass::Metadata, marker)
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                evidence
+            );
+            drop(intact);
+
+            // Tear only the body. Framing and every later byte remain exact.
+            let member = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&config.devices[0].path)
+                .unwrap();
+            let mut byte = [0];
+            member
+                .read_exact_at(&mut byte, marker_body.payload_offset)
+                .unwrap();
+            assert_eq!(byte[0], evidence[0]);
+            member
+                .write_all_at(&[byte[0] ^ 1], marker_body.payload_offset)
+                .unwrap();
+            member.sync_data().unwrap();
+            drop(member);
+
+            let cold = open();
+            assert_eq!(
+                cold.raw_primary_store()
+                    .ingest_inventory_identity_for_test()
+                    .ok(),
+                inventory_identity
+            );
+            assert_eq!(
+                cold.get_with_current_receipt(IoClass::Data, root)
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                b"predecessor"
+            );
+            assert!(
+                cold.get_with_current_receipt(IoClass::Metadata, marker)
+                    .is_err()
+            );
+            assert_eq!(
+                cold.get_with_current_receipt(IoClass::Metadata, dependency)
+                    .unwrap(),
+                Some((body.to_vec(), expected))
+            );
+        }
+    }
+
+    #[test]
     fn shared_checkpoint_leaves_held_data_on_every_member() {
         for copies in [1, 2] {
             let dir = tempfile::tempdir().unwrap();
