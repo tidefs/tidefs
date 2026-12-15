@@ -61666,6 +61666,13 @@ for a used mount. See [the supervisor procedure](../gateware/frame/README.md#rec
 This covers guest loss with a live owner, not physical fencing or owner loss
 without a drain checkpoint.
 
+**Taken — snajpagent a9a267b5: finish the other quorum handback after a lost owner receipt.**
+Once the card positively acknowledges one function's retirement, losing
+that owner's return receipt must not strand the other independent grant.
+Exercise both quorum ports with Linux and real voters, keep the first
+history unresolved for exact recovery, and require the healthy port to
+return normally. A missing card response still stops serial commands.
+
 **Quorum capacity on the LiteX card.** Linux `statvfs()` already returns
 `EOPNOTSUPP` when the filesystem owner has no verified capacity report.
 The installed owner passed with three TideFS voters and the LiteX card
