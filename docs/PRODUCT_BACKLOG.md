@@ -6852,8 +6852,12 @@ verified 61 and 129 handoffs before refill under paced syncs; the first
 inventory installs that dropped retirement records came 17.7 and 15.7
 seconds into refill. With 30 seconds idle, 129 handoffs still preceded
 refill but the first inventory install waited until refill. No funding
-refusal was observed. Measure what delays inventory installation before
-adding a writer retry. Do not extend the stock singleton admission hook
+refusal was observed. A follow-up trace found that neither the idle nor
+loaded destroy arm crossed the half-capacity trigger before refill.
+After crossing it, 44 and 50 plans respectively returned no plan before
+the first install. The loaded run refilled 87/91 MiB and missed the 8 MiB
+gate. Identify why planning refuses at the first eligible frontier before
+changing when it runs. Do not extend the stock singleton admission hook
 in this slice. Reclaim latency, remaining abandoned objects, larger
 manifests, and native admission remain open. No production reclaim
 behavior has changed.

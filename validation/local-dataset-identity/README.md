@@ -531,3 +531,21 @@ the refill gate and preserved their witnesses. The trace did not record
 polls that could not acquire the owner, or why an earlier inventory
 installation did not run. It does not explain the earlier off-owner
 failures or qualify a change to admission.
+
+A follow-up trace separated checkpoint eligibility from planning. In both
+pairs every sampled pre-refill check with retired births had settled
+Store authority, no read pin, and an unspent ordinary attempt. The append
+tail still exceeded half the member's data capacity (66,830,336 bytes),
+so the pressure predicate was false. It first became true during refill.
+
+| Pair | First eligible check into refill | Plans declined before first install | First install into refill | Keep / destroy refill (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 2.296 s | 44 | 7.378 s | 98 / 109 |
+| Loaded, destroy first | 2.173 s | 50 | 12.277 s | 87 / 91 |
+
+The loaded pair missed the 8 MiB gate; all foreground syncs completed
+and all witnesses stayed exact. The trace did not identify which rule
+made those plans return no candidate. It establishes a second delay
+after the trigger, distinct from waiting for the worker or the pressure
+threshold. Lowering the threshold alone would not explain or resolve
+those declines.
