@@ -70,3 +70,14 @@ after = """            Ok(Some(pending)) => {
             },"""
 assert source.count(before) == 1, "unexpected host manifest admission"
 path.write_text(source.replace(before, after))
+
+# Observe both sides of the actual adapter call, without changing its deadline.
+source = path.read_text()
+before = """                if !retiring.drain(Duration::from_secs(2)) {"""
+after = """                let trace = std::env::var_os("TIDEFS_TEST_TRACE_MANIFEST_DRAIN").is_some();
+                if trace { eprintln!("QA_MANIFEST_DRAIN start"); }
+                let drained = retiring.drain(Duration::from_secs(2));
+                if trace { eprintln!("QA_MANIFEST_DRAIN finished {drained}"); }
+                if !drained {"""
+assert source.count(before) == 1, "unexpected host manifest destroy drain"
+path.write_text(source.replace(before, after))

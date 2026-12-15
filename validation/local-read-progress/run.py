@@ -123,6 +123,29 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 if not interrupted or error.errno not in disconnect:
                     raise
         print("interrupted", flush=True)
+    elif kind == "manifest-writer-export":
+        fd = os.open(path, os.O_RDWR)
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            assert os.pwrite(fd, MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
+            print("staged", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno == errno.EIO, error
+            else:
+                raise AssertionError("fsync acknowledged without status")
+            print("EIO", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+        finally:
+            try:
+                os.close(fd)
+            except OSError as error:
+                print(f"closed {errno.errorcode[error.errno]}", flush=True)
+            else:
+                print("closed OK", flush=True)
     elif kind == "manifest-writer-owner-loss":
         fd = os.open(path, os.O_RDWR)
         disconnected = (errno.ECONNABORTED, errno.ENOTCONN, errno.EIO)

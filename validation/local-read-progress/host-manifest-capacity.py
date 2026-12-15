@@ -3,6 +3,7 @@
 """Check bounded hosted sync progress on one mount or across Pool owners."""
 
 import argparse
+import hashlib
 import os
 import secrets
 from select import select
@@ -40,7 +41,8 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
     assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt")
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
     env.pop("TIDEFS_EXPERIMENT_HOST_MANIFEST_READ", None)
-    early_status = same_mount == "status-loss"
+    export_row = same_mount in ("export-held", "export-release")
+    early_status = same_mount == "status-loss" or export_row
     env.pop("TIDEFS_EXPERIMENT_HOST_READ_CUSTODY", None)
     if early_status:
         env["TIDEFS_EXPERIMENT_HOST_READ_CUSTODY"] = "1"
@@ -69,16 +71,19 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
         owners, clients, abort_fds = [], [], []
         provider = None
 
-        def mount(index, stage, use_provider=False):
+        def mount(index, stage, use_provider=False, read_only=False):
             name, path, member = names[index], mounts[index], members[index]
             config = dict(env)
             if use_provider:
                 config["TIDEFS_EXPERIMENT_HOST_MANIFEST_READ"] = str(sockets)
                 if early_status:
                     config["TIDEFS_TEST_TRACE_MANIFEST_POST"] = "1"
+                if export_row:
+                    config["TIDEFS_TEST_TRACE_MANIFEST_DRAIN"] = "1"
             with (row / f"{stage}-{index}.log").open("xb") as log:
                 owner = sp.Popen([cli, "pool", "import", name, "--foreground", "--mountpoint", path,
-                                  "--devices", member], env=config, stdout=log, stderr=sp.STDOUT)
+                                  *(["--read-only"] if read_only else []), "--devices", member],
+                                 env=config, stdout=log, stderr=sp.STDOUT)
             owners.append(owner)
             until(lambda: os.path.ismount(path), owner)
             until(lambda: sp.run([cli, "pool", "status", name], env=env, stdout=sp.DEVNULL,
@@ -99,6 +104,96 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
             clients.append(process)
             expect(process, b"open\n")
             return process
+
+        def export_while_retiring(owner):
+            record = row / "cold-0.log"
+            def drain_events():
+                return [line for line in record.read_text().splitlines() if line.startswith("QA_MANIFEST_DRAIN ")]
+
+            def media_digest():
+                digest = hashlib.sha256()
+                with members[0].open("rb") as media:
+                    while block := media.read(1 << 20):
+                        digest.update(block)
+                return digest.hexdigest()
+
+            def request_export():
+                return sp.run([cli, "pool", "export", names[0]], env=env, text=True,
+                              capture_output=True, timeout=12)
+
+            a = actor(0, "manifest-writer-export", writers[0])
+            command(a)
+            expect(a, b"staged\n")
+            arm.touch(exist_ok=False)
+            status_gate.touch(exist_ok=False)
+            command(a)
+            until(held.is_file, a)
+            expect(a, b"EIO\n")
+            assert not status_gate.exists() and record.read_text().count("QA_MANIFEST_POST ") == 1
+            busy = request_export()
+            assert busy.returncode != 0 and "export refused" in busy.stderr and "busy" in busy.stderr.lower(), busy
+            assert not drain_events() and owner.poll() is None and os.path.ismount(mounts[0])
+            print("open handle: export refused before destroy", flush=True)
+            command(a)
+            assert select([a.stdout], [], [], 5)[0], "last close did not return"
+            close = a.stdout.readline().strip()
+            assert close == b"closed OK", close
+            assert a.wait(timeout=5) == 0 and provider.poll() is None
+            before_export = media_digest()
+
+            if same_mount == "export-release":
+                with sp.Popen([cli, "pool", "export", names[0]], env=env, text=True,
+                              stdout=sp.PIPE, stderr=sp.PIPE) as exporting:
+                    try:
+                        until(lambda: drain_events() == ["QA_MANIFEST_DRAIN start"], exporting)
+                        arm.unlink()
+                        os.write(gate, b"g")
+                        out, err = exporting.communicate(timeout=10)
+                        assert exporting.returncode == 0 and "pool exported" in out, (out, err)
+                    finally:
+                        if exporting.poll() is None:
+                            exporting.kill()
+                            exporting.wait(timeout=5)
+                assert owner.wait(timeout=10) == 0 and not os.path.ismount(mounts[0])
+                assert drain_events() == ["QA_MANIFEST_DRAIN start", "QA_MANIFEST_DRAIN finished true"], drain_events()
+                print("released during adapter drain: export completed after release", flush=True)
+            else:
+                failed = request_export()
+                assert failed.returncode != 0 and "FUSE filesystem teardown" in failed.stderr, failed
+                assert owner.wait(timeout=10) != 0 and not os.path.ismount(mounts[0])
+                assert drain_events() == ["QA_MANIFEST_DRAIN start", "QA_MANIFEST_DRAIN finished false"], drain_events()
+                assert provider.poll() is None and media_digest() == before_export
+                refusal = sp.run([cli, "pool", "import", names[0], "--foreground", "--no-mount", "--read-only",
+                                  "--devices", members[0]], env=env, text=True, capture_output=True, timeout=10)
+                assert refusal.returncode != 0 and "delegated member I/O in flight" in refusal.stderr, refusal
+                assert media_digest() == before_export
+                print("held past drain deadline: export failed, member unchanged, takeover refused", flush=True)
+                arm.unlink()
+                os.write(gate, b"g")
+                # Wait until this provider has dropped all rights for the offer.
+                def worker_released():
+                    for fd in (Path("/proc") / str(provider.pid) / "fd").iterdir():
+                        try:
+                            target = os.readlink(fd)
+                        except FileNotFoundError:
+                            continue
+                        if target == str(members[0]):
+                            return False
+                    return True
+
+                until(worker_released, provider)
+
+            reopened = mount(0, "verify-export", read_only=True)
+            start = CHUNK + CHUNK // 4
+            updated = before[0][:start] + MANIFEST_PATCH + before[0][start + len(MANIFEST_PATCH):]
+            expect_patch = same_mount == "export-release"
+            assert (mounts[0] / writers[0]).read_bytes() == (updated if expect_patch else before[0])
+            assert (mounts[0] / writers[1]).read_bytes() == before[1]
+            assert (mounts[0] / "guard").read_bytes() == PAYLOAD
+            export(0, reopened)
+            if same_mount == "export-held":
+                assert media_digest() == before_export
+            print(f"read-only reopen: {'exact close-staged patch' if expect_patch else 'exact predecessor'} and exact sibling/guard", flush=True)
 
         succeeded = False
         try:
@@ -135,6 +230,10 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                 provider = sp.Popen([provider_bin, sockets, str(width)], stdout=log, stderr=sp.STDOUT, env=provider_env)
             until((sockets / ("manifest-read-custody" if early_status else "manifest-read")).is_socket, provider)
             owners_ab = [mount(i, "cold", True) for i in range(len(layout))]
+            if export_row:
+                export_while_retiring(owners_ab[0])
+                succeeded = True
+                return
             if not same_mount:
                 assert owners_ab[0].pid != owners_ab[1].pid
             second_mount = 0 if same_mount else 1
@@ -233,6 +332,10 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                 export(i, reopened)
             print("exact writer and guard bytes after cold reopen", flush=True)
             succeeded = True
+        except Exception:
+            for log in sorted(row.glob("*.log")):
+                print(f"{log.name}: {log.read_text()[-2500:]}", flush=True)
+            raise
         finally:
             if provider is not None and provider.poll() is None:
                 provider.terminate()
@@ -265,7 +368,7 @@ if __name__ == "__main__":
     parser.add_argument("provider_probe", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("width", type=int, choices=(1, 2))
-    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head", "hard-cap", "status-loss"))
+    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head", "hard-cap", "status-loss", "export-held", "export-release"))
     args = parser.parse_args()
     if args.same_mount and args.width != 1:
         parser.error("same-mount rows use one host worker")
