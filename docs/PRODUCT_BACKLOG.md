@@ -37964,6 +37964,15 @@ retirement and prepared-recovery path, and retain the target only for
 open handles. Do not change mapped singleton open-unlink, FUSE,
 clustered custody, aliases, rename or explicit timestamp policy here.
 
+**Taken — session b851, ordinary native explicit regular-file times.**
+Fix `generic/005`'s `touch` failure through the actual Linux `setattr`
+path. Use Linux permission checks and the existing signed publisher; a
+successful update must survive a cold native mount and FUSE handback.
+Check explicit nanoseconds, `UTIME_NOW`, `UTIME_OMIT`, and a selector
+fault. Preserve inode identity, data placement and read-atime policy.
+Size, ownership, mode, clustered custody and other inode kinds are
+out of scope. Do not equate handling `touch` with full POSIX setattr.
+
 Private source `f58e49e82fddd0169534faf480f3af855b1f6b8a`;
 module input `0e23ec8699f67317571ec73743797517ee029caf`.
 Evidence manifests on the authorized guest (SHA-256):
