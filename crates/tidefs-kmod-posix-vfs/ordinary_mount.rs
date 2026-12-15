@@ -164,7 +164,7 @@ fn verify_published(
         .read(member, wire::AUTHENTICATED_COMMIT_BYTES)?;
     let root = authenticated_commit(&bytes, next.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
-    let namespace = envelope::verify(&objects, next.id, &root, auth, resident, false)?.namespace;
+    let namespace = envelope::verify(&objects, next.id, &root, auth, resident, false, false)?.namespace;
     let next_head = write::read_head(&objects, next.id)?;
     if next_head != head {
         return Err(ordinary::dirty());
@@ -247,7 +247,7 @@ fn plan_mutation(
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
     let objects = held.objects();
     let head = write::read_head(&objects, reference.id)?;
-    let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident), false)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident), false, false)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let pending = if !ranges.is_empty() {
@@ -400,7 +400,7 @@ fn select_mount<'a>(
         return Err(ordinary::unsupported());
     }
     let stream_chunks = stream_clean_reads && !writable && head == 0;
-    let state = envelope::verify(&objects, reference.id, &root, auth, None, stream_chunks)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, None, stream_chunks, !writable)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let selected = KBox::new_uninit(GFP_KERNEL)?;
@@ -1405,6 +1405,17 @@ unsafe extern "C" fn tidefs_ordinary_selected_extent(
         }
     }
     false
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_link_target(
+    mount: *const c_void, n: u64, out: *mut *const u8,
+) -> i32 {
+    // SAFETY: Linux pins the inode and superblock for the non-RCU get_link
+    // call and for use of this immutable mount-owned target during lookup.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let rc = state.namespace.link_target(n).map(|target| unsafe { *out = target.as_ptr() });
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
 }
 
 #[no_mangle]

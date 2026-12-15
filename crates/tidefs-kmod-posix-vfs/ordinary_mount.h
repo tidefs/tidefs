@@ -15,6 +15,7 @@ int tidefs_ordinary_attr(const void *mount, u64 ino, struct tidefs_ordinary_attr
 int tidefs_ordinary_lookup(const void *mount, u64 parent, const u8 *name, size_t len, u64 *out);
 int tidefs_ordinary_dirent(const void *mount, u64 parent, size_t index, u64 *ino,
 			   u32 *kind, const u8 **name);
+int tidefs_ordinary_link_target(const void *mount, u64 ino, const u8 **target);
 ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				struct iov_iter *to, size_t *copied);
 size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len);
@@ -68,6 +69,7 @@ static const void *tidefs_ordinary_state(struct super_block *sb)
 
 static const struct inode_operations ordinary_dir_iops;
 static const struct inode_operations ordinary_file_iops;
+static const struct inode_operations ordinary_symlink_iops;
 static const struct file_operations ordinary_dir_fops;
 static const struct file_operations ordinary_file_fops;
 static const struct address_space_operations ordinary_readonly_aops;
@@ -83,6 +85,10 @@ static void tidefs_ordinary_apply(struct inode *inode, const struct tidefs_ordin
 	inode_set_atime_to_ts(inode, ns_to_timespec64(a->times[0]));
 	inode_set_mtime_to_ts(inode, ns_to_timespec64(a->times[1]));
 	inode_set_ctime_to_ts(inode, ns_to_timespec64(a->times[2]));
+	if (S_ISLNK(a->mode)) {
+		inode->i_op = &ordinary_symlink_iops;
+		return;
+	}
 	inode->i_op = S_ISDIR(a->mode) ? &ordinary_dir_iops : &ordinary_file_iops;
 	inode->i_fop = S_ISDIR(a->mode) ? &ordinary_dir_fops : &ordinary_file_fops;
 	if (S_ISREG(a->mode) && tidefs_ordinary_fs(inode->i_sb)->cache_reads)
@@ -201,7 +207,8 @@ static int tidefs_ordinary_list(struct file *f, struct dir_context *ctx)
 			return len;
 		if (len > sizeof(local))
 			return -EIO;
-		if (!dir_emit(ctx, local, len, child, kind == 1 ? DT_DIR : DT_REG))
+		if (!dir_emit(ctx, local, len, child,
+			      kind == 1 ? DT_DIR : kind == 3 ? DT_LNK : DT_REG))
 			return 0;
 		ctx->pos++;
 	}
@@ -682,6 +689,28 @@ unlock:
 	mutex_unlock(&view->io);
 	return rc;
 }
+
+static const char *tidefs_ordinary_get_link(struct dentry *dentry,
+					    struct inode *inode, struct delayed_call *done)
+{
+	const u8 *target;
+	int rc;
+
+	if (!dentry)
+		return ERR_PTR(-ECHILD);
+	/* The active superblock pins the immutable admitted target. Return
+	 * the spelling only; Linux resolves relative and dangling paths.
+	 */
+	rc = tidefs_ordinary_link_target(tidefs_ordinary_state(inode->i_sb),
+					inode->i_ino, &target);
+	return rc ? ERR_PTR(rc) : (const char *)target;
+}
+
+static const struct inode_operations ordinary_symlink_iops = {
+	.get_link = tidefs_ordinary_get_link,
+	.getattr = tidefs_ordinary_stat,
+	.setattr = tidefs_ordinary_refuse_setattr,
+};
 
 static const struct inode_operations ordinary_dir_iops = {
 	.create = tidefs_ordinary_create_file,

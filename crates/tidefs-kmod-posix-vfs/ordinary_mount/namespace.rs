@@ -19,6 +19,8 @@ use kernel::{
 const ROOT: u64 = 1;
 const DIR: u32 = 1;
 const FILE: u32 = 2;
+const SYMLINK: u32 = 3;
+const SYMLINK_MAX: u64 = 4095;
 pub(super) const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
 const MAX_INODE_BYTES: usize = 128 * 1024;
@@ -65,6 +67,7 @@ struct Inode {
     attr: Attr,
     data_version: u64,
     file: Option<Arc<File>>,
+    link_target: Option<KVVec<u8>>,
     kind: u32,
     size: u64,
     version: u64,
@@ -108,15 +111,21 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
     if n == 0 || u64_at(bytes, 20)? == 0 || kind == 0 || kind > 8 {
         return Err(dirty());
     }
-    if !matches!(kind, DIR | FILE)
+    if !matches!(kind, DIR | FILE | SYMLINK)
         || links == 0
         || u16_at(bytes, 10)? != 0
         || u32_at(bytes, 48)? != 0
     {
         return Err(unsupported());
     }
+    let file_type = match kind {
+        DIR => 0o040000,
+        FILE => 0o100000,
+        SYMLINK => 0o120000,
+        _ => return Err(unsupported()),
+    };
     if modes & !0o177777 != 0
-        || modes & 0o170000 != (if kind == DIR { 0o040000 } else { 0o100000 })
+        || modes & 0o170000 != file_type
         || u32_at(bytes, 76)? != 0
     {
         return Err(dirty());
@@ -154,6 +163,7 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
             kind,
             data_version: u64_at(bytes, 60)?,
             file: None,
+            link_target: None,
             size,
             version: u64_at(bytes, 68)?,
             links,
@@ -282,7 +292,7 @@ fn validate_graph(inodes: &mut RBTree<u64, Inode>, count: u64) -> Result<()> {
     for (&id, inode) in inodes.iter() {
         if match inode.kind {
             DIR => inode.edges.is_none() || inode.incoming != u64::from(id != ROOT),
-            FILE => inode.incoming != u64::from(inode.links) || inode.edges.is_some(),
+            FILE | SYMLINK => inode.incoming != u64::from(inode.links) || inode.edges.is_some(),
             _ => true,
         } {
             return Err(dirty());
@@ -303,7 +313,7 @@ fn validate_graph(inodes: &mut RBTree<u64, Inode>, count: u64) -> Result<()> {
         reached += 1;
         if let Some(edges) = &inode.edges {
             for edge in edges.iter() {
-                debug_assert!(matches!(edge.kind, DIR | FILE));
+                debug_assert!(matches!(edge.kind, DIR | FILE | SYMLINK));
                 todo.push(edge.target, GFP_KERNEL)?;
             }
         }
@@ -334,6 +344,7 @@ pub(super) fn load(
     entries: &Manifest,
     resident: Option<&Namespace>,
     stream_chunks: bool,
+    read_only: bool,
 ) -> Result<Namespace> {
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
@@ -391,9 +402,46 @@ pub(super) fn load(
                 .map(|x| x.len.div_ceil(512) as u64)
                 .sum();
             inode.file = Some(Arc::new(file, GFP_KERNEL)?);
+        } else if inode.kind == SYMLINK {
+            if !read_only || inode.size > SYMLINK_MAX {
+                return Err(unsupported());
+            }
+            inode.link_target = Some(checked_link_target(objects, entries, id, inode_id, inode, &mut budget)?);
         }
     }
     Ok(Namespace(inodes))
+}
+
+// Use the same signed layout and receipt-checked content as a regular file,
+// but require dense bytes and pin a bounded, terminated target for get_link.
+#[inline(never)]
+fn checked_link_target(
+    objects: &Objects<'_>, entries: &Manifest, id: [u8; 16], n: u64,
+    inode: &Inode, budget: &mut usize,
+) -> Result<KVVec<u8>> {
+    let size = inode.size as usize; // caller has checked the Linux path bound
+    if size == 0 {
+        return Err(dirty());
+    }
+    let retained = budget.checked_sub(size + 1).ok_or_else(unsupported)?;
+    let mut temporary = retained;
+    let file = content::load(objects, entries, id, n, inode.data_version, inode.size, &mut temporary, None, false)?;
+    let mut target = KVVec::from_elem(0, size + 1, GFP_KERNEL)?;
+    let mut copied = 0usize;
+    for extent in file.iter() {
+        let bytes = extent.resident()?;
+        let end = copied.checked_add(bytes.len()).filter(|&end| end <= size).ok_or_else(dirty)?;
+        if extent.start != copied as u64 || bytes.contains(&0) {
+            return Err(dirty());
+        }
+        target[copied..end].copy_from_slice(bytes);
+        copied = end;
+    }
+    if copied != size {
+        return Err(dirty());
+    }
+    *budget = retained;
+    Ok(target)
 }
 
 impl Edge {
@@ -572,6 +620,11 @@ impl Namespace {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         let file = inode.file.as_ref().ok_or_else(dirty)?;
         file_segment(file, inode.size, at, limit)
+    }
+
+    pub(super) fn link_target(&self, n: u64) -> Result<&[u8]> {
+        self.0.get(&n).and_then(|inode| inode.link_target.as_ref())
+            .map(|bytes| bytes.as_slice()).ok_or_else(dirty)
     }
 
     pub(super) fn select_segment(&self, n: u64, at: u64, limit: usize) -> Result<Segment<'_>> {
