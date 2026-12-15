@@ -7092,10 +7092,11 @@ a cold catalog read found the volume absent and Pool status was `EXPORTED`.
 The writer still checks snapshot protection after recovery. Live routing
 and reclaim behavior are unchanged; no power-loss cut was tested.
 
-**Taken — snajpagent a013, report the actual live volume destroy prerequisite.**
-On the ordinary FUSE owner, a retained snapshot must give the same actionable
-refusal with and without `--force`. Keep the Pool's existing volume admission
-and do not change offline destroy, block-export exclusion, or reclaim.
+**Live volume destroy reports snapshot protection without suggesting `--force`.**
+On Linux FUSE, both forms refused with the Pool's instruction to remove the
+snapshot first. The catalog stayed unchanged. After snapshot removal, the
+destroy receipt named the exact volume, and the sibling kept its identity
+across export. Offline destroy, block-export exclusion, and reclaim are unchanged.
 
 **Offline volume destroy checks the target before opening a writer.** With
 explicit devices, `volume destroy` resolves the volume on the retained
