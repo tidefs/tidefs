@@ -154,7 +154,7 @@ its checked cohort or let a warm read pass on a known minority.
 
 ### Native block on clustered backing
 
-**Proposed first route, not a supported attachment.** Keep the native
+**Opt-in first route, not a supported attachment.** Keep the native
 Linux `blk-mq` disk and its request validation. Send logical operations to
 the existing quorum `BlockQueue` under a single holder pin. The service
 runs in the holder process; it opens neither a raw member on the holder

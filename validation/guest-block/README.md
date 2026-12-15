@@ -273,6 +273,29 @@ acknowledges the grant return. A new ARM64 guest checks all three pages and
 the zero hole through vhost-user-blk. This is orderly carrier handoff after
 voter failure, not a cut of the ublk host during its write.
 
+### Native block under the same quorum
+
+Use the exact packaged Linux kernel and matching uncompressed TideFS block
+module; stock Linux without the direct-only hooks is not equivalent. Run in
+a disposable Linux VM with nested KVM, root, static BusyBox and GCC, and a
+private mount and network namespace. The runner seeds three sparse members
+and three journals, runs separate voter/holder kernels, and uses no physical
+member. For example, starting in a private namespace with a private `/run`:
+
+```sh
+python3 -IB validation/guest-block/native-nodes.py \
+    "$CLI" "$KERNEL" "$BUSYBOX" "$BLOCK_KO" "$LOGS"
+```
+
+Use a new log path per run and a fresh network namespace per arm. Pass
+`--minority read`, `--minority write`, `--holder-death`, `--lost-reply`,
+`--origin`, or `--recall --mailbox-header
+crates/tidefs-block-kmod/cluster_mailbox.h` for separate fault histories.
+The recall fixture pauses the holder after staging, not the kernel's stop
+path. It must observe authenticated recall before allowing publication to
+resume. The fault fixtures do not authorize deployment, member mutation on
+other systems, or transfer on an unconfirmed physical fence.
+
 ## Ordinary local Pool handoff
 
 Use `block guest` for a named local Pool volume. Export the Pool and stop

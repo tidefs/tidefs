@@ -15648,7 +15648,7 @@ host ublk `816d9629b0f92cc87da959492965607a7ee778f058a2c998dbb9ab13ac1b1fd0`.
 The VMs share one physical host. These checks do not qualify physical
 fencing, peer RDMA replay, live voter promotion, or native clustered access.
 
-**Taken — session b851, native carrier admission under clustered custody.**
+**Opt-in native block admission under clustered custody.**
 Trace where the Linux block and VFS paths would acquire and relinquish
 cluster authority. Compare direct member submission with an existing
 quorum-checked service boundary. Start with one native block volume and
@@ -15698,17 +15698,60 @@ manifest. No package acceptance inferred. All VMs shared one physical host.
 | Workspace build | `89c2d4456b85e3bbc5e34dd9a53613d676adcfbc918c9c8f9dd1623b628afc0b` |
 | Frozen authenticated handback logs | `2f550d972888ac8cc6654d84cad610b1cb3582415654c3d82c8d3c3fdf6581d2` |
 
-Still required: minimum-origin Linux admission regression, minority warm
-read and unknown-write checks, a staged successful reply racing an
-**authenticated** recall, and exact installed-package evidence. This
-private trial does not change `master`'s supported carrier set.
+The opt-in increment keeps the authorized quorum queue in the holder
+process. The kernel owns originating admission, request mapping, the final
+copy/completion gate and disk teardown. There is no lower ublk device or
+raw-member access in the holder. A control fd is exclusive and is not a
+fencing token. The first implementation admits one synchronous aligned
+4 KiB command at a time; it does not support buffered or stacked I/O.
+
+The Linux 7.3.8 kernel and module were built at
+`06362f804439a3eb73f37a14e58f3b05cd62cf30` (tree
+`64495161eb5382847ac87a7a3243341a4a2992e9`). Their kernel, module,
+and Nix source inputs did not change in the integration. On those bits:
+
+- Native/ublk/native used the same seeded volume and verified exact bytes
+  after reopening every voter. The native carriers refused cached opens.
+- A real authenticated recall overtook a staged successful read. The
+  waiting fd returned `EIO` without changing the user buffer. Return waited
+  for the drained disk and an explicit consumer fencing confirmation.
+- A warm read refused on a minority. An uncertain write kept its pin and
+  refused a different holder after the majority returned. Killing the native
+  holder closed its kernel gate; a leader cut did not free the dead grant.
+- With the full second write reply held in the isolated relay, the leader
+  was killed before reply loss was released. A surviving voter answered the
+  exact receipt lookup; the relay saw only two data submissions total. A
+  fresh native holder read both writes and the untouched hole.
+- The clustered disk refused 13 named cached/stacked/flag or control paths,
+  also mmap and malformed direct I/O. It preserved an inaccessible-vector
+  failure without a copied prefix or a partial write and accepted exact
+  two-segment direct I/O. A new holder read the stable write after all three
+  voters rebooted. This does not cover every compat or io_uring origin.
+
+These are distinct Linux VMs on one physical machine. They do not prove
+physical fencing, an in-kernel authenticated voter client, clustered native
+VFS, a supported buffered/mounted block profile, or exact install/release
+acceptance. The same-history carrier comparison is correctness evidence;
+matched performance against an equivalent clustered reference remains open.
+
+| Opt-in increment evidence | Manifest SHA-256 |
+| --- | --- |
+| Stock-config Linux and module build | `00fa4306b574500c848a824941a1f6a2f0a30c007d80d11145dd95e59fb95bbf` |
+| Original coherent workspace build | `f9a243ee82ff21e24e8e14493d86b61c2e1ca388b56bb468638b4ba043dc1f40` |
+| Rebuilt CLI from integration `7f0746298ccfd49867f422b32b38d842ec306678` | `0b7e451ff020a08e32f4341556b5c3849244128cb3e88a1381526394b400a1bc` |
+| All seven carrier histories rerun with the integration CLI and source-identical kernel/module | `1acbf349de4ba3fafd17ecca1946f3045be1bda1e4396d0cb6ad90b9c25f5c50` |
+| Handback, minority read/write and authenticated recall | `d6d2f4498f0c2d31f25f5f765641634d9ad0f721e8c1e6cd6e6581830d8fe78f` |
+| Control death and successor refusal after leader loss | `9e3bb8d884d28f30c982eb2ad962fdd98e2246a23d3d92e3ed085fde8bbf667d` |
+| Exact write receipt after leader reply loss | `53c550238c1cd79f3fef5ed4003bcaf13a73d4a3c726771d61da0dd0e9c0e6e6` |
+| Actual origin refusals, split I/O and cold readback | `3ecef5569356906c3439984e179137b2c8b0b827e025e87af26ffc875acfa535` |
+| Rocq 9.1.1 closed mailbox and exact frame recheck results | `1a4eafc3010cf248d7c1cea761588150a9506852cbca4916f2562c6a40f4799a` |
 
 The [native clustered block design](design/locking-audit-recommendation.md#native-block-on-clustered-backing)
 uses the existing quorum block queue and a native completion gate, with
 no raw-member access by the holder and no lower ublk device. Linux
 7.3.8 can service buffered reads and mappings above the native request
 queue. A first candidate must refuse those accesses at the originating
-kernel, not depend on a cooperative `O_DIRECT` caller. Neither a shipped native cluster runtime nor a physical fence is
+kernel, not depend on a cooperative `O_DIRECT` caller. Neither a supported native cluster runtime nor a physical fence is
 established. The [native completion model](../proofs/cluster-delegation/NativeBlockCompletion.v)
 is on `master` at `557e5128c`. Coq 8.20.1 checked eleven closed
 properties: stop and completion share one gate; exact settlement cannot
@@ -16554,6 +16597,26 @@ paired workload and cut evidence
 Do not ship the memo as the redesign. The next design must bound work in
 untouched files without using a cached verdict as evidence of live media
 and must account for the two ordered publication barriers separately.
+
+**Matched rename breadth diagnostic.** Hold an old descriptor, move just
+one file 545 times between two names and vary the number of preseeded,
+nonempty files (1, 32, 128 total). Do not alter the other files. At
+`f2d74e90ca9ebe779ae0c7baa46bbb48f51c9cbe`, the native medians were
+795.190, 256.125 and 76.663 ops/s (1.323, 3.996 and 12.677 ms p95),
+with no native spread exceeding 5%. OpenZFS medians were 1346.318,
+1366.263 and 1339.625 ops/s (0.817, 0.788 and 0.794 ms p95); the
+32/128 OpenZFS rows exceeded 5% spread on at least one metric. Do not
+qualify those rows as stable parity comparisons. The one-file row was
+stable on both sides and still failed (0.591 throughput, 1.619 latency).
+Native lower flush counts stayed near 1090 (1090/1091/1094) and write
+counts near 2725 (2725/2727/2733). Barrier time alone did not account
+for the 10.37-fold native throughput loss from 1 to 128 files. All 18
+process-cut rows recovered the final name, exact contents and links and
+all vacancies; the old live descriptor still named the moved inode.
+Manifest: `bee59f3773dd63f68fa4c95aa6a121b22b36db9d49d0476140107cd7bbf8f843`.
+This supports bounding work in untouched files, not a proof of which CPU
+stage accounts for all extra work. It also shows that removing breadth
+alone is not sufficient for the measured parity target.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
