@@ -1153,9 +1153,32 @@ That timeout does not prove that the card remained idle. To test both cases
 with the installed profile, run `voter.py` with `--litex-card-both
 --litex-card-preboot` instead of `--litex-card-packet`.
 
+#### Recover quorum virtio-fs after a guest stops abruptly
+
+If the guest stopped before unmounting virtio-fs, do not report an ordinary
+`F` retirement. Have the platform supervisor exclude the old guest from the
+file function, complete function-level reset, fence its DMA and drain its MAC.
+Only then send `X` to the launcher's private fence stream. The launcher waits
+for a successful `RETIRE_FILE` response and the exact quorum return before
+reporting `guest-loss-handback`. That event permits a new holder; it does not
+mean that the guest unmounted or that unsynced operations were saved.
+
+This path needs a live independent quorum file owner. It does not apply to
+local or shared Pools. A partial exchange, an unresolved edit or a missing
+retirement response leaves the history unresolved. Keep the port fenced and
+retain the original history. Guest exit, EOF and Linux driver unbind alone
+are not fencing evidence.
+
+Run the installed-profile `voter.py` fixture with
+`--litex-card-file-guest-loss`. It kills a guest after a synced rename and
+checks the exact file under a new holder. Add `--litex-card-lost-edit` to
+withhold an edit reply and verify that the same recovery request cannot
+release the unresolved writer. Neither case qualifies physical fencing.
+
 #### Recover a lost quorum handback receipt
 
-If you lost the receipt after a clean drain, keep the old card fenced.
+If you lost the receipt after the holder saved its drain checkpoint, keep
+the old card fenced.
 Stop its supervisor and keep the original private history, deployment,
 holder key, and holder state. Use the same non-root service account and
 the original port configuration, before changing it for a successor. For
