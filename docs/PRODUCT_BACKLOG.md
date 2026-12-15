@@ -55606,12 +55606,13 @@ now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
 rules are unchanged. The intermittent successor setup failure remains unexplained.
 
-**Taken — session 6952, final native clustered FUSE setup recheck.** The
+**Final native clustered FUSE setup recheck.** The
 [controlled route cut](../validation/clustered-filesystem/README.md#restore-observation-routes-late-during-setup)
-passed with early recovery but refused when routes reopened after the
-last scheduled check and before the retry budget ended. The unused grant
-returned. Test a setup-only final recheck without changing that budget,
-mounted I/O retries, or election timers.
+restored observation routes shortly after 2.67 seconds. The old CLI
+refused setup; the new CLI's 2.8-second recheck confirmed quorum and let
+it mount. A longer outage still refused attachment and returned the unused
+grant. The retry deadline, mounted I/O, guest startup, and election timers
+are unchanged.
 
 The [kernel-refusal fixture](../validation/clustered-filesystem/README.md#enrolled-voters)
 now checks a real `ENOENT` from `mount(2)` after grant acquisition. All

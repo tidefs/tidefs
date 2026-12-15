@@ -406,7 +406,17 @@ One early control attached but failed its first read; another late run
 timed out with seven follower observations, not the four complete sweeps
 seen in the late run above. Neither qualifies as a passing control. These
 runs isolate a setup failure without reproducing the earlier spontaneous
-successor error. No retry or election timing changed.
+successor error.
+
+A matched repeat reopened the routes at 2.694 seconds with the old CLI
+and at 2.671 seconds with the native setup recheck. Both runs saw eight
+closed follower connections before the routes reopened. The old CLI
+refused setup; the new CLI attached by 2.843 seconds and read the exact
+file. With the routes held closed for 3.25 seconds, the new CLI still
+refused attachment. All three voters recorded grant 1's release at index
+6 in each run, and the successors read the exact bytes and returned their
+grants. There was no voter term change. Only native setup gained a recheck;
+this comparison does not establish a failover time bound.
 
 In a separate minority run before the diagnostic change, the fixture
 waited for cleanup to finish before restarting any voters. The mount
