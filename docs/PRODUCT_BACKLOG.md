@@ -32223,6 +32223,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, refresh packed windows after a small bounded overwrite.**
+Try updating just the resident bytes after a fully accepted ordinary
+local Linux FUSE root write. Keep the existing charge and fill fence.
+Compare exact reader reopens and write cost with whole-entry eviction.
+
 **Measured — reader reopens expose misses after overlapping writes.**
 Across two [mounted reopen runs](../validation/mounted-ram-admission/README.md#count-owner-reads-on-writable-reader-reopens),
 all 8,192 reads reached the owner cache without kernel page discards.
