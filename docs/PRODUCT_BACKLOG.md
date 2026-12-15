@@ -32082,6 +32082,11 @@ kept both digest inputs and read the same media in both directions. The
 mixed-read timing ranges overlapped at both widths. Keep the existing
 verifier and retain the same-media comparison for the next candidate.
 
+**Taken — session 1550, ascending fixed page reuse.**
+Test whether three ascending adjacent demands justify keeping a short
+verified window before an exact offset repeats. Keep ordinary scan,
+demand headroom, receipt and invalidation behavior.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
