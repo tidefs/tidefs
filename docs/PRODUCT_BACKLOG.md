@@ -55062,6 +55062,10 @@ pathname. Retire the exact mount without preventing ordinary `umount`.
 Check native shutdown with a moved mount, a replacement at the old
 path, and a pending edit. Keep the existing grant fencing rules.
 
+**Taken — session 6952, verify mount-ID teardown without a live mount pin.**
+Check on the Linux FUSE profile that an exact mount ID rejects a stale
+path at stop time and that ordinary `umount` works without a live pin.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
