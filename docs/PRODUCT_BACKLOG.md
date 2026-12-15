@@ -32845,6 +32845,11 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, directory plus child lifetime.**
+Trace the plus reply for one child and the first descriptor-relative stat.
+Compare node identity and cache lifetimes with the ordinary lookup reply.
+Keep strict behavior as the control.
+
 **Rejected — full plus pages do not cut per-child attribute requests.**
 The [mounted trial](../validation/local-read-progress/README.md#compare-adaptive-and-full-directory-plus)
 replaced all plain pages with plus pages on the fixed buffered mount, but
