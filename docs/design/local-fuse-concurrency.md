@@ -526,9 +526,20 @@ exclude the input and destination buffers. The bulk alternative used less
 context but accepted an oversized advertised window and an empty payload
 that the existing stream refused. The experimental branch keeps streaming
 checks and requires complete input and exact output. Calls without a
-manifest length still use the existing path. Qualify the Linux build,
-cold compatibility and maximum concurrent workspace before budgeting a
-shared lane from this measurement.
+manifest length still use the existing path.
+
+The Linux builds at `ff0a918746` and `755ec1ef4` wrote identical plain,
+Zstd, and LZ4 chunk frames on disposable FUSE mounts. In each direction,
+the other build recovered the exact inode and bytes after `fsync` and
+owner `SIGKILL`. The candidate also passed ten focused Linux checks,
+including the streaming window boundary, damaged trailers and allocation
+receipt validation. These checks do not size the concurrent workspace or
+measure throughput. Measure both before budgeting a shared lane.
+
+| Decoder evidence | SHA-256 |
+| --- | --- |
+| Native Linux build log | `a5402e512dd6a1abced3df5b084bdb6b8f4f5a22432b010e7fe21e3cd5a01107` |
+| Cross-build FUSE log | `70d8c16755cbe59a50fe67449edeba488fcac1f9bd8faa163cb185fa05947adb` |
 
 Hold a transform from one Pool on disposable Linux. Show that an
 already-admitted request on the same lane that needs no transform can
