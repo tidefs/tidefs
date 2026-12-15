@@ -15796,6 +15796,14 @@ selector generations, raw frame positions and exact tombstone keys.
 `8fff2ab8ba7248faff7ecc3008ab4e10a932846f26ca4b13f9c10f18ea648bdc`.
 
 **Taken — session b851, finish the installed native VFS matrix.**
+
+**Taken — session b851, restore native synchronous overwrite after an
+exact FUSE fold and owner loss.** Narrow scope: `ordinary_mount` native VFS
+range admission and the existing mounted retained-head fault/reuse row.
+The signed `87b283948` local package mounts the cut image but
+refuses the next one-byte O_DSYNC overwrite with `EOPNOTSUPP`, both with
+and without the fault armed; the no-fault member is unchanged. This claim
+excludes native block rotation and opt-in VFS buffered writeback.
 The full run from fresh media is underway with the tested fold, rollover
 and range-selector fixtures against the unchanged `87b283948` binaries.
 Do not treat the focused passes as the full M3 result.
