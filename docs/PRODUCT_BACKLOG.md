@@ -24040,6 +24040,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — Pavel Snajdr, hosted `fdatasync` selector continuation.** Keep
+the data-only validation and final Store sync. Compare a queued dirty
+`fdatasync` with and without the private selector continuation. Check
+same-mount dispatch while selection is held, exact cold recovery, and
+that clean data-only requests do not start a publication.
+
 **Verified — ordinary mounted receipt choice loss.** The
 [nested Linux recovery matrix](../validation/power-cut/README.md#ordinary-fuse-lose-authenticated-receipt-choices)
 kept the predecessor when either old normal choice survived before
