@@ -40,10 +40,11 @@ FILL_LIMIT = 40 << 20
 CAPACITY_GRIDS = (32, 64, 256)
 BURST_WRITES = 8
 GROUP_MODES = ("group-matched", "group-direct")
+BANK_READBACK_MODE = "bank-readback-matched"
 COMPACT_TRACE_MODES = ("trace", "phase", "closure-phase", "fold-phase", "write-phase", "pair-read-phase",
                        "admission-phase", "writeback-phase")
 COMPACT_MIXED_MODES = ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase",
-                       "pair-read", "admission-phase", "writeback-phase", "writeback-matched", *GROUP_MODES)
+                       "pair-read", "admission-phase", "writeback-phase", "writeback-matched", BANK_READBACK_MODE, *GROUP_MODES)
 
 
 def command(*args, env=None, data=None):
@@ -463,7 +464,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     compact = kind in ("compact", "compact-overlap", "compact-overlap-phase", "compact-replay-phase",
                        "compact-replay", "compact-fold-once-phase", "compact-fold-twice-phase", "compact-write-phase",
                        "compact-pair-phase", "compact-pair-read", "compact-admission-phase", "compact-writeback-phase",
-                       "compact-writeback", "compact-group")
+                       "compact-writeback", "compact-group", "compact-bank-readback")
     traced_overlap = compact and kind.endswith("-phase") and trace is not None
     tidefs = arena or compact
     grouped = kind == "compact-group"
@@ -519,6 +520,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 options["TIDEFS_ARENA_QA_WHOLE_HOST_POST"] = "1"
             if kind in ("compact-replay", "compact-replay-phase"):
                 options["TIDEFS_COMPACT_QA_REPLAY_PUBLICATION"] = "1"
+            if kind == "compact-bank-readback" and not cold:
+                options["TIDEFS_COMPACT_QA_BANK_READBACK"] = "1"
             if grouped and not cold:
                 options["TIDEFS_COMPACT_QA_CHECKPOINT_GROUP"] = "1"
             if kind == "compact-fold-twice-phase":
@@ -806,7 +809,7 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
-    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched", *GROUP_MODES))
+    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched", BANK_READBACK_MODE, *GROUP_MODES))
     parser.add_argument("--compact-width", type=int, choices=(1, 2), default=1)
     parser.add_argument("--compact-grid", type=int, choices=(64, 256))
     parser.add_argument("--compact-trace", type=pathlib.Path)
@@ -817,7 +820,7 @@ def main():
     group_direct = args.compare_compact == "group-direct"
     if (args.compare_compact in COMPACT_TRACE_MODES) != (args.compact_trace is not None):
         parser.error("compact trace mode requires --compact-trace")
-    if group_matched and args.compact_scratch is None:
+    if (group_matched or args.compare_compact == BANK_READBACK_MODE) and args.compact_scratch is None:
         parser.error(f"{args.compare_compact} requires a fresh --compact-scratch directory")
     if compact_compare and (args.compact_width == 2 or args.compare_compact in COMPACT_MIXED_MODES):
         args.compare_wide = True
@@ -876,6 +879,7 @@ def main():
             "admission-phase": ("compact-write-phase", "compact-admission-phase"),
             "writeback-phase": ("compact-write-phase", "compact-writeback-phase"),
             "writeback-matched": ("compact-overlap", "compact-writeback", "zfs"),
+            BANK_READBACK_MODE: ("compact-overlap", "compact-bank-readback", "zfs"),
             **dict.fromkeys(GROUP_MODES, ("compact-overlap", "compact-group", "zfs")),
         }
         workloads = {"sync": arms[args.compare_compact]}
@@ -911,7 +915,7 @@ def main():
                                              group_direct=group_direct)
                             if result is not None:
                                 rows[kind][round_no] = result
-                if group_matched:
+                if group_matched or args.compare_compact == BANK_READBACK_MODE:
                     missing = {kind: sorted(set(rounds).difference(samples))
                                for kind, samples in rows.items() if len(samples) != len(rounds)}
                     if missing:
@@ -925,7 +929,7 @@ def main():
                         client_p95 = [statistics.median(values) for values in zip(*(row["client_p95_ms"] for row in samples))]
                         fields = ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms",
                                   "reopen_read_ms", "sectors", "write_ios", "flushes")
-                        if group_matched and kind != "zfs":
+                        if (group_matched or args.compare_compact == BANK_READBACK_MODE) and kind != "zfs":
                             fields += ("publications", "grouped_pairs")
                         if group_direct and kind == "zfs":
                             fields += ("zfs_direct_write_bytes", "zfs_arc_write_bytes")
