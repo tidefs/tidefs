@@ -46,14 +46,21 @@ must refuse the mount without changing the member. The fixture restores
 the bytes between boots. A final boot for each layout reopens that member
 through FUSE and checks the names, file bytes and modes.
 
-Pass `--symlink-only` to run the ordinary read-only symbolic link handoff.
-The fixture seeds a 128 MiB disposable member with host FUSE, then cold
-reopens it through native VFS and FUSE. It checks full and short `readlink`,
-nofollow metadata, native `DT_LNK`, relative resolution, and a dangling
-target. It separately corrupts the selected link body, requires native
-mount refusal, and verifies that the restored image opens again. It also
-requires writable native admission to refuse this dataset. Every attempt
-after the seed must leave the entire member unchanged.
+Pass `--symlink-only` to run the ordinary symbolic link handoff on a
+128 MiB disposable member. Cold native VFS and FUSE reads check exact
+link targets including short `readlink` buffers, nofollow metadata,
+relative resolution and a dangling target. Native also checks `DT_LNK`.
+Both native admission modes must refuse a damaged target without changing
+the member. A first-write failure checks that a fenced native mount no
+longer serves a target through a previously open nofollow handle.
+
+The successful write arm updates an existing regular file twice with
+`O_SYNC`, then calls `fsync`. A second process checks the relative link
+while the writer works. The harness kills QEMU only after the stable
+update and link checks, before unmount. Cold native and FUSE opens must
+both find the updated file, exact targets and original inode numbers.
+Attempts to create, link, unlink, rename or replace symlinks natively
+must still fail.
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
 absent names on the live named inline mount. It checks the applied umask,

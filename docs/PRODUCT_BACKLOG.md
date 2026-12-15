@@ -37796,17 +37796,37 @@ run, physical power-loss acceptance, or performance qualification.
 
 ### M3: preserve existing symbolic links across native writes
 
-**Taken — session b851, ordinary writable symlink carry-through.** Allow
-an ordinary native mount to carry FUSE-created links through a stable
-regular-file update and cold handback. Reuse the signed inode, layout and
-content checks in mount and publication; build no independent link map or
-new format. The live graph can be replaced while Linux resolves a path,
-so copy the checked target under the I/O mutex and give lookup ownership
-of the copy until the VFS releases it. A fenced view must not return a
-cached target. Keep symlink creation, link, unlink, rename and replacement
-unsupported in this slice. Check unchanged target bytes and nofollow
-metadata in both carriers, a cut after acknowledged update, and refusal
-on damage. This does not cover clustered custody or FUSE directory work.
+An ordinary native range-write mount now carries existing FUSE-created
+symlinks through a regular-file update. Every selected graph verifies the
+same signed link layout and content. Lookup copies the verified spelling
+under the mount I/O mutex and gives the copy to Linux for the duration of
+lookup. A fenced mount cannot supply a target, even through an open
+`O_PATH | O_NOFOLLOW` handle. Native symlink creation, hard-linking,
+removal, rename and replacement remain unsupported.
+
+The `--symlink-only` test used one member over ten x86 KVM boots. Cold
+native and FUSE opens read the original targets; both native admission
+modes refused selected target damage without writing. An injected first
+write failure returned `EIO` and left the member and the caller's
+`readlinkat` buffer unchanged. Two successful `O_SYNC` overwrites and
+`fsync` ran while another process read the relative link and the parent
+held a nofollow handle. QEMU was killed after the acknowledgement on the
+second serial port, without unmount. Cold native and FUSE reads both
+found the exact updated file, the same three inode numbers, and unchanged
+link targets and nofollow metadata. The existing live regular-file
+damage regression passed separately on the same module.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Module and pinned Linux 7.3.8 inputs (`0970b3ca1248912363f30d5fd42d4c8d789651b1`) | `4c1b7853565116a95ff10040f8c804cf1a1acfda0c06b1b4916a013a083fc58f` |
+| Mounted fixture and regression manifest | `799a97cb4dd7840379ca93470be29a923d8c0a5203ef69f21fa7418ed54873ca` |
+| Rocq 9.1.1 closed proof inputs | `ca8aeddc93393cd1b6d7b1920077baecc0a59256a4eddedde46bbd232480b31f` |
+
+The model in `NativeReadlink.v` assumes authenticated graph binding and
+models copying and refusal; it does not prove the C lifetime or the Rust
+mutator. The comparison module has the same source as the landing, but
+this run used the earlier pinned FUSE/CLI package. It does not replace
+integrated package, physical power-loss or performance qualification.
 
 ### M3: native VFS read-only handoff with a neighboring volume
 

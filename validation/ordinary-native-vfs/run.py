@@ -89,6 +89,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'growrepair': 'M3:ordinary-growrepair-cut',
               'dircreate': 'M3:ordinary-dircreate-cut',
               'dirsync': 'M3:ordinary-dirsync-cut',
+              'linkupdate': 'M3:ordinary-symlink-update-ack',
               'crosslive': 'M3:ordinary-crosslive-cut',
               'crossfault': 'M3:ordinary-crossfault-cut',
               'crossrepair': 'M3:ordinary-crossrepair-cut',
@@ -1719,12 +1720,17 @@ def symbolic_link_handoff():
     disk = work / 'same-member-symlink.raw'
     with disk.open('xb') as f:
         f.truncate(128 << 20)
-    boot(disk, 'inline', 'linkseed')
+    def inodes(output):
+        ids, = re.findall(r'^M3:symlink-inodes=([0-9]+:[0-9]+:[0-9]+)$', output, re.M)
+        return ids
+
+    fuse = inodes(boot(disk, 'inline', 'linkseed'))
     with disk.open('r+b', buffering=0) as f, mmap.mmap(f.fileno(), 0) as image:
         before = hashlib.sha256(image).digest()
-        for phase in ('linknative', 'linkfuse', 'linkwrite'):
-            boot(disk, 'inline', phase)
-            assert hashlib.sha256(image).digest() == before, phase
+        native = inodes(boot(disk, 'inline', 'linknative'))
+        assert hashlib.sha256(image).digest() == before
+        assert inodes(boot(disk, 'inline', 'linkfuse')) == fuse
+        assert hashlib.sha256(image).digest() == before
         at = dict(fixture_targets(image, 'symlink'))['symlink-target']
         saved = image[at]
         assert saved == ord('.')
@@ -1733,16 +1739,30 @@ def symbolic_link_handoff():
             image.flush()
             os.fsync(f.fileno())
             damaged = hashlib.sha256(image).digest()
-            boot(disk, 'inline', 'linkdamaged')
-            assert hashlib.sha256(image).digest() == damaged
+            for phase in ('linkdamaged', 'linkdamagewrite'):
+                boot(disk, 'inline', phase)
+                assert hashlib.sha256(image).digest() == damaged, phase
         finally:
             image[at] = saved
             image.flush()
             os.fsync(f.fileno())
-        boot(disk, 'inline', 'linknative', 'linkrestored')
+        assert inodes(boot(disk, 'inline', 'linknative', 'linkrestored')) == native
         assert hashlib.sha256(image).digest() == before
+        # Refuse the first lower write, after the intact dataset is mounted.
+        # A pinned O_PATH handle must not read its cached target after fencing.
+        rules = evidence / 'symlink-first-write.conf'
+        rules.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n')
+        boot(disk, 'inline', 'linkfenced', fault=f'blkdebug:{rules}:{disk}')
+        assert hashlib.sha256(image).digest() == before
+        assert inodes(boot(disk, 'inline', 'linkupdate')) == native
+        after = hashlib.sha256(image).digest()
+        assert after != before
+        assert inodes(boot(disk, 'inline', 'linknativeafter')) == native
+        assert hashlib.sha256(image).digest() == after
+        assert inodes(boot(disk, 'inline', 'linkfuseafter')) == fuse
+        assert hashlib.sha256(image).digest() == after
     disk.unlink()
-    print('PASS ordinary native read-only symbolic link handoff and damaged-target refusal')
+    print('PASS ordinary native symbolic link handoff, writeback and damaged-target refusal')
 
 
 if symlink_only:

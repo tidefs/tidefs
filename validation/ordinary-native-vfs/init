@@ -81,7 +81,7 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
-linkseed|linkfuse|linknative|linkdamaged|linkwrite)
+linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeafter|linkfuseafter|linkfenced)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     [ "$($bb cat /sys/block/vda/size)" = 262144 ]
     $bb insmod /vfs.ko
@@ -92,7 +92,7 @@ linkseed|linkfuse|linknative|linkdamaged|linkwrite)
         import
         /bin/check-symlink seed
         export_pool;;
-    linkfuse)
+    linkfuse|linkfuseafter)
         tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
         pid=$!
         i=0
@@ -101,26 +101,37 @@ linkseed|linkfuse|linknative|linkdamaged|linkwrite)
             $bb sleep 0.05
         done
         tidefsctl filesystem mount "$target" /child --read-only
-        /bin/check-symlink fuse
+        /bin/check-symlink "${phase#link}"
         export_pool;;
-    linknative|linkdamaged|linkwrite)
+    linkfenced)
+        tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+        tidefsctl filesystem mount "$target" /child --owner kernel --range-writes
+        /bin/check-symlink fenced
+        tries=0
+        until $bb dmesg | $bb grep -m 1 -F 'I/O error, dev vda'; do
+            tries=$((tries+1)); [ "$tries" -lt 100 ] || exit 94
+            $bb sleep 0.01
+        done
+        $bb umount /child;;
+    linknative|linknativeafter|linkupdate|linkdamaged|linkdamagewrite)
         access=read-only
-        [ "$phase" != linkwrite ] || access=range-writes
+        case "$phase" in linkupdate|linkdamagewrite) access=range-writes;; esac
         tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
-        if [ "$phase" = linknative ]; then
-            tidefsctl filesystem mount "$target" /child --owner kernel --read-only
-            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
-            /bin/check-symlink native
-            $bb umount /child
-        else
+        case "$phase" in
+        linkdamaged|linkdamagewrite)
             if tidefsctl filesystem mount "$target" /child --owner kernel "--$access" >/refusal 2>&1; then exit 90; fi
-            if [ "$phase" = linkdamaged ]; then
-                $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
-            else
-                $bb grep -Fi 'Operation not supported' /refusal
+            $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
+            ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo;;
+        *)
+            tidefsctl filesystem mount "$target" /child --owner kernel "--$access"
+            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            /bin/check-symlink "${phase#link}"
+            if [ "$phase" = linkupdate ]; then
+                signal M3:ordinary-symlink-update-ack
+                while :; do $bb sleep 1; done
             fi
-            ! $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
-        fi
+            $bb umount /child;;
+        esac
         tidefsctl pool export "$p" --owner kernel;;
     esac
     echo "M3:ordinary-named-$phase-verified";;
