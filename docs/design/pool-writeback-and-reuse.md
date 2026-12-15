@@ -2432,6 +2432,8 @@ admission. Root and larger slot rules remain unchanged. Sharing by pages
 staged in one quote does not make unused pieces of a live sector reusable
 by another turn. If existing fragmentation still pins the same number of
 sectors, reject the change rather than cutting the recovery reserve.
+The trial did not complete any mixed refill and stopped the Strict named
+writer before its first overlapping flush. Keep the existing slot widths.
 
 **Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
 selection. Durable but unselected staging still recovers the predecessor.
