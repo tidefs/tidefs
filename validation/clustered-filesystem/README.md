@@ -1602,6 +1602,28 @@ Another ordinary run stopped before FUSE started: all three listeners
 came up, but no voter reported a fresh majority before the deadline.
 These are VM cuts on one physical host, not power-loss tests.
 
+#### Classify startup stalls from the saved VM disks
+
+The saved `6.8.0-155-generic` state disks distinguish three runs that
+stalled before mounting FUSE:
+
+| Last reported stage | State recovered from disk |
+| --- | --- |
+| All three voter listeners ready; no fresh majority | Voters 1 and 2 stored the term 10 blank entry at index 2. Voters 1 and 3 saved different votes in term 11. No voter recorded a committed entry. |
+| Bootstrap voter silent; both followers listening | The bootstrap disk had no record of mounting `/state`. All three voter journals had no vote or entry. |
+| Fresh majority reported; holder silent | All three voters recorded the commit at term 5, index 3. The holder disk had no record of mounting `/state`. |
+
+The inspection ran ext4 recovery on copies and verified that the
+original disks were unchanged. A missing mount record does not identify
+where the guest stopped. Capture early guest boot for the silent cases
+and trace replication and commit for the all-listeners case. No boot
+or election settings changed.
+
+State summary SHA-256:
+`c318864e1392d55f540743c343cde177d2347ddc5fe9e1e110a28d24fdf23a6b`.
+
+#### Warm-stream send age
+
 In a diagnostic repeat without the `fsync` between writes, the switch
 measured 262 ms from the first edit request to its reply. The client
 checks a 100 ms reuse window from the send, so the first reply was
