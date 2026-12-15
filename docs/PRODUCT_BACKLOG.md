@@ -56149,9 +56149,9 @@ now names the failed check and first failed route when available. The
 minority test confirmed exact return of the unused grant. Retry and grant
 rules are unchanged. The intermittent successor setup failure remains unexplained.
 
-**Taken — session 6952, trace clustered FUSE successor setup after a nonempty-target refusal.**
-Repeat the nonempty-target case with voter-side observation tracing, retaining
-the exact unused-grant return and the successor's setup outcome.
+Four more [nonempty-target trials](../validation/clustered-filesystem/README.md#replace-the-mount-directory-while-a-writer-waits)
+passed with voter observation tracing enabled. The earlier successor setup
+failure did not recur. No retry or grant behavior changed.
 
 **Final native clustered FUSE setup recheck.** The
 [controlled route cut](../validation/clustered-filesystem/README.md#restore-observation-routes-late-during-setup)

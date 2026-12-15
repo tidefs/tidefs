@@ -319,6 +319,13 @@ read the exact clustered file and returned its own grant. In the first
 fixed run the refusal and return passed, but the successor hit `EIO`
 during setup and returned its unused grant. The repeat passed end to end.
 
+Four more Linux 6.8.0-147 trials with
+`TIDEFS_TRACE_FILESYSTEM_OBSERVATION=1` returned the unused grant at index
+6 and passed successor readback and grant return. No voter logged an
+observation refusal. The earlier successor setup failure did not recur.
+The four run logs were identical (SHA-256
+`981081ae911f0000ea9d72792ea7b6bfbd0325db6129d520d2c5e018a6d36c9c`).
+
 The final check does not make the subsequent path-based mount atomic.
 Keep the mount path stable during attachment.
 
