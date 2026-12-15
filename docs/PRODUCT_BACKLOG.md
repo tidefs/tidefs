@@ -45420,7 +45420,7 @@ fund the actual selecting turn, not make the buffered claim cheaper by a
 fixed number. Evidence SHA-256:
 `8cf3664316d91ca16fbdf52c31f854be13b9a7feb1ae801ec216c639fca22c3d`.
 
-**Taken — session three, use the staged singleton's residual sector space.**
+**Rejected — placement pages in the staged singleton’s residual sector space.**
 On the private mapped singleton, a packed body or canonical pair owns an
 entire sector even when its bytes end before the last half-page. Price
 small placement pages in that already-paid remainder of the same
@@ -45431,6 +45431,16 @@ refill fix unless both 256 MiB Linux FUSE/ublk profiles keep the uncapped
 first-fill threshold and all 61 files through five refills, with named
 progress and exact cold recovery. The rival mechanism remains the exact
 post-refusal joint checkpoint owned by session five.
+
+On VM 104, the residual half-page trial kept the same 257,687,552-byte
+first fill and 61 complete files. All five refills stayed short in both
+profiles (57–58 complete files); the first refill lost another 128 KiB
+against the compact-map baseline in each profile. Named flushes made
+progress throughout, and both cold imports matched the acknowledged
+image. Drop the change. Do not equate fewer staged sectors with more
+selected capacity: the page and body can now keep a sector occupied for
+different lifetimes. Evidence SHA-256:
+`42ab3762e182088ab0fdb32bb82e2f833927eb837b86de68dedc269141b4612f`.
 
 **The archived refill pass depended on both layout choices.** With
 serialized named turns enabled on the same VM 104 Writeback binary,
