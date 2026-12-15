@@ -480,7 +480,37 @@ static void quorum_file_resize(int remounted, int cold) {
     CHECK(close(fd) == 0);
 }
 
+static void quorum_ext4(int seed) {
+    enum { PAGE = 4096, IMAGE = 8 * 1024 * 1024, SUPER = 1024 };
+    static unsigned char page[PAGE] __attribute__((aligned(PAGE)));
+    int disk = open("/dev/vda", (seed ? O_WRONLY : O_RDONLY) | O_DIRECT);
+    CHECK(disk >= 0);
+    if (seed) {
+        int image = open("/quorum.ext4", O_RDONLY);
+        struct stat st;
+        CHECK(image >= 0 && fstat(image, &st) == 0 && st.st_size == IMAGE);
+        // The two quorum holders are the first writers of a fresh thin volume.
+        for (off_t at = 0; at < IMAGE; at += PAGE) {
+            CHECK(pread(image, page, PAGE, at) == PAGE);
+            size_t n = 0;
+            while (n < PAGE && !page[n]) n++;
+            if (n != PAGE) CHECK(pwrite(disk, page, PAGE, at) == PAGE);
+        }
+        CHECK(close(image) == 0 && fsync(disk) == 0);
+    } else {
+        CHECK(pread(disk, page, PAGE, 0) == PAGE);
+        // Ext4 magic, HAS_JOURNAL, and no RECOVER bit before the cold mount.
+        CHECK(page[SUPER + 56] == 0x53 && page[SUPER + 57] == 0xef);
+        CHECK((page[SUPER + 92] & 4) && !(page[SUPER + 96] & 4));
+    }
+    CHECK(close(disk) == 0);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "seed-quorum-ext4") || !strcmp(argv[1], "check-clean-ext4"))) {
+        quorum_ext4(!strcmp(argv[1], "seed-quorum-ext4"));
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "block-space-refusal") || !strcmp(argv[1], "block-space-read"))) {
         block_space(!strcmp(argv[1], "block-space-refusal"));
         return 0;

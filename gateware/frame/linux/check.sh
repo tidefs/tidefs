@@ -92,6 +92,15 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root/bin" "$work/root/proc" "$work/root/dev" "$work/root/sys" "$work/root/mnt"
 cp "$(command -v busybox)" "$work/root/bin/busybox"
 cp "$here/init" "$work/root/init"
+if [ "$mode" = --quorum-block ] && python3 -B -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    plan = json.load(f)
+sys.exit(not (plan.get("filesystem") and not (plan.get("failover") or plan.get("cut_write"))))
+' "$quorum"; then
+    truncate -s 8M "$work/root/quorum.ext4"
+    mkfs.ext4 -q -F -b 4096 -N 128 -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$work/root/quorum.ext4"
+fi
 if [ -n "$module" ]; then zstd -qd "$module" -o "$work/root/virtiofs.ko"; fi
 cc -Wall -Werror -fsyntax-only proofs/virtiofs-guest-open-flags/check-x86.c
 cc -static -Os -Wall -Werror -o "$work/root/bin/probe" "$here/probe.c"
