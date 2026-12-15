@@ -152,6 +152,26 @@ receipt write did not remove the need for the old and new placement trees
 to coexist until selection. Do not carry the new leaf layout into the
 replacement design or claim native recovery from the successful build.
 
+#### Finish an admitted mapped edit whose Data credit has moved
+
+The burst admission check and flush can see different selected roots. On a
+private mounted raw singleton, a delayed Writeback flush saw 7,975 bytes of
+Data credit for an already admitted 9,190-byte claim. It refused before the
+Store saw the exact replacement. This neither proves the replacement could
+fit nor authorizes relaxing the reserve for buffered or new work.
+
+For an already admitted small local volume edit only, allow the final Pool
+owner to try the same fully checked selecting turn used after initial claim
+refusal. It must still own the old volume reference and the dirty edit.
+Require an exact, pinned-safe retirement closure, predecessor-free staging,
+and a complete successor which restores the recovery floor and all other
+claims, including live unwritten file grants. Never fund preparation with
+bytes released by candidate selection. Do not retry an uncertain operation
+or fall through to ordinary unfunded publication. Keep the claim and dirty
+image until verified selection; otherwise return the real flush error.
+Test delayed and ordinary Writeback and Strict, then verify exact cold
+imports and measure cost; a clean `ENOSPC` on the exact quote is not a fix.
+
 #### Try another layout before refusing an exact mapped overwrite
 
 Free bytes are not interchangeable with free sectors. New rows can occupy a
