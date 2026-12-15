@@ -56080,6 +56080,10 @@ The same fixture now checks replacement after grant acquisition, before
 the quorum-view check. The mount refuses the new directory and returns
 the unused grant after the wait. The final path-based attach is not atomic.
 
+**Taken — session 6952, verify descriptor-targeted clustered FUSE attachment.**
+Check whether Linux attaches to the pinned directory or follows a late cover.
+Keep ordinary unmount and the existing grant contract unchanged.
+
 The final check also refuses a directory populated during setup. In the
 same Linux fixture, the old CLI mounted over the local file; the fixed
 CLI left it visible and unchanged and returned the unused grant.
