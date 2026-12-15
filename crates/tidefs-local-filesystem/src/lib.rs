@@ -2883,10 +2883,26 @@ impl PendingFsyncAppend {
 /// One outstanding host manifest fetch, holding its exact raw generation.
 #[cfg(target_os = "linux")]
 pub struct PendingFsyncManifest {
-    frames: tidefs_local_object_store::host_manifest_read::PendingReadFrames,
-    read: InitialPatchManifestRead,
+    transfer: HostedManifestTransfer,
     identity: FsyncManifestIdentity,
     read_credit: PreparationPermit,
+}
+
+#[cfg(target_os = "linux")]
+struct HostedManifestTransfer {
+    frames: tidefs_local_object_store::host_manifest_read::PendingReadFrames,
+    read: Option<InitialPatchManifestRead>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HostedManifestTransfer {
+    fn drop(&mut self) {
+        if !self.frames.has_terminal_status() {
+            if let Some(read) = &mut self.read {
+                read.forfeit_hosted_pin();
+            }
+        }
+    }
 }
 
 /// The verified manifest is speculative until the live owner selects the dirty extents.
@@ -2907,23 +2923,41 @@ struct FsyncManifestIdentity {
 #[cfg(target_os = "linux")]
 impl PendingFsyncManifest {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.frames.readiness()
+        self.transfer.frames.readiness()
     }
 
     /// Drain the descriptor handoff before the owner can release its raw pin.
     pub fn drain(&mut self, timeout: std::time::Duration) -> bool {
-        self.frames.drain(timeout).is_ok()
+        self.transfer.frames.drain(timeout).is_ok()
     }
 
+    /// Discard a failed reply, but retain the read and its credit until release.
+    pub fn poll_retired(&mut self) -> std::io::Result<bool> {
+        self.transfer.frames.poll_retired().map(|status| status.is_some())
+    }
 
-    pub fn take_ready(mut self) -> std::result::Result<std::result::Result<FsyncManifest, Self>, tidefs_types_vfs_core::Errno> {
-        use tidefs_types_vfs_core::Errno;
-        let Some(frames) = self.frames.poll().map_err(|_| Errno::EIO)? else {
-            return Ok(Err(self));
+    pub fn take_ready(mut self) -> FsyncManifestCompletion {
+        let frames = match self.transfer.frames.poll() {
+            Ok(None) => return FsyncManifestCompletion::Waiting(self),
+            Ok(Some(frames)) => frames,
+            Err(_) => return FsyncManifestCompletion::Failed(self),
         };
-        let initial = self.read.verify_hosted(&frames).map_err(|_| Errno::EIO)?;
-        Ok(Ok(FsyncManifest { initial, identity: self.identity, read_credit: self.read_credit }))
+        let read = self.transfer.read.take().expect("verified transfer owns its read");
+        match read.verify_hosted(&frames) {
+            Ok(initial) => FsyncManifestCompletion::Ready(FsyncManifest {
+                initial, identity: self.identity, read_credit: self.read_credit,
+            }),
+            Err(_) => FsyncManifestCompletion::Failed(self),
+        }
     }
+}
+
+/// Manifest bytes or a pending transfer that remains bound to its raw range.
+#[cfg(target_os = "linux")]
+pub enum FsyncManifestCompletion {
+    Waiting(PendingFsyncManifest),
+    Ready(FsyncManifest),
+    Failed(PendingFsyncManifest),
 }
 
 /// Single in-process owner shared by every carrier attached to one imported
@@ -3726,7 +3760,9 @@ impl SharedPoolDatasetOwner {
                 if source.kind() == std::io::ErrorKind::WouldBlock => Errno::EAGAIN,
             _ => Errno::EIO,
         })?;
-        Ok(Some(PendingFsyncManifest { frames, read, identity, read_credit }))
+        Ok(Some(PendingFsyncManifest {
+            transfer: HostedManifestTransfer { frames, read: Some(read) }, identity, read_credit,
+        }))
     }
 
     /// Use the verified predecessor in the same live flush path as the local read.

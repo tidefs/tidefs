@@ -2399,6 +2399,12 @@ pub struct PreparedMemberMetadata {
 }
 
 impl PreparedMemberMetadata {
+    /// Do not free the raw range when a lent manifest transfer cannot be drained.
+    #[cfg(target_os = "linux")]
+    pub fn forfeit_hosted_pin(&mut self) {
+        self.lease.forfeit_until_reopen();
+    }
+
     /// Lend the bounded receipt and manifest reads without yielding local allocation custody.
     #[cfg(target_os = "linux")]
     pub fn post_hosted(&self, directory: &Path, import_fence: &std::fs::File)

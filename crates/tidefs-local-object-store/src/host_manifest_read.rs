@@ -222,10 +222,28 @@ impl PendingReadFrames {
 
     /// Drain the descriptor handoff up to the supplied deadline.
     pub fn drain(&mut self, timeout: Duration) -> io::Result<()> {
-        self.status.read_until(timeout).map(|_| ())
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.poll_retired()?.is_some() {
+                return Ok(());
+            }
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            if wait.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let readiness = self.readiness();
+            let mut fds = [PollFd::new(&readiness, PollFlags::IN)];
+            let wait = Timespec { tv_sec: wait.as_secs() as _, tv_nsec: wait.subsec_nanos().into() };
+            match poll(&mut fds, Some(&wait)) {
+                Ok(_) | Err(rustix::io::Errno::INTR) => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
-    pub(crate) fn has_terminal_status(&self) -> bool {
+    /// True only after the worker's transfer authorities have returned.
+    pub fn has_terminal_status(&self) -> bool {
         self.custody.as_ref().map_or_else(
             || self.status.received == self.status.bytes.len(),
             |custody| custody.released,
@@ -250,13 +268,20 @@ impl PendingReadFrames {
         result
     }
 
-    pub(crate) fn poll_retired(&mut self) -> io::Result<Option<()>> {
+    /// Collect terminal release without copying or verifying abandoned data.
+    pub fn poll_retired(&mut self) -> io::Result<Option<()>> {
+        if self.has_terminal_status() && self.verification.is_none() {
+            return Ok(Some(()));
+        }
         if let Some(hash) = &mut self.verification {
             return hash.poll().map(|status| status.map(|_| ()));
         }
         let status_lost = self.custody.as_ref().is_some_and(|custody| custody.status_lost);
         if !status_lost {
             let result = self.poll_status();
+            if self.has_terminal_status() {
+                return Ok(Some(()));
+            }
             if !self.custody.as_ref().is_some_and(|custody| custody.status_lost) {
                 return result;
             }

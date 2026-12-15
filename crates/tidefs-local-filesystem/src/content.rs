@@ -835,6 +835,11 @@ pub(crate) struct InitialPatchManifestRead {
 
 impl InitialPatchManifestRead {
     #[cfg(target_os = "linux")]
+    pub(crate) fn forfeit_hosted_pin(&mut self) {
+        self.read.forfeit_hosted_pin();
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn post_hosted(&self, directory: &std::path::Path, fence: &std::fs::File)
         -> Result<tidefs_local_object_store::host_manifest_read::PendingReadFrames>
     {
