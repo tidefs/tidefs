@@ -19980,11 +19980,15 @@ impl PoolDatasetOwner {
         // A dirty directory sync can commit all dirty state and run reclaim.
         withdraw();
         let log = &self.filesystem.intent_log;
+        let volatile_creates = log.has_only_volatile_creates_for_dir(inode);
+        let local_root = self.filesystem.mounted_dataset_id == ROOT_DATASET_ID;
+        let root_only = local_root && (volatile_creates || (log.is_empty() && !log.has_log_device()))
+            && self.store.pool().raw_primary_store().filesystem_intent_authority(ROOT_DATASET_ID).is_none();
         // A memory-only create batch already lives in this root candidate.
         // Keep it queued until commit verifies the selected root, but do not
         // write a second copy simply to retire it in the same barrier.
         if log.has_pending_namespace_for_dir(inode)
-            && !log.has_only_volatile_creates_for_dir(inode)
+            && !volatile_creates
         {
             self.flush_mounted_intents(true)?;
             self.filesystem
@@ -19996,8 +20000,11 @@ impl PoolDatasetOwner {
         // The scoped-sync contract (§6.5): sync the directory inode record,
         // dirty parent entries, and the target inode.  For now, do_commit()
         // syncs all dirty state. Review debt TFR-008 tracks true scoped sync.
+        // An already flushed or mixed intent prefix keeps the original
+        // barrier. Recheck a root-only commit only after its whole tail.
+        let prior = root_only.then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        self.finish_mounted_sync()?;
+        self.finish_inode_sync_barrier(prior)?;
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count

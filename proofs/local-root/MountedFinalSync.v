@@ -260,3 +260,32 @@ Theorem selection_with_read_requires_preserved_births id other cancelled root qu
 Proof. destruct append_only, same; cbn; intros H; try discriminate; auto. Qed.
 
 Print Assumptions selection_with_read_requires_preserved_births.
+
+(* A directory sync can offer reuse only with an empty local log without
+   a separate log device, or an untouched volatile create prefix. An
+   independent raw intent head excludes both routes. *)
+Definition directory_finish creates empty_local_log raw_head local fresh same clean verified :=
+  scoped_finish ((creates || empty_local_log) && negb raw_head && local) fresh same clean verified.
+
+Theorem other_directory_prefix_keeps_barrier raw_head local fresh same clean verified :
+  directory_finish false false raw_head local fresh same clean verified = OriginalBarrier.
+Proof. reflexivity. Qed.
+
+Theorem raw_intent_head_keeps_directory_barrier creates empty_local_log local fresh same clean verified :
+  directory_finish creates empty_local_log true local fresh same clean verified = OriginalBarrier.
+Proof. destruct creates, empty_local_log; reflexivity. Qed.
+
+Theorem directory_reuse_requires_root_only_and_exact_clean_seal creates empty_local_log raw_head local fresh same clean verified :
+  directory_finish creates empty_local_log raw_head local fresh same clean verified = Reuse ->
+  (creates = true \/ empty_local_log = true) /\ raw_head = false /\ local = true /\
+  fresh = true /\ same = true /\ clean = true /\ verified = true.
+Proof.
+  unfold directory_finish. intros H.
+  apply reuse_requires_fresh_local_exact_clean_verified in H as [G [F [S [C V]]]].
+  apply andb_true_iff in G as [R L]. apply andb_true_iff in R as [I N].
+  apply orb_true_iff in I. apply negb_true_iff in N. auto 8.
+Qed.
+
+Print Assumptions other_directory_prefix_keeps_barrier.
+Print Assumptions raw_intent_head_keeps_directory_barrier.
+Print Assumptions directory_reuse_requires_root_only_and_exact_clean_seal.
