@@ -264,7 +264,7 @@ provider replacement. The selectors stayed unchanged. Read-only reopen
 recovered both empty predecessors and the exact guard. The original full
 `fsync` continuation also passed. Rocq checked the existing queue and
 final-sync models again. These runs test dispatch and process-loss
-recovery. They do not measure throughput or remove a durability barrier.
+recovery. They do not remove a durability barrier.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -272,3 +272,53 @@ recovery. They do not measure throughput or remove a durability barrier.
 | Six mounted arms | `ae9d0407fa76368b27319ed22975fd6f700807179b993cc4292aff91296d5db6` |
 | Binary and fixture manifest | `a1cb598c198d73a001f59ae398aaa73fb322354dd160b984d2d586f0fad95254` |
 | Rocq compile and kernel check | `fccc406eb5e364dd2546ffcdd0da6db598c589c106ac2feeff3e0e8e52299a89` |
+
+
+### Data-only sync cost
+
+The continuation improved dispatch but did not meet the performance gate.
+In six rotated rounds it lost five one-client pairs and won five
+four-client pairs against synchronous resume. The guest reported
+19.4–34.2% CPU steal across the timed write windows. These runs do not
+establish a stable speedup. OpenZFS led both variants at both client
+counts. Leave the TideFS continuation opt-in.
+
+Each arm wrote 16 different 64 KiB payloads to precreated empty files.
+The timed window covered open, buffered write, `fdatasync`, close, and a
+final directory `fsync`. Both TideFS arms ran the same mounted binary and
+shared provider. Both filesystems used singleton file-backed media on the
+same disposable ext4 scratch disk. All 36 timing rows and four separate
+routing rows verified each file after read-only reopen. The timed runs
+used no routing diagnostics or hold hooks.
+
+| Clients | Arm | Median MiB/s | Median run p95 per file (ms) | Median run p95 `fdatasync` (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | TideFS synchronous | 0.515 | 215.2 | 201.3 |
+| 1 | TideFS continuation | 0.458 | 324.2 | 294.1 |
+| 1 | OpenZFS | 9.371 | 7.9 | 7.8 |
+| 4 | TideFS synchronous | 0.571 | 633.5 | 249.4 |
+| 4 | TideFS continuation | 0.746 | 441.1 | 276.6 |
+| 4 | OpenZFS | 27.792 | 11.9 | 10.9 |
+
+The routing runs saw 16 mounted WRITE requests per arm. The continuation
+parked 16 selector submissions at one client and 10 at four clients. At
+four clients it also logged 14 body completions while a selector was
+pending. The synchronous arm logged neither type of overlap. These are
+software events, not physical flush counts. The continuation leaves
+synchronous preparation and the final Store barrier in the path. Measure
+those phases before investing in another handoff.
+
+To reproduce, use the experiment's `validation/performance/hosted-singleton/compare.py`
+with `CLI PROVIDER ZFS_ROOT selector|zfs 1|4 --datasync --scratch SCRATCH`.
+Use `--defer-datasync` only for the TideFS continuation and `--routing`
+only for the separate route checks. Use a disposable guest with a private
+`/run/tidefs` tmpfs. The scratch path must also be visible outside the
+private mount namespace for the OpenZFS file vdev.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Timing fixture | `58638411020c624c42f844babe31c65f0a75f12e` |
+| Rotated timing and routing rows | `d45667b47d0b98bf546d0a7f72dd4bb1c935d2111c26d4416e4a016222abf609` |
+| Binary and fixture manifest | `88c1be4c6e8f5fc502ba5bf4b095d5b14fd2d0cee8557d633173976ac6fa6106` |
+| Linux | `7.0.0-44-generic` |
+| OpenZFS CLI and kernel module | `2.2.2-0ubuntu9.5`, `2.4.1-1ubuntu5.1` |
