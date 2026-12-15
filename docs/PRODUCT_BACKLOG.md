@@ -56459,6 +56459,9 @@ grant return after both ordinary unmount and signal shutdown at stable
 paths. A third holder read the unchanged bytes and returned its own grant.
 No runtime behavior changed.
 
+**Taken — session 6952, close the libfuse3 channel copy on exec.**
+Check descriptor inheritance at a real mount and preserve clustered handback.
+
 The same Linux test held a committed overwrite reply across `SIGTERM`.
 Once the reply reached the holder, the original write succeeded before
 the grant returned. The successor read the exact updated file.
