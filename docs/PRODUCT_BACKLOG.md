@@ -32415,9 +32415,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, attribute buffered writable reopen latency.**
-Separate open, read, and close on the ordinary writable FUSE mount.
-Use synced overwrite and no-write controls and match kernel requests.
+**Measured — FUSE reads dominate warm writable reopens.**
+In the [mounted attribution](../validation/local-read-progress/README.md#attribute-warm-buffered-reopens),
+reopen reads made one FUSE request per 4 KiB owner hit, with or without
+an overwrite. Held readers made no FUSE requests. The traced intervals
+before daemon receipt and after kernel completion had higher medians
+than daemon receipt to reply.
 
 **Measured — synced writable reopens still trail the kernel references.**
 The [mounted comparison](../validation/local-read-progress/README.md#compare-synced-writes-and-buffered-reopens)

@@ -1806,6 +1806,55 @@ The experiment leaves the read pool per Pool process. It does not qualify
 host-wide capacity, unchanged reads during earlier publication phases,
 OpenZFS timing, or physical power-loss behavior.
 
+### Attribute warm buffered reopens
+
+Run `writable-reopen-stages.py TIDEFSCTL SCRATCH` as root on a disposable
+x86-64 Linux guest with tracefs and a fresh private `/run` tmpfs. The
+fixture uses the buffered read sequence from the
+[synced overwrite comparison](#compare-synced-writes-and-buffered-reopens).
+It adds a no-write control and times `open`, `pread`, and `close`
+separately. Before each sample it warms 32 windows. The writer stays
+open, and each cycle reads two exact passes over the same windows.
+The fixture alternates traced and untraced batches and excludes
+write, sync, warmup, and status collection from the timed read path.
+
+Two runs on Linux `7.0.0-44-generic` used the `tidefs/tidefs@836270f710`
+adapter. They checked 16,384 reads and all 32 files after read-only
+reimport. In each run, the trace matched 2,048 reopened reads to one
+`FUSE_READ` apiece. All reopened reads hit the owner cache. Held
+readers made no FUSE requests during either timed read pass. Each
+reopen made an `OPEN` and a close-time `FLUSH`. The first reopen after
+each synced write also sent a `GETATTR`. `RELEASE` can complete after
+`close` and is not included in the synchronous request timing.
+
+These are the medians of the summed syscall time per untraced cycle,
+in milliseconds. Each cycle contains 64 reads. A held descriptor
+opens and closes outside the timed interval.
+
+| Case | Open, runs 1 / 2 | Read, runs 1 / 2 | Close, runs 1 / 2 |
+| --- | ---: | ---: | ---: |
+| Reopen, no write | 0.94 / 1.05 | 150.84 / 111.68 | 0.79 / 1.86 |
+| Reopen, after sync | 1.89 / 17.49 | 91.80 / 198.76 | 2.12 / 3.11 |
+| Held, no write | 0.00 / 0.00 | 0.45 / 0.39 | 0.00 / 0.00 |
+| Held, after sync | 0.00 / 0.00 | 0.39 / 0.43 | 0.00 / 0.00 |
+
+These are the per-read trace medians in microseconds. The columns
+show different intervals and their medians do not sum to `pread`.
+Request timing pairs the kernel send and completion with the daemon's
+`/dev/fuse` receive and reply syscalls.
+
+| Reopen case | `pread`, runs 1 / 2 | Send to daemon receipt, runs 1 / 2 | Receipt to reply, runs 1 / 2 | Kernel completion to caller return, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| No write | 344.1 / 509.1 | 145.0 / 166.0 | 12.0 / 14.0 | 154.8 / 174.6 |
+| After sync | 421.2 / 610.0 | 127.0 / 147.5 | 13.0 / 15.0 | 160.0 / 166.7 |
+
+Open and close account for less time than the reads in these samples.
+The no-write control has the same per-read request count. This points
+to the cost of crossing the kernel–daemon boundary for each page, not
+a shortage of owner-cache hits. The captured intervals can include
+scheduling and other work. They do not measure scheduling alone or
+qualify retaining writable pages in the kernel across opens.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`
