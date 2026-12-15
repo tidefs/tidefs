@@ -31,7 +31,13 @@ SYMBOLS = {
     'payload': ('p', r'content::MemberReadPlan::read$', ''),
     'payload_done': ('r', r'content::MemberReadPlan::read$', ''),
 }
-LINE = re.compile(r'^\s*.*?-(\d+)\s+\[\d+\].*? (\d+)\.(\d{6}): (\w+): (.*)$')
+PAYLOAD_SYMBOLS = {
+    'raw_verify': ('p', r'store::RawRecordTail::into_verified_record$', ''),
+    'raw_verify_done': ('r', r'store::RawRecordTail::into_verified_record$', ''),
+}
+TRANSFER_EVENTS = ('sys_enter_pread64', 'sys_exit_pread64', 'sys_enter_preadv', 'sys_exit_preadv')
+LINE = re.compile(r'^\s*.*?-(\d+)\s+\[\d+\].*? (\d+)\.(\d{6}): (.*)$')
+SYSCALL = re.compile(r'^sys_(pread64|preadv)(?:\((.*)\)| -> (0x[0-9a-f]+))$')
 FUSE = re.compile(r'connection (\d+) req (\d+) (.*)')
 
 
@@ -44,12 +50,12 @@ def append(path, text):
         os.close(fd)
 
 
-def symbols(cli):
+def symbols(cli, probes):
     offsets = {}
     loads = [line.split()[1:6] for line in sp.check_output(['readelf', '-lW', cli], text=True).splitlines()
              if line.lstrip().startswith('LOAD ')]
     rows = sp.check_output(['nm', '-anC', cli], text=True).splitlines()
-    for name, (_, suffix, _) in SYMBOLS.items():
+    for name, (_, suffix, _) in probes.items():
         [address] = [int(line.split()[0], 16) for line in rows if re.search(suffix, line)]
         [(start, addr)] = [(int(start, 16), int(addr, 16)) for start, addr, _, size, _ in loads
                            if 0 <= address - int(addr, 16) < int(size, 16)]
@@ -58,11 +64,12 @@ def symbols(cli):
 
 
 @contextmanager
-def trace(cli):
+def trace(cli, payload_stages):
     assert cli.is_absolute() and not any(c.isspace() or c == ':' for c in str(cli))
     assert os.uname().machine == 'x86_64', 'dispatch probe uses this build’s inode argument'
     group = f'tidefs_read_{os.getpid()}'
-    names = symbols(cli)
+    probes = (SYMBOLS | PAYLOAD_SYMBOLS) if payload_stages else SYMBOLS
+    names = symbols(cli, probes)
     instance = TRACEFS / 'instances' / group
     dynamic = TRACEFS / 'uprobe_events'
     instance.mkdir()
@@ -71,10 +78,12 @@ def trace(cli):
         (instance / 'tracing_on').write_text('0\n')
         (instance / 'trace_clock').write_text('mono\n')
         (instance / 'buffer_size_kb').write_text('256\n')
-        for name, (probe, _, args) in SYMBOLS.items():
+        for name, (probe, _, args) in probes.items():
             append(dynamic, f'{probe}:{group}/{name} {cli}:0x{names[name]:x}{args}')
             cleanup.callback(append, dynamic, f'-:{group}/{name}')
-        events = [f'{group}/{name}' for name in SYMBOLS]
+        events = [f'{group}/{name}' for name in probes]
+        if payload_stages:
+            events.extend(f'syscalls/{name}' for name in TRANSFER_EVENTS)
         events.extend(('fuse/fuse_request_send', 'fuse/fuse_request_end'))
         for event in events:
             enabled = instance / 'events' / event / 'enable'
@@ -97,11 +106,44 @@ def events(instance):
         m = LINE.match(line)
         assert m, line
         tid, sec, usec = map(int, m.groups()[:3])
-        rows.append((sec * 1_000_000 + usec, tid, *m.groups()[3:]))
+        data = m[4]
+        if call := SYSCALL.fullmatch(data):
+            syscall, entry, result = call.groups()
+            name, args = (f'sys_enter_{syscall}', entry) if result is None else (f'sys_exit_{syscall}', result)
+        else:
+            name, args = data.split(': ', 1)
+        rows.append((sec * 1_000_000 + usec, tid, name, args))
     return sorted(rows, key=lambda row: row[0])
 
 
-def attribute(rows, requests):
+def one_turn(turns, name, tid, begin, end):
+    [(stamp, _, args)] = [t for t in turns[name] if t[1] == tid and begin <= t[0] <= end]
+    return stamp, args
+
+
+def payload_intervals(turns, tid, begin, end, member_fds, expected_payload):
+    transfer, data_args = one_turn(turns, 'sys_enter_preadv', tid, begin, end)
+    transfer_done, n = one_turn(turns, 'sys_exit_preadv', tid, transfer, end)
+    verify, _ = one_turn(turns, 'raw_verify', tid, transfer_done, end)
+    verified, _ = one_turn(turns, 'raw_verify_done', tid, verify, end)
+    receipt, receipt_args = one_turn(turns, 'sys_enter_pread64', tid, verified, end)
+    receipt_done, m = one_turn(turns, 'sys_exit_pread64', tid, receipt, end)
+    for args in (data_args, receipt_args):
+        fd = re.search(r'\bfd: ((?:0x)?[0-9a-f]+)', args)
+        assert fd and int(fd[1], 0) in member_fds, (args, member_fds)
+    assert int(n, 16) == expected_payload + 268 and int(m, 16) == 493, (n, m)
+    # Placement verification is inlined in the reference binary. Report
+    # the whole interval before the receipt reread, not an isolated digest.
+    return dict(payload_setup=transfer - begin,
+                member_payload_syscall=transfer_done - transfer,
+                frame_header=verify - transfer_done,
+                raw_frame_verify=verified - verify,
+                placement_and_receipt_setup=receipt - verified,
+                member_receipt_syscall=receipt_done - receipt,
+                receipt_check_and_assembly=end - receipt_done)
+
+
+def attribute(rows, requests, member_fds=(), expected_payload=None):
     sends, ends, turns = [], {}, {}
     for stamp, tid, name, args in rows:
         if name.startswith('fuse_request_'):
@@ -138,6 +180,8 @@ def attribute(rows, requests):
                 [(plan, _, _)] = [t for t in turns['plan'] if t[1] == responder and handoff <= t[0] <= finish]
                 [(payload, _, _)] = [t for t in turns['payload'] if t[1] == responder and plan <= t[0] <= finish]
                 [(done, _, _)] = [t for t in turns['payload_done'] if t[1] == responder and payload <= t[0] <= finish]
+                if expected_payload is not None:
+                    chain.update(payload_intervals(turns, responder, payload, done, member_fds, expected_payload))
                 chain.update(dispatch_to_handoff=handoff - dispatch, handoff_to_worker=plan - handoff,
                              manifest_plan=payload - plan, verified_payload=done - payload,
                              worker_finish_to_completion=finish - done)
@@ -152,7 +196,7 @@ def attribute(rows, requests):
     return output
 
 
-def measure(pool, body, offsets, instance):
+def measure(pool, body, offsets, instance, expected_payload=None):
     assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
     requests = {'warm': [], 'scan': []}
     turn = threading.Barrier(2, timeout=15)
@@ -204,8 +248,15 @@ def measure(pool, body, offsets, instance):
         assert (manifest['fills'], manifest['hits'], manifest['misses']) == (1, deferred - 1, 1), manifest
         assert os.pread(cold, PAGE, len(body) - 97) == body[-97:]
         assert os.pread(cold, PAGE, len(body)) == b''
+        member_fds = set()
+        if expected_payload is not None and instance:
+            # The pinned open view owns a separate member description.
+            # Sample it before closing the client's file descriptors.
+            member_fds = {int(fd.name) for fd in Path('/proc', str(pool.owner.pid), 'fd').iterdir()
+                          if fd.is_symlink() and fd.resolve() == pool.member}
+            assert member_fds, pool.member
     if instance:
-        spans = attribute(events(instance), requests)
+        spans = attribute(events(instance), requests, member_fds, expected_payload)
         assert len(spans['scan']) == deferred and len(spans['scan_inline']) == len(offsets) - deferred
     else:
         spans = {kind: [dict(total=(end - begin) / 1000) for _, _, begin, end in samples]
@@ -250,8 +301,9 @@ def main(args):
                     pool = pools[width]
                     pool.mount(f'{seq}-{traced}', '--read-only', '--active-worker-limit', '3')
                     try:
-                        with trace(args.cli) if traced else nullcontext() as instance:
-                            result = measure(pool, body, offsets, instance)
+                        with trace(args.cli, args.payload_stages) if traced else nullcontext() as instance:
+                            expected = width << 10 if args.payload_stages else None
+                            result = measure(pool, body, offsets, instance, expected)
                     finally:
                         pool.export()
                     if not args.samples:
@@ -266,6 +318,7 @@ if __name__ == '__main__':
     p.add_argument('scratch', type=Path)
     p.add_argument('--rounds', type=int, default=4)
     p.add_argument('--samples', action='store_true', help='report per-read times instead of medians')
+    p.add_argument('--payload-stages', action='store_true', help='split worker payload time by transfer and verification')
     args = p.parse_args()
     args.cli = args.cli.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)

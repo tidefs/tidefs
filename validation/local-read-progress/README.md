@@ -373,6 +373,44 @@ most of their time outside the adapter. Scan reads spend the largest
 measured interval in payload work at both widths. These are local path
 measurements, not a traced comparison with other filesystems.
 
+### Attribute pinned payload time
+
+Add `--payload-stages` to the mixed-read trace above. The extra probes
+join the payload and receipt syscalls to the worker that completes each
+read. The fixture checks that both descriptors name the disposable
+member and that each transfer returns the expected byte count. Entry
+and return probes bound the raw frame verifier. In the reference binary,
+the compiler inlines placement verification, so its interval also
+includes setup for the receipt reread. The last interval includes the
+receipt check and reply assembly.
+
+Six traced and six untraced batches at each width passed exact reads,
+tail, and EOF on Linux 7.0.0-44. Each batch sent all 128 scan reads to
+workers. The table shows medians across 768 traced reads per width.
+Medians of individual stages need not sum to the whole interval.
+
+| Worker payload interval | 32 KiB (µs) | 128 KiB (µs) |
+| --- | ---: | ---: |
+| Payload setup before `preadv` | 5.0 | 8.0 |
+| Member `preadv` | 43.0 | 158.0 |
+| Transfer return to raw frame verifier | 3.0 | 3.0 |
+| Raw frame verification | 89.0 | 269.0 |
+| Placement digest and receipt read setup | 25.0 | 87.0 |
+| Member receipt `pread64` | 2.0 | 3.0 |
+| Receipt read return to payload reply assembly | 12.0 | 11.0 |
+| Whole payload interval | 184.5 | 551.0 |
+
+| Tracing | 32 KiB scan p95 (µs) | 128 KiB scan p95 (µs) |
+| --- | ---: | ---: |
+| Off | 478.1 | 849.3 |
+| On | 523.6 | 1177.0 |
+
+Raw frame verification was the longest payload interval at both widths.
+It includes compact checksum and production integrity checks. The
+elapsed intervals include any scheduling delays; syscall time is not
+physical I/O. Use the untraced workload to measure changes to the
+verifier and retain the independent frame and placement checks.
+
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
