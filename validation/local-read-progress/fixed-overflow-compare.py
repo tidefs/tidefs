@@ -38,7 +38,7 @@ def seed(root, files):
 
 
 @contextmanager
-def opened_reference(work, files):
+def opened_reference(work, files, recordsize=CHUNK):
     name = 'qoverflow' + secrets.token_hex(4)
     root, member = work / 'mnt', work / 'member'
     work.mkdir()
@@ -47,7 +47,8 @@ def opened_reference(work, files):
         f.truncate(256 << 20)
     command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none', '-m', root,
             '-O', 'atime=off', '-O', 'compression=off', '-O', 'checksum=blake3',
-            '-O', 'recordsize=128K', name, member)
+            '-O', f'recordsize={recordsize}', name, member)
+    assert int(command('zfs', 'get', '-Hp', '-o', 'value', 'recordsize', name)) == recordsize
     try:
         seed(root, [('payload', HOT), *files])
     finally:
@@ -73,7 +74,7 @@ def p95(spans):
     return sorted(end - begin for begin, end in spans)[(95 * len(spans) - 1) // 100]
 
 
-def measure(root, pool, body, offsets, mixed, *, reference_counters=arc):
+def measure(root, pool, body, offsets, mixed, *, reference_counters=arc, parked_files=PARKED):
     assert os.statvfs(root).f_flag & os.ST_RDONLY
     pairs = threading.Barrier(2, timeout=15) if mixed else None
     scan, warm = [], []
@@ -82,14 +83,14 @@ def measure(root, pool, body, offsets, mixed, *, reference_counters=arc):
         hot = stack.enter_context((root / 'payload').open('rb', buffering=0)).fileno()
         for fd in (cold, hot):
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
-        for name, expected in PARKED:
+        for name, expected in parked_files:
             parked = stack.enter_context((root / name).open('rb', buffering=0)).fileno()
             os.posix_fadvise(parked, 0, 0, os.POSIX_FADV_RANDOM)
             assert os.pread(parked, CHUNK, 0) == expected
         assert os.pread(hot, PAGE, 0) == HOT
         if pool:
             status = pool.status()
-            assert status['mounted_direct_manifest_cache']['pool']['retained_entries'] == 2, status
+            assert status['mounted_direct_manifest_cache']['pool']['retained_entries'] == len(parked_files), status
         counters = pool.activity if pool else reference_counters
         before = counters()
 
@@ -133,8 +134,10 @@ def measure(root, pool, body, offsets, mixed, *, reference_counters=arc):
         after = counters()
         if pool:
             status = pool.status()
-            assert status['mounted_direct_manifest_cache']['pool']['retained_entries'] == 2, status
+            if parked_files:
+                assert status['mounted_direct_manifest_cache']['pool']['retained_entries'] == len(parked_files), status
             assert status['mounted_read_cache']['history']['fixed_reads_pending'] == 0, status
+        assert os.pread(cold, PAGE, len(body) - 97) == body[-97:]
         assert os.pread(cold, PAGE, len(body)) == b''
     delta = {key: after[key] - value for key, value in before.items() if after[key] != value}
     if pool:

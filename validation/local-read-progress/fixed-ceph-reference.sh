@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Disposable same-host reference. No service units or host Ceph configuration.
 set -euo pipefail
-[[ $# == 3 && $(id -u) == 0 && $1 == /* && $2 == /* ]]
+[[ ( $# == 3 || ( $# == 4 && $4 == --chunk-widths ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
@@ -24,14 +24,15 @@ pids=()
 cleanup() {
     saved=$?
     trap - EXIT INT TERM
-    for ((i=${#pids[@]}-1;i>=0;i--)); do kill "${pids[i]}" 2>/dev/null || :; done
-    for ((i=0;i<50;i++)); do
-        alive=0
-        for pid in "${pids[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1 || :; done
-        ((alive != 0)) || break
-        sleep .1
-    done
-    for pid in "${pids[@]}"; do
+    # Stop clients and their servers before the daemons that they depend on.
+    # The disposable MDS can still need the OSD and monitor during shutdown.
+    for ((i=${#pids[@]}-1;i>=0;i--)); do
+        pid=${pids[i]}
+        kill "$pid" 2>/dev/null || :
+        for ((attempt=0;attempt<100;attempt++)); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep .1
+        done
         if kill -0 "$pid" 2>/dev/null; then
             echo "Ceph daemon $pid did not stop on SIGTERM" >&2
             kill -KILL "$pid" 2>/dev/null || :
@@ -122,5 +123,5 @@ poll check_pgs || { ctl pg stat; exit 1; }
 ctl fs authorize qa client.seed / rw -o "$d/seed.keyring"
 ctl fs authorize qa client.bench / r -o "$d/bench.keyring"
 ceph-authtool -n client.bench -p "$d/bench.keyring" > "$d/bench.secret"
-python3 -B "$probe" "$tidefs" "$d" --rounds "$rounds"
+python3 -B "$probe" "$tidefs" "$d" --rounds "$rounds" "${@:4}"
 poll check_pgs

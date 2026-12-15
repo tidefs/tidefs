@@ -32015,10 +32015,13 @@ reduced member calls from 515 to 387 for 128 reads, without changing
 bytes returned by the member. A short transfer still uses the split
 reader. Full frames still pass the same identity and integrity checks.
 
-**Taken — session 1550, matched sparse chunk widths.**
-Measure exact sparse and mixed reads on TideFS, OpenZFS, and both CephFS
-clients. Compare matched TideFS and OpenZFS width settings and record
-CephFS layout and cache caveats. Change no runtime policy.
+**Measured — narrower chunks help TideFS sparse reads, but OpenZFS leads the mixed test.**
+The [six-round local comparison](../validation/local-read-progress/README.md#compare-sparse-reads-at-matched-width-settings)
+measured 8.02 MiB/s for TideFS and 13.27 MiB/s for OpenZFS with 32 KiB
+settings and a concurrent warm reader. TideFS led both CephFS clients
+in the single-replica loopback comparison at that width. The default
+128 KiB TideFS configuration still trailed the kernel CephFS client
+on scan rate. No runtime policy changed.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

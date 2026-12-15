@@ -75,59 +75,84 @@ def main(args):
     count = 128
     chunk = workload.CHUNK
     body = random.Random(421).randbytes(count * chunk)
-    files = [*workload.PARKED, ('cold', body)]
+    parked = () if args.chunk_widths else workload.PARKED
+    files = [*parked, ('cold', body)]
     order = list(range(count))
-    random.Random(422).shuffle(order)
-    offsets = [(part * chunk) + workload.PAGE for part in order]
+    widths = (128 << 10, 32 << 10) if args.chunk_widths else (chunk,)
     with tempfile.TemporaryDirectory(prefix='fixed-ceph-reference-', dir=args.runtime) as scratch, ExitStack() as stack:
         work = Path(scratch)
-        tide = workload.Pool(args.tidefs, work / 'tidefs', b's')
-        stack.callback(tide.close)
-        tide.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(chunk)
-        tide.payload = workload.HOT
-        tide.seed()
-        tide.mount('populate')
-        workload.seed(tide.mnt, files)
-        tide.export()
-        zfs = stack.enter_context(workload.opened_reference(work / 'zfs', files))
+        carriers = {}
+
+        @contextmanager
+        def mounted_tide(pool, phase):
+            pool.mount(phase, '--read-only', '--active-worker-limit', '3')
+            try:
+                yield pool.mnt
+            finally:
+                pool.export()
+
+        for width in widths:
+            suffix = f'-{width // 1024}k' if args.chunk_widths else ''
+            tide = workload.Pool(args.tidefs, work / f'tidefs{suffix}', b's')
+            stack.callback(tide.close)
+            tide.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(width)
+            tide.payload = workload.HOT
+            tide.seed()
+            tide.mount('populate')
+            workload.seed(tide.mnt, files)
+            tide.export()
+            del tide.env['TIDEFS_CONTENT_CHUNK_SIZE']
+            zfs = stack.enter_context(workload.opened_reference(work / f'zfs{suffix}', files, width))
+            carriers[f'tidefs{suffix}'] = (lambda phase, p=tide: mounted_tide(p, phase), tide, width, None)
+            carriers[f'openzfs{suffix}'] = (zfs, None, width, workload.arc)
+
         ceph = work / 'ceph'
         ceph.mkdir()
         with ceph_mount(args.runtime, ceph, kernel=False, writable=True) as root:
             workload.seed(root, [('payload', workload.HOT), *files])
-
-        @contextmanager
-        def mounted_tide(phase):
-            tide.mount(phase, '--read-only', '--active-worker-limit', '3')
-            try:
-                yield tide.mnt
-            finally:
-                tide.export()
+            layout = os.getxattr(root / 'cold', 'ceph.file.layout').decode() if args.chunk_widths else None
+        if layout:
+            print(json.dumps(dict(ceph_file_layout=layout)), flush=True)
 
         def no_counters():
             # ARC and owner-cache counters don't measure CephFS client I/O.
             return {}
 
-        labels = ('tidefs', 'openzfs', 'ceph-kernel', 'ceph-fuse')
+        for label, kernel in [('ceph-kernel', True), ('ceph-fuse', False)]:
+            carriers[label] = (lambda _, k=kernel: ceph_mount(args.runtime, ceph, kernel=k), None, None, no_counters)
+
+        labels = list(carriers)
         for seq in range(args.rounds):
+            if args.chunk_widths:
+                random.Random(422 + seq).shuffle(order)
+            elif seq == 0:
+                random.Random(422).shuffle(order)
+            offsets = [(part * chunk) + workload.PAGE for part in order]
             for mixed in ((False, True) if seq % 2 == 0 else (True, False)):
                 start = (seq + int(mixed)) % len(labels)
                 for label in labels[start:] + labels[:start]:
                     phase = f'{seq}-{mixed}-{label}'
-                    if label == 'tidefs':
-                        carrier = mounted_tide(phase)
-                    elif label == 'openzfs':
-                        carrier = zfs(phase)
-                    else:
-                        carrier = ceph_mount(args.runtime, ceph, kernel=label == 'ceph-kernel')
-                    with carrier as root:
-                        pool = tide if label == 'tidefs' else None
-                        counters = workload.arc if label == 'openzfs' else no_counters
-                        result = workload.measure(root, pool, body, offsets, mixed, reference_counters=counters)
-                    if label == 'tidefs':
+                    mount, pool, width, counters = carriers[label]
+                    with mount(phase) as root:
+                        if layout is not None and label.startswith('ceph-'):
+                            assert os.getxattr(root / 'cold', 'ceph.file.layout').decode() == layout
+                        result = workload.measure(root, pool, body, offsets, mixed,
+                                                  parked_files=parked, reference_counters=counters)
+                        if pool and args.chunk_widths:
+                            status = pool.status()
+                            result['pinned_manifest'] = status['mounted_direct_manifest_cache']['pool']
+                    if pool:
                         deferred = result['activity'].get('fixed_reads_deferred', 0)
                         assert (0 < deferred <= count) if mixed else deferred == 0, result
+                        if args.chunk_widths:
+                            manifest = result['pinned_manifest']
+                            # The cold reader closed in measure; counters remain, the charge does not.
+                            assert manifest['retained_bytes'] == manifest['retained_entries'] == 0, manifest
+                            assert (manifest['hits'] > 0) == mixed, manifest
+                            assert manifest['fills'] == int(mixed), manifest
+                    extra = dict(width_kib=width // 1024 if width else None) if args.chunk_widths else {}
                     print(json.dumps(dict(build=label, mixed=mixed, count=count, round=seq,
-                                          **result)), flush=True)
+                                          **extra, **result)), flush=True)
         assert not workload.command('zpool', 'list', '-H', '-o', 'name'), 'reference remains imported'
 
 
@@ -136,6 +161,7 @@ if __name__ == '__main__':
     p.add_argument('tidefs', type=Path)
     p.add_argument('runtime', type=Path)
     p.add_argument('--rounds', type=int, default=4)
+    p.add_argument('--chunk-widths', action='store_true', help='compare 128 and 32 KiB TideFS and OpenZFS settings')
     args = p.parse_args()
     for name in ('tidefs', 'runtime'):
         setattr(args, name, getattr(args, name).resolve(strict=True))

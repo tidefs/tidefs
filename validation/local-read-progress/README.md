@@ -271,6 +271,57 @@ windows on either build, with overlapping times (22–27 ms before and
 26–33 ms after). The miss counts describe the owner cache,
 not physical device reads. These runs do not compare other filesystems.
 
+### Compare sparse reads at matched width settings
+
+In the same disposable guest and private mount and network namespaces as
+above, run `fixed-ceph-reference.sh TIDEFSCTL SCRATCH 6 --chunk-widths`.
+Use a release build with the local read path from
+`tidefs/tidefs@fcb014e3d9`. Before each batch, reopen the carrier read-only.
+The fixture shuffles 128 distinct 4 KiB reads across a 16 MiB file and
+uses the same offsets on every carrier in a round. Check exact replies,
+the final 97 bytes, and EOF. In mixed batches, pair each scan read with a
+read of a warm file. Request `POSIX_FADV_RANDOM` for both files and
+`POSIX_FADV_DONTNEED` for the warm range before each paired read. Unlike
+the earlier overflow comparison, this mode does not occupy two pinned
+views before the scan.
+
+The guest ran Linux 7.0.0-44, OpenZFS 2.2.2 user tools with the 2.4.1
+kernel module, and CephFS 19.2.3. TideFS and OpenZFS used 32 or 128 KiB
+chunk or record-size settings. OpenZFS used BLAKE3 checksums and no
+compression. Both CephFS clients used the same single-replica loopback
+service with a 4 MiB stripe unit, stripe count of one, and 4 MiB object
+size. Those objects do not represent equivalent on-disk read sizes.
+
+Six rounds rotated carrier and workload order. Scan rates count bytes
+returned to the scan reader divided by the batch time. Mixed rates
+include coordination with the warm reader.
+
+| Carrier | Width setting | Sparse scan, median (range), MiB/s | Mixed scan, median (range), MiB/s | Mixed warm p95, median (range), µs |
+| --- | --- | ---: | ---: | ---: |
+| TideFS | 128 KiB | 5.69 (4.78–5.82) | 4.93 (4.15–5.25) | 104 (102–107) |
+| OpenZFS | 128 KiB | 6.17 (5.47–6.66) | 5.82 (5.48–6.20) | 45 (26–81) |
+| TideFS | 32 KiB | 13.55 (11.37–14.79) | 8.02 (7.97–10.13) | 91 (87–100) |
+| OpenZFS | 32 KiB | 14.50 (13.24–15.44) | 13.27 (11.62–13.67) | 30 (24–32) |
+| CephFS kernel client | CephFS layout | 8.82 (5.84–9.51) | 6.96 (6.52–7.07) | 573 (531–588) |
+| CephFS FUSE client | CephFS layout | 4.41 (4.07–4.75) | 4.02 (3.83–4.15) | 536 (513–576) |
+
+In each mixed batch, TideFS sent all 128 scan reads to workers and
+recorded one pinned manifest fill and 127 hits. Both chunk widths released
+the manifest on close. OpenZFS recorded 128 scan misses per 32 KiB
+batch; the 128 KiB configuration recorded 98–119 demand misses while
+scanning the same requested offsets. The OpenZFS counters are host-wide;
+there were no other imported ZFS pools. No CephFS client-cache hit counts
+were collected. The advice calls do not flush every cache level or
+establish equal physical I/O. This run does not compare distributed
+throughput, replication cost, or fault tolerance.
+
+At 32 KiB, the sparse TideFS and OpenZFS ranges overlapped. OpenZFS led
+mixed scan rate and warm p95 at both matched settings. The 32 KiB TideFS
+configuration led both CephFS clients in mixed scan rate in this test.
+The default TideFS configuration trailed the kernel CephFS client on
+that measure. Keep the 128 KiB default; the earlier full-file scan showed
+that narrower chunks can increase member traffic.
+
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.
