@@ -44359,6 +44359,22 @@ admission retry cannot explain the archived result. VM archives (mixed /
 idle): `6b4bed3f9c093cb0b8780e03bd4639a2898f6e0bbfe4c34c62e38e96b7bebc37` /
 `483bccc5d261721eb224d7d459e84c81a0ce306580982fc185baa9f944132210`.
 
+In the VM 104 idle-fill trial, the filesystem's final checkpoint took the
+selected member from 8,396,800 free bytes to 7,909,376, below its unchanged
+8,371,200-byte recovery floor. Retiring six extra signed metadata records
+in the same selection did not release a whole sector. Packing detached
+file data gained one 128 KiB first-fill chunk but still left every refill
+short and the first idle named `pwrite` refused. Both recovered the accepted
+image exactly. The final checkpoint staged 453,157 bytes, including 313,018
+bytes of live extent maps. These maps are not retirement debt. The archived
+comparison without a fixed control lane or compressed extent maps took
+451,661 bytes to stage the corresponding checkpoint and still completed
+all 192 idle named flushes, with exact cold recovery. That build uses a
+different placement and admission path; it is not evidence that the current
+reserve can be reduced. Census and archived comparison SHA-256:
+`6a785af45e5080fdb183f1af9481217a09c324a9be0b27bd4d5e5af40f00119a` /
+`de8de1743fecd16ad4548c951da2a875502e1bab0173777f5832654f19571831`.
+
 **The mapped prototype misses the equal-durability write baseline.** On
 the same CLI, the four alternating Linux loop trials per profile each ran
 192 direct 4 KiB overwrites with an `fsync` after every write. Both arms
