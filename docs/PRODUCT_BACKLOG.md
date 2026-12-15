@@ -63344,6 +63344,19 @@ fixed `f538c5dc4213c1900660cf3cfd088e14bb46106b2ca3be9666cba5ef5df266d4`.
 `NativeFundedRollover.v` checks the abstract admission rule, not kernel
 I/O. The carrier tests do not qualify physical power loss or performance.
 
+**Taken — session three, native block reuse with a wider mixed Pool catalog.**
+The funded writer now refuses safely, but stops reclaiming when an otherwise
+supported mixed Pool has more than 32 catalog rows. Test retiring only
+obsolete writes to the selected volume while comparing all sibling rows
+exactly. Keep the existing canonical-root and ancestry byte limits, graph
+limits, pin refusal, predecessor retention, and selectors. Keep the 32-root
+limit for the separate path that walks every volume and snapshot graph.
+The real native device must sustain the 12,288 synced overwrites on a
+128 MiB member with 32 sibling filesystems, then recover the live volume,
+retained views, and a mounted sibling after a guest cut. This claim does
+not cover native durability cost, new block operations, or filesystem
+retirement.
+
 **Landed — explicit native checkpoint before repeated FUSE handoffs.**
 Quiesce I/O and run `tidefsctl block checkpoint-native` before unloading the
 ordinary raw singleton writer. The command retires only verified obsolete
