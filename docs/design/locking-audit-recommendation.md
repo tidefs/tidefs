@@ -209,6 +209,36 @@ buffered profiles from M5. Native VFS needs its own future hooks at cached
 name, page, handle and mapping boundaries; the block result does not
 qualify it.
 
+On the pinned kernel, enable a per-disk direct-only bit before publication.
+It must not be a sysfs setting, a caller flag, or an option set after
+`add_disk`. Reject internal block-device opens in the common open path,
+including a whole-device alias, and disable partitions on this disk.
+Allow a real file open only with `O_DIRECT`. Revalidate the actual
+operation, not just the original open. `F_SETFL`, a passed file and an
+in-kernel iterator can all bypass an open-only rule. Initially accept
+only a synchronous user iterator for one aligned 4 KiB command. Never
+translate a short direct result into cached I/O. Deny `mmap`, both splice
+directions, fallocate, raw `uring_cmd`, topology-changing ioctls and
+loop use of an inherited descriptor. Limit generic and compat ioctl
+access to immutable geometry queries. The upper shape check does not
+replace the driver's independent request validation.
+
+A successful file sync must pass through the ordered queue. A generic
+block inode sync can report success when the lower queue has no
+advertised write cache, or translate unsupported flush to success.
+Require a real flush and propagate refusal. Verify the advertised behavior
+during attach and recheck it at the originating boundary. Buffer and opener
+restrictions apply to the Linux disk, not to userspace applications that
+copy bytes out and cache them independently. A malicious kernel module
+or replacement running kernel is outside this custody model. The
+[direct admission model](../../proofs/cluster-delegation/NativeBlockAdmission.v)
+covers modeled routing and its link to completion. The installed Linux
+tests still have to establish the actual hook coverage.
+Rocq 9.1.1 with Stdlib 9.0.0 compiled and checked the admission and
+completion models together. The seven admission theorems are closed.
+Manifest SHA-256: `70369b9e0d468b44c3debb06fda8ca1aacbea80acbfa4475bcbe34818dd9479c`.
+No Linux hook or clustered disk changed in this model check.
+
 A successful write requires its exact committed receipt. Flush requires an
 ordered, settled queue under a still-open attachment, not an empty kernel
 work list. On daemon death or an ambiguous write, stop new dispatch and
