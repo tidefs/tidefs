@@ -584,6 +584,22 @@ slower. Keep the existing negotiation. Before trying another page
 policy, establish which child entries the kernel accepts and why a
 subsequent attribute query still needs the owner.
 
+### Separate plus reply lifetimes from page negotiation
+
+A [mounted wire capture](../validation/local-read-progress/README.md#check-child-lifetimes-in-directory-plus-replies)
+shows that the buffered fixed-root plus reply carries the child inode,
+generation, and attributes with zero name and attribute lifetimes. The
+ordinary lookup of that child gives its name five seconds and leaves
+attributes for `GETATTR`. This explains why adding plus pages alone
+need not make those rows reusable by the following stat.
+
+Test reuse under the existing fixed host reader gate before changing
+these lifetimes. Use the same attributes as the fixed `GETATTR` reply,
+and keep the permission check, kernel references, and strict lifetimes.
+Show that the first child stat drops requests, that names-only cost stays
+within the existing budget, and that reimport observes changed metadata.
+Do not change adaptive negotiation for this test.
+
 ### Close a clean reader without a synchronous flush
 
 At `tidefs/tidefs@f267c41c9`, an open, read and close can hit in Linux

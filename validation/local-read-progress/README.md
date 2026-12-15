@@ -698,6 +698,30 @@ The trial did not reduce attribute requests and slowed first names-only
 listings. TideFS keeps adaptive plus. These measurements do not identify
 why the kernel still resolves the child attributes after full plus.
 
+### Check child lifetimes in directory-plus replies
+
+Run `directory-plus-lifetime.py TIDEFSCTL SCRATCH --rounds 4` in the
+private Linux mount namespace. You need tracefs and `strace` access to
+the test owner. The three-child fixture lists once, then stats one child
+twice relative to the open directory descriptor. It decodes the child
+row from the actual `/dev/fuse` plus and lookup replies, and checks its
+inode, generation, type, mode, size, and link count. It counts requests
+from the test process separately for each stat. Use this fixture for
+attribution, not timing; it attaches `strace` to the owner.
+
+On Linux 7.0.0-44 with `tidefs/tidefs@f72f899712`, four rounds across
+both coherence modes verified eight listings and 16 child stats. The
+plus and lookup replies agreed on identity and attributes in each case.
+Both modes gave the plus row zero entry and attribute lifetimes. In
+buffered mode, the first stat sent one `LOOKUP` and one `GETATTR`. Its
+lookup granted five seconds for the entry and zero for attributes. The
+repeat stat sent neither request. In strict mode, both stats sent one
+`LOOKUP` and two `GETATTR` requests, and the lookup lifetimes stayed zero.
+
+This explains why page negotiation alone did not eliminate those
+requests. Reusing the plus attributes needs its own fixed-mount trial,
+with strict behavior and fresh imports as controls.
+
 ### Check directory page inode projection
 
 Run `directory-kind-projection.py BASELINE CANDIDATE SCRATCH` in the
