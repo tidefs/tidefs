@@ -55124,9 +55124,9 @@ The same fixture now checks replacement after grant acquisition, before
 the quorum-view check. The mount refuses the new directory and returns
 the unused grant after the wait. The final path-based attach is not atomic.
 
-**Taken — session 6952, verify clustered FUSE target emptiness after quorum.**
-Do not hide files added during mount setup. Refuse attachment and return
-the unused grant without changing the directory or member data.
+The final check also refuses a directory populated during setup. In the
+same Linux fixture, the old CLI mounted over the local file; the fixed
+CLI left it visible and unchanged and returned the unused grant.
 
 **Controlled stop of attached clustered FUSE.** `SIGTERM` and `SIGINT`
 stop the request loop before handback. In the [Linux SIGTERM test](../validation/clustered-filesystem/README.md#stop-an-attached-mount-with-sigterm),

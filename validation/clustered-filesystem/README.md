@@ -300,6 +300,15 @@ grant. On Linux 6.8.0-147, all three voters recorded the release at index 6.
 Neither directory nor the members changed, and a successor read the exact
 file and returned its own grant.
 
+Run `--mounted --mount-election nonempty` to add a local file at the
+same setup gate without replacing the directory. The old CLI mounted
+over the file. The fixed CLI checks for entries after the quorum wait,
+refuses attachment, and returns the unused grant at index 6. The test
+verified the local file remained visible and unchanged, and a successor
+read the exact clustered file and returned its own grant. In the first
+fixed run the refusal and return passed, but the successor hit `EIO`
+during setup and returned its unused grant. The repeat passed end to end.
+
 The final check does not make the subsequent path-based mount atomic.
 Keep the mount path stable during attachment.
 

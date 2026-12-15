@@ -248,8 +248,8 @@ def main():
                           help='read an acknowledged overwrite immediately after leader loss')
     election.add_argument('--stat-election', action='store_true',
                           help='stat a retained file descriptor immediately after leader loss')
-    election.add_argument('--mount-election', choices=('majority', 'minority', 'replaced'),
-                          help='stop voters or replace the target after grant acquisition but before mounting')
+    election.add_argument('--mount-election', choices=('majority', 'minority', 'replaced', 'nonempty'),
+                          help='stop voters or change the target after grant acquisition but before mounting')
     election.add_argument('--open-election', choices=('majority', 'minority'),
                           help='stop voters after the kernel sends a non-truncating OPEN')
     election.add_argument('--opendir-election', choices=('majority', 'minority'),
@@ -1716,10 +1716,11 @@ def main():
             print(f'cluster FUSE: {result}; distinct successor read exact bytes', flush=True)
             return
         if args.mount_election:
+            target_changed = args.mount_election in ('replaced', 'nonempty')
             arm, held, resume = (args.work / f'setup-{stage}' for stage in ('arm', 'held', 'resume'))
             env = gate_environment(arm, held, resume)
             env['TIDEFS_TEST_FUSE_SETUP'] = '1'
-            if args.mount_election == 'replaced':
+            if target_changed:
                 env['TIDEFS_TEST_FUSE_SETUP_SECOND'] = '1'
             target, argv = mount_cmd(1)
             log = args.work / 'holder-1.log'
@@ -1738,17 +1739,25 @@ def main():
                 wait_for(lambda: held.exists() and held.stat().st_size != 0,
                          'holder did not reach the setup gate', seconds=8, interval=.01)
                 require(held.read_text().strip() == '0' and not attached(), 'wrong setup phase')
-                if args.mount_election == 'replaced':
+                if target_changed:
                     before = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
-                    original = target.with_name('original-mount-directory')
-                    target.rename(original)
-                    target.mkdir()
-                    replacement = target.stat().st_ino
+                    original = None
+                    marker = target / 'keep'
+                    contents = b'local file must stay visible'
+                    if args.mount_election == 'replaced':
+                        original = target.with_name('original-mount-directory')
+                        target.rename(original)
+                        target.mkdir()
+                        error = 'mount directory changed before attachment'
+                    else:
+                        marker.write_bytes(contents)
+                        error = 'need an empty mount directory'
+                    target_inode = target.stat().st_ino
                     resume.touch()
                     wait_for(lambda: attached() or client.poll() is not None, 'mount setup did not finish')
-                    require(not attached(), 'holder mounted on the replacement directory')
-                    require(client.wait(timeout=25) == 1, 'replaced target did not refuse attachment')
-                    match = re.search(r'mount directory changed before attachment; writer grant 1 '
+                    require(not attached(), f'holder mounted on the {args.mount_election} directory')
+                    require(client.wait(timeout=25) == 1, 'changed target did not refuse attachment')
+                    match = re.search(re.escape(error) + r'; writer grant 1 '
                                       r'returned at committed index (\d+)', log.read_text())
                     require(match is not None, f'missing exact unused release: {log.read_text()}')
                     release = int(match[1])
@@ -1757,10 +1766,14 @@ def main():
                     require(all([p[5] for _, _, p in return_history(s, release - 2)] == [5, 6]
                                 and return_history(s, release - 2)[-1][1] == release for s in SLOTS),
                             'wrong recall or release history for the unused grant')
-                    require(target.stat().st_ino == replacement and not any(target.iterdir())
-                            and not original.is_mount() and not any(original.iterdir()),
-                            'refused mount changed the original or replacement directory')
-                    print(f'replaced target refused and unused grant returned at {release}', flush=True)
+                    require(target.stat().st_ino == target_inode, 'refused mount changed the target inode')
+                    if original is not None:
+                        require(not any(target.iterdir()) and not original.is_mount() and not any(original.iterdir()),
+                                'refused mount changed the original or replacement directory')
+                    else:
+                        require(list(target.iterdir()) == [marker] and marker.read_bytes() == contents,
+                                'refused mount changed the local directory contents')
+                    print(f'{args.mount_election} target refused and unused grant returned at {release}', flush=True)
                 else:
                     leader, term = current_leader()
                     with trace_election(leader, term) as (pair, _):
@@ -1804,7 +1817,7 @@ def main():
             require(owner.wait(timeout=25) == 0, f'successor could not return after setup: {log.read_text()}')
             require(all(not filesystem_decisions(journal(s), committed_only=False) for s in SLOTS),
                     'mount election changed the edit history')
-            if args.mount_election == 'replaced':
+            if target_changed:
                 require(all(fingerprint(seeded[s][1][0]) == before[s] for s in SLOTS),
                         'mount setup or successor changed a member')
                 print('successor read exact bytes and returned its grant', flush=True)
