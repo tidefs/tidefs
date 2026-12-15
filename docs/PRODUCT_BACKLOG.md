@@ -32605,6 +32605,11 @@ reopen. Dirty reads still use the guarded path. The [mounted comparison](../vali
 verified exact bytes before and after sync and measured dispatch and latency
 in the no-fault mixed workload.
 
+**Taken — Pavel Snajdr, prepay writable FUSE receipt generations.**
+Try the existing reservation on the exact quiet singleton owner before
+FUSE ingress. Compare import plus first durable write, include a
+read-only control, and fail closed at the reservation barriers.
+
 **Measured — first writable receipt reservation blocks direct READ replies.**
 The [mounted transition trace](../validation/local-read-progress/README.md#trace-the-first-receipt-reservation-on-a-writable-import)
 identified the high-water reservation at both early sync holds. When
