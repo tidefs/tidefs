@@ -126,7 +126,6 @@ rustix = { version = "1", features = ["fs", "process", "mount"] }
 tidefs-dataset-catalog = { workspace = true }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 zstd = { version = "0.13", default-features = false }
-libc = "0.2"
 tempfile = { workspace = true }
 
 [[bin]]
@@ -138,6 +137,7 @@ tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true
 tidefs-guest-volume = { path = "../../crates/tidefs-guest-volume", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["net"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "x509-parser"], optional = true }
 tempfile = { workspace = true }

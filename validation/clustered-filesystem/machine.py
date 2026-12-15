@@ -259,6 +259,8 @@ def stage(opts):
         (base / directory).mkdir(parents=True, exist_ok=True)
     shutil.copyfile(opts.cli, base / 'bin/tidefsctl')
     shutil.copyfile(opts.busybox, base / 'bin/busybox')
+    if opts.native_holder:
+        shutil.copyfile(opts.native_holder, base / 'tidefs_posix_vfs.ko')
     shutil.copyfile(HERE / 'machine_init', base / 'init')
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             HERE / 'machine_consumer.c', '-o', base / 'bin/consumer'], check=True)
@@ -267,7 +269,7 @@ def stage(opts):
                 HERE / 'hold-root-copy.c', '-o', base / 'bin/hold-root-copy.so', '-ldl'], check=True)
     for executable in ('init', 'bin/tidefsctl', 'bin/busybox'):
         (base / executable).chmod(0o755)
-    for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff', 'sha256sum'):
+    for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff', 'sha256sum', 'insmod', 'mkfifo'):
         (base / 'bin' / name).symlink_to('busybox')
     for path in runtime(opts.cli):
         target = base / path.relative_to('/')
@@ -283,7 +285,7 @@ def stage(opts):
         (base / 'slot').write_text(f'{i}\n')
         (base / 'member').write_text(f'{i:02x}' * 16 + '\n')
         keys = (f'v{i}.key', f's{i}.key') if i in VOTERS else (f'w{i-3}.key',)
-        if i == 5 and opts.holder_return_cut:
+        if i == 5 and (opts.holder_return_cut or opts.native_owner_loss):
             keys += ('w3.key',)
         for name in keys:
             path = base / 'cert' / name
@@ -304,6 +306,7 @@ class Machines:
         self.edit_flows = set()
         self.requests = set()
         self.first_edit_reply = None
+        self.held_native_reply = None
         self.warm_reply_at_cut = False
         self.leader_at_cut = None
         self.cut_return = False
@@ -332,7 +335,9 @@ class Machines:
                     f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut} '
                     f'tfs_reuse={int(self.opts.reuse_cut)} tfs_warm_reply={int(self.opts.warm_reply_cut)} '
                     f'tfs_split={int(self.opts.split_replay_cut)} tfs_minority={int(self.opts.minority)} '
-                    f'tfs_return_cut={int(self.opts.holder_return_cut)}',
+                    f'tfs_return_cut={int(self.opts.holder_return_cut)} '
+                    f'tfs_native={int(bool(self.opts.native_holder) and slot == 4)} '
+                    f'tfs_third_writer={int(self.opts.holder_return_cut or self.opts.native_owner_loss)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -398,7 +403,7 @@ class Machines:
                 if line.startswith('FS-MEMBER-READ-SECTORS ')]
 
     def intercept(self, slot, dest, frame):
-        if not self.opts.reply_cut or 4 not in (slot, dest):
+        if not (self.opts.reply_cut or self.opts.native_owner_loss) or 4 not in (slot, dest):
             return False
         tcp = self.segment(frame)
         if tcp is None:
@@ -420,6 +425,10 @@ class Machines:
                      and int.from_bytes(payload[3:5], 'big') == 194)
             if not self.drop_edit:
                 return False
+            if self.opts.native_owner_loss:
+                if reply and self.held_native_reply is None:
+                    self.held_native_reply = frame
+                return bool(payload or flags & 5)
             if self.opts.warm_reply_cut:
                 if not reply:
                     return False
@@ -513,7 +522,8 @@ class Machines:
                 data = os.read(proc.stdout.fileno(), 65536)
                 if not data:
                     require(slot not in VOTERS and (self.heard(slot, 'FS-COMMITTED-RETURN')
-                                                    or self.heard(slot, 'FS-BLOCKED-SUCCESSOR')),
+                                                    or self.heard(slot, 'FS-BLOCKED-SUCCESSOR')
+                                                    or self.heard(slot, 'FS-NATIVE-STALE-REFUSED')),
                             f'unexpected console EOF: VM {slot}: {self.console_phase(slot)}')
                     self.stop(slot, cut=False)
                     continue
@@ -881,9 +891,34 @@ def workload(opts):
             m.start(leader, 'rotated', root_cut=initial_cut)
             m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
             leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
-        mode = 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first'
+        mode = ('native-owner-loss' if opts.native_owner_loss else
+                'lost-replay' if combined else 'lost' if opts.reply_cut else 'first')
         m.start(4, 'consumer', mode)
-        m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        m.wait('holder descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        if opts.native_owner_loss:
+            require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
+            m.drop_edit = True
+            m.send(4, 'MUTATE')
+            m.wait('hold the committed rename reply', lambda: m.held_native_reply is not None, 15)
+            m.send(4, 'CUT')
+            m.wait('transport process died with the mount still attached',
+                   lambda: m.heard(4, 'FS-NATIVE-OWNER-CUT'), 10)
+            m.active[4][1].send(m.held_native_reply)
+            print('released the held TLS edit reply only after the transport process died', flush=True)
+            m.send(4, 'CHECK')
+            m.wait('stopped kernel refused stale observations with the mount still attached',
+                   lambda: m.heard(4, 'FS-NATIVE-STALE-REFUSED'), 15)
+            m.wait('old holder powered off', lambda: 4 not in m.active, 10)
+            m.start(5, 'blocked', 'blocked')
+            m.wait('replacement refused without return or independent fence',
+                   lambda: 5 not in m.active, 30)
+            require(m.heard(5, 'FS-BLOCKED-SUCCESSOR') and len(m.boots) == 5,
+                    'replacement did not prove refusal')
+            for i in VOTERS:
+                m.stop(i, cut=True)
+            check_sealed_records(opts, root)
+            print('exactly one committed rename; old Linux observations refused and custody retained', flush=True)
+            return
         if opts.passive_status:
             m.start(5, 'status', 'status')
             m.wait('passive status and denied scope', lambda: m.heard(5, 'FS-STATUS-DENIED '))
@@ -1045,6 +1080,9 @@ def workload(opts):
         else:
             m.start(5, 'replacement', 'replacement')
         m.wait('replacement readback and committed return', lambda: 5 not in m.active)
+        if opts.native_holder:
+            require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
+            require(m.heard(5, 'FS-STAGE FUSE mounted'), 'successor was not FUSE')
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
@@ -1076,6 +1114,10 @@ def main():
     edit.add_argument('--overwrite', dest='operation', action='store_const', const='overwrite')
     edit.add_argument('--resize', dest='operation', action='store_const', const='resize')
     p.set_defaults(operation='rename')
+    p.add_argument('--native-owner-loss', action='store_true',
+                   help='kill the native transport with a committed rename reply in flight')
+    p.add_argument('--native-holder', type=lambda s: Path(s).resolve(strict=True),
+                   metavar='MODULE', help='mount the first rename holder through the pinned native VFS module')
     p.add_argument('--reply-cut', action='store_true',
                    help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--warm-reply-cut', action='store_true',
@@ -1115,6 +1157,11 @@ def main():
                    help='warm seven writes and cut before root selection on a reclaimable member')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
+    if args.native_owner_loss and not args.native_holder:
+        p.error('--native-owner-loss needs --native-holder')
+    if args.native_holder and (args.operation != 'rename' or args.reply_cut or args.replay_cut
+                               or args.minority or args.holder_return_cut or args.passive_status):
+        p.error('--native-holder initially covers acknowledged rename, voter cuts and cold FUSE handback')
     if (args.measure_raw_frontier or args.abandoned_frame or args.expect_foreign_window_refusal
             or args.member_mib != 8) and not args.raw_members:
         p.error('raw frontier tests require --raw-members')

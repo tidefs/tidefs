@@ -25,10 +25,23 @@ use tidefs_pool_log::{
     Domain,
 };
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[path = "clustered_native_filesystem.rs"]
+mod native;
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum Owner {
+    Fuse,
+    Kernel,
+}
+
 #[derive(clap::Args, Debug)]
 pub struct Args {
-    /// Existing empty directory for the uncached canonical FUSE attachment.
+    /// Existing empty directory for the uncached quorum attachment.
     mountpoint: PathBuf,
+    /// Select FUSE or the experimental native flat-root rename/read profile.
+    #[arg(long, value_enum, default_value = "fuse")]
+    owner: Owner,
     /// Request recall and wait up to this many seconds for all grants to return.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
     handoff_timeout: Option<u64>,
@@ -143,7 +156,9 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             "need an empty mountpoint outside the holder state directory",
         ));
     }
-    tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_mount(&path, &target)?;
+    if matches!(args.owner, Owner::Fuse) {
+        tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_mount(&path, &target)?;
+    }
     // Keep signal delivery blocked across acquisition, the request loop, and
     // the authenticated return. Do not lose a stop between those phases.
     let signals = HandoffSignals::new()?;
@@ -151,6 +166,17 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         Some(seconds) => WriterStart::Handoff { seconds, signals: &signals },
         None => WriterStart::NativeDirect(&signals),
     };
+    if matches!(args.owner, Owner::Kernel) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let control = native::open()?;
+            return with_writer(args.cluster, start, |c, h, rt, slot, grant| {
+                native::serve(control, &path, &target, &signals, c, h, rt, slot, grant)
+            });
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     with_writer(
         args.cluster,
         start,

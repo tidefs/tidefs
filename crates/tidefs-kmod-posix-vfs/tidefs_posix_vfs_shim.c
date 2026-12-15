@@ -818,6 +818,7 @@ struct tidefs_posix_vfs_fs_context {
 	bool ordinary_owned;
 	struct file *ordinary_member;
 	struct file *ordinary_key;
+	struct file *quorum_control;
 	char *ordinary_name;
 	char *canonical;
 	bool canonical_overwrite;
@@ -7000,12 +7001,17 @@ static void tidefs_posix_vfs_umount_begin(struct super_block *sb)
 
 #include "canonical_mount.h"
 #include "ordinary_mount.h"
+#include "quorum_endpoint.h"
 
 static void tidefs_posix_vfs_kill_sb(struct super_block *sb)
 {
 	struct tidefs_posix_vfs_mount *ctx = sb->s_fs_info;
 	bool engine_backed;
 	bool block_backed;
+	if (tqv_super(sb)) {
+		tqv_kill(sb);
+		return;
+	}
 	if (sb->s_op == &tidefs_canon_sops) {
 		tidefs_canon_kill(sb);
 		return;
@@ -7699,6 +7705,13 @@ static int tidefs_posix_vfs_get_tree(struct fs_context *fc)
 	if (!ctx)
 		return -EINVAL;
 
+	if (ctx->quorum_control) {
+		if (ctx->ordinary_member || ctx->ordinary_owned || ctx->ordinary_key ||
+		    ctx->ordinary_name || ctx->canonical || ctx->legacy_option)
+			return -EINVAL;
+		return tqv_get_tree(fc, ctx->quorum_control);
+	}
+
 	if (ctx->ordinary_member || ctx->ordinary_owned || ctx->ordinary_key || ctx->ordinary_name)
 		return tidefs_ordinary_get_tree(fc);
 
@@ -7748,6 +7761,12 @@ static int tidefs_posix_vfs_parse_param(struct fs_context *fc,
 		if (param->type != fs_value_is_file || !param->file || *dst)
 			return -EINVAL;
 		*dst = get_file(param->file);
+		return 0;
+	}
+	if (!strcmp(param->key, "quorum_control")) {
+		if (ctx->quorum_control || param->type != fs_value_is_file)
+			return -EINVAL;
+		ctx->quorum_control = get_file(param->file);
 		return 0;
 	}
 	if (!strcmp(param->key, "ordinary_owned")) {
@@ -7849,7 +7868,8 @@ static int tidefs_posix_vfs_reconfigure(struct fs_context *fc)
 	if (fc && fc->root)
 		sb = fc->root->d_sb;
 
-	if (sb && (sb->s_op == &tidefs_canon_sops || sb->s_op == &tidefs_ordinary_sops))
+	if (sb && (sb->s_op == &tidefs_canon_sops ||
+		   sb->s_op == &tidefs_ordinary_sops || tqv_super(sb)))
 		return -EROFS;
 	return tidefs_posix_vfs_refuse_remount(sb);
 }
@@ -7862,6 +7882,8 @@ static void tidefs_posix_vfs_free_fs_context(struct fs_context *fc)
 			fput(ctx->ordinary_member);
 		if (ctx->ordinary_key)
 			fput(ctx->ordinary_key);
+		if (ctx->quorum_control)
+			fput(ctx->quorum_control);
 		kfree(ctx->ordinary_name);
 		kfree(ctx->canonical);
 		kfree(ctx->device_path);
@@ -7913,8 +7935,14 @@ int tidefs_posix_vfs_register_fs(void)
 	ret = misc_register(&tidefs_ordinary_control);
 	if (ret)
 		return ret;
+	ret = tqv_register();
+	if (ret) {
+		misc_deregister(&tidefs_ordinary_control);
+		return ret;
+	}
 	ret = register_filesystem(&tidefs_posix_vfs_type);
 	if (ret) {
+		tqv_unregister();
 		misc_deregister(&tidefs_ordinary_control);
 		pr_err("tidefs_posix_vfs: register_filesystem(tidefs) failed: %d\n", ret);
 	} else
@@ -7927,6 +7955,7 @@ void tidefs_posix_vfs_unregister_fs(void)
 {
 	int ret;
 
+	tqv_unregister();
 	misc_deregister(&tidefs_ordinary_control);
 	ret = unregister_filesystem(&tidefs_posix_vfs_type);
 	if (ret)

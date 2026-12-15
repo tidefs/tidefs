@@ -24,8 +24,10 @@ split=0
 warm_reply=0
 minority=0
 return_cut=0
+native=0
+third_writer=0
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; tfs_split=*) split=${arg#*=} ;; tfs_warm_reply=*) warm_reply=${arg#*=} ;; tfs_minority=*) minority=${arg#*=} ;; tfs_return_cut=*) return_cut=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; tfs_split=*) split=${arg#*=} ;; tfs_warm_reply=*) warm_reply=${arg#*=} ;; tfs_minority=*) minority=${arg#*=} ;; tfs_return_cut=*) return_cut=${arg#*=} ;; tfs_native=*) native=${arg#*=} ;; tfs_third_writer=*) third_writer=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -58,7 +60,7 @@ if [ "$slot" -le 3 ]; then
         --filesystem-member "$member_path" --filesystem-member-id "$(cat /member)" \
         --holder-service-address "192.0.2.$slot:17660" --holder-service-incarnation 1 \
         --holder-service-certificate "/cert/s$slot.der" --holder-service-key "/cert/s$slot.key"
-    if [ "$return_cut" = 1 ]; then
+    if [ "$third_writer" = 1 ]; then
         set -- "$@" --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccc \
             --writer-incarnation 1 1 1 --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der
     else
@@ -86,7 +88,7 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay|recover-return) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    first|lost|lost-replay|recover-return|native-owner-loss) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     replacement|status) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
@@ -157,8 +159,12 @@ fi
 mkdir -m 0700 "$holder_state"
 if [ "$mode" = blocked ]; then
     blocked=$(tidefsctl cluster filesystem-mount /mnt "$@" 2>&1) && fail 'successor mounted before return'
-    case "$blocked" in *'holder=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa incarnation=1 grant=1 mode=write recall-requested=true;'*) ;;
-        *) fail "$blocked" ;; esac
+    case "$blocked" in
+        *'holder=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa incarnation=1 grant=1 mode=write recall-requested=true;'*) ;;
+        *'holder=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa incarnation=1 grant=1 mode=write recall-requested=false;'*)
+            [ "$return_cut" = 0 ] || fail 'expected a recalled grant' ;;
+        *) fail "$blocked" ;;
+    esac
     ! grep -Fq ' /mnt ' /proc/self/mountinfo || fail 'blocked successor exposed a filesystem'
     echo "FS-BLOCKED-SUCCESSOR: $blocked"
     poweroff -f
@@ -166,14 +172,25 @@ fi
 echo "FS-STAGE launching $mode holder"
 # The host can stop the VM before this script reaches its own timeout.
 # Keep holder diagnostics on the serial console as they happen.
-tidefsctl cluster filesystem-mount /mnt "$@" &
+if [ "$native" = 1 ]; then
+    insmod /tidefs_posix_vfs.ko || fail 'load native VFS module'
+    tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+else
+    tidefsctl cluster filesystem-mount /mnt "$@" &
+fi
 owner=$!
 n=0
 until grep -Fq ' /mnt ' /proc/self/mountinfo; do
     if ! kill -0 "$owner" || [ "$n" -ge 400 ]; then fail 'mount did not start'; fi
     n=$((n + 1)); sleep .05
 done
-echo 'FS-STAGE FUSE mounted'
+if [ "$native" = 1 ]; then
+    grep -E ' /mnt .* - tidefs ' /proc/self/mountinfo || fail 'native kernel mount expected'
+    echo 'FS-STAGE native tidefs mounted'
+else
+    grep -E ' /mnt .* - fuse(\.[^ ]+)? ' /proc/self/mountinfo || fail 'FUSE mount expected'
+    echo 'FS-STAGE FUSE mounted'
+fi
 if [ "$reuse" = 1 ] && [ "$mode" != replacement ]; then
     set -- reuse
 elif [ "$split" = 1 ] && [ "$mode" != replacement ]; then
@@ -185,8 +202,35 @@ elif [ "$minority" = 1 ] && [ "$mode" = first ]; then
 else
     set --
 fi
+if [ "$mode" = native-owner-loss ]; then
+    [ "$native" = 1 ] || fail 'owner loss requires native mount'
+    mkfifo /run/consumer-command || fail 'consumer command FIFO'
+    consumer "$mode" "$operation" </run/consumer-command &
+    probe=$!
+    exec 3>/run/consumer-command
+    read -r command && [ "$command" = MUTATE ] || fail 'MUTATE command'
+    echo "$command" >&3
+    read -r command && [ "$command" = CUT ] || fail 'CUT command'
+    kill -KILL "$owner" || fail 'transport already exited before cut'
+    result=0; wait "$owner" || result=$?
+    [ "$result" = 137 ] || fail 'transport did not die from SIGKILL'
+    grep -Eq ' /mnt .* - tidefs ' /proc/self/mountinfo || fail 'mount missing after controller death'
+    echo 'FS-NATIVE-OWNER-CUT'
+    read -r command && [ "$command" = CHECK ] || fail 'CHECK command'
+    echo "$command" >&3
+    exec 3>&-
+    wait "$probe" || fail 'owner-loss probe'
+    grep -Eq ' /mnt .* - tidefs ' /proc/self/mountinfo || fail 'old mount disappearance hid stale observations'
+    echo 'FS-NATIVE-STALE-REFUSED'
+    poweroff -f
+fi
 consumer "$mode" "$operation" "$@" || fail 'mounted consumer'
-umount /mnt || fail unmount
+if [ "$native" = 1 ]; then
+    kill -TERM "$owner" || fail 'request native drain'
+else
+    umount /mnt || fail unmount
+fi
 wait "$owner" || fail 'holder did not return'
+! grep -Fq ' /mnt ' /proc/self/mountinfo || fail 'mount present after acknowledged return'
 echo 'FS-COMMITTED-RETURN'
 poweroff -f

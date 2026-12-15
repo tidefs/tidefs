@@ -104,6 +104,36 @@ static int rejected(const char *op, ssize_t rc)
     return -1;
 }
 
+static int stopped(const char *op, ssize_t rc)
+{
+    const int error = errno;
+    if (rc == -1 && (error == EIO || error == ESHUTDOWN))
+        return 0;
+    fprintf(stderr, "stopped %s: got result %zd with errno %d\n", op, rc, error);
+    return -1;
+}
+
+static int native_owner_loss(void)
+{
+    struct stat attr;
+    char byte = 'X';
+    int fd = open(SOURCE, O_RDONLY);
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+
+    if (fd < 0 || dir < 0 || stat(SOURCE, &attr) || stat(DEST, &attr) != -1
+        || errno != ENOENT || content(fd, RENAME, "pread seed file"))
+        return 1;
+    marker("FS-READY-WRITE");
+    if (require_command("MUTATE\n") || stopped("rename", rename(SOURCE, DEST))
+        || require_command("CHECK\n") || stopped("held pread", pread(fd, &byte, 1, 0))
+        || byte != 'X' || stopped("held fstat", fstat(fd, &attr))
+        || stopped("positive name", stat(SOURCE, &attr))
+        || stopped("negative name", stat(DEST, &attr))
+        || stopped("held directory sync", fsync(dir)) || close(fd) || close(dir))
+        return 1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
@@ -122,6 +152,8 @@ int main(int argc, char **argv)
         operation = RESIZE;
     else if (argc >= 3 && strcmp(argv[2], "rename"))
         return 2;
+    if (!strcmp(argv[1], "native-owner-loss"))
+        return native_owner_loss();
     if (!strcmp(argv[1], "replacement")) {
         if (after_edit(-1, operation))
             return 3;

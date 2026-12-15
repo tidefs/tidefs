@@ -100,3 +100,5 @@ pub mod pool_control;
 
 #[cfg(all(target_endian = "little", target_pointer_width = "64"))]
 pub mod native_block_mailbox;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub mod native_vfs_endpoint;

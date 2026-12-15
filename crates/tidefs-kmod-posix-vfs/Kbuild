@@ -13,7 +13,7 @@
 #   - rustc 1.78+ with rust-src component
 
 obj-m := tidefs_posix_vfs.o
-tidefs_posix_vfs-y := tidefs_posix_vfs_main.o tidefs_posix_vfs_shim.o read_blake3.o
+tidefs_posix_vfs-y := tidefs_posix_vfs_main.o tidefs_posix_vfs_shim.o read_blake3.o quorum_endpoint.o
 tidefs_posix_vfs-$(CONFIG_X86_64) += read_blake3_avx2.o
 CFLAGS_REMOVE_read_blake3_avx2.o += -mno-sse -mno-sse2 -mno-avx
 # Kernel -nostdinc omits the compiler's own intrinsic headers too.

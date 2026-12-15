@@ -15983,12 +15983,28 @@ refusal of late Linux completions. The delegation proof runner, return
 record check and extracted handoff passed with Coq 8.20.1 and the temporary
 standard-library import mapping. Guest b851 `m5-b851-native-vfs-proof-runner.eLFBbo`
 proof log SHA-256: `d765debb96c0f40d2d09ff5337d696d1a8884994970c3ba4e9c1ad723f55e95a`.
-The kernel attachment and its mounted test remain unimplemented. First
-observable goal: mount with `tidefs_posix_vfs`,
-not FUSE, commit one edit under the existing quorum grant, cut the holder,
-and recover the exact committed result without admitting a stale writer.
-This claim covers the clustered filesystem attachment, not allocation,
-local FUSE performance or native block transport.
+The experimental kernel attachment uses the existing quorum filesystem service
+and a private control descriptor. `cluster filesystem-mount --owner kernel`
+serves a provisioned flat root with uncached lookup, attributes, reads, rename
+to an absent name and sync. It does not fall back to FUSE or open local members.
+FUSE remains the default. Directory iteration, general mutation and mmap are
+not supported by this slice.
+
+Guest b851 `m5-b851-vfs-quorum-rerun.fgsNCM` validated the attachment on a
+locked Linux 7.3.8 workspace build before integration. The native mount
+acknowledged one rename, kept the original inode readable across cuts, drained
+and handed off to a FUSE successor. In a separate run the controller died
+before delivery of a committed rename reply; the still-mounted kernel refused
+stale names, held-file I/O and sync, a second writer was refused, and all
+three recovered members contained exactly one committed rename. Evidence
+manifests for handback and controller loss, respectively:
+`ef3274c9713c394bf8b0d05b1e44c8ebe5f3bddd12af65c25992f579f9634491` and
+`4b7479c0660d9ddb83d3ccbd83f0f192eba2aa8efdeb561cf96af3c605e2e37d`.
+The stop test withheld the wire reply; it did not test a staged kernel reply
+racing publication or perform fenced re-admission. Still open: that race,
+minority and directory-cursor coverage, verified settlement and recovery,
+and the full M5 operations and performance gates. Nested VMs on one physical
+host do not supply independent fencing or release acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
