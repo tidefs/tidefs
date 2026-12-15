@@ -32875,6 +32875,10 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
+**Taken — session 1550, live directory cache policy status.**
+Expose the fixed directory and plus-child policies of live Linux FUSE
+carriers per Pool. Keep the report separate from owner budget and usage.
+
 **Measured — fixed buffered TideFS leads the first attribute listing in the matched reference.**
 The [mounted rerun](../validation/local-read-progress/README.md#repeat-the-directory-reference-after-plus-retention)
 measured 25.09 ms at the median for 1,024 children, versus 41.67 ms on
