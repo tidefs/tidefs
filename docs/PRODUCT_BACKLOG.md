@@ -32357,9 +32357,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, report packed read-window refresh work.**
-Count successful in-place updates and actual bytes copied in the live
-Pool and dataset cache statistics, with mounted text and JSON checks.
+**Pool status counts packed read-window refresh work.**
+The [mounted check](../validation/mounted-ram-admission/README.md#count-packed-window-refresh-work)
+records two accepted writes and 19 copied bytes in text and JSON. A
+write spanning a gap counts only the bytes copied into resident windows.
+The Pool keeps the counts after detach and starts at zero on reimport.
 
 **Measured — Pool pressure trims refreshed writable read windows.**
 In four [mounted checks](../validation/mounted-ram-admission/README.md#check-pressure-on-refreshed-writable-windows),

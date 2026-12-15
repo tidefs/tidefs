@@ -1002,6 +1002,22 @@ released only its reservation. Both files matched after read-only
 reimport. This tests each Pool's own reservation and replacement policy;
 it does not exercise host-wide kernel memory pressure.
 
+### Count packed window refresh work
+
+Run `window-refresh-stats.py TIDEFSCTL SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse). It compares the Pool
+and root dataset refresh counters in text and JSON on two writable
+Pools. The first Pool keeps eight resident windows, separated by
+uncached pages. Sync alone and a disjoint write both leave the counters
+at zero. An eight-byte overwrite then counts one refresh and eight
+copied bytes. A second write spans an uncached page and counts one
+refresh and 11 copied bytes, for totals of two and 19.
+
+A larger overlap evicts the entry without counting a refresh. The
+first Pool keeps its activity after unmount, and reimport resets the
+counters. The second Pool's counts stay at zero. The test checks exact
+cached data after the small writes and both files after reimport.
+
 ### Check read-cache sample coverage
 
 Run `read-cache-sampling.py TIDEFSCTL SCRATCH` in the same

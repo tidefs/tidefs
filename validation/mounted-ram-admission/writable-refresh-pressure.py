@@ -73,7 +73,13 @@ def refresh(pool, stack, body, marker):
     os.fsync(writer.fileno())
     body = body[:start] + data + body[start + len(data):]
     after = sample(pool)
-    assert after == before, (after, before)
+    # The original measured carrier predates these two counters. On a
+    # carrier that reports them, the write must count exactly eight bytes.
+    delta = {key: after['activity'][key] - value for key, value in before['activity'].items()
+             if after['activity'][key] != value}
+    expected = dict(window_refreshes=1, window_refresh_bytes=len(data)) if 'window_refreshes' in before['activity'] else {}
+    assert delta == expected, (after, before)
+    assert after['retained_bytes'] == before['retained_bytes'] and after['residency'] == before['residency'], (after, before)
     reader = stack.enter_context(path.open('rb', buffering=0))
     os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
     # Make the changed page one of the preferred trim survivors.

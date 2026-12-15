@@ -636,6 +636,10 @@ pub(crate) struct ReadCacheStats {
     // Gross charge released by partial reclamation, including the bitmap.
     window_trims: u64,
     window_trim_bytes: u64,
+    // Accepted overwrites that copy at least one resident byte, and only
+    // those copied bytes. Neither measure is a hit, fill, or charge.
+    window_refreshes: u64,
+    window_refresh_bytes: u64,
 }
 
 impl ReadCacheStats {
@@ -687,6 +691,8 @@ impl ReadCacheStats {
             window_summary_replacements: self.window_summary_replacements.saturating_add(other.window_summary_replacements),
             window_trims: self.window_trims.saturating_add(other.window_trims),
             window_trim_bytes: self.window_trim_bytes.saturating_add(other.window_trim_bytes),
+            window_refreshes: self.window_refreshes.saturating_add(other.window_refreshes),
+            window_refresh_bytes: self.window_refresh_bytes.saturating_add(other.window_refresh_bytes),
         }
     }
 }
@@ -712,6 +718,7 @@ impl fmt::Display for ReadCacheStats {
             self.fixed_reads_inline_pool_credit, self.fixed_reads_inline_host_credit, self.fixed_reads_inline_unconfigured)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
+        write!(f, " window_refreshes={} window_refresh_bytes={}", self.window_refreshes, self.window_refresh_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
         write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
@@ -1316,33 +1323,32 @@ impl ReadCacheEntry {
     // Retain a plain packed entry by refreshing only the occupied bytes
     // covered by the accepted write. The bitmap and its rank order do not
     // change. Mixed and EOF-bearing layouts keep whole-inode fallback.
-    fn refresh_cluster(&mut self, start: u64, data: &[u8]) -> bool {
-        let Some(end) = start.checked_add(data.len() as u64) else {
-            return false;
-        };
+    fn refresh_cluster(&mut self, start: u64, data: &[u8]) -> Option<usize> {
+        let end = start.checked_add(data.len() as u64)?;
         if self.layout != CopyLayout::Cluster || data.is_empty() {
-            return false;
+            return None;
         }
         let base = u64::from(self.page) * WINDOW_UNIT;
         if end <= base {
-            return true;
+            return Some(0);
         }
         let mask = self.cluster_mask();
         let width = self.cluster_width(mask);
         let first = start.saturating_sub(base) / width as u64;
         if first >= u64::from(u128::BITS) {
-            return true;
+            return Some(0);
         }
         let last = ((end - 1 - base) / width as u64).min(u64::from(u128::BITS - 1));
         let below_last = u128::MAX >> (u64::from(u128::BITS - 1) - last);
         let at_or_above_first = u128::MAX << first;
         let mut affected = mask & below_last & at_or_above_first;
         if affected == 0 {
-            return true;
+            return Some(0);
         }
         if data.len() > MAX_CLUSTER_REFRESH {
-            return false;
+            return None;
         }
+        let mut copied = 0;
         while affected != 0 {
             let slot = affected.trailing_zeros();
             let bit = 1_u128 << slot;
@@ -1353,9 +1359,10 @@ impl ReadCacheEntry {
             let at = Self::cluster_rank(mask, bit, width) + (lo - window) as usize;
             let len = (hi - lo) as usize;
             self.bytes[at..at + len].copy_from_slice(&data[from..from + len]);
+            copied += len;
             affected &= affected - 1;
         }
-        true
+        Some(copied)
     }
 
     fn cluster_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
@@ -2909,7 +2916,11 @@ impl ReadCache {
     /// packed copy with the full accepted payload, or evict it.
     pub(super) fn publish_overwrite(&mut self, ino: u64, start: u64, data: &[u8]) {
         self.revoke_fills(Some(ino));
-        if self.data.get_mut(&ino).is_some_and(|entry| entry.refresh_cluster(start, data)) {
+        if let Some(copied) = self.data.get_mut(&ino).and_then(|entry| entry.refresh_cluster(start, data)) {
+            if copied != 0 {
+                self.stats.window_refreshes = self.stats.window_refreshes.saturating_add(1);
+                self.stats.window_refresh_bytes = self.stats.window_refresh_bytes.saturating_add(copied as u64);
+            }
             self.forget_inode_demand(ino);
         } else {
             self.evict_inode(ino);
@@ -5212,6 +5223,7 @@ mod tests {
         assert!(cache.pending_fills[slot].as_ref().unwrap().revoked);
         assert!(!cache.pending_fills[other].as_ref().unwrap().revoked);
 
+        assert_eq!((cache.stats.window_refreshes, cache.stats.window_refresh_bytes), (0, 0));
         let mut payload = vec![0xf1; PAGE_BYTES + 2];
         payload[0] = 0xfe;
         payload[PAGE_BYTES + 1] = 0xfd;
@@ -5230,6 +5242,12 @@ mod tests {
         cache.insert(1, b"complete".to_vec(), 9);
         cache.publish_overwrite(1, 0, &[0xab]);
         assert!(cache.get(1).is_none());
+        assert_eq!((cache.stats.window_refreshes, cache.stats.window_refresh_bytes), (1, 2));
+        let full = ReadCacheStats {
+            window_refreshes: u64::MAX, window_refresh_bytes: u64::MAX - 1, ..Default::default()
+        };
+        let total = full.plus(cache.stats);
+        assert_eq!((total.window_refreshes, total.window_refresh_bytes), (u64::MAX, u64::MAX));
     }
 
     #[test]
@@ -5242,13 +5260,13 @@ mod tests {
             back_pages: u16::from_be_bytes([127, 2]), layout: CopyLayout::Cluster, chances: 1,
         };
         let end = (17 + 128) * WINDOW_UNIT;
-        assert!(entry.refresh_cluster(end - 1, &[0x21, 0x22]));
+        assert_eq!(entry.refresh_cluster(end - 1, &[0x21, 0x22]), Some(1));
         assert_eq!(entry.bytes.len(), 4 * PAGE_BYTES + WIDE_BITMAP_BYTES);
         assert_eq!(entry.cluster_mask(), mask);
         assert_eq!(&entry.bytes[4 * PAGE_BYTES - 2..4 * PAGE_BYTES], &[0x42, 0x21]);
         assert_eq!(entry.back_pages, u16::from_be_bytes([127, 2]));
-        assert!(!entry.refresh_cluster(u64::MAX, &[0x42]));
-        assert!(!entry.refresh_cluster(end, &[]));
+        assert_eq!(entry.refresh_cluster(u64::MAX, &[0x42]), None);
+        assert_eq!(entry.refresh_cluster(end, &[]), None);
     }
 
     #[test]

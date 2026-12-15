@@ -841,6 +841,12 @@ the resident entry survives. Refresh allocates nothing and changes
 neither the cache charge nor kernel page policy. Uncertain writes,
 size changes, and dataset replacement keep their invalidation rules.
 
+`window_refreshes` counts writes that copy at least one resident byte.
+`window_refresh_bytes` counts only the bytes copied, including bytes
+whose values match the old copy. The counters exclude disjoint writes,
+whole-entry invalidation, and cache fills. Both saturate at the maximum
+unsigned 64-bit value and follow the Pool's activity-since-import lifetime.
+
 ### Carry visible EOF with the owner read
 
 At `tidefs/tidefs@e33e1a1de`, a miss at offset zero needs both the

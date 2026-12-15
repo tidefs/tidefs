@@ -2167,3 +2167,35 @@ Proof. lia. Qed.
 
 Print Assumptions refreshed_window_matches_authoritative_overwrite.
 Print Assumptions accepted_overwrite_reads_only_supplied_bytes.
+
+(* One accepted callback can copy multiple disjoint resident intersections.
+   Rejection or a zero-byte refresh contributes no activity. *)
+Definition refresh_sample (copied : option nat) : nat * nat :=
+  match copied with
+  | Some (S n) => (1, S n)
+  | _ => (0, 0)
+  end.
+
+Definition sum_refresh (a b : nat * nat) : nat * nat :=
+  (fst a + fst b, snd a + snd b).
+
+Theorem refresh_sample_counts_only_copied_bytes copied :
+  match copied with
+  | Some n => snd (refresh_sample copied) = n /\
+              (fst (refresh_sample copied) = 1 <-> 0 < n)
+  | None => refresh_sample copied = (0, 0)
+  end.
+Proof.
+  destruct copied as [[|n]|]; simpl.
+  - split. reflexivity. split. discriminate. lia.
+  - split. reflexivity. split. lia. reflexivity.
+  - reflexivity.
+Qed.
+
+Theorem retiring_refresh_activity_preserves_pool_totals retired mount remaining :
+  sum_refresh (sum_refresh retired mount) remaining =
+  sum_refresh retired (sum_refresh mount remaining).
+Proof. unfold sum_refresh; simpl; now rewrite !Nat.add_assoc. Qed.
+
+Print Assumptions refresh_sample_counts_only_copied_bytes.
+Print Assumptions retiring_refresh_activity_preserves_pool_totals.
