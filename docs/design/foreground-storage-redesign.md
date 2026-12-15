@@ -7403,6 +7403,54 @@ discard the trial if it only improves a probe count or still spends most
 of the namespace-walk cost. Neither this trial nor metadata packing
 changes the two-barrier floor. Do not add a reader mode users have to tune.
 
+**Result: do not land the adjacent-read prototype.** The private build
+`0180d807eff052f768a578591d4b84dcaefc812d` uses the same reproduced
+Linux 7.3.8 kernel as the existing breadth benchmark, and replaces only
+ordinary receipted reads in the two graph checks of a same-parent move
+to a vacant name with no pending head. It retains both durability
+barriers and the existing warm body and cold read paths. Its proof model
+checks ordered results on a fixed readable image and fallback to exact
+reads after a transfer failure; it is not a storage fault or timing model.
+
+A three-arm comparison counterbalanced baseline native, adjacent native
+and OpenZFS 2.4.5 on fresh 2 GiB members at each breadth. All 27 arms
+recovered the exact acknowledged view after a QEMU process cut following
+545 durable renames. The 1-, 32- and 128-file native medians were:
+
+| Files | Prior native ops/s, p95 ms | Adjacent native ops/s, p95 ms | OpenZFS ops/s, p95 ms | Paired median adjacent/prior ops/s, p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 783.775 / 1.3370 | 790.724 / 1.3414 | 1,359.833 / 0.7963 | 1.012 / 1.003 |
+| 32 | 257.241 / 3.9915 | 260.428 / 3.9438 | 1,334.439 / 0.8076 | 1.016 / 0.987 |
+| 128 | 76.457 / 12.7180 | 78.571 / 12.3586 | 1,371.945 / 0.7949 | 1.029 / 0.972 |
+
+Both native arms had under 5% spread on both measurements at all
+breadths. OpenZFS missed that bound for p95 at one file and throughput at
+128; those comparisons are descriptive only. The 32-file matched case
+qualified and still misses parity (0.195 times throughput and 4.88 times
+p95). Removing adjacent read calls leaves most graph work untouched.
+Do not widen the speculative windows or land this as a namespace speed
+fix. A split packed decoder would need to remove repeated framing,
+placement and graph construction work, not only transfer calls. Before
+testing a writer, separate that opportunity from the measured
+single-file floor and charge unchanged physical pages and their
+per-object placements explicitly.
+
+In the separate mounted fault run, selected off-path directory damage,
+its immediately following placement receipt damage, and both together
+all refused rename without changing any member bytes. With both bodies
+damaged, validation reported the receipt checksum error first. The
+existing warm-body distinction remained, and the final acknowledged
+namespace and data recovered through cold native and FUSE after restoring
+the exact damaged bytes. These tests do not qualify physical power cuts
+or a kernel-device short read.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Build output manifest | `3721fb20a976d4328aa4f5dd8fe7dc83d0d83e41a641dc91e91e164834c48252` |
+| Rocq 9.1.1 inputs (five closed checks including the frame lemma) | `e16b11b35b539ff006a25e1d0997b07eaa2d811ca97f73d872ba50824a85d705` |
+| Matched breadth manifest | `5a24216e7b462f6a6decbd81b176d34b3854a50af54d223c94d0c9e56f39408c` |
+| Damage and native/FUSE reopen manifest | `b9aa90c7515bf30b305065956b75ba38297669e0db42c9d2b8a4a46eabcf72fc` |
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
