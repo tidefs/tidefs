@@ -42707,13 +42707,15 @@ reopen. Log SHA-256
 Session five owns the mounted caller: on a clean buffered-write space
 refusal, try the exact joined selection instead of accepting an unfunded
 buffer. Use the same quota and commit checks; never fall back after an
-uncertain result. Session three will share the existing sparse chunk
-encoder with this path. Session eight retains manifest construction and
-optimization. The private implementation is `a259627431`; the VM 104
-reproducer uses `mapped-truncate-joined-fs-writer.patch.gz` in the session
-three refill directory. No mounted write calls this path yet. Require the
-uncapped six-pass Strict and Writeback refill with overlapping block flush
-and cold recovery before shipping it.
+uncertain result. The private `e0d65c44d8` implementation shares the
+ordinary sparse patch encoder and predecessor checks. The same 256 MiB
+test passed with that encoder and kept the earlier recovery and peer-credit
+checks. VM 104 patch `mapped-truncate-joined-fs-encoder-retry.patch.gz`,
+log SHA-256 `71ce0059c0aab9992957d718e6e8eef0500e43087b46bfbbb9187cff0b4d3c5f`.
+Session eight retains manifest construction and optimization. No mounted
+write calls the joined path yet. Require the uncapped six-pass Strict and
+Writeback refill with overlapping block flush and cold recovery before
+shipping it.
 
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
