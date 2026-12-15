@@ -2277,6 +2277,23 @@ the holder returns its grant, even with the file descriptor still open.
 All three journals contain exactly one overwrite before the release.
 A successor reads the updated file and returns its own grant.
 
+#### Rename the parent of an attached mount before stopping
+
+In a private Linux mount namespace, renaming the parent directory
+preserved the live FUSE mount ID at the new path. After `SIGTERM`,
+the holder exited successfully and returned grant 1 at index 6, but
+the moved FUSE mount remained in the mount table. When a distinct
+tmpfs mount occupied the old path, teardown detached that mount instead.
+The fixture removed the leftover FUSE mount before testing the
+successor, which read the unchanged file. Grant return did not prove
+that the intended Linux mount was detached.
+
+A separate probe detached the intended mount through a descriptor and
+left the replacement intact. Holding a FUSE mount descriptor open
+throughout service made ordinary `umount` fail with `EBUSY`. A fix must
+preserve ordinary unmount and never fall back to detaching a pathname
+whose mount identity it cannot verify. No teardown behavior changed.
+
 ### Unmount during a leader election
 
 ```sh
