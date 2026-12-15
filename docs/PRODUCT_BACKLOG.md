@@ -31883,10 +31883,11 @@ returned a warm hit while the 2 KiB tail waited for storage. The old build
 and the no-credit control waited for release. The cached repeat and EOF
 returned exact bytes. A 2,047-byte tail still takes the inline path.
 
-**Taken — session 1550, fixed read view overflow.**
-A fixed buffered read can use its existing worker credit when idle open files
-fill both retained view slots. Bind a charged view for that request only.
-Check warm progress through a held third-file read and release its charge.
+**Warm reads can finish when both retained views are occupied.**
+The [mounted check](../validation/local-read-progress/README.md#check-progress-with-both-retained-views-occupied)
+completed a warm hit while a cold third-file read waited for its member.
+The worker released the temporary view charge and left the retained
+manifests alone. Worker and retained-view limits are unchanged.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

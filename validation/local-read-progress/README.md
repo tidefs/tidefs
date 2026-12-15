@@ -156,6 +156,13 @@ member read for a third file. Check that the warm hit finishes before
 release, the temporary view charge returns to baseline, and the two
 retained manifests do not change. Check exact bytes and a fresh reopen.
 
+On Linux 7.0.0-44 the warm hit took 0.14 ms while the member read
+was held. The baseline waited for the one-second release. The transient
+view added 578 bytes of inode-state charge while the worker was held
+and returned the charge on completion. The existing two-worker and
+no-credit tests also passed. This measures progress during a held
+read, not steady throughput.
+
 ### Revalidate direct reads on a writable mount
 
 Run `fixed-read.py TIDEFSCTL SCRATCH MODE --writable unchanged` with
