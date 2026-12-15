@@ -3743,7 +3743,7 @@ impl FuseVfsAdapter {
         self
     }
 
-    /// Local Linux FUSE I/O reports current descriptor status flags.
+    /// Linux FUSE I/O against the local engine reports current descriptor status flags.
     pub(crate) fn with_local_linux_request_flags(mut self) -> Self {
         self.local_linux_request_flags = cfg!(target_os = "linux");
         self
@@ -6126,7 +6126,7 @@ impl FuseVfsAdapter {
         // cache entirely. Alignment instead follows POSIX O_DIRECT, which
         // F_SETFL can change without altering the negotiated FUSE open flags.
         let fuse_direct_io = (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) != 0;
-        let direct_open_flags = if self.local_linux_request_flags && !self.guest_transport && resolved_allows_read {
+        let direct_open_flags = if self.local_linux_request_flags && resolved_allows_read {
             request_flags.map_or(resolved_engine_fh.open_flags, |flags| flags as u32)
         } else {
             resolved_engine_fh.open_flags
@@ -6448,8 +6448,9 @@ impl FuseVfsAdapter {
         // the maximum end offset from the dirty-state ranges and using
         // the larger of the engine size and the dirty-tracked bound.
         let saved_append = resolved_open_flags & libc::O_APPEND as u32 != 0;
+        // Explicit status flags also arrive on the local virtio-fs transport.
+        // They select placement and alignment, not inode identity or access.
         let use_current_open_flags = self.local_linux_request_flags
-            && !self.guest_transport
             && handle_allows_write
             && request_open_flags_present
             && !page_cache_write;
