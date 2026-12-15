@@ -32374,6 +32374,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, compare synced writable read reopens.**
+Run the same small overwrite, sync, and buffered read workload on local
+TideFS FUSE, stock OpenZFS, and a disposable singleton CephFS reference.
+
 **Pool status counts packed read-window refresh work.**
 The [mounted check](../validation/mounted-ram-admission/README.md#count-packed-window-refresh-work)
 records two accepted writes and 19 copied bytes in text and JSON. A
