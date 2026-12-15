@@ -79,6 +79,41 @@ admission declined and the ordinary path returned bytes before the target
 edit. That row does not test stale completion. It does show that the opt-in
 route is not assured for otherwise matching reads on a writable import.
 
+## Hold one service while the other completes across Pools
+
+Two writable Pool processes used the same pair of Linux host services,
+one worker per service. The fixture held Pool A's READ before copying
+from its exact member, or held its dirty-close WRITE at the member
+`fdatasync()`. It then posted the opposite operation on Pool B and waited
+for that worker to reach its own gate. Releasing only B let its exact read
+or its close, file sync, and directory sync finish while A remained held.
+Each direction passed three times. After releasing A and killing both
+owners, every read-only reopen verified the exact files (12 Pool reopens).
+
+The READ route covers one aligned 128 KiB direct read of selected data.
+The WRITE route covers the dirty close of a 4 KiB positioned write.
+`pwrite()` itself still uses native admission. Pool owners retain the
+FUSE replies and root selection. The fixture primes each Pool's receipt
+reservation before starting the services. The tests show separation of
+these two worker paths across Pool processes. They do not measure
+saturation in one lane, fairness, demand activation, ordinary buffered
+request routing, failure while a worker is held, or production performance.
+The two file members use the same backing filesystem.
+
+The diagnostic READ hook matches the loaned member's device and inode
+before pausing the worker. The WRITE hook gates the exact member sync.
+Run `dual-foreground-witness.py BIN_DIR SCRATCH write|read` from the
+experimental branch in a disposable Linux guest with a fresh private
+`/run`. The directory must contain the pinned CLI and both worker binaries.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Historical READ and dirty-close WRITE carrier | `e7de0f789692da7c55aee7e91f5614876e1f38c7` |
+| Diagnostic and mounted fixture | `bb8e735ce848cd32987489e0a53fd01b9a7a7641` |
+| Final six mounted runs | `1111c6e605a02f801a77651cf0baf3e7f923b16aa256597781d0d19b1e6f86d6` |
+| Binary and fixture manifest | `20b805c2783a27de858b0f799be90f0a5803e0eccbac0f3a3d86eb88783967ef` |
+| Linux | `7.0.0-44-generic` |
+
 ## Follow-up gate
 
 Make admission reliable for qualified reads, and test busy-owner and

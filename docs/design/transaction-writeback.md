@@ -294,6 +294,26 @@ same mount. Losing the read reply stream did not disable checkpoint
 completion. The owner still held the raw read pin until the reader
 released its member descriptor.
 
+The [paired lane witness](../../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#hold-one-service-while-the-other-completes-across-pools)
+ran separate READ and dirty-close WRITE services across two writable Pool
+owners. Releasing one lane completed its operation while the other stayed
+held, in both directions. The normal `pwrite()` still entered native
+admission. Do not treat the witness as a route for ordinary writes.
+
+Use the incoming FUSE WRITE as the next qualification boundary. Require
+bounded owner-issued byte and work credit before copying a payload. Once
+charged, move the exact request and its original reply into the host
+WRITE lane without waiting on the FUSE dispatcher. The Pool still owns
+dirty admission, the exact predecessor, selector updates, and failure
+recovery. A worker result cannot turn into a durable receipt or serve as
+an unchecked extent digest. Passing the test requires independent
+same-mount progress and service of a second Pool while the first has
+consumed its reservation. Prove that a stopped worker neither triggers
+an inline substitute nor releases charged custody before terminal
+retirement. Preserve write flags and close and sync error boundaries.
+Measure the end-to-end costs against current FUSE and matched OpenZFS
+before widening the route.
+
 The [on-demand read trial](../../validation/mounted-successor-ingress/README.md#measure-on-demand-read-handoff)
 removed the pre-reservation for repeated reads. It measured higher
 latency in all six matched pairs, even without contention for service
