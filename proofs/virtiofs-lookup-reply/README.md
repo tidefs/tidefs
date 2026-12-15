@@ -364,8 +364,9 @@ external reset fencing or authenticate a VMM. These tests use a test frontend,
 not a mounted guest.
 
 The trusted caller chooses a guest ABI. `GuestOpenAbi::Strict` strips no
-flags. `LinuxX86_64` recognizes only `O_LARGEFILE` on regular files. Check
-that bit and the `SYNCFS` layout with `cc -fsyntax-only
+flags. `LinuxX86_64` recognizes only `O_LARGEFILE` on regular files. On
+read-only opens of the root directory, it recognizes `O_LARGEFILE` and
+`O_DIRECTORY`. Check the flag values and `SYNCFS` layout with `cc -fsyntax-only
 proofs/virtiofs-guest-open-flags/check-x86.c` on Linux x86-64. For a regular
 file, the ARM64 profile accepts `O_RDONLY` with any combination of
 `O_LARGEFILE`, `O_NONBLOCK`, and `O_NOFOLLOW`. The guest resolves the path;

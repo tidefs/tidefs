@@ -40,6 +40,9 @@ pub struct Args {
     ram_offset: u64,
     #[arg(long)]
     linux_arm64: bool,
+    /// Interpret regular-file and directory open flags from an x86-64 Linux guest.
+    #[arg(long = "linux-x86-64", conflicts_with = "linux_arm64")]
+    linux_x86_64: bool,
 }
 
 struct Publication<'a>(&'a Holder, GrantOffer);
@@ -275,6 +278,8 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     drop(ram);
     let abi = if args.linux_arm64 {
         GuestOpenAbi::LinuxArm64
+    } else if args.linux_x86_64 {
+        GuestOpenAbi::LinuxX86_64
     } else {
         GuestOpenAbi::Strict
     };

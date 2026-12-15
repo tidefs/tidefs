@@ -9,7 +9,7 @@ pub enum GuestOpenAbi {
     #[default]
     Strict,
     LinuxArm64,
-    /// Regular files only: accept O_LARGEFILE, not the ARM64 flag set.
+    /// Accept the x86-64 Linux flag values, not the ARM64 flag set.
     LinuxX86_64,
 }
 impl GuestOpenAbi {

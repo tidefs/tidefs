@@ -1,1 +1,1 @@
-if matches!(abi, GuestOpenAbi::LinuxArm64) { 182272 } else { 0 }
+match abi { GuestOpenAbi::Strict => 0, GuestOpenAbi::LinuxArm64 => 182272, GuestOpenAbi::LinuxX86_64 => 98304 }
