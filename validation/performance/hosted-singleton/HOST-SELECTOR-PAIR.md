@@ -359,11 +359,8 @@ and 78.38 ms between ingress and reply. A clean filesystem check does
 not imply a fast application reply, and packing several files into one
 commit does not make their queueing cost disappear.
 
-Split the pre-selector commit at the body drain, metadata preparation
-and member barriers before choosing a storage change. Keep the final
-Store sync and the same exact recovery contract in that comparison.
-These diagnostics do not establish which pre-selector operation
-dominates, nor do they change the earlier promotion decision.
+The follow-up below splits the pre-selector commit by operation. The
+final Store sync and exact recovery contract stay in place.
 
 Run the phase branch's `compare.py` with the same `--datasync` selectors
 as above, adding `--routing --phase-trace TRACE_DIR`. Pass that directory
@@ -376,3 +373,49 @@ as an OpenZFS comparison.
 | Twelve mounted rows and phase summaries | `9b0a12abc54df428d951881b8fa55ed8b499b76419ac60f50486039873e28218` |
 | Raw trace archive | `20a27af02d5809abd50b0be542c7dd10c3e12df2c9c4fbfd816c14f2c22aa6fa` |
 | Binary and fixture manifest | `0a370f9e247f0824e8cd99e7c91e61c258731c6917c38eb3b8a71da0091aaca6` |
+
+
+### Inside the pre-selector commit
+
+Pool checkpoint preparation took 22–33 ms per dirty continued call.
+Root and reclaim input preparation was the next largest window at
+16–29 ms. Moving the selector or final Store barrier alone leaves both
+costs in place.
+
+Three new diagnostic pairs at each client count used the same mounted
+workload. The analyzer checked that the disjoint subphases fit inside the
+commit and joined each call to the application, FUSE request and reply.
+All 12 rows reopened byte-exact. The table covers dirty calls that used
+the continuation. It does not include clean calls or compare throughput.
+
+| Clients | Dirty continued calls | Mean pre-selector commit (ms) | Body and intent drain (ms) | Allocator and legacy reclaim (ms) | Stage transaction (ms) | Persist transaction metadata (ms) | Root and reclaim inputs (ms) | Pool checkpoint prepare (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 48 | 50.75 | <0.01 | 0.04 | 3.38 | 6.22 | 16.38 | 22.42 |
+| 4 | 30 | 78.32 | <0.01 | 0.04 | 6.91 | 8.06 | 28.66 | 33.48 |
+
+These wall windows include scheduling and storage waits. Guest CPU
+steal ranged from 22.5% to 33.0%. The body phase starts after the mounted
+data-sync path has flushed the selected file. Its low cost here does
+not imply that foreground WRITE or other layouts have cheap body drain.
+
+The root-input code prepares reclaim state and can persist a small legacy
+queue separately before the checkpoint. The existing checkpoint-only
+reclaim path can instead publish pages and their index with the typed
+root. Test that route on a qualified ordinary singleton before changing
+barrier placement. Compare actual queue submissions and member syncs,
+including cold recovery of the previous and new queue and exact live
+file data. Charge encoded bytes, readback and compaction so a cheaper
+foreground path cannot hide higher reclaim cost. This trace does not
+establish how often the legacy queue path ran or what the alternative
+would cost. Keep the existing dependency and selector ordering.
+
+To reproduce, use the pre-selector experiment and the same
+`compare.py --datasync --routing --phase-trace TRACE_DIR` procedure.
+The analyzer reports the nested windows under `commit_detail`.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pre-selector experiment and join | `051a0b8114fa68c4a37779798faba98d4ffef187` |
+| Twelve mounted rows and phase summaries | `64fcaaf562fe1c97b912005396122af1da88f2a73181dd0c9ff03419833e93cc` |
+| Raw trace archive | `31367552f95d9d4b11aa37fc5b4f1ddd1b799cce9cd3d9bb74799ac2abf1c422` |
+| Binary and fixture manifest | `55a7da6e98f959d1c578157bd77f21924e4f6a845189f596d983697bb9177f6a` |
