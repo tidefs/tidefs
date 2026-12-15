@@ -91,7 +91,7 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
               configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False,
-              replace_pair=False, pair_fault=None, quorum=None):
+              replace_pair=False, pair_fault=None, quorum=None, cut_block_return=False):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
@@ -99,7 +99,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     block_commit_loss = mode == 'quorum-block-loss'
-    block_fault = bridge_loss or block_commit_loss
+    block_fault = bridge_loss or block_commit_loss or cut_block_return
     file_sync_loss = mode == 'file-sync-loss'
     lost_edit = mode == 'quorum-lost-edit'
     failed_return = block_fault or file_sync_loss or lost_edit
@@ -164,6 +164,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--bridge-loss'
         if block_commit_loss:
             model_mode = '--quorum-block-loss'
+        if cut_block_return:
+            model_mode = '--quorum-block-lost-return'
         if file_sync_loss:
             model_mode = '--file-sync-loss'
         if mode == 'sparse-seed':
@@ -187,17 +189,23 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
+                env = None
+                if cut_block_return:
+                    cli, holder_args = quorum['block']
+                    env = dict(os.environ, TIDEFS_TEST_CUT_BLOCK_CLI=str(cli))
+                    quorum = dict(quorum, block=(Path(__file__).with_name('cut_block_return.py'), holder_args))
                 args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links,
                                           frame_kind, open_ports, paired, quorum)
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
-                if (paired and file_sync_loss) or lost_edit or block_commit_loss:
+                if (paired and file_sync_loss) or lost_edit or block_commit_loss or cut_block_return:
                     broker_errors = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
                 supervisor_input, fence_input = pair()
-                broker = launch(args, stdin=supervisor_input, stdout=reports, stderr=broker_errors, pass_fds=fds)
+                broker = launch(args, stdin=supervisor_input, stdout=reports, stderr=broker_errors,
+                                pass_fds=fds, env=env)
                 supervisor_input.close()
                 for channel in links:
                     if channel is not None:
@@ -330,9 +338,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         if broker_errors is not None:
                             reason = (b'outcome unresolved; writer grant not returned' if lost_edit else
                                       b'SUME launcher stopped (ValueError)' if block_commit_loss else
+                                      b'Withheld committed quorum block return at index ' if cut_block_return else
                                       b'incomplete paired handback')
                             require(reason in os.pread(broker_errors.fileno(), 65536, 0),
                                     'owner did not refuse the unresolved handback')
+                            if cut_block_return:
+                                print(next(line.decode() for line in os.pread(broker_errors.fileno(), 65536, 0)
+                                           .splitlines() if line.startswith(reason)), flush=True)
                         fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     if cut_retirement_reply:

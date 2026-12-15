@@ -740,11 +740,34 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # Keep the forced timeout within the simulator budget, while allowing
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
-    require(not lost_commit or files is None, 'block loss fixture requires an independent local file port')
+    lost_return = selected.get('lost_return', False)
+    require(not (lost_commit and lost_return) and (files is None or not (lost_commit or lost_return)),
+            'choose one block fault with an independent local file port')
     config['block']['timeout'] = 262_144 if lost_commit else 1_000_000_000
     if files is not None:
         config['file']['timeout'] = 1_000_000_000
     raw = json.dumps(config).encode()
+    def reconcile(args, session, expected_error=None):
+        history = live[0][2]
+        before = history.read_bytes()
+        path = work / 'block-recovery.json'
+        # No serial or frame descriptors are supplied to receipt recovery.
+        path.write_text(json.dumps(dict(block=dict(selection=block, history=str(history),
+                                                   quorum_cli=str(cli), quorum_args=args))))
+        launcher = os.environ['TIDEFS_TEST_SUME_LAUNCHER']
+        result = sp.run([launcher, '--recover-block-return', str(session), path], stdin=sp.DEVNULL,
+                        capture_output=True, timeout=130)
+        if expected_error is not None:
+            require(result.returncode == 1 and not result.stdout and expected_error in result.stderr
+                    and history.read_bytes() == before, f'bad recovery refusal: {result.stderr!r}')
+            return None
+        require(result.returncode == 0, f'block return recovery failed: {result.stderr!r}')
+        report = json.loads(result.stdout)
+        closed = report['closed']
+        require(report == dict(event='recovered-handback', device='block', session=session, closed=closed),
+                'wrong recovery receipt')
+        return closed
+
     if lost_commit:
         run_guest(kernel, initrd, card, peer, live, 'quorum-block-loss', 1,
                   b'PASSED Linux saw quorum block EIO and synced local virtio-fs', board_map=raw,
@@ -752,6 +775,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         with live[0][2].open('rb') as state:
             session, opened, busy = load_history(state.fileno(), binding(block))
             require(session == 1 and opened >= 1 and busy, 'ambiguous write cleared the block history')
+        reconcile(selected['holder_args'][0], 1, b'no valid checkpoint')
         print('PASSED ambiguous quorum block write retained the card history', flush=True)
         return
     if files is None:
@@ -767,8 +791,22 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         quorum = {'block': (cli, args)}
         if files is not None:
             quorum['file'] = (cli, files['holder_args'][session - 1])
+        cut_return = lost_return and session == 1
         reports = run_guest(kernel, initrd, card, peer, live, f'{prefix}-{phase}', session, expected,
-                            board_map=raw, configured=True, quorum=quorum)
+                            board_map=raw, configured=True, quorum=quorum, cut_block_return=cut_return)
+        if cut_return:
+            with live[0][2].open('rb') as state:
+                recorded, opened, busy = load_history(state.fileno(), binding(block))
+                require(recorded == session and busy, 'lost receipt reported a clean history')
+            reconcile(args, session + 1, b'no recorded quorum block grant')
+            reconcile(selected['holder_args'][1], session, b'does not match the recorded owner or roster')
+            closed = reconcile(args, session)
+            require(closed > opened, 'regressed recovered quorum return')
+            with live[0][2].open('rb') as state:
+                require(load_history(state.fileno(), binding(block)) == (session, closed, False),
+                        'exact committed receipt did not clear the history')
+            print(f'PASSED recovered exact quorum block handback at committed index {closed}', flush=True)
+            continue
         for n, device in enumerate(('block', 'file')):
             if device not in quorum:
                 continue

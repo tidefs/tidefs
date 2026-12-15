@@ -344,6 +344,7 @@ struct Board {
 
     int serial = -1, fences = -1, supervisor = -1;
     bool cut_retirement_reply = false, cut_rebind_reply = false, bridge_loss = false;
+    bool cut_block_return = false;
     bool cut_pair_reply = false, cut_pair_install = false, expect_sparse_copy = false;
     unsigned serial_offset = 0;
     bool refused_ambiguous_return = false;
@@ -682,7 +683,7 @@ struct Board {
             }
             bool block_fault = bridge_loss || net.lose_block_commit;
             for (bool order : {false, true}) {
-                bool files = order != block_fault;
+                bool files = order != (block_fault || cut_block_return);
                 enable(this, 1u << files, false);
                 reset(files, true);
                 if (serial < 0) {
@@ -767,7 +768,9 @@ int main(int argc, char **argv) try {
     bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
     bool file_sync_loss = argc == 8 && string(argv[7]) == "--file-sync-loss";
     bool block_commit_loss = argc == 8 && string(argv[7]) == "--quorum-block-loss";
-    bool provision = file_sync_loss || block_commit_loss || live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
+    bool cut_block_return = argc == 8 && string(argv[7]) == "--quorum-block-lost-return";
+    bool provision = file_sync_loss || block_commit_loss || cut_block_return || live_provision ||
+                     cut_retirement_reply || bridge_loss || sparse_copy ||
                      (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
@@ -780,6 +783,7 @@ int main(int argc, char **argv) try {
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));
     if (provision) {
         board.bridge_loss = bridge_loss;
+        board.cut_block_return = cut_block_return;
         board.cut_retirement_reply = cut_retirement_reply;
         board.cut_rebind_reply = cut_rebind_reply;
         board.cut_pair_reply = cut_pair_reply;

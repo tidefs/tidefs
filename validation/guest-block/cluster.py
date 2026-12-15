@@ -133,6 +133,7 @@ def run(opts, base):
                                             filesystem=(json.loads(opts.litex_card_file.read_bytes())
                                                         if opts.litex_card_file else None),
                                             lost_commit=opts.litex_card_lost_commit,
+                                            lost_return=opts.litex_card_lost_return,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
@@ -240,8 +241,11 @@ def main():
     fault.add_argument('--socket-refusal', action='store_true')
     fault.add_argument('--litex-card', type=lambda s: Path(s).resolve(),
                        help='test the packaged LiteX card owner instead of vhost-user-blk; kernel has built-in virtio-fs')
-    p.add_argument('--litex-card-lost-commit', action='store_true',
-                   help='withhold the committed block reply and refuse a successor after cold voter restart')
+    card_fault = p.add_mutually_exclusive_group()
+    card_fault.add_argument('--litex-card-lost-commit', action='store_true',
+                            help='withhold the committed block reply and refuse a successor after cold voter restart')
+    card_fault.add_argument('--litex-card-lost-return', action='store_true',
+                            help='withhold a clean block return receipt and recover the exact history before cold boot')
     p.add_argument('--litex-card-file', type=Path,
                    help='use two already enrolled filesystem card owners in the block roundtrip')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
@@ -249,9 +253,9 @@ def main():
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
     p.add_argument('logs', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
-    if opts.litex_card_lost_commit and not opts.litex_card:
-        p.error('--litex-card-lost-commit requires --litex-card')
-    if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit):
+    if (opts.litex_card_lost_commit or opts.litex_card_lost_return) and not opts.litex_card:
+        p.error('card faults require --litex-card')
+    if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
