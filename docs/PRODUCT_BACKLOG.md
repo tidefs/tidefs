@@ -32652,9 +32652,13 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
-**Taken — session 1550, scan a mixed cache at the byte limit.**
-Compare a fully warm mount with a warm prefix and an untouched tail
-under identical one-pass scans. Check live hits, replacement, and reuse.
+**A one-pass scan can evict a partially warm cache at the byte limit.**
+In the [mounted comparison](../validation/owner-cache-scan/README.md#scan-a-partially-warm-cache-at-the-byte-limit),
+447 of 448 warm return reads missed with 15 untouched files in the
+cache. The fully warm control had no misses. The current mixed-state
+policy applies at the entry limit, not the byte limit. A replacement
+policy must keep useful warm data without blocking a reused scan set
+from taking over the same budget.
 
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)

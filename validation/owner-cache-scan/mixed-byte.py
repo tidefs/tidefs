@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check whether a one-pass scan evicts a partially warm, byte-limited cache."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+
+from pathlib import Path
+import random
+from statistics import median
+import sys
+import tempfile
+
+from interleaved import HOT, WIDTH, Pool, advised, configure, contents, delta, pread, require_private_runtime, seed
+
+WARM = HOT - HOT // 8
+MODES = ('all-warm', 'mixed')
+
+
+def sample(pool):
+    status = pool.status()
+    r = status['mounted_read_cache']
+    assert status['mounted_cache_host_admission'] == 'reserved', status
+    assert r['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), r
+    assert (r['limit_bytes'], r['dataset_limit_bytes']) == (32 << 20, 16 << 20), r
+    if r['datasets']:
+        [ds] = r['datasets']
+        assert ds['mount_activity'] == r['activity'] and ds['mount_residency'] == r['residency'], r
+    else:
+        assert r['retained_bytes'] == 0, r
+    return r
+
+
+def phase(pool, trial, mode, name, readers, bodies, order):
+    before = sample(pool)
+    times = sorted(pread(readers[i], bodies[i]) for i in order)
+    after = sample(pool)
+    counters = delta(after['activity'], before['activity'])
+    assert counters['hits'] + counters['misses'] == len(times), counters
+    assert after['retained_bytes'] <= after['dataset_limit_bytes'], after
+    print(json.dumps(dict(trial=trial, mode=mode, phase=name, reads=len(times), counters=counters,
+                          retained_bytes=after['retained_bytes'], residency=after['residency'],
+                          p50_ns=median(times), p95_ns=times[(95 * len(times) - 1) // 100])), flush=True)
+    return counters, after
+
+
+def observe(pool, trial, mode, bodies):
+    with ExitStack() as stack:
+        readers = [advised(stack.enter_context((pool.mnt / f'{kind}-{i}').open('rb', buffering=0)))
+                   for kind in ('hot', 'cold') for i in range(HOT)]
+        assert sample(pool)['retained_bytes'] == 0
+        original = range(HOT)
+        frequent = range(HOT if mode == 'all-warm' else WARM)
+        incoming = range(HOT, 2 * HOT)
+        demanded = list(range(WARM))
+        random.Random(420 + trial).shuffle(demanded)
+        returning = list(incoming)
+        random.Random(440 + trial).shuffle(returning)
+
+        def read(name, order):
+            return phase(pool, trial, mode, name, readers, bodies, order)
+
+        fill, _ = read('fill', original)
+        assert (fill['misses'], fill['fills'], fill['evictions']) == (HOT, HOT, 0), fill
+        for i in range(2):
+            warmed, before = read(f'warm-{i + 1}', frequent)
+            assert (warmed['hits'], warmed['fills'], warmed['evictions']) == (len(frequent), 0, 0), warmed
+        r = before['residency']
+        assert r['whole_files'] == HOT and r['windows'] == 0, r
+        assert (r['two_chance_bytes'], r['zero_chance_bytes']) == (len(frequent) * WIDTH, (HOT - len(frequent)) * WIDTH), r
+        assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + WIDTH, before
+        scan, _ = read('scan', incoming)
+        assert scan['misses'] == HOT, scan
+        hot, _ = read('hot-return', demanded)
+        if mode == 'all-warm':
+            assert (scan['fills'], scan['scan_bypasses'], scan['evictions']) == (0, HOT, 0), scan
+            assert hot['hits'] == WARM, hot
+        read('scan-return', returning)
+        read('scan-reuse', returning)
+        steady, _ = read('scan-steady', returning)
+        assert steady['hits'] == HOT, steady
+
+
+def run(cli, scratch, rounds):
+    require_private_runtime()
+    configure('one')
+    hot, cold = [[contents(kind, i) for i in range(HOT)] for kind in ('hot', 'cold')]
+    with tempfile.TemporaryDirectory(prefix='mixed-byte-scan-', dir=scratch) as root, ExitStack() as cleanup:
+        pool = Pool(cli, Path(root) / 'pool', b's')
+        cleanup.callback(pool.close)
+        seed(pool, hot, cold)
+        for trial in range(rounds):
+            for mode in MODES if trial % 2 == 0 else MODES[::-1]:
+                pool.mount(f'{trial}-{mode}', '--options', 'noatime')
+                try:
+                    observe(pool, trial, mode, hot + cold)
+                finally:
+                    pool.export()
+        pool.mount('verify', '--read-only')
+        try:
+            for kind, bodies in (('hot', hot), ('cold', cold)):
+                for i, body in enumerate(bodies):
+                    assert (pool.mnt / f'{kind}-{i}').read_bytes() == body
+        finally:
+            pool.export()
+        print(json.dumps(dict(verified_files=2 * HOT)), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tidefs', type=Path)
+    parser.add_argument('scratch', type=Path)
+    parser.add_argument('--rounds', type=int, choices=range(1, 5), default=4)
+    args = parser.parse_args()
+    assert __debug__ and sys.platform == 'linux' and os.sysconf('SC_PAGE_SIZE') == 4096
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)

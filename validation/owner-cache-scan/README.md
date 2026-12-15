@@ -132,3 +132,33 @@ TideFS against OpenZFS or CephFS for this workload.
 | No scan | 0.68 / 4.88 | 0.68 / 7.73 |
 | Same Pool | 0.64 / 6.40 | 0.66 / 5.88 |
 | Other Pool | 0.65 / 3.68 | 0.66 / 9.88 |
+
+
+## Scan a partially warm cache at the byte limit
+
+Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`
+in the [same private mount namespace](#run-the-workload). Each case
+fills 127 complete 128 KiB copies. The control rereads all 127 files
+before the scan. The mixed case rereads the first 112 twice and leaves
+the last 15 at zero chances. Both cases then read 127 new files once,
+revisit the same 112 original files, and return to the scan set. The
+fixture checks Pool and dataset activity and verifies every reply.
+
+Four rotated rounds at `tidefs/tidefs@6b0ee7b8c3` on Linux
+`7.0.0-44-generic` checked 7,888 reads and all 254 files after read-only
+reimport. Both cases retained 16,657,680 charged bytes at each phase.
+That is close enough to the 16 MiB dataset limit to require a victim
+for the next complete copy, even with entry slots still free.
+
+| Initial residency | Scan fills / evictions per trial | Original hits across four trials | Return `pread` p50 / p95 |
+| --- | ---: | ---: | ---: |
+| All 127 warm | 0 / 0 | 448 of 448 | 0.61 / 1.71 ms |
+| 112 warm, 15 untouched | 127 / 127 | 1 of 448 | 1.50 / 1.80 ms |
+
+Latency values are medians of the four trial percentiles and exclude
+kernel page-drop advice. The fully warm control bypassed all 127 scan
+fills, then admitted all 127 files when the scan set returned. Both
+cases hit all 127 files on each of the next two passes. The mixed-state
+bypass on this build requires reaching the entry limit. This comparison
+isolates the byte-limited case; it does not change policy or compare
+TideFS with another filesystem.
