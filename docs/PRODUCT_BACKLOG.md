@@ -31596,6 +31596,10 @@ owner showed the counters only in the Pool totals. The new owner also
 reports the live dataset in JSON and text. Charge and history rows stay
 separate, and export and reimport reset the counters.
 
+**Taken — session 1550, qualify sealed file backing for fixed reads.**
+Test whether a verified full-file cache can use Linux FUSE passthrough
+without refusing ordinary opens or losing charge custody across mappings.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
