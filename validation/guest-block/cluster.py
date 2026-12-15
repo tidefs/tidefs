@@ -74,14 +74,16 @@ def run(opts, base):
         job[0].stdin.write((msg + '\n').encode())
         job[0].stdin.flush()
 
-    def voter(i):
+    def voter(i, create=True):
         home = base / f'v{i}'
-        home.mkdir()
         disk = home / 'pool'
-        sp.run(['cp', '--sparse=always', seed, disk], check=True)
-        return start(f'voter{i}', ['unshare', '--mount', '--propagation', 'private',
+        if create:
+            home.mkdir()
+            sp.run(['cp', '--sparse=always', seed, disk], check=True)
+        name = f'voter{i}' if create else f'voter{i}-cold'
+        return start(name, ['unshare', '--mount', '--propagation', 'private',
             'sh', '-ec', 'mount -t tmpfs -o mode=0700 tmpfs /run/tidefs/import; exec "$@"',
-            'voter', cli, 'cluster', 'volume-voter', '--create', '--slot', str(i),
+            'voter', cli, 'cluster', 'volume-voter', *(['--create'] if create else []), '--slot', str(i),
             '--deployment', deployment, '--state-dir', home / 'state', '--devices', disk,
             '--private-key', certs / f'v{i}.key', '--holder-service-key', certs / f's{i}.key'])
 
@@ -100,7 +102,19 @@ def run(opts, base):
                 f'no authoritative grant view: {report}')
         return report
 
-    def card_roundtrip():
+    def wait_ready(voters):
+        for i, job in voters.items():
+            wait(job, f'cluster voter {i}: holder service on')
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            elected = [i for i, j in voters.items() if f'cluster voter {i}: confirmed a fresh majority' in lines(j)]
+            if elected:
+                require(len(elected) == 1, 'did not observe exactly one ready leader')
+                return elected[0]
+            time.sleep(.025)
+        raise RuntimeError('did not observe a ready block leader')
+
+    def card_roundtrip(voters):
         uid, gid = (int(os.environ[name]) for name in ('SUDO_UID', 'SUDO_GID'))
         before = grant_status(1)
         require(not before['grants'], 'volume is not initially available')
@@ -116,6 +130,7 @@ def run(opts, base):
                                     '--holder', WRITERS[n-1], '--private-key', str(key), '--state-dir', str(state)])
             spec = path / 'selection.json'
             spec.write_text(json.dumps(dict(pool=report['pool_id'], dataset=report['dataset_id'],
+                                            lost_commit=opts.litex_card_lost_commit,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
@@ -125,6 +140,23 @@ def run(opts, base):
                 '--init-groups', '--no-new-privs', HERE.parents[1] / 'gateware/frame/linux/check.sh',
                 '--quorum-block', spec, '--wide-ddr', '--profile', opts.litex_card, opts.kernel, 'builtin'])
             require(guest[0].wait(timeout=900) == 0, f'LiteX card failed: {guest[1]}')
+        if opts.litex_card_lost_commit:
+            old = grant_status(2)
+            require(old['applied_index'] > before['applied_index'] and len(old['grants']) == 1
+                    and old['grants'][0]['holder'] == WRITERS[0] and old['grants'][0]['mode'] == 'write',
+                    f'ambiguous block completion did not retain the old writer: {old}')
+            for child, _ in voters.values():
+                child.kill()
+                require(child.wait(timeout=10) == -signal.SIGKILL, 'voter did not stop')
+            wait_ready({i: voter(i, create=False) for i in peers})
+            recovered = grant_status(2)
+            require(recovered['grants'] == old['grants'] and recovered['applied_index'] >= old['applied_index'],
+                    'cold quorum lost the exact unresolved grant')
+            successor, sock = holder(2)
+            require(successor[0].wait(timeout=24) == 1 and not sock.exists(), 'unfenced grant exposed another socket')
+            wait(successor, 'tidefsctl block cluster-guest: writer grant busy; no device attached')
+            print('cluster LiteX block: the cold quorum refused a second writer after the committed reply was lost', flush=True)
+            return
         after = grant_status(2)
         require(not after['grants'] and after['applied_index'] > before['applied_index'],
                 f'card did not return the quorum writer: {after}')
@@ -132,16 +164,9 @@ def run(opts, base):
 
     try:
         voters = {i: voter(i) for i in peers}
-        for i, job in voters.items():
-            wait(job, f'cluster voter {i}: holder service on')
-        until = time.monotonic() + 30
-        elected = []
-        while not elected and time.monotonic() < until:
-            elected = [i for i, j in voters.items() if f'cluster voter {i}: confirmed a fresh majority' in lines(j)]
-            time.sleep(.025)
-        require(len(elected) == 1, 'did not observe exactly one ready leader')
+        elected = wait_ready(voters)
         if opts.litex_card:
-            card_roundtrip()
+            card_roundtrip(voters)
             return
         for n in (1, 2):
             if n == 2 and opts.socket_refusal:
@@ -171,7 +196,7 @@ def run(opts, base):
             vm = start(f'guest{n}', [HERE / 'run-vmm.sh', opts.kernel, opts.initrd, sock, f'tidefs_probe={mode}'])
             if n == 1:
                 print(wait(vm, 'cluster guest: first write and flush completed'), flush=True)
-                leader = voters[elected[0]][0]
+                leader = voters[elected][0]
                 require(leader.poll() is None, 'voter stopped before its scheduled cut')
                 leader.kill()
                 require(leader.wait(timeout=5) == -signal.SIGKILL, 'leader not killed')
@@ -213,11 +238,15 @@ def main():
     fault.add_argument('--socket-refusal', action='store_true')
     fault.add_argument('--litex-card', type=lambda s: Path(s).resolve(),
                        help='test the packaged LiteX card owner instead of vhost-user-blk; kernel has built-in virtio-fs')
+    p.add_argument('--litex-card-lost-commit', action='store_true',
+                   help='withhold the committed block reply and refuse a successor after cold voter restart')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
     p.add_argument('kernel', type=lambda s: Path(s).resolve())
     p.add_argument('initrd', nargs='?', type=lambda s: Path(s).resolve())
     p.add_argument('logs', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
+    if opts.litex_card_lost_commit and not opts.litex_card:
+        p.error('--litex-card-lost-commit requires --litex-card')
     if bool(opts.litex_card) == bool(opts.initrd):
         p.error('supply the initrd for vhost-user-blk, or omit it with --litex-card')
     if opts.litex_card:

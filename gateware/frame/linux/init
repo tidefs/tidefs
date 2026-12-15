@@ -35,6 +35,15 @@ attach() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
+*\ tidefs-quorum-block-loss\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    /bin/probe quorum-block-loss
+    printf 'filesystem still writable' >/mnt/after-block-error
+    $bb sync /mnt/after-block-error
+    $bb sync /mnt
+    finish_pair
+    echo 'PASSED Linux saw quorum block EIO and synced local virtio-fs'
+    exit 0 ;;
 *\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *)
     [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
     [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]

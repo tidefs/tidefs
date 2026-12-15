@@ -98,9 +98,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
     require(not replace_pair or (paired and configured and replace is None and board_map is not None),
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
+    block_commit_loss = mode == 'quorum-block-loss'
+    block_fault = bridge_loss or block_commit_loss
     file_sync_loss = mode == 'file-sync-loss'
     lost_edit = mode == 'quorum-lost-edit'
-    failed_return = bridge_loss or file_sync_loss or lost_edit
+    failed_return = block_fault or file_sync_loss or lost_edit
     require(not file_sync_loss or (configured and board_map is not None),
             'file failure requires configured serial management')
     require(not bridge_loss or tap, 'bridge loss requires TAP')
@@ -160,6 +162,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
         if bridge_loss:
             model_mode = '--bridge-loss'
+        if block_commit_loss:
+            model_mode = '--quorum-block-loss'
         if file_sync_loss:
             model_mode = '--file-sync-loss'
         if mode == 'sparse-seed':
@@ -188,7 +192,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
-                if (paired and file_sync_loss) or lost_edit:
+                if (paired and file_sync_loss) or lost_edit or block_commit_loss:
                     broker_errors = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -315,7 +319,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                     require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
                     if configured:
                         fences.settimeout(120)
-                        order = (b'F', b'B') if bridge_loss else (b'B', b'F')
+                        order = (b'F', b'B') if block_fault else (b'B', b'F')
                         for device in order:
                             require(fences.recv(1) == device, 'wrong model fence receipt')
                             fence_input.sendall(device)
@@ -324,7 +328,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         require((broker.wait(timeout=120) != 0) == failed_return,
                                 'wrong configured management outcome')
                         if broker_errors is not None:
-                            reason = b'outcome unresolved; writer grant not returned' if lost_edit else b'incomplete paired handback'
+                            reason = (b'outcome unresolved; writer grant not returned' if lost_edit else
+                                      b'SUME launcher stopped (ValueError)' if block_commit_loss else
+                                      b'incomplete paired handback')
                             require(reason in os.pread(broker_errors.fileno(), 65536, 0),
                                     'owner did not refuse the unresolved handback')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
@@ -346,7 +352,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                                     'paired rebind lost the durable generation floor')
                             actual = actual[3:]
                         healthy = (() if paired and file_sync_loss else (0,) if file_sync_loss or lost_edit
-                                   else (1,) if bridge_loss else (0, 1))
+                                   else (1,) if block_fault else (0, 1))
                         require(len(actual) == 1 + len(healthy) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
                         if paired and healthy:

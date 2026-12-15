@@ -273,6 +273,15 @@ int main(int argc, char **argv) {
         file_sync_loss(!strcmp(argv[1], "file-sync-recover"));
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "quorum-block-loss")) {
+        unsigned char bytes[4096] __attribute__((aligned(4096)));
+        int disk = open("/dev/vda", O_RDWR | O_DIRECT);
+        CHECK(disk >= 0);
+        memset(bytes, 0xa6, sizeof bytes);
+        CHECK(pwrite(disk, bytes, sizeof bytes, 16384) == -1 && errno == EIO);
+        CHECK(close(disk) == 0);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "bridge-loss") || !strcmp(argv[1], "bridge-recover"))) {
         enum { SECTOR = 512, AT = 16384 };
         unsigned char bytes[SECTOR] __attribute__((aligned(4096)));

@@ -731,8 +731,20 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
     config = mapping(live)
-    config['block']['timeout'] = 1_000_000_000
+    # Keep the forced timeout within the simulator budget, while allowing
+    # the real voters to produce the original stable response.
+    lost_commit = selected.get('lost_commit', False)
+    config['block']['timeout'] = 10_000_000 if lost_commit else 1_000_000_000
     raw = json.dumps(config).encode()
+    if lost_commit:
+        run_guest(kernel, initrd, card, peer, live, 'quorum-block-loss', 1,
+                  b'PASSED Linux saw quorum block EIO and synced local virtio-fs', board_map=raw,
+                  configured=True, quorum={'block': (cli, selected['holder_args'][0])})
+        with live[0][2].open('rb') as state:
+            session, opened, busy = load_history(state.fileno(), binding(block))
+            require(session == 1 and opened >= 1 and busy, 'ambiguous write cleared the block history')
+        print('PASSED ambiguous quorum block write retained the card history', flush=True)
+        return
     for session, (mode, args) in enumerate(zip(('quorum-block-write', 'quorum-block-read'),
                                                selected['holder_args'], strict=True), 1):
         expected = b'PASSED Linux synced quorum virtio-blk and local virtio-fs' if session == 1 else \

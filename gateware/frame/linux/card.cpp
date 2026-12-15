@@ -33,7 +33,7 @@ struct Mac {
     deque<vector<uint8_t>> sent;
     unsigned withheld = 0, grants = 0;
     uint64_t sync_id = 0;
-    bool sync_returned = false, lose_file_sync = false;
+    bool sync_returned = false, lose_file_sync = false, lose_block_commit = false;
     vector<uint8_t> delayed_sync;
 
     void connect(int frames, int control) {
@@ -164,6 +164,21 @@ struct Mac {
                 ++withheld;
                 return;
             }
+        }
+        if (lose_block_commit && request[62] == 1 && (reply[63] & 2)) {
+            // The authenticated owner has a stable quorum receipt. Drop only
+            // this terminal response and its identical cached retransmission.
+            require(!files && withheld < 2 && request.size() == 672 &&
+                    request[48] == 32 && request[56] == 0 && request[57] == 16 && request[60] == 7,
+                    "wrong quorum block commit reply");
+            if (!withheld) {
+                lost = move(request); saved = move(reply);
+            } else {
+                require(lost == request && saved == reply, "changed quorum block retry");
+                lost.clear(); saved.clear();
+            }
+            ++withheld;
+            return;
         }
         if (single_session) {
             require(replies.size() < 2, "too many pending MAC replies");
@@ -353,7 +368,7 @@ struct Board {
                     board.provisioning.retired[1] && !board.c.net_online && !board.c.file_online,
                     "second grant ambiguity enabled a link");
         }
-        if (board.bridge_loss && bytes[12] == 2 && bytes[13] == TIDEFS_BAD_STATE)
+        if ((board.bridge_loss || board.net.lose_block_commit) && bytes[12] == 2 && bytes[13] == TIDEFS_BAD_STATE)
             board.refused_ambiguous_return = true;
         if (admitted)
             require(!board.provisioning.retired[0] && board.c.net_online && board.c.file_online,
@@ -542,9 +557,11 @@ struct Board {
             require(file.packets == file_at_fence, "file transmission after fence");
         }
         if (c.net_online && c.net_fenced) {
-            require(bridge_loss || (net.grants == 1 && net.withheld == 2), "unexpected volume fence");
+            require(bridge_loss || ((net.grants == 1 || net.lose_block_commit) && net.withheld == 2),
+                    "unexpected volume fence");
             if (!saw_fence) {
-                if (!bridge_loss) require(file.sync_returned, "no file sync during volume timeout");
+                if (!bridge_loss && !net.lose_block_commit)
+                    require(file.sync_returned, "no file sync during volume timeout");
                 file_at_fence = file.packets;
                 block_at_fence = net.packets;
                 saw_fence = true;
@@ -629,7 +646,8 @@ struct Board {
                 return;
             }
             if (fds[4].revents) net.receive(false);
-            if (net.withheld == 2) require(file.sync_returned, "no file sync before second loss");
+            if (net.withheld == 2 && !net.lose_block_commit)
+                require(file.sync_returned, "no file sync before second loss");
             if (fds[5].revents) file.receive(true);
             if (net.withheld && !file.delayed_sync.empty()) file.send_frame(file.delayed_sync);
             if (fds[2].revents) block.rearm();
@@ -656,8 +674,14 @@ struct Board {
                 // the test scoreboard only after seeing the hardware fence.
                 net.sent.clear();
             }
+            if (net.lose_block_commit) {
+                require(saw_fence && net.withheld == 2 && file.packets > file_at_fence,
+                        "missing quorum block fence or later file I/O");
+                cerr << "Observed block fence after two dropped committed quorum replies" << endl;
+            }
+            bool block_fault = bridge_loss || net.lose_block_commit;
             for (bool order : {false, true}) {
-                bool files = order != bridge_loss;
+                bool files = order != block_fault;
                 enable(this, 1u << files, false);
                 reset(files, true);
                 if (serial < 0) {
@@ -667,7 +691,7 @@ struct Board {
                     require(port.drained(), "platform fence before MAC drain");
                     require(write(fences, files ? "F" : "B", 1) == 1, "lost platform fence");
                     bool accepted = tidefs_provision_once(&provisioning);
-                    if (bridge_loss && !files) {
+                    if (block_fault && !files) {
                         require(!accepted && !provisioning.retired[0] && refused_ambiguous_return,
                                 "ambiguous block operation received clean retirement");
                     } else {
@@ -677,7 +701,7 @@ struct Board {
                         require(!accepted && !files && c.file_online, "bad retirement reply cut");
                         return;
                     }
-                    require(accepted || (bridge_loss && !files), "serial retirement stopped");
+                    require(accepted || (block_fault && !files), "serial retirement stopped");
                 }
             }
         } else {
@@ -741,13 +765,15 @@ int main(int argc, char **argv) try {
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
     bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
     bool file_sync_loss = argc == 8 && string(argv[7]) == "--file-sync-loss";
-    bool provision = file_sync_loss || live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
+    bool block_commit_loss = argc == 8 && string(argv[7]) == "--quorum-block-loss";
+    bool provision = file_sync_loss || block_commit_loss || live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
                      (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
     board.expect_sparse_copy = sparse_copy;
     board.file.lose_file_sync = file_sync_loss;
+    board.net.lose_block_commit = block_commit_loss;
     board.net.single_session = board.file.single_session = single_session;
     board.net.connect(stoi(argv[3]), provision ? -1 : stoi(argv[5]));
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));
