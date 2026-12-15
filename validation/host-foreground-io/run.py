@@ -739,6 +739,19 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         return any('fuse file barrier parked' in line and f' ino={inode} ' in line
                                    for line in a.log.read_text().splitlines())
 
+                    check_reclaim_accounting = os.environ.get('TIDEFS_TEST_HOSTED_RECLAIM_ACCOUNTING') == '1'
+
+                    def exact_usage(expected):
+                        if not check_reclaim_accounting:
+                            return
+                        result = sp.run([cli, 'fs', 'get', 'all', a.name, '--json'], env=env,
+                                        capture_output=True, timeout=10)
+                        assert result.returncode == 0, (result.stdout, result.stderr)
+                        values = {row['property']: row['value'] for row in json.loads(result.stdout)['items']}
+                        keys = ('space.logical_used', 'space.accounted_physical', 'space.reserved')
+                        assert [values[k] for k in keys] == [expected, expected, 0], (expected, {k: values.get(k) for k in keys})
+                        print(f'cold CLI counters match {expected} allocated bytes and zero reservation', flush=True)
+
                     sync_op = 'fdatasync' if resumed_data else 'fsync'
                     waiter = barrier(other, dirty_source, op='fdatasync-retry' if resumed_loss else sync_op)
                     observer = barrier(a.mount / 'guard')
@@ -781,6 +794,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             a.start('--read-only')
                             a.exact()
                             assert first.read_bytes() == other.read_bytes() == b''
+                            exact_usage(len(guard))
                             a.export()
                             print(f'{scenario}: provider loss and same-owner retry returned EIO; cold reopen kept both predecessors', flush=True)
                             raise SystemExit(0)
@@ -810,6 +824,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     a.start('--read-only')
                     a.exact()
                     assert first.read_bytes() == held_payload and other.read_bytes() == dirty
+                    exact_usage(len(guard) + len(held_payload) + len(dirty))
                     a.export()
                     outcome = 'no observer ingress' if resumed_control else 'observer dispatched and interrupted'
                     print(f'{scenario}: queued dirty {sync_op} posted exact selector, {outcome} during hold, fresh open exact', flush=True)
