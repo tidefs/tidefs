@@ -32170,6 +32170,11 @@ advice. The sparse reader then ran inline because no recent warm owner
 hit triggered worker dispatch. Test any dispatch change against both
 cache conditions. No runtime policy changed.
 
+**Taken — session 1550, fixed worker dispatch control.**
+Compare identical mixed reads under fixed warm discard advice with
+optional Pool worker credit enabled and refused. Check concurrent
+owner progress under a held member read. Change no runtime policy.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
