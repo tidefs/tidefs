@@ -15813,7 +15813,7 @@ selector generations, raw frame positions and exact tombstone keys.
 `m3-b851-overwrite-cut.nRbd74` manifest SHA-256:
 `8fff2ab8ba7248faff7ecc3008ab4e10a932846f26ca4b13f9c10f18ea648bdc`.
 
-**Taken — session b851, finish the installed native VFS matrix.**
+**Installed native VFS recovery matrix on `5c71cc3ad`.**
 
 The full installed native VFS run on signed `87b283948` passed the updated
 fold, rollover and exact range-selection fixtures before stopping at the
@@ -15871,8 +15871,20 @@ Guest b851 package `m2-b851-exact-densefold-package.OC8TRJ`:
 | Installed evidence manifest | `90e83d2ac45d1ca6779a4e518673e72b6773de3d7f76a5120c9f1485c55aa95b` |
 | Producer evidence manifest | `1cbfad058805993330212e266520667fc50d5f6293d424925e5bb7dca5999da1` |
 
-The full native VFS matrix is being rerun with those installed binaries
-and the independently tested serial-console fixture fix from `34a9a3032`.
+The installed native VFS matrix passed with 513 guest console records,
+including the dense overwrite fold, the lower-I/O cut during retirement,
+selector repair, and cold reopen through both native VFS and FUSE. It used
+those installed binaries and the serial-console fixture fix from
+`34a9a3032`. The separate installed owner-loss and native block rows also
+passed. Guest b851 `m3-b851-exact-densefold-host.4wUfp0` evidence manifest:
+`75b9bdeed620904abf5f2981e9ab1555194f08973c8b7b554158028e2538dad4`.
+
+The same package passed all seven local guest rows after a fresh offline
+install: three virtiofs rows (named, named reset and pinned reset) and four
+vhost-user-blk rows (named, in-flight reset, barrier EIO and selector EIO).
+Guest b851 `m4-b851-exact-densefold-guest.QTNtUs` evidence manifest:
+`85fb7cdab9a88a384c4c65487df0c565637c2e726e80016f506ad18da7a12691`.
+Neither matrix qualifies clustered backing or establishes release acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
