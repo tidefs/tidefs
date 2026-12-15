@@ -38073,6 +38073,14 @@ symlinks plus the availability probe (52 total).
 Guest b851 `m3-b851-native-symlink-005-counters.SocCBC`, checkset
 `25106b5036edf5515047f221c950907c51a12ffe03dd9b1bc6f3f3dec4e9105c`.
 
+**Taken — session b851, `generic/005` publication-stage attribution.**
+Use a private timing-only module on the same VM kernel to measure the
+unchanged row at the admission, graph preparation, publication and
+installed-graph verification boundaries. Keep the uninstrumented
+module as the control; reject results if probe overhead changes the
+conclusion. This does not claim another publication protocol or broaden
+namespace support.
+
 **Native ordinary VFS removes the last name of an existing symlink.**
 The shared signed unlink publishes the new directory, inode membership and
 byte accounting before success. An open nofollow handle retains the exact
