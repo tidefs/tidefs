@@ -1234,6 +1234,32 @@ mod tests {
         assert_eq!(small.unwrap_err().kind(), invalid);
     }
 
+    #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+    #[test]
+    fn only_remountable_guest_accepts_a_second_init_after_destroy() {
+        let mut destroy = INIT_REQUEST.0[..40].to_vec();
+        destroy[..4].copy_from_slice(&40u32.to_le_bytes());
+        destroy[4..8].copy_from_slice(&38u32.to_le_bytes());
+        let init = &INIT_REQUEST.0;
+        let invalid = io::ErrorKind::InvalidData;
+        for remount in [false, true] {
+            let mut guest = crate::GuestSession::new(NullFS, 0, 0, 4096);
+            if remount {
+                guest = guest.allow_remount();
+            }
+            let reply = guest.dispatch(init, false, 4096).unwrap();
+            assert_eq!(guest.dispatch(init, false, 4096).unwrap_err().kind(), invalid);
+            assert_eq!(guest.dispatch(&destroy, false, 16).unwrap()[4..8], [0; 4]);
+            assert_eq!(guest.dispatch(&destroy, false, 16).unwrap_err().kind(), invalid);
+            if remount {
+                assert_eq!(guest.dispatch(init, false, 4096).unwrap(), reply);
+                assert_eq!(guest.dispatch(&destroy, false, 16).unwrap()[4..8], [0; 4]);
+            } else {
+                assert_eq!(guest.dispatch(init, false, 4096).unwrap_err().kind(), invalid);
+            }
+        }
+    }
+
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     #[test]
     fn no_flush_requires_kernel_support_without_remote_locks_or_writeback() {

@@ -664,7 +664,7 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     print('PASSED each wrong paired dataset refused without activating the Pool', flush=True)
     for session, mode in enumerate(('tmpfile-seed', 'tmpfile-read'), start=1):
         run_guest(kernel, initrd, card, peer, live, mode, session,
-                  b'PASSED Linux checked the published temporary file and sibling volume',
+                  b'PASSED Linux checked the published temporary file, remount write and sibling volume',
                   board_map=raw, configured=True, paired=True)
     print('PASSED published temporary file and sibling volume across a cold shared-Pool reopen')
 

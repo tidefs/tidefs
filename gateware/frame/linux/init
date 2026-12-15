@@ -323,13 +323,24 @@ case " $cmdline " in
         writing=$!
         /bin/probe tmpfile-seed
         wait "$writing"
+        $bb umount /mnt
+        echo 'Linux unmounted virtio-fs without detaching either function'
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+        $bb cmp /prefix /observed
+        $bb mount -t virtiofs "$tag" /mnt
+        /bin/probe tmpfile-read
+        $bb cp /prefix /mnt/after-remount
+        $bb sync /mnt/after-remount
+        $bb sync /mnt
+        $bb cmp /prefix /mnt/after-remount
     else
         /bin/probe tmpfile-read
+        $bb cmp /prefix /mnt/after-remount
     fi
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /prefix /observed
     finish_pair
-    echo 'PASSED Linux checked the published temporary file and sibling volume'
+    echo 'PASSED Linux checked the published temporary file, remount write and sibling volume'
     exit 0 ;;
 *\ tidefs-allocation-seed\ *|*\ tidefs-allocation-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
