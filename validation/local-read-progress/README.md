@@ -322,6 +322,57 @@ The default TideFS configuration trailed the kernel CephFS client on
 that measure. Keep the 128 KiB default; the earlier full-file scan showed
 that narrower chunks can increase member traffic.
 
+### Attribute time in mixed TideFS reads
+
+On a disposable x86-64 Linux guest with tracefs and root access, run
+`mixed-read-stages.py TIDEFSCTL SCRATCH --rounds 6 --samples` in the same
+private mount runtime. Use the unstripped Linux release build with the
+local read path from `tidefs/tidefs@fcb014e3d9`. The fixture resolves ELF
+symbol addresses and checks that the dispatch probe reports the expected
+inode. It creates a private tracefs instance and removes the instance
+and its probes at exit. Stop competing workloads before tracing.
+
+Each batch runs 128 shuffled 4 KiB scan reads next to 128 warm-file
+reads. Match a client read to its kernel send by caller and time window,
+then to completion by FUSE connection and request ID. Use the inode to
+identify the adapter turn and the completion thread to link worker
+stages. Reject ambiguous matches and dropped trace events. Track inline
+reads separately and verify the split against owner status. Check bytes,
+the last 97 bytes, EOF, and one pinned manifest fill. This fixture uses
+fresh read-only imports and does not change the production binary.
+
+On Linux 7.0.0-44, six alternating traced and untraced batches at each
+width served all scan reads on workers. Each table cell is a median over
+768 reads; medians of separate stages need not sum to the total.
+
+| Measured interval | 32 KiB warm (µs) | 128 KiB warm (µs) | 32 KiB scan (µs) | 128 KiB scan (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Client start to FUSE send | 13.0 | 15.0 | 16.0 | 20.0 |
+| FUSE send to adapter entry | 26.0 | 37.0 | 37.0 | 43.0 |
+| Adapter entry to FUSE completion | 12.0 | 13.0 | — | — |
+| Adapter entry to start of handoff | — | — | 12.0 | 14.0 |
+| Start of handoff to worker planning | — | — | 49.0 | 49.5 |
+| Manifest and placement planning | — | — | 59.0 | 36.0 |
+| Payload read, verification, and assembly | — | — | 156.0 | 547.0 |
+| Worker payload return to FUSE completion | — | — | 9.0 | 9.0 |
+| FUSE completion to client return | 37.0 | 34.0 | 35.0 | 45.0 |
+| Client read, traced | 89.2 | 98.6 | 393.3 | 769.1 |
+
+The handoff interval includes job setup and scheduling; it is not just
+queue wait. The payload interval includes member traffic and integrity
+checks; it does not separate CPU time from I/O or time off CPU.
+
+| Tracing | 32 KiB warm p95 (µs) | 128 KiB warm p95 (µs) | 32 KiB scan p95 (µs) | 128 KiB scan p95 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 101.1 | 105.0 | 399.4 | 1068.3 |
+| On | 118.5 | 124.1 | 488.7 | 1169.2 |
+
+The probes increased observed latency. Use the stage measurements to
+locate work, not to subtract a fixed tracing cost. Warm reads spend
+most of their time outside the adapter. Scan reads spend the largest
+measured interval in payload work at both widths. These are local path
+measurements, not a traced comparison with other filesystems.
+
 ### Check forward fills under cache pressure
 
 Run `fixed-forward-fit.py BEFORE AFTER SCRATCH` in a private runtime.

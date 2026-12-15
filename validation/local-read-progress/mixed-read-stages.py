@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Attribute exact buffered reads on a disposable guest with tracefs."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack, nullcontext
+import json
+import os
+from pathlib import Path
+import random
+import re
+import signal
+from statistics import median
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission'))
+from run import Pool, configure, require_private_runtime
+
+TRACEFS = Path('/sys/kernel/tracing')
+PAGE, REGION, COUNT = 4096, 128 << 10, 128
+SYMBOLS = {
+    # For the reference x86-64 build, the adapter receives the inode in RDX.
+    'dispatch': ('p', r'FuseVfsAdapter as fuser::Filesystem>::read$', ' ino=%dx:u64'),
+    'handoff': ('p', r'FuseVfsAdapter::start_host_pinned_read$', ''),
+    'plan': ('p', r'content::MemberReadPlan::prepare_for_open$', ''),
+    'payload': ('p', r'content::MemberReadPlan::read$', ''),
+    'payload_done': ('r', r'content::MemberReadPlan::read$', ''),
+}
+LINE = re.compile(r'^\s*.*?-(\d+)\s+\[\d+\].*? (\d+)\.(\d{6}): (\w+): (.*)$')
+FUSE = re.compile(r'connection (\d+) req (\d+) (.*)')
+
+
+def append(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+    try:
+        data = (text + '\n').encode()
+        assert os.write(fd, data) == len(data)
+    finally:
+        os.close(fd)
+
+
+def symbols(cli):
+    offsets = {}
+    loads = [line.split()[1:6] for line in sp.check_output(['readelf', '-lW', cli], text=True).splitlines()
+             if line.lstrip().startswith('LOAD ')]
+    rows = sp.check_output(['nm', '-anC', cli], text=True).splitlines()
+    for name, (_, suffix, _) in SYMBOLS.items():
+        [address] = [int(line.split()[0], 16) for line in rows if re.search(suffix, line)]
+        [(start, addr)] = [(int(start, 16), int(addr, 16)) for start, addr, _, size, _ in loads
+                           if 0 <= address - int(addr, 16) < int(size, 16)]
+        offsets[name] = start + address - addr
+    return offsets
+
+
+@contextmanager
+def trace(cli):
+    assert cli.is_absolute() and not any(c.isspace() or c == ':' for c in str(cli))
+    assert os.uname().machine == 'x86_64', 'dispatch probe uses this build’s inode argument'
+    group = f'tidefs_read_{os.getpid()}'
+    names = symbols(cli)
+    instance = TRACEFS / 'instances' / group
+    dynamic = TRACEFS / 'uprobe_events'
+    instance.mkdir()
+    with ExitStack() as cleanup:
+        cleanup.callback(instance.rmdir)
+        (instance / 'tracing_on').write_text('0\n')
+        (instance / 'trace_clock').write_text('mono\n')
+        (instance / 'buffer_size_kb').write_text('256\n')
+        for name, (probe, _, args) in SYMBOLS.items():
+            append(dynamic, f'{probe}:{group}/{name} {cli}:0x{names[name]:x}{args}')
+            cleanup.callback(append, dynamic, f'-:{group}/{name}')
+        events = [f'{group}/{name}' for name in SYMBOLS]
+        events.extend(('fuse/fuse_request_send', 'fuse/fuse_request_end'))
+        for event in events:
+            enabled = instance / 'events' / event / 'enable'
+            enabled.write_text('1\n')
+            cleanup.callback(enabled.write_text, '0\n')
+        (instance / 'events/fuse/fuse_request_send/filter').write_text('opcode == 15\n')
+        yield instance
+
+
+def events(instance):
+    for stats in instance.glob('per_cpu/cpu*/stats'):
+        for line in stats.read_text().splitlines():
+            key, _, count = line.partition(':')
+            if key in ('overrun', 'commit overrun', 'dropped events'):
+                assert int(count) == 0, (stats, line)
+    rows = []
+    for line in (instance / 'trace').read_text().splitlines():
+        if line.startswith('#') or not line.strip():
+            continue
+        m = LINE.match(line)
+        assert m, line
+        tid, sec, usec = map(int, m.groups()[:3])
+        rows.append((sec * 1_000_000 + usec, tid, *m.groups()[3:]))
+    return sorted(rows, key=lambda row: row[0])
+
+
+def attribute(rows, requests):
+    sends, ends, turns = [], {}, {}
+    for stamp, tid, name, args in rows:
+        if name.startswith('fuse_request_'):
+            m = FUSE.match(args)
+            assert m, args
+            conn, num, rest = m.groups()
+            key = (conn, num)
+            if name == 'fuse_request_send':
+                sends.append((stamp, tid, key))
+            else:
+                assert key not in ends, key
+                ends[key] = (stamp, tid, rest)
+        else:
+            turns.setdefault(name, []).append((stamp, tid, args))
+
+    used = set()
+    output = {'warm': [], 'scan': [], 'scan_inline': []}
+    for kind, samples in requests.items():
+        for tid, ino, begin_ns, end_ns in samples:
+            begin, end = begin_ns // 1000, end_ns // 1000
+            # Both readers issue one pread at a time. Join the send in that
+            # caller’s time window to completion by kernel connection and ID.
+            [(send, _, key)] = [s for s in sends if s[1] == tid and begin <= s[0] <= end]
+            assert key not in used, key
+            used.add(key)
+            finish, responder, result = ends[key]
+            assert result.endswith('error 0') and send <= finish <= end, (key, result, send, finish, end)
+            [(dispatch, owner, _)] = [t for t in turns['dispatch'] if send <= t[0] <= finish
+                                      and int(t[2].rsplit('ino=', 1)[1], 0) == ino]
+            chain = dict(client_to_send=send - begin, send_to_dispatch=dispatch - send,
+                         completion_to_client=end - finish, total=(end_ns - begin_ns) / 1000)
+            if kind == 'scan' and responder != owner:
+                [(handoff, _, _)] = [t for t in turns['handoff'] if t[1] == owner and dispatch <= t[0] <= finish]
+                [(plan, _, _)] = [t for t in turns['plan'] if t[1] == responder and handoff <= t[0] <= finish]
+                [(payload, _, _)] = [t for t in turns['payload'] if t[1] == responder and plan <= t[0] <= finish]
+                [(done, _, _)] = [t for t in turns['payload_done'] if t[1] == responder and payload <= t[0] <= finish]
+                chain.update(dispatch_to_handoff=handoff - dispatch, handoff_to_worker=plan - handoff,
+                             manifest_plan=payload - plan, verified_payload=done - payload,
+                             worker_finish_to_completion=finish - done)
+            else:
+                assert owner == responder, (owner, responder)
+                chain['dispatch_to_completion'] = finish - dispatch
+            bucket = 'scan_inline' if kind == 'scan' and responder == owner else kind
+            output[bucket].append(chain)
+    assert len({key[0] for key in used}) == 1
+    assert len(sends) == len(used), (len(sends), len(used))
+    assert len(turns['dispatch']) == len(used)
+    return output
+
+
+def measure(pool, body, offsets, instance):
+    assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
+    requests = {'warm': [], 'scan': []}
+    turn = threading.Barrier(2, timeout=15)
+    with ExitStack() as stack:
+        cold = stack.enter_context((pool.mnt / 'cold').open('rb', buffering=0)).fileno()
+        hot = stack.enter_context(pool.file.open('rb', buffering=0)).fileno()
+        for fd in (cold, hot):
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        assert os.pread(hot, PAGE, 0) == pool.payload
+        before = pool.activity()
+
+        def reads(kind, fd, offsets, data):
+            tid, ino = threading.get_native_id(), os.fstat(fd).st_ino
+            try:
+                for at in offsets:
+                    if kind == 'warm':
+                        os.posix_fadvise(fd, 0, PAGE, os.POSIX_FADV_DONTNEED)
+                    turn.wait()
+                    begin = time.monotonic_ns()
+                    got = os.pread(fd, PAGE, at)
+                    end = time.monotonic_ns()
+                    assert got == data[at:at + PAGE]
+                    requests[kind].append((tid, ino, begin, end))
+            except BaseException:
+                turn.abort()
+                raise
+
+        if instance:
+            (instance / 'trace').write_text('\n')
+            (instance / 'tracing_on').write_text('1\n')
+        try:
+            started = time.monotonic_ns()
+            with ThreadPoolExecutor(max_workers=2) as threads:
+                jobs = (threads.submit(reads, 'scan', cold, offsets, body),
+                        threads.submit(reads, 'warm', hot, [0] * len(offsets), pool.payload))
+                for job in jobs:
+                    job.result()
+            elapsed = time.monotonic_ns() - started
+        finally:
+            if instance:
+                (instance / 'tracing_on').write_text('0\n')
+        after = pool.status()
+        activity = after['mounted_read_cache']['activity']
+        assert all(activity[k] - before[k] == len(offsets) for k in ('hits', 'misses')), activity
+        deferred = activity['fixed_reads_deferred'] - before['fixed_reads_deferred']
+        assert 0 < deferred <= len(offsets), activity
+        assert activity['fills'] == before['fills'], activity
+        manifest = after['mounted_direct_manifest_cache']['pool']
+        assert (manifest['fills'], manifest['hits'], manifest['misses']) == (1, deferred - 1, 1), manifest
+        assert os.pread(cold, PAGE, len(body) - 97) == body[-97:]
+        assert os.pread(cold, PAGE, len(body)) == b''
+    if instance:
+        spans = attribute(events(instance), requests)
+        assert len(spans['scan']) == deferred and len(spans['scan_inline']) == len(offsets) - deferred
+    else:
+        spans = {kind: [dict(total=(end - begin) / 1000) for _, _, begin, end in samples]
+                 for kind, samples in requests.items()}
+    return dict(elapsed_ms=elapsed / 1e6, deferred=deferred, spans=spans)
+
+
+def main(args):
+    require_private_runtime()
+    assert os.sysconf('SC_PAGE_SIZE') == PAGE and 1 <= args.rounds <= 8
+    configure('one')
+    workers = Path('/run/tidefs/worker-slots')
+    workers.mkdir(mode=0o755)
+    (workers / 'limit').write_text('3\n')
+    for i in range(3):
+        (workers / f'slot-{i}').touch(exist_ok=False)
+    body = random.Random(421).randbytes(COUNT * REGION)
+    with tempfile.TemporaryDirectory(prefix='mixed-read-stages-', dir=args.scratch) as root, ExitStack() as stack:
+        pools = {}
+        for width in (32, 128):
+            pool = Pool(args.cli, Path(root) / str(width), b's')
+            stack.callback(pool.close)
+            pool.env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(width << 10)
+            pool.payload = random.Random(420).randbytes(3600)
+            pool.seed()
+            pool.mount('populate')
+            with (pool.mnt / 'cold').open('xb', buffering=0) as writer:
+                for at in range(0, len(body), 1 << 20):
+                    buf = body[at:at + (1 << 20)]
+                    assert writer.write(buf) == len(buf)
+                os.fsync(writer.fileno())
+            pool.export()
+            del pool.env['TIDEFS_CONTENT_CHUNK_SIZE']
+            pools[width] = pool
+        # A fresh instance per traced batch prevents old requests from joining.
+        for seq in range(args.rounds):
+            order = list(range(COUNT))
+            random.Random(422 + seq).shuffle(order)
+            offsets = [i * REGION + PAGE for i in order]
+            for width in ((32, 128) if seq % 2 == 0 else (128, 32)):
+                for traced in ((False, True) if seq % 2 == 0 else (True, False)):
+                    pool = pools[width]
+                    pool.mount(f'{seq}-{traced}', '--read-only', '--active-worker-limit', '3')
+                    try:
+                        with trace(args.cli) if traced else nullcontext() as instance:
+                            result = measure(pool, body, offsets, instance)
+                    finally:
+                        pool.export()
+                    if not args.samples:
+                        result['spans'] = {kind: {k: round(median(s[k] for s in spans), 2) for k in spans[0]}
+                                           for kind, spans in result['spans'].items() if spans}
+                    print(json.dumps(dict(width_kib=width, traced=traced, round=seq, **result)), flush=True)
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('cli', type=Path)
+    p.add_argument('scratch', type=Path)
+    p.add_argument('--rounds', type=int, default=4)
+    p.add_argument('--samples', action='store_true', help='report per-read times instead of medians')
+    args = p.parse_args()
+    args.cli = args.cli.resolve(strict=True)
+    args.scratch = args.scratch.resolve(strict=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    main(args)

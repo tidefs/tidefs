@@ -32060,10 +32060,13 @@ in the single-replica loopback comparison at that width. The default
 128 KiB TideFS configuration still trailed the kernel CephFS client
 on scan rate. No runtime policy changed.
 
-**Taken — session 1550, mixed read stage attribution.**
-Trace the shipped mounted path to separate client and FUSE time,
-dispatch and worker handoff, and verified member reads. Keep timing
-perturbation explicit and change no runtime policy.
+**Measured — FUSE transit dominates warm hits; payload work dominates the scan.**
+In the [mixed-read stage trace](../validation/local-read-progress/README.md#attribute-time-in-mixed-tidefs-reads),
+the 32 KiB case spent a median 12 µs inside the warm adapter and 89 µs
+in the traced warm read. The scan spent a median 156 µs reading and
+verifying the payload and 49 µs between handoff and worker planning.
+Trace the member transfer and verification separately before changing
+scan architecture. Don't tune cache lookup to close the warm gap.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
