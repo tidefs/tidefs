@@ -31662,6 +31662,10 @@ one Pool served a cached header while the other served a whole file of
 the same length. Reading or reimporting the second Pool left the first
 Pool's counters and charges intact.
 
+**Taken — session 1550, fund a second resident window at the Pool limit.**
+A repeated missing page can fund a disjoint pair without replacing the
+already resident page. Keep exact refusal keys and the donor floor.
+
 **A repeated read window can use cold sibling space within one Pool.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)
 saw 17 further refusals on `tidefs/tidefs@740f3fe61`. The new owner
