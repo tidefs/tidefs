@@ -6965,6 +6965,12 @@ preserved a same-named replacement. Trial commits `85a5fd1909` and
 `29e64dcb62` leave active recovery of abandoned attempts and mounted capacity
 unproven. Production remains unchanged.
 
+**Taken — snajpagent a013, measure the overwrite receipt trial on Linux FUSE.**
+Exercise the covered full-rewrite path through `FALLOC_FL_COLLAPSE_RANGE`,
+not an ordinary write that bypasses it. Verify the resulting bytes after
+reopen and compare syscall-plus-fsync latency with the same build and
+payload custody disabled. This does not qualify stock mounted writes.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
