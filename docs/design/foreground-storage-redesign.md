@@ -7354,6 +7354,55 @@ and the unchanged per-file body-placement probes are measured separately.
 Keep the small-member case in the comparison; saving work at 128 files
 cannot make the one-file path pass by itself.
 
+##### Observe an adjacent object and receipt in one bounded read
+
+Before adding a format, price a read-only change to the live rename path.
+For the four inventory arms above, an offline greedy range schedule packs
+10/196/774/208 required ranges after the rename into 3/65/258/70 windows.
+The ceiling is 4 KiB with no more than one third unrelated bytes per
+window; at 128 files, the estimated bytes rise from 295,260 to 317,404
+(7.5%). This count includes warm body header and placement, not a reread
+of already verified resident body bytes. It is not a measured device
+request count. Manifest and selectors are outside these counts.
+Manifest: `5ebaa0e3772065fd326ee7f541fead6d80fa56ba65f398e6f777e335949aaadd`.
+
+The simpler schedule joins only each required small metadata frame with
+its own immediately following receipt. The same inventories had 4/66/258/70
+of 4/66/259/70 such pairs within 4 KiB, with no gap bytes. The one large
+128-file directory page pair was 4,462 bytes; keep it on exact reads. The
+separate superblock pair fit in each arm. The body-header projection fits
+for all the small files if it reads through the body as well, but that
+is a different predicate and not part of this first trial. The large
+sparse body did not fit. All four inventory arms again verified the
+namespace after a process cut. Pair manifest:
+`d794c09b27859ee8d7a875222ecb89ef8f20b0dcd06bc29cdcafe0b0e91a46fd`.
+
+For the trial, use the held selected index only to propose the two exact
+ranges; it is not evidence that either is readable. Check both lengths,
+whole adjacency and selected end before one read into at most 4 KiB of
+allocation-backed scratch. Then run the same checks in logical order:
+object header against its index row, receipt header against its own row,
+receipt frame and replay semantics, object framing and expected digest,
+then the existing typed graph checks. A failed transfer or scratch
+allocation contributes no bytes and uses the existing exact reads. A
+complete transfer with a failing check returns that error; do not retry an
+older birth or skip a row. Do not retain bytes across graph walks or
+publication. Only the exact installed index participates in the second
+walk. Leave large, separated, compressed, missing or mobile placements on
+the existing route. No format switch, migration or worker pool is needed.
+
+[ColdRawFramingWindow.v](../../proofs/local-root/ColdRawFramingWindow.v)
+proves projection equivalence for one successful stable read or exact
+fallback. Extend the check to the two identities and ordered first-error
+result before testing the product path. Test adjacent receipt and metadata
+damage separately, competing damage in both, short/wide request refusal,
+and large or non-adjacent fallback. Use the actual mounted rename and cold
+native/FUSE checks, including the off-path directory refusal. Compare the
+same 1/32/128 breadth runs against the prior native baseline and OpenZFS;
+discard the trial if it only improves a probe count or still spends most
+of the namespace-walk cost. Neither this trial nor metadata packing
+changes the two-barrier floor. Do not add a reader mode users have to tune.
+
 #### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
