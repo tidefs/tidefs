@@ -58641,6 +58641,11 @@ writer still held the grant and a new holder could not attach. This proves
 neither automatic recovery nor physical board behavior. The tests used
 the wide-DDR model and did not measure throughput against a zvol.
 
+**Taken — FPGA gateware maintainer: boot both quorum-backed card ports in
+one Linux guest.** Use independent block and filesystem rosters and the
+installed launcher. Check that each port can sync and return its own grant,
+and that separate successors see the exact data.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
