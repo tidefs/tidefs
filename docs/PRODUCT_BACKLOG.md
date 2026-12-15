@@ -37356,6 +37356,25 @@ checkpoint time. This run was instrumented and is not a new parity
 result. Manifest SHA-256:
 `6e15ec2f3dcdf0cceeeb4b8cf05834fc57131781ef5d24275db8bd7485c86009`.
 
+**Run order and backing cache do not explain the gap.** The same
+kernel and uninstrumented boot archive ran three paired samples per
+QEMU cache mode. Odd pairs ran zvol first, even pairs ran native first,
+and the middle pair reversed the order of the two cache modes. The
+128 MiB member or partition, 8 MiB data volume, and write and sync
+calls were unchanged. All twelve arms verified the complete volume
+after the QEMU cut. The native arms reopened via both native and ublk.
+
+| QEMU backing | Native MiB/s | zvol MiB/s | Native p95 (ms) | zvol p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `cache=none` | 3.202 | 5.612 | 1.205 | 0.891 |
+| `cache=directsync` | 3.160 | 5.992 | 1.222 | 0.784 |
+
+Throughput and p95 spreads were below 5% in every arm. Native still
+failed both gates under either setting. The write-through control
+does not establish any new guarantee about physical device caches.
+Changing the benchmark's cache setting is not a fix. Manifest SHA-256:
+`c9ec1364d50c6837edd27b859021a9b8ed46b28844ba03aa3136748c9d038819`.
+
 Native block missed the OpenZFS target on a same-kernel QD1 direct,
 flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
 Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
