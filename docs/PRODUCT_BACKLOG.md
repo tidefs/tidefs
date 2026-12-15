@@ -32116,6 +32116,10 @@ avoided 320 of 512 worker reads on nearby demand with spare room.
 Sparse controls had overlapping ranges and higher medians at both
 widths. Keep repeat-only admission.
 
+**Taken — session 1550, pinned manifest retention reasons.**
+Expose size bypass and budget refusal in live Pool and dataset status.
+Keep verification, admission, and fallback unchanged.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
