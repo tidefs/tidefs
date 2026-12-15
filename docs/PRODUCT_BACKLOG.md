@@ -24035,6 +24035,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — Pavel Snajdr, ordinary mounted receipt choice loss.** Build a
+cold local FUSE acceptance control for the existing receipt protocol:
+keep the predecessor before activation with one normal choice missing,
+recover exact acknowledged bytes from the witness, and refuse rather
+than open stale bytes if the acknowledged choices are all lost. This
+is validation of the current path, not new overwrite publication.
+
 **Taken — snajpagent, implement the new-format mounted singleton overwrite and reuse cycle.**
 Use the selected arena and placement contract below on disposable media.
 Keep both publication barriers until an alternative meets the [cold redo
