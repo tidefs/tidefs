@@ -58670,6 +58670,11 @@ three DDR return banks, both file overflow pages and all 28 two-stage
 synchronizers. The Linux tests ran against generated RTL, not that
 netlist. Neither result checks placement, timing or physical I/O.
 
+**Taken — FPGA gateware maintainer: recover a lost quorum block card
+handback receipt.** Reconcile only the exact drained grant recorded in
+the card history, using the authenticated return checkpoint. Do not reopen
+the old owner or release a grant after an uncertain I/O completion.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
