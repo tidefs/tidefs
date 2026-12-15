@@ -1551,6 +1551,24 @@ exact receipt replacement before enabling the format. Legacy births still
 need separate accounting. Reject the design if it needs another foreground
 barrier or fails the matched mounted latency and refill check.
 
+The opt-in receipt-v4 prototype puts the dataset and attempted typed root
+inside each fresh metadata receipt and uses the existing metadata sync. On
+Linux FUSE, both data and namespace probes could read the checkpoints and
+sync a new named file after cold reopen. Only the enabled arms contained v4
+receipt bytes. Two matched comparisons used 24 synced 4 KiB files per arm
+on fresh 128 MiB regular-file Pools. Median fsync times (control, v4) were
+11.65 and 10.60 ms with control first, and 9.97 and 11.67 ms with v4 first.
+All four arms synced 116 MiB of refill and preserved the witnesses. These
+short runs show no consistent latency penalty, not a bound or a destroy
+reclaim result.
+
+Do not drop an owned birth just because its attempted root was selected.
+The prototype has a hard 4,096-row discovery limit and retains the owner
+on successful selection. To keep accepting writes, prove that each settled
+birth is covered by the exact published manifest or reclaim queue, or keep
+its debt. Initial create, payload and queue publication still use the old
+paths. Legacy import and receipt relocation also remain unqualified.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
