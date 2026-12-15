@@ -56261,6 +56261,11 @@ pathname. Retire the exact mount without preventing ordinary `umount`.
 Check native shutdown with a moved mount, a replacement at the old
 path, and a pending edit. Keep the existing grant fencing rules.
 
+**Taken — session 6952, verify grant fencing on a moved clustered FUSE mount.**
+Lose the reply to a committed edit, move the mount's parent, and put a
+replacement at the old path. Check pathname cleanup separately from the
+successor refusal after all voters restart.
+
 The [pathname reuse test](../validation/clustered-filesystem/README.md#reuse-the-pathname-during-native-fuse-cleanup)
 preserved the replacement after ordinary `umount`, but detached it after
 lazy unmount while a reference kept the old FUSE connection live. A
