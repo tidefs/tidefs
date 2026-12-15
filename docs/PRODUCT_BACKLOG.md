@@ -43817,6 +43817,18 @@ Keep the clean-export requirement and selected-receipt checks. Separate
 admission and disk setup frames rather than raising the kernel stack limit;
 rerun both native readers after recovery and export before claiming a pass.
 
+The private stack revision (`9f67e2e4ff`) borrows decoded selectors and
+runs selection, replay and root verification in separate frames. On VM
+104, Strict and Writeback both recovered three files and the full 8 MiB
+volume through cold FUSE/ublk after owner kill, then handed the same member
+to native VFS and block after export. Both native paths refused unexported
+members and damaged selected bodies without changing the member. All 24
+boots, including nine restored boots per profile, passed with panic on
+kernel oops enabled. This does not establish the cause of the earlier oops
+or qualify the stock serial path. Recovery captures: Strict
+`593a1c7a29f16976245be8e0f0f271a06de1be50afbd35eb6784fcaa3de731f2`,
+Writeback `7e5ec2f57aa3a96e88c0347cbb8602e5586ad2ce777e4a7027221abfc82d3e0e`.
+
 VM archives (SHA-256): 512 KiB cohort
 `47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
 default cohort
