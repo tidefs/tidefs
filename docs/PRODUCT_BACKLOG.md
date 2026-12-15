@@ -32347,6 +32347,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, report packed read-window refresh work.**
+Count successful in-place updates and actual bytes copied in the live
+Pool and dataset cache statistics, with mounted text and JSON checks.
+
 **Measured — Pool pressure trims refreshed writable read windows.**
 In four [mounted checks](../validation/mounted-ram-admission/README.md#check-pressure-on-refreshed-writable-windows),
 one Pool released 122,888 bytes from the refreshed entry and kept two
