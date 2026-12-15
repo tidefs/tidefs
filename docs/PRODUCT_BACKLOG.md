@@ -43749,6 +43749,14 @@ unchanged. This is a clean handoff and a corruption test, not a native
 write, an owner-loss test, or a full-capacity refill pass. Capture:
 `0232e627983b4a142e1d5581861e4c89a661c7afcf48ac8868ddc9781101fe37`.
 
+Session three is now bounding the native read admission stack in this trial.
+After a Strict FUSE/ublk owner kill, cold recovery and clean export, one
+restored native boot faulted in `ksoftirqd` while loading the block module.
+The console later reported exact hashes; the fault still fails the test.
+Keep the clean-export requirement and selected-receipt checks. Separate
+admission and disk setup frames rather than raising the kernel stack limit;
+rerun both native readers after recovery and export before claiming a pass.
+
 VM archives (SHA-256): 512 KiB cohort
 `47d993f9acd8c7ece04049034c748e81b6ae9260e2441686eff5039e3b99f604`,
 default cohort
