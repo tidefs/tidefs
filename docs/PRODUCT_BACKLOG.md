@@ -32869,9 +32869,14 @@ still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
 symlink, and the link target and file bytes matched after reopen. This fixes
 cache lifetime, not the byte ceiling or durable block reclamation.
 
-**Taken — session 1550, post-retention directory reference.**
-Repeat the mounted directory comparison with the shipped plus lifetimes.
-Keep first and warm listings separate and check both TideFS modes.
+**Measured — fixed buffered TideFS leads the first attribute listing in the matched reference.**
+The [mounted rerun](../validation/local-read-progress/README.md#repeat-the-directory-reference-after-plus-retention)
+measured 25.09 ms at the median for 1,024 children, versus 41.67 ms on
+OpenZFS and 40.70 ms on kernel CephFS. OpenZFS led names-only listings, and
+kernel CephFS had the lowest warm attribute-listing p95. Strict TideFS
+still sent 5,124 lookup and attribute requests per traced warm attribute
+listing. This read-only, single-host result does not qualify broad
+parity, strict-mode reuse, or distributed durability. No runtime change.
 
 **Fixed buffered directory-plus replies retain child names and attributes.**
 The [mounted comparison](../validation/local-read-progress/README.md#verify-fixed-directory-plus-reuse)

@@ -628,6 +628,34 @@ and coherence policies. The read-only reference does not match durability
 or replication: CephFS uses one loopback OSD and one replica. These
 results do not establish an overall lead over OpenZFS or CephFS.
 
+### Repeat the directory reference after plus retention
+
+Run the same `--directory-listings` fixture against `tidefs/tidefs@187d944a90`.
+The rerun used Linux 7.0.0-44, OpenZFS 2.2.2 userspace with the 2.4.1
+kernel module, and CephFS 19.2.3 with one loopback OSD and one replica.
+It checked 737,280 entries over 80 timed batches. The first columns
+report median first-listing time on a fresh mount, without dropping
+media or server caches. The warm p95 columns report the median of
+per-batch p95s over eight repeats. All times are in milliseconds.
+
+| Carrier | First names | Warm names p95 | First attributes | Warm attributes p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS buffered | 5.16 | 0.73 | 25.09 | 11.02 |
+| TideFS strict | 5.77 | 3.81 | 523.19 | 602.91 |
+| OpenZFS | 4.28 | 0.66 | 41.67 | 11.17 |
+| CephFS kernel client | 32.11 | 1.06 | 40.70 | 10.12 |
+| CephFS FUSE client | 56.67 | 7.47 | 812.61 | 1026.41 |
+
+Buffered TideFS completed the first attribute listing faster than
+all three references in each of the eight rounds. It trailed OpenZFS
+on names-only listings and kernel CephFS on warm attribute p95.
+In the separate warm trace, buffered TideFS still sent only `OPENDIR`
+and `RELEASEDIR`. Strict TideFS still sent 2,049 `LOOKUP` and 3,075
+`GETATTR` requests for the warm attribute listing. These times measure
+one read-only workload with different cache and coherence policies.
+They do not establish an overall filesystem lead or match replication
+and durability.
+
 ### Trace the first directory listing
 
 Run `cold-directory-trace.py TIDEFSCTL SCRATCH --rounds 4` in the
