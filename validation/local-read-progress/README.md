@@ -1917,6 +1917,43 @@ The fixture checks the OpenZFS module's direct-read byte counter.
 | Linux | `7.0.0-44-generic` |
 | OpenZFS tools and module | `2.2.2-0ubuntu9.5`; `2.4.1-1ubuntu5.1` |
 
+### Batch contiguous reads after a synced overwrite
+
+Run `writable-reopen-batch.py TIDEFSCTL SCRATCH` as root on a disposable
+Linux guest with tracefs and a fresh private `/run` tmpfs. The fixture
+warms a contiguous 128 KiB span on the ordinary writable no-atime mount.
+Each cycle overwrites eight bytes inside the span and calls `fsync`.
+The writer stays open while two separate reader opens each read the
+same 128 KiB. No case requests page discard. The `FADV_RANDOM` cases
+compare 32 ascending 4 KiB reads with one 128 KiB read per open. The
+other cases retain 4 KiB reads and let Linux choose readahead.
+
+Two runs on Linux `7.0.0-44-generic` used the `tidefs/tidefs@836270f710`
+adapter. They checked 64 MiB of application reads across 256 cycles
+and all 32 files after read-only reimport. The fixture alternates traced
+and untraced batches. It checks FUSE read completions by connection,
+including readahead submitted outside the caller thread, and checks the
+request counts against the owner activity. Reply payload excludes the
+16-byte FUSE header. The table gives counts per traced cycle and median
+milliseconds across 16 untraced cycles per case and run. The read cycle
+includes both opens and closes but excludes the overwrite and sync.
+
+| Application read | Preads | FUSE reads | FUSE reply KiB | Owner hits / misses | Preads, ms (runs 1 / 2) | Read cycle, ms (runs 1 / 2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB, random advice | 64 | 64 | 256 | 64 / 0 | 75.58 / 203.58 | 134.04 / 242.60 |
+| 4 KiB, default advice | 64 | 12 | 640 | 8 / 4 | 52.40 / 46.65 | 106.20 / 101.81 |
+| 4 KiB, sequential advice | 64 | 12 | 768 | 8 / 4 | 53.47 / 32.96 | 95.86 / 109.00 |
+| 128 KiB, random advice | 2 | 2 | 256 | 2 / 0 | 4.93 / 3.09 | 19.24 / 23.00 |
+
+The 128 KiB reads hit the packed owner entry and transferred the same
+bytes as page reads with random advice. Default and sequential advice
+made the same number of requests, but stepped outside the warm span and
+caused four owner misses per cycle. Sequential advice returned three
+times the requested bytes. These counts describe the FUSE boundary,
+not physical media traffic. Batching needs a contiguous application
+range and does not change mutable kernel page retention or guarantee
+improvement for scattered loads.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`
