@@ -769,7 +769,11 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
-        if protect_snapshot_append {
+        // Try the existing canonical-queue guard used by current master,
+        // without changing the historical hosted control or another layout.
+        let joint = std::env::var_os("TIDEFS_TEST_HOSTED_JOINT_RECLAIM").is_some()
+            && crate::checkpoint_retirement_enabled(runtime.pool());
+        if protect_snapshot_append || joint {
             crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &queue)?
         } else {
             crate::reclaim_persistence::pending(runtime, keyspace, &queue)?
@@ -777,6 +781,16 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     } else {
         None
     };
+    if trace.is_some() {
+        let (kind, bytes) = match &reclaim {
+            Some(crate::reclaim_persistence::PendingQueue::Inline(_, bytes)) => ("inline", bytes.len()),
+            Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
+                ("paged", index.len() + pages.iter().map(|(_, bytes)| bytes.len()).sum::<usize>())
+            }
+            None => ("none", 0),
+        };
+        eprintln!("tidefs-reclaim-route: kind={kind} encoded_bytes={bytes}");
+    }
     let reclaim = match &reclaim {
         Some(crate::reclaim_persistence::PendingQueue::Inline(key, bytes)) => {
             runtime.pool_mut().put(DeviceIoClass::Data, *key, bytes)?;
