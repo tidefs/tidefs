@@ -1995,6 +1995,50 @@ power loss, or progress across Pool processes.
 | Binary and fixture manifest | `8d01e63209d37e7afc7e96ff0e6edf01e631dce220a23f5c58968bc0b2c330a5` |
 | Linux | `7.0.0-44-generic` |
 
+### Compare contiguous reads across writable mounts
+
+Use `--writable-read-shapes` instead of `--writable-reopens` in the
+[same disposable guest fixture](#compare-synced-writes-and-buffered-reopens).
+It runs the same eight-byte write and `fsync`, then reopens the reader
+for each of two passes. Both cases read the same contiguous 128 KiB
+span per pass with `FADV_RANDOM`. The page control issues 32 buffered
+4 KiB reads in a fixed permuted order. The range case issues one buffered
+128 KiB read per open. The read phase includes the opens and closes.
+
+Two four-round runs used the same `tidefs/tidefs@836270f710` adapter,
+Linux `7.0.0-44-generic`, and OpenZFS and singleton CephFS settings as
+above. They checked 128 MiB of application reads across 512 cycles and
+64 full files after reimport or a fresh client mount. The following
+tables give medians in milliseconds across 32 cycles per carrier and
+case in each run. Phase medians do not sum to the cycle median.
+
+**4 KiB page-read control**
+
+| Carrier | Write, runs 1 / 2 | Sync, runs 1 / 2 | Reads, runs 1 / 2 | Cycle, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS local FUSE | 1.11 / 1.06 | 28.47 / 25.85 | 50.22 / 62.74 | 95.42 / 107.11 |
+| OpenZFS | 0.04 / 0.04 | 7.86 / 10.90 | 0.99 / 1.00 | 8.94 / 12.11 |
+| CephFS FUSE | 1.27 / 1.06 | 23.36 / 27.53 | 72.80 / 64.19 | 100.68 / 107.63 |
+| CephFS kernel | 0.03 / 0.02 | 19.55 / 19.40 | 0.62 / 0.64 | 20.23 / 19.99 |
+
+**128 KiB range reads**
+
+| Carrier | Write, runs 1 / 2 | Sync, runs 1 / 2 | Reads, runs 1 / 2 | Cycle, runs 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS local FUSE | 0.83 / 1.66 | 25.26 / 30.22 | 3.14 / 8.96 | 33.11 / 43.58 |
+| OpenZFS | 0.04 / 0.04 | 7.39 / 7.68 | 0.23 / 0.23 | 7.67 / 7.94 |
+| CephFS FUSE | 1.28 / 1.27 | 34.11 / 28.76 | 6.83 / 6.78 | 47.60 / 41.49 |
+| CephFS kernel | 0.03 / 0.03 | 20.64 / 17.82 | 0.27 / 0.27 | 21.04 / 18.36 |
+
+TideFS recorded 64 owner hits per page-read cycle and two per range-read
+cycle, with zero misses in either case. Batching cut TideFS read-phase
+medians from 50–63 ms to 3–9 ms. OpenZFS and kernel CephFS kept lower
+cycle medians in both runs. TideFS and CephFS FUSE changed relative
+order between the two range-read runs. On TideFS, `fsync` had the
+largest phase median in both range-read runs. This comparison does not
+establish crash or distributed parity, and it does not change any
+carrier's kernel page policy.
+
 ### Verify read view refresh without reopening
 
 Run `refresh-view.py TIDEFSCTL SCRATCH` against `tidefs/tidefs@8656507a8`

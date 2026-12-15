@@ -26,6 +26,7 @@ PAGE = 4096
 OFFSETS = tuple((64 + (23 * i) % 32) * PAGE for i in range(32))
 CARRIERS = ('tidefs', 'zfs', 'ceph-fuse', 'ceph-kernel')
 WORKLOADS = ('reopen', 'held')
+READ_SHAPES = ('page-reopen', 'range-reopen')
 STATS = ('hits', 'misses', 'window_hits', 'window_refreshes', 'window_refresh_bytes')
 EPOCHS = 8
 
@@ -83,6 +84,12 @@ def read_pass(reader, expected):
         assert os.pread(reader.fileno(), PAGE, offset) == expected[offset:offset + PAGE], offset
 
 
+def read_contiguous(reader, expected):
+    start = min(OFFSETS)
+    width = len(OFFSETS) * PAGE
+    assert os.pread(reader.fileno(), width, start) == expected[start:start + width], start
+
+
 def read_stats(pool):
     if pool is None:
         return None
@@ -93,7 +100,11 @@ def read_stats(pool):
     return {key: report['activity'][key] for key in STATS}
 
 
-def measure(path, held, seed, pool):
+def measure(path, mode, seed, pool):
+    assert mode in WORKLOADS + READ_SHAPES, mode
+    held = mode == 'held'
+    contiguous = mode == 'range-reopen'
+    read = read_contiguous if contiguous else read_pass
     body = random.Random(420).randbytes(1 << 20)
     rng = random.Random(seed)
     with path.open('xb', buffering=0) as writer:
@@ -121,14 +132,14 @@ def measure(path, held, seed, pool):
             synced = monotonic_ns()
             for _ in range(2):
                 with (nullcontext(reader) if held else open_reader(path)) as current:
-                    read_pass(current, body)
+                    read(current, body)
             done = monotonic_ns()
             rows.append(dict(write_ns=wrote - start, sync_ns=synced - wrote,
                              reads_ns=done - synced, total_ns=done - start))
         after = read_stats(pool)
         delta = {key: after[key] - before[key] for key in STATS} if before is not None else None
         if delta is not None:
-            reads = EPOCHS * len(OFFSETS) * 2 if not held else 0
+            reads = 0 if held else EPOCHS * (1 if contiguous else len(OFFSETS)) * 2
             assert delta == dict(hits=reads, misses=0, window_hits=reads,
                                  window_refreshes=EPOCHS, window_refresh_bytes=8 * EPOCHS), delta
         return body, rows, delta
@@ -139,7 +150,8 @@ def verify(mountpoint, entries):
         assert (mountpoint / name).read_bytes() == body, (mountpoint, name)
 
 
-def main(cli, runtime, rounds):
+def main(cli, runtime, rounds, compare_shapes):
+    modes = READ_SHAPES if compare_shapes else WORKLOADS
     workload.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
@@ -165,11 +177,11 @@ def main(cli, runtime, rounds):
             kernel = mounted.enter_context(ceph_mount(runtime, kernel_point, kernel=True, writable=True))
             points = dict(zip(CARRIERS, (pool.mnt, zfs_point, fus, kernel)))
             for i in range(rounds):
-                for j, mode in enumerate(WORKLOADS if i % 2 == 0 else WORKLOADS[::-1]):
+                for j, mode in enumerate(modes if i % 2 == 0 else modes[::-1]):
                     shift = (i + 2 * j) % len(CARRIERS)
                     for carrier in CARRIERS[shift:] + CARRIERS[:shift]:
                         name = f'{carrier}-{mode}-{i}'
-                        body, phases, stats = measure(points[carrier] / name, mode == 'held',
+                        body, phases, stats = measure(points[carrier] / name, mode,
                                                       421 + i, pool if carrier == 'tidefs' else None)
                         expected[carrier].append((name, body))
                         print(json.dumps(dict(round=i, mode=mode, carrier=carrier, phases=phases,
@@ -197,6 +209,9 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('ceph_runtime', type=Path)
     parser.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
+    parser.add_argument('--compare-read-shapes', action='store_true',
+                        help='compare 4 KiB and 128 KiB reads with a reader reopen for each pass')
     args = parser.parse_args()
     assert __debug__
-    main(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds)
+    main(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
+         args.rounds, args.compare_read_shapes)

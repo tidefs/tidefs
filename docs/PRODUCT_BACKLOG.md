@@ -32463,9 +32463,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, compare contiguous reads across writable mounts.**
-Run the synced overwrite loop with the same buffered 128 KiB reads on
-TideFS, OpenZFS, and both CephFS clients. Repeat the page-read control.
+**Measured — batching narrows the writable reopen gap.**
+In the [four-carrier comparison](../validation/local-read-progress/README.md#compare-contiguous-reads-across-writable-mounts),
+128 KiB reads lowered the median TideFS cycle from 95–107 ms to 33–44 ms.
+OpenZFS and kernel CephFS still finished the cycle sooner in both runs.
 
 **Measured — contiguous reads reduce warm writable reopen requests.**
 The [mounted batching comparison](../validation/local-read-progress/README.md#batch-contiguous-reads-after-a-synced-overwrite)

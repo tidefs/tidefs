@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Disposable same-host reference. No service units or host Ceph configuration.
 set -euo pipefail
-[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
+[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
@@ -123,9 +123,11 @@ poll check_pgs || { ctl pg stat; exit 1; }
 ctl fs authorize qa client.seed / rw -o "$d/seed.keyring"
 ctl fs authorize qa client.bench / r -o "$d/bench.keyring"
 ceph-authtool -n client.bench -p "$d/bench.keyring" > "$d/bench.secret"
-if [[ ${4:-} == --writable-reopens ]]; then
+if [[ ${4:-} == --writable-reopens || ${4:-} == --writable-read-shapes ]]; then
     ceph-authtool -n client.seed -p "$d/seed.keyring" > "$d/seed.secret"
-    python3 -B "${probe%/*}/writable-reopen-reference.py" "$tidefs" "$d" --rounds "$rounds"
+    args=()
+    if [[ $4 == --writable-read-shapes ]]; then args+=(--compare-read-shapes); fi
+    python3 -B "${probe%/*}/writable-reopen-reference.py" "$tidefs" "$d" --rounds "$rounds" "${args[@]}"
 elif [[ ${4:-} == --xattr-scan ]]; then
     python3 -B "${probe%/*}/xattr-scan-reference.py" "$tidefs" "$d" --rounds "$rounds"
 elif [[ ${4:-} == --directory-listings ]]; then
