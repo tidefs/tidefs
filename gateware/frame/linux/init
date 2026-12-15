@@ -56,7 +56,7 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux saw quorum block EIO and synced local virtio-fs'
     exit 0 ;;
-*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *|*\ tidefs-quorum-cut-write-write\ *|*\ tidefs-quorum-cut-write-read\ *)
+*\ tidefs-quorum-block-write\ *|*\ tidefs-quorum-block-read\ *|*\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-crash-write\ *|*\ tidefs-quorum-crash-read\ *|*\ tidefs-quorum-failover-write\ *|*\ tidefs-quorum-failover-read\ *|*\ tidefs-quorum-cut-write-write\ *|*\ tidefs-quorum-cut-write-read\ *)
     [ "$( $bb cat /sys/block/vda/queue/logical_block_size )" = 4096 ]
     [ "$( $bb cat /sys/block/vda/queue/max_segments )" = 1 ]
     [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 0 ]
@@ -103,9 +103,9 @@ case " $cmdline " in
         $bb dd if=/dev/vda of=/observed bs=4096 skip=3 count=1 iflag=direct
         $bb cmp /second /observed
         $bb cmp /expected-file /mnt/source ;;
-    *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *)
+    *\ tidefs-quorum-both-write\ *|*\ tidefs-quorum-both-read\ *|*\ tidefs-quorum-crash-write\ *|*\ tidefs-quorum-crash-read\ *)
         $bb mkdir /disk
-        if $bb grep -qw tidefs-quorum-both-write /proc/cmdline; then
+        if $bb grep -Eqw 'tidefs-quorum-(both|crash)-write' /proc/cmdline; then
             printf 'persisted by the LiteX card' >/patch
             $bb dd if=/patch of=/mnt/source conv=notrunc,fsync
             $bb mv /mnt/source /mnt/renamed
@@ -114,10 +114,29 @@ case " $cmdline " in
             $bb mount -t ext4 -o rw,data=journal /dev/vda /disk
             $bb cp /mnt/renamed /disk/tmp
             $bb sync /disk/tmp
+            if $bb grep -qw tidefs-quorum-crash-write /proc/cmdline; then
+                # The filesystem owner requires real FUSE DESTROY. The
+                # fault in this run is on the mounted ext4 volume only.
+                $bb umount /mnt
+            fi
             $bb mv /disk/tmp /disk/copy
             $bb sync /disk
             $bb grep -Eq '^[1-9][0-9]* transactions? ' /proc/fs/jbd2/vda-8/info
             mark='PASSED Linux journaled an ext4 copy on quorum virtio-blk from quorum virtio-fs'
+            if $bb grep -qw tidefs-quorum-crash-write /proc/cmdline; then
+                step 'QUORUM: ext4 rename synced before guest loss'
+                exit 1 # The supervisor must kill this guest, not release it.
+            fi
+        elif $bb grep -qw tidefs-quorum-crash-read /proc/cmdline; then
+            /bin/probe check-dirty-ext4
+            $bb mount -t ext4 -o ro,noload /dev/vda /disk
+            [ ! -e /disk/copy ]
+            $bb umount /disk
+            /bin/probe check-dirty-ext4
+            echo 'QUORUM: synced rename absent without ext4 journal replay'
+            $bb mount -t ext4 -o ro /dev/vda /disk
+            $bb dmesg | $bb grep -F 'EXT4-fs (vda): recovery complete'
+            mark='PASSED Linux replayed journaled ext4 and recovered both exact quorum copies'
         else
             /bin/probe check-clean-ext4
             $bb mount -t ext4 -o ro /dev/vda /disk
@@ -127,6 +146,9 @@ case " $cmdline " in
         [ ! -e /disk/tmp ]
         $bb cmp /expected-file /disk/copy
         $bb umount /disk
+        if $bb grep -qw tidefs-quorum-crash-read /proc/cmdline; then
+            /bin/probe check-clean-ext4
+        fi
         finish_pair
         echo "$mark"
         exit 0 ;;

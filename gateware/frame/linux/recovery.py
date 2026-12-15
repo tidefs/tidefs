@@ -100,6 +100,10 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     block_commit_loss = mode == 'quorum-block-loss'
+    guest_loss = mode == 'quorum-crash-write'
+    require(not guest_loss or (configured and not paired and board_map is not None
+                               and set(quorum or ()) == {'block', 'file'}),
+            'guest loss requires both independent quorum ports')
     require(cut_return is None or (configured and not paired and cut_return in (quorum or {})),
             'receipt cut requires an independent quorum port')
     block_fault = bridge_loss or block_commit_loss or cut_return == 'block'
@@ -245,7 +249,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             check_unprivileged(broker)
             print('PASSED raw Ethernet launcher and storage workers dropped startup capabilities', flush=True)
         guest_input = sp.DEVNULL
-        interactive = replace_pair or replace is not None or election is not None
+        interactive = replace_pair or replace is not None or election is not None or guest_loss
         if interactive:
             guest_input, guest_output = pair()
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
@@ -270,6 +274,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
 
         try:
             replaced = False
+            killed_guest = False
             election_steps = iter((b'QUORUM: block synced before cut', b'QUORUM: file synced during outage'))
             next_step = next(election_steps) if election is not None else None
             until = time.monotonic() + 600
@@ -342,8 +347,15 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                     stop(vm)
                     stop(model)
                     break
+                if guest_loss and vm.poll() is None and passed in data:
+                    require(reported() == [dict(event='admitted', block=sessions[0], file=sessions[1])],
+                            'launcher returned a grant before the guest cut')
+                    stop(vm)
+                    killed_guest = True
                 if not cut and vm.poll() is not None:
-                    require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
+                    expected_exit = -signal.SIGKILL if guest_loss else 0
+                    require(vm.returncode == expected_exit and passed in data
+                            and (not guest_loss or killed_guest), f'guest {mode} failed')
                     if configured:
                         fences.settimeout(120)
                         order = (b'F', b'B') if block_fault else (b'B', b'F')

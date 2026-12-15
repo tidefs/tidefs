@@ -278,6 +278,14 @@ owner `D`; a clean storage result also requires the manager's own report.
 Preserve the other link through individual retirement. The firmware and
 controller do not treat serial disconnect as a fence or a clean export.
 
+In the LiteX Linux carrier, unmount the virtio-fs source normally, then
+kill and reap QEMU after it syncs a rename on the still-mounted ext4
+volume. Keep the card and both owners alive until the existing FLR, DMA,
+MAC and handback checks complete. The successor must see the recovery bit
+and find the renamed file absent in an `ro,noload` mount before Linux
+replays the journal. This tests guest loss on virtio-blk, not recovery of
+an interrupted virtio-fs mount or card, voter or media power loss.
+
 For live replacement, the old manager returns a durable receipt that the
 broker checks against the session and generation it sent at admission.
 Accept a new private stream only for that retired function, with the same

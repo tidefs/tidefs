@@ -979,6 +979,7 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     open_ports = selected.get('open_ports', False)
     failover = selected.get('failover', False)
     cut_write = selected.get('cut_write', False)
+    guest_loss = selected.get('guest_loss', False)
     if files is None:
         file, root, _ = provision(cli, work, True)
     else:
@@ -994,6 +995,8 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
     # the real voters to produce the original stable response.
     lost_commit = selected.get('lost_commit', False)
     lost_return = selected.get('lost_return', False)
+    require(not guest_loss or (files is not None and not any((failover, cut_write, lost_commit, lost_return))),
+            'guest loss requires both quorum-backed devices and no other fault')
     require(not (failover and cut_write) and (not (failover or cut_write) or
             (files is not None and not lost_commit and not lost_return)),
             'select one live failover scenario with both quorum-backed devices and clean handback')
@@ -1029,6 +1032,10 @@ def quorum_block(kernel, initrd, card, peer, cli, work, spec):
         prefix = 'quorum-cut-write'
         markers = (b'PASSED Linux synced both writes despite losing the second quorum reply',
                    b'PASSED Linux cold-read both writes and the exact file after the leader cut')
+    elif guest_loss:
+        prefix = 'quorum-crash'
+        markers = (b'QUORUM: ext4 rename synced before guest loss',
+                   b'PASSED Linux replayed journaled ext4 and recovered both exact quorum copies')
     else:
         prefix = 'quorum-both'
         markers = (b'PASSED Linux journaled an ext4 copy on quorum virtio-blk from quorum virtio-fs',

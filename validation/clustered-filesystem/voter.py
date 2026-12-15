@@ -198,6 +198,8 @@ def main():
                    help='sync the file during block majority loss, then restore a block majority')
     p.add_argument('--litex-card-cut-write', action='store_true',
                    help='stop the block leader without delivering its second write reply')
+    p.add_argument('--litex-card-guest-loss', action='store_true',
+                   help='kill the guest after syncing an ext4 rename and replay the journal on cold boot')
     p.add_argument('--litex-card-preboot', action='store_true',
                    help='verify unused block return on file refusal, then withhold the next BOOT acknowledgement')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
@@ -484,10 +486,10 @@ def main():
     if args.litex_card_both and (not args.litex_card or any(card_scenarios)
                                  or args.guest_module):
         p.error('--litex-card-both requires a clean card run with built-in virtio-fs')
-    if (args.litex_card_packet or args.litex_card_failover or args.litex_card_cut_write or
+    if (args.litex_card_packet or args.litex_card_failover or args.litex_card_cut_write or args.litex_card_guest_loss or
             args.litex_card_preboot) and not args.litex_card_both:
         p.error('dual card variants require --litex-card-both')
-    if (sum((args.litex_card_cut_write, args.litex_card_failover, args.litex_card_preboot)) > 1 or
+    if (sum((args.litex_card_cut_write, args.litex_card_failover, args.litex_card_guest_loss, args.litex_card_preboot)) > 1 or
             (args.litex_card_preboot and args.litex_card_packet)):
         p.error('select one fault; --litex-card-preboot uses a private fixture socket')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
@@ -2809,7 +2811,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 if args.litex_card_both:
                     block = Path(__file__).resolve().parents[1] / 'guest-block/cluster.py'
                     options = [f'--litex-card-{name.replace("_", "-")}'
-                               for name in ('packet', 'failover', 'cut_write', 'preboot')
+                               for name in ('packet', 'failover', 'cut_write', 'guest_loss', 'preboot')
                                if getattr(args, f'litex_card_{name}')]
                     sp.run([sys.executable, '-B', block, '--litex-card', args.litex_card,
                             '--litex-card-file', spec, *options, args.cli, args.guest_kernel, args.work / 'dual-card'],

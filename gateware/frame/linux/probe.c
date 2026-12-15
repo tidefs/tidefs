@@ -480,7 +480,7 @@ static void quorum_file_resize(int remounted, int cold) {
     CHECK(close(fd) == 0);
 }
 
-static void quorum_ext4(int seed) {
+static void quorum_ext4(int seed, int dirty) {
     enum { PAGE = 4096, IMAGE = 8 * 1024 * 1024, SUPER = 1024 };
     static unsigned char page[PAGE] __attribute__((aligned(PAGE)));
     int disk = open("/dev/vda", (seed ? O_WRONLY : O_RDONLY) | O_DIRECT);
@@ -499,16 +499,17 @@ static void quorum_ext4(int seed) {
         CHECK(close(image) == 0 && fsync(disk) == 0);
     } else {
         CHECK(pread(disk, page, PAGE, 0) == PAGE);
-        // Ext4 magic, HAS_JOURNAL, and no RECOVER bit before the cold mount.
+        // Check the on-disk recovery bit without mounting ext4.
         CHECK(page[SUPER + 56] == 0x53 && page[SUPER + 57] == 0xef);
-        CHECK((page[SUPER + 92] & 4) && !(page[SUPER + 96] & 4));
+        CHECK((page[SUPER + 92] & 4) && !!(page[SUPER + 96] & 4) == dirty);
     }
     CHECK(close(disk) == 0);
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && (!strcmp(argv[1], "seed-quorum-ext4") || !strcmp(argv[1], "check-clean-ext4"))) {
-        quorum_ext4(!strcmp(argv[1], "seed-quorum-ext4"));
+    if (argc == 2 && (!strcmp(argv[1], "seed-quorum-ext4") || !strcmp(argv[1], "check-clean-ext4") ||
+                      !strcmp(argv[1], "check-dirty-ext4"))) {
+        quorum_ext4(!strcmp(argv[1], "seed-quorum-ext4"), !strcmp(argv[1], "check-dirty-ext4"));
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "block-space-refusal") || !strcmp(argv[1], "block-space-read"))) {

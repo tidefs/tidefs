@@ -148,6 +148,7 @@ def run(opts, base):
                                             open_ports=opts.litex_card_packet,
                                             failover=opts.litex_card_failover,
                                             cut_write=opts.litex_card_cut_write,
+                                            guest_loss=opts.litex_card_guest_loss,
                                             roster_seal=before['roster_seal'], holder_args=holder_args)))
             for entry in path.rglob('*'):
                 os.chown(entry, uid, gid)
@@ -345,6 +346,8 @@ def main():
                    help='sync the file during block majority loss, then restore a block majority')
     p.add_argument('--litex-card-cut-write', action='store_true',
                    help='stop the block leader without delivering its second write reply')
+    p.add_argument('--litex-card-guest-loss', action='store_true',
+                   help='kill the guest after syncing an ext4 rename and replay the journal on cold boot')
     p.add_argument('--litex-card-preboot', action='store_true',
                    help='verify unused block return on file refusal, then withhold the next BOOT acknowledgement')
     p.add_argument('cli', type=lambda s: Path(s).resolve())
@@ -356,10 +359,10 @@ def main():
         p.error('card faults require --litex-card')
     if opts.litex_card_file and (not opts.litex_card or opts.litex_card_lost_commit or opts.litex_card_lost_return):
         p.error('--litex-card-file requires a clean --litex-card roundtrip')
-    if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write or
+    if (opts.litex_card_packet or opts.litex_card_failover or opts.litex_card_cut_write or opts.litex_card_guest_loss or
             opts.litex_card_preboot) and not opts.litex_card_file:
         p.error('dual card variants require --litex-card-file')
-    if (sum((opts.litex_card_cut_write, opts.litex_card_failover, opts.litex_card_preboot)) > 1 or
+    if (sum((opts.litex_card_cut_write, opts.litex_card_failover, opts.litex_card_guest_loss, opts.litex_card_preboot)) > 1 or
             (opts.litex_card_preboot and opts.litex_card_packet)):
         p.error('select one fault; --litex-card-preboot uses a private fixture socket')
     if bool(opts.litex_card) == bool(opts.initrd):
