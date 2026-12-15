@@ -99,6 +99,30 @@ impl ClusterFilesystem {
     pub(super) fn identity(&self) -> ([u8; 16], [u8; 16], [u8; 32]) {
         (self.service.pool_id, self.service.dataset_id, *self.service.root.as_bytes())
     }
+
+    #[cfg(target_endian = "little")]
+    pub(super) fn recover_card_return(
+        self, expected: Scope, authority: [u8; 32], grant: Nz,
+    ) -> io::Result<(Client, ReturnPermit)> {
+        if self.identity() != (expected.pool, expected.dataset, authority)
+            || self.service.holder_id != expected.holder
+            || self.service.holder_incarnation != expected.incarnation
+        {
+            return Err(invalid("quorum card return does not match the recorded owner or seed"));
+        }
+        self.saved_return(grant).map(|(client, _, permit)| (client, permit))
+    }
+
+    fn saved_return(self, grant: Nz) -> io::Result<(Client, Scope, ReturnPermit)> {
+        if !self.state_dir.is_absolute() {
+            return Err(invalid("holder state must be an absolute owner-only directory"));
+        }
+        check_state_dir(&self.state_dir)?;
+        let FilesystemClient { client, scope, roots, chain, key } = load_client(self.service)?;
+        let permit = ReturnPermit::recover(&self.state_dir, scope, grant, roots, chain, key)
+            .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {grant}: {e}")))?;
+        Ok((client, scope, permit))
+    }
 }
 
 pub(super) fn run(args: Args) -> io::Result<()> {
@@ -337,14 +361,7 @@ pub(super) fn status(args: StatusArgs) -> io::Result<bool> {
 pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
     let _local = crate::commands::authz::require_local_only("cluster filesystem-recover-return");
     let g = args.grant;
-    if !args.cluster.state_dir.is_absolute() {
-        return Err(invalid("holder state must be an absolute owner-only directory"));
-    }
-    let dir = args.cluster.state_dir;
-    check_state_dir(&dir)?;
-    let FilesystemClient { client, scope, roots, chain, key } = load_client(args.cluster.service)?;
-    let permit = ReturnPermit::recover(&dir, scope, g, roots, chain, key)
-        .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {g}: {e}")))?;
+    let (client, scope, permit) = args.cluster.saved_return(g)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

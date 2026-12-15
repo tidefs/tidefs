@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::filesystem_card::{receive_card, recalled, unused_refusal, Selection};
+use super::filesystem_card::{card_ready, receive_card, recalled, unused_refusal, CardReturn, Selection};
 use super::filesystem_guest::serve_with_recall;
 use super::quorum::block_deployment::BlockOwnerArgs;
 use crate::commands::quorum_holder::{acquire, bad, replay_return, return_grant};
 use rustix::net::{send, SendFlags};
 use serde::Deserialize;
-use std::io::{self, Read, Write};
-use std::num::NonZeroU64;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use tidefs_card_peer::{link::Link, Block, Volume};
-use tidefs_delegation_rpc::{Access, Scope, VOLUME_BLOCK_BYTES as BLOCK};
+use tidefs_delegation_rpc::{Access, VOLUME_BLOCK_BYTES as BLOCK};
 use tidefs_guest_volume::{volume_serial, StableIo};
 use tidefs_local_member::{linux_block_sectors, DatasetId};
 use tidefs_pool_log::write_rpc::BlockQueue;
@@ -73,42 +72,19 @@ impl Volume for Disk<'_> {
 }
 
 fn recover_return(args: BlockOwnerArgs) -> io::Result<()> {
-    if rustix::process::geteuid().as_raw() == 0 {
-        return Err(bad("card owner must be unprivileged"));
-    }
-    let mut request = [0; 104];
-    let mut source = io::stdin().lock();
-    source.read_exact(&mut request)?;
-    if source.read(&mut [0])? != 0 {
-        return Err(bad("oversized card return request"));
-    }
-    let number = |at| NonZeroU64::new(u64::from_le_bytes(request[at..at + 8].try_into().unwrap()))
-        .ok_or_else(|| bad("invalid card return request"));
-    let scope = Scope {
-        pool: request[..16].try_into().unwrap(),
-        dataset: request[16..32].try_into().unwrap(),
-        holder: request[64..80].try_into().unwrap(),
-        incarnation: number(80)?,
-    };
-    let grant = number(88)?;
-    let opened = number(96)?;
+    let request = CardReturn::receive()?;
     let owner = args.prepare_writer()?;
     let (seal, _) = owner.card_volume();
-    if scope != owner.scope || seal != request[32..64] {
+    if request.scope != owner.scope || seal != request.authority {
         return Err(bad("quorum card return does not match the recorded owner or roster"));
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let (client, permit) = owner.recover_card_return(grant)?;
+    let (client, permit) = owner.recover_card_return(request.grant)?;
     let (_, closed) = rt.block_on(async {
-        client.discover_block_service(scope, seal).await;
+        client.discover_block_service(request.scope, seal).await;
         replay_return(&client, permit).await
     })?;
-    if closed <= opened {
-        return Err(bad("non-advancing quorum return"));
-    }
-    let mut receipt = io::stdout().lock();
-    receipt.write_all(&closed.get().to_le_bytes())?;
-    receipt.flush()
+    request.confirm(closed)
 }
 
 pub(super) fn run(args: Args) -> io::Result<()> {
@@ -145,15 +121,10 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     let mut exposed = false;
     let served = serve_with_recall(&client, &holder, slot, offer, |stop| {
         disk.flush()?;
-        // The extra identity is management-only, not part of the card frame grant.
-        let mut ready = [0u8; 69];
-        ready[..8].copy_from_slice(&opened.to_le_bytes());
+        let mut ready = card_ready(offer);
         ready[8..16].copy_from_slice(&sectors.to_le_bytes());
         ready[16..36].copy_from_slice(&serial);
         ready[36] = 2; // Single-block quorum geometry, not a local RW grant.
-        ready[37..53].copy_from_slice(&offer.scope.holder);
-        ready[53..61].copy_from_slice(&offer.scope.incarnation.get().to_le_bytes());
-        ready[61..69].copy_from_slice(&offer.serial.get().to_le_bytes());
         holder.publish_attachment(offer, || {
             // A partial send cannot prove the card never saw the grant.
             exposed = true;

@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::filesystem_guest::serve_with_recall;
 use super::filesystem_mount::{with_writer, ClusterFilesystem};
-use crate::commands::quorum_holder::return_grant;
+use crate::commands::quorum_holder::{replay_return, return_grant};
 use rustix::net::{send, sockopt, AddressFamily, SendFlags, SocketType};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
+use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use tidefs_card_peer::{link::Link, Filesystem, Grant};
+use tidefs_delegation_rpc::{GrantOffer, Scope};
 use tidefs_posix_filesystem_adapter_daemon::{serve_quorum_guest, QuorumMountReport};
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
     #[command(flatten)]
     cluster: ClusterFilesystem,
+    /// Replay only the recorded drain; use the supervisor's private receipt pipe.
+    #[arg(long, hide = true)]
+    recover_return: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +110,67 @@ pub(super) fn receive_card<E: serde::de::DeserializeOwned>(
     Ok((manager, selection, key))
 }
 
+pub(super) fn card_ready(offer: GrantOffer) -> [u8; 69] {
+    let mut ready = [0; 69];
+    ready[..8].copy_from_slice(&offer.view.applied_index.get().to_le_bytes());
+    // The manager persists this identity before exposing the first grant byte.
+    ready[37..53].copy_from_slice(&offer.scope.holder);
+    ready[53..61].copy_from_slice(&offer.scope.incarnation.get().to_le_bytes());
+    ready[61..69].copy_from_slice(&offer.serial.get().to_le_bytes());
+    ready
+}
+
+pub(super) struct CardReturn {
+    pub scope: Scope,
+    pub authority: [u8; 32],
+    pub grant: NonZeroU64,
+    opened: NonZeroU64,
+}
+
+impl CardReturn {
+    pub fn receive() -> io::Result<Self> {
+        if rustix::process::geteuid().as_raw() == 0 {
+            return Err(invalid("card owner must be unprivileged"));
+        }
+        let mut request = [0; 104];
+        let mut source = io::stdin().lock();
+        source.read_exact(&mut request)?;
+        if source.read(&mut [0])? != 0 {
+            return Err(invalid("oversized card return request"));
+        }
+        let number = |at| NonZeroU64::new(u64::from_le_bytes(request[at..at + 8].try_into().unwrap()))
+            .ok_or_else(|| invalid("invalid card return request"));
+        Ok(Self {
+            scope: Scope {
+                pool: request[..16].try_into().unwrap(),
+                dataset: request[16..32].try_into().unwrap(),
+                holder: request[64..80].try_into().unwrap(),
+                incarnation: number(80)?,
+            },
+            authority: request[32..64].try_into().unwrap(),
+            grant: number(88)?,
+            opened: number(96)?,
+        })
+    }
+
+    pub fn confirm(self, closed: NonZeroU64) -> io::Result<()> {
+        if closed <= self.opened {
+            return Err(invalid("non-advancing quorum return"));
+        }
+        let mut receipt = io::stdout().lock();
+        receipt.write_all(&closed.get().to_le_bytes())?;
+        receipt.flush()
+    }
+}
+
 pub(super) fn run(args: Args) -> io::Result<()> {
+    if args.recover_return {
+        let request = CardReturn::receive()?;
+        let (client, permit) = args.cluster.recover_card_return(request.scope, request.authority, request.grant)?;
+        let (_, closed) = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+            .block_on(replay_return(&client, permit))?;
+        return request.confirm(closed);
+    }
     let (wire, control) = (io::stdin(), io::stdout());
     let (manager, s, key) = receive_card(wire.as_fd(), control.as_fd())?;
     let Export::QuorumFilesystem { authority, uid, gid } = s.export;
@@ -138,8 +203,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         let mut exposed = false;
         let served = serve_with_recall(client, holder, slot, offer, |stop| {
             serve_quorum_guest(&mut queue, rt, &mut report, (uid, gid), |dispatch| {
-                let mut ready = [0; 37];
-                ready[..8].copy_from_slice(&opened.to_le_bytes());
+                let ready = card_ready(offer);
                 holder.publish_attachment(offer, || {
                     // A partial or interrupted send is not evidence that the
                     // launcher could not install this grant. Fail closed.

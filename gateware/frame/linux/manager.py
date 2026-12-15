@@ -19,7 +19,7 @@ from pathlib import Path
 STATE = struct.Struct('<QQB')  # last session, generation, unresolved
 ROOT = struct.Struct('<Q32s')  # exact selected generation and canonical root digest
 REPORT = struct.Struct('<8Q')  # session, opened, closed, five dispatch counts
-QUORUM_BLOCK = struct.Struct('<16sQQ')  # holder ID, incarnation, quorum grant
+QUORUM_GRANT = struct.Struct('<16sQQ')  # holder ID, incarnation, quorum grant
 
 
 def receive(sock, size):
@@ -95,16 +95,16 @@ def enroll(path, selection, last):
 
 
 def read_history(fd, identity):
-    record = os.pread(fd, STATE.size + QUORUM_BLOCK.size + 33, 0)
+    record = os.pread(fd, STATE.size + QUORUM_GRANT.size + 33, 0)
     body, digest = record[:-32], record[-32:]
-    if len(body) not in (STATE.size, STATE.size + QUORUM_BLOCK.size) or digest != hashlib.sha256(identity + body).digest():
+    if len(body) not in (STATE.size, STATE.size + QUORUM_GRANT.size) or digest != hashlib.sha256(identity + body).digest():
         raise ValueError('damaged or mismatched attachment history')
     last, floor, busy = STATE.unpack_from(body)
     if busy not in (0, 1) or floor == 0:
         raise ValueError('invalid attachment history')
     grant = body[STATE.size:]
-    if grant and not (last and valid_block_grant(grant)):
-        raise ValueError('invalid quorum block grant in attachment history')
+    if grant and not (last and valid_quorum_grant(grant)):
+        raise ValueError('invalid quorum grant in attachment history')
     return last, floor, bool(busy), grant
 
 
@@ -113,12 +113,12 @@ def load_history(fd, identity):
     return last, floor, bool(busy)
 
 
-def valid_block_grant(raw):
-    holder, incarnation, grant = QUORUM_BLOCK.unpack(raw)
+def valid_quorum_grant(raw):
+    holder, incarnation, grant = QUORUM_GRANT.unpack(raw)
     return any(holder) and incarnation != 0 and grant != 0
 
 
-def recover_block(path, selection, session, peer, peer_args):
+def recover_return(path, selection, session, peer, peer_args):
     identity = binding(selection)
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), 'r+b') as state:
         fd = state.fileno()
@@ -128,10 +128,11 @@ def recover_block(path, selection, session, peer, peer_args):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         last, floor, busy, grant = read_history(fd, identity)
         if not busy or last != session or not grant:
-            raise ValueError('no recorded quorum block grant for this session')
-        authority = bytes(selection['export']['QuorumVolume']['authority'])
+            raise ValueError('no recorded quorum grant for this session')
+        export, = selection['export'].values()
+        authority = bytes(export['authority'])
         request = bytes(selection['pool']) + bytes(selection['dataset']) + authority + grant + struct.pack('<Q', floor)
-        receipt = sp.run([peer, 'cluster', 'volume-card', *peer_args, '--recover-return'],
+        receipt = sp.run([peer, *peer_args, '--recover-return'],
                          input=request, stdout=sp.PIPE, check=True, timeout=120).stdout
         closed, = struct.unpack('<Q', receipt)
         if closed <= floor:
@@ -197,10 +198,10 @@ def serve(peer, path, board, setup, selection, root, peer_args=()):
                 if kind == 'QuorumVolume' and ready[36] != 2:
                     raise ValueError('quorum volume requires single-block geometry')
                 grant = b''
-                if kind == 'QuorumVolume':
-                    grant = receive(control, QUORUM_BLOCK.size)
-                    if not valid_block_grant(grant):
-                        raise ValueError('invalid quorum block grant identity')
+                if quorum:
+                    grant = receive(control, QUORUM_GRANT.size)
+                    if not valid_quorum_grant(grant):
+                        raise ValueError('invalid quorum grant identity')
                 save(fd, identity, session, opened, True, grant)
                 board.sendall(ready + struct.pack('<Q', session) + key)
                 identity_sent = False

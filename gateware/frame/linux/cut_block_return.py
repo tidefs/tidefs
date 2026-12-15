@@ -8,7 +8,7 @@ import struct
 import subprocess as sp
 import sys
 
-from manager import QUORUM_BLOCK, receive
+from manager import QUORUM_GRANT, receive
 from storage import require
 
 
@@ -29,7 +29,7 @@ def main():
             length, = struct.unpack('<I', size)
             require(1 <= length <= 65536, 'wrong selection size')
             control.sendall(size + receive(manager, length + 32))
-            ready = receive(control, 37 + QUORUM_BLOCK.size)
+            ready = receive(control, 37 + QUORUM_GRANT.size)
             require(ready[36] == 2, 'not a quorum block grant')
             manager.sendall(ready)
             require(receive(manager, 1) == b'D', 'manager did not certify card drain')
