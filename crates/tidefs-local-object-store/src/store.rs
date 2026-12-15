@@ -425,6 +425,7 @@ pub(crate) struct RawMutationGate(AtomicU8);
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    const SELECTION_UNCERTAIN: u8 = 4;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -432,22 +433,38 @@ impl RawMutationGate {
 
     pub(crate) fn set_receipt_allowed(&self, allowed: bool) {
         if allowed {
-            self.0.fetch_or(Self::RECEIPT_ALLOWED, Ordering::Release);
+            self.0.fetch_or(Self::RECEIPT_ALLOWED, Ordering::SeqCst);
         } else {
-            self.0.fetch_and(!Self::RECEIPT_ALLOWED, Ordering::Release);
+            self.0.fetch_and(!Self::RECEIPT_ALLOWED, Ordering::SeqCst);
         }
     }
 
     pub(crate) fn allows_mutation(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::RECEIPT_ALLOWED
+        self.0.load(Ordering::SeqCst) & !Self::SELECTION_UNCERTAIN == Self::RECEIPT_ALLOWED
     }
 
     pub(crate) fn transition_requires_reopen(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
+        self.0.load(Ordering::SeqCst) & Self::TRANSITION_FENCED != 0
+    }
+
+    pub(crate) fn selection_uncertain(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & Self::SELECTION_UNCERTAIN != 0
+    }
+
+    pub(crate) fn set_selection_uncertain(&self, uncertain: bool) {
+        if uncertain {
+            self.0.fetch_or(Self::SELECTION_UNCERTAIN, Ordering::SeqCst);
+        } else {
+            self.0.fetch_and(!Self::SELECTION_UNCERTAIN, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn admits_read_completion(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::RECEIPT_ALLOWED
     }
 
     fn fence_transition(&self) {
-        self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
+        self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::SeqCst);
     }
 }
 

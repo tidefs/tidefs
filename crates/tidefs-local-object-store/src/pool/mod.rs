@@ -43,6 +43,18 @@ use tidefs_types_pool_label_core::{
 // A checksum witness is scoped to the unchanged buffer returned with it.
 type CheckedPayload = (Vec<u8>, Option<IntegrityDigest64>);
 
+/// Live raw authority for one writable singleton owner, used after payload I/O.
+#[derive(Clone, Debug)]
+pub struct RawReadCompletionGate(Arc<RawMutationGate>);
+
+impl RawReadCompletionGate {
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.0.admits_read_completion()
+    }
+}
+
+
 use crate::device::{
     Device, DeviceBacking, DeviceClass, DeviceConfig, DeviceImpl, DeviceKind, DeviceState,
     DeviceStats, DeviceStatus, IoClass,
@@ -3307,7 +3319,6 @@ pub struct Pool {
     /// Whether receipt-generation authority is writable, retrying one exact
     /// reservation, or waiting for explicit topology recovery.
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
-    canonical_root_selection_uncertain: bool,
     /// Shared fail-closed gate consulted by public raw-store mutations.
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
@@ -5389,7 +5400,6 @@ impl Pool {
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
-            canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6377,7 +6387,6 @@ impl Pool {
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
-            canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6526,7 +6535,7 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
-        if self.canonical_root_selection_uncertain {
+        if self.raw_store_mutation_allowed.selection_uncertain() {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical root selection requires reopening the Pool",
             });
@@ -7527,6 +7536,14 @@ impl Pool {
         self.placement_epoch = self.placement_epoch.saturating_add(1).max(1);
     }
 
+    /// Lend a live observation of the writable singleton's raw authority.
+    /// A positive sample is not a member lease, file view, or mutation grant.
+    pub fn raw_read_completion_gate(&self) -> Option<RawReadCompletionGate> {
+        (self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
+            && self.raw_store_mutation_allowed.admits_read_completion())
+            .then(|| RawReadCompletionGate(Arc::clone(&self.raw_store_mutation_allowed)))
+    }
+
     /// Returns true when the live instance cannot safely authorize mutations.
     /// A failed prepublication barrier or readback can leave apparently
     /// current receipts in memory. Reopen before using them to authorize
@@ -7542,7 +7559,7 @@ impl Pool {
     /// did not finish and cannot authorize new buffered edits.
     #[must_use]
     pub fn mutation_requires_reopen(&self) -> bool {
-        self.canonical_root_selection_uncertain
+        self.raw_store_mutation_allowed.selection_uncertain()
             || self.raw_store_mutation_allowed.transition_requires_reopen()
             || self.requires_receipt_authority_recovery()
             || matches!(
@@ -8603,7 +8620,7 @@ impl Pool {
         overlap_direct_mirror: bool,
     ) -> Result<()> {
         self.ensure_writable("select canonical roster receipt")?;
-        self.canonical_root_selection_uncertain = true;
+        self.raw_store_mutation_allowed.set_selection_uncertain(true);
         let result = (|| {
             if overlap_direct_mirror {
                 let ([(0, left_birth), (1, right_birth)], [left, right]) =
@@ -8631,7 +8648,7 @@ impl Pool {
             self.verify_placement_receipt_publication(indices, receipt)
         })();
         if result.is_ok() {
-            self.canonical_root_selection_uncertain = false;
+            self.raw_store_mutation_allowed.set_selection_uncertain(false);
         } else {
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
@@ -9027,7 +9044,7 @@ impl Pool {
         if result.is_err() {
             // An unselected append cannot displace the receipted predecessor.
             // Never flush an unfinished buffered pair from this owner later.
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         self.health = compute_health(&self.devices);
@@ -9137,7 +9154,7 @@ impl Pool {
         if !succeeded {
             // No rollback append: the old selected birth remains available
             // until selection. A partly installed attempt requires a reopen.
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
     }
@@ -9320,7 +9337,7 @@ impl Pool {
         if let Err(error) =
             self.write_placement_receipt_with_durability(indices, receipt, durability, before_rollback)
         {
-            if self.canonical_root_selection_uncertain {
+            if self.raw_store_mutation_allowed.selection_uncertain() {
                 return Err(error);
             }
             before_rollback();
@@ -9485,7 +9502,7 @@ impl Pool {
         if let Err(error) =
             self.write_placement_receipt_with_durability(indices, receipt, durability, &mut || {})
         {
-            if self.canonical_root_selection_uncertain {
+            if self.raw_store_mutation_allowed.selection_uncertain() {
                 return Err(error);
             }
             if !self.restore_and_sync_device_objects(&previous_shards) {
@@ -10035,7 +10052,7 @@ impl Pool {
             self.set_receipt_generation_authority_state(
                 ReceiptGenerationAuthorityState::RecoveryRequired,
             );
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
             return Err(error);
         }
         self.pending_deletions.remove(&handoff_key);
@@ -11681,7 +11698,7 @@ impl Pool {
             && self.device_guids == self.durable_device_guids
             && self.device_label_indices.iter().copied().eq(0..self.expected_device_count)
             && !self.locked
-            && !self.canonical_root_selection_uncertain
+            && !self.raw_store_mutation_allowed.selection_uncertain()
             && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
             && !self.missing_member_rebuild_only
             && !self.missing_member_rebuild_active
@@ -12308,7 +12325,7 @@ impl Pool {
         });
         *member_write_started |= started;
         if started && result.is_err() {
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         result
@@ -12892,7 +12909,7 @@ impl Pool {
             for &idx in indices {
                 self.devices[idx].clear_prepublication_batch_readback();
             }
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         result.map(|_| true)
@@ -15325,7 +15342,7 @@ impl Pool {
             self.set_receipt_generation_authority_state(
                 ReceiptGenerationAuthorityState::RecoveryRequired,
             );
-            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_selection_uncertain(true);
         }
         result.map(|()| {
             admitted.extend(absent);

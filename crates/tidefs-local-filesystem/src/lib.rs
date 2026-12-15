@@ -3596,6 +3596,11 @@ impl SharedPoolDatasetOwner {
         {
             return Err(FixedReadRefusal::Unavailable);
         }
+        let reply_gate = if !read_only && !self.attached {
+            selected.store.local_read_completion_gate()
+        } else {
+            None
+        };
         drop(selected);
         self.member_read_worker_pool().ok_or(FixedReadRefusal::Unavailable)?;
         let owner = self.clone();
@@ -3626,7 +3631,7 @@ impl SharedPoolDatasetOwner {
                         None => owner.direct_member_read(inode, offset, len),
                     }).map(|bytes| FixedReadData::exact(bytes, None))
                 } else {
-                    owner.complete_mutable_open_read(&view, binding, offset, len, read)
+                    owner.complete_mutable_open_read(&view, binding, offset, len, read, reply_gate.as_ref())
                         .map(|bytes| FixedReadData::exact(bytes, None))
                 };
                 drop(view);
@@ -3641,16 +3646,28 @@ impl SharedPoolDatasetOwner {
     fn complete_mutable_open_read(
         &self, view: &Arc<OpenFileRead>, binding: (u64, u64), offset: u64, len: usize,
         read: Result<Option<Vec<u8>>>,
+        gate: Option<&tidefs_pool_runtime::LocalReadCompletionGate>,
     ) -> Result<Vec<u8>> {
+        let current = |views: &OpenReadViews| {
+            views[self.open_read_slots()].iter().flatten().any(|entry| {
+                entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
+                    && entry.bindings.contains(&Some(binding))
+            })
+        };
+        if let Some(gate) = gate.filter(|_| matches!(read, Ok(Some(_)))) {
+            let views = self.open_file_reads.lock().unwrap();
+            // Withdrawal cannot cross the authority sample. Release the
+            // registry before sending the reply or acquiring the owner.
+            if current(&views) && gate.is_open() {
+                if let Ok(Some(bytes)) = read {
+                    return Ok(bytes);
+                }
+            }
+        }
         // The raw lease is gone before taking the owner. Never wait here
         // for the adapter engine, another worker, or another worker credit.
         let owner = self.borrow();
-        let current = !owner.store.publication_requires_reopen()
-            && self.open_file_reads.lock().unwrap()[self.open_read_slots()].iter().flatten().any(|entry| {
-                entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
-                    && entry.bindings.contains(&Some(binding))
-            });
-        if current {
+        if !owner.store.publication_requires_reopen() && current(&self.open_file_reads.lock().unwrap()) {
             if let Some(bytes) = read? {
                 return Ok(bytes);
             }
@@ -24189,6 +24206,36 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn writable_read_completion_refuses_a_released_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let inode = fs.create_file("/read", 0o644).unwrap().inode_id;
+        let span = 256 << 10;
+        let original = vec![0x31; 2 * span];
+        fs.write_file_by_inode(inode, 0, &original).unwrap();
+        fs.sync_all().unwrap();
+        let primary = SharedPoolDatasetOwner::new(fs);
+        let binding = (1, 1);
+        primary.publish_open_read(inode, binding.0, binding.1);
+        let (view, lease) = primary.pin_open_range(inode, binding.0, binding.1).unwrap();
+        drop(lease);
+        let gate = primary.borrow().store.local_read_completion_gate().unwrap();
+        // A sentinel distinguishes the completion arm from a guarded reread.
+        let complete = || primary.complete_mutable_open_read(
+            &view, binding, span as u64, span, Ok(Some(vec![0x5e; span])), Some(&gate),
+        ).unwrap();
+        assert_eq!(complete(), vec![0x5e; span]);
+        primary.discard_open_read(binding.0);
+        primary.publish_open_read(inode, binding.0, binding.1 + 1);
+        assert_eq!(complete(), original[span..]);
+    }
+
+    #[test]
     fn mounted_file_write_withdraws_only_the_edited_inode_open_read() {
         use tidefs_inode_attributes::timestamp::TimestampPolicy;
 
@@ -24227,16 +24274,16 @@ mod orphan_index_integration_tests {
         let (predecessor, lease) = child.pin_open_range(edited, 1, 1).unwrap();
         drop(lease);
         assert_eq!(child.complete_mutable_open_read(
-            &predecessor, (1, 1), span as u64, span, Ok(None),
+            &predecessor, (1, 1), span as u64, span, Ok(None), None,
         ).unwrap(), original[span..]);
         let replacement = vec![0x62; span];
         let mut offset = span as u64;
         child.write_open_handle(edited, &mut offset, false, &replacement, TimestampPolicy::Noatime).unwrap();
         assert_eq!(child.complete_mutable_open_read(
-            &predecessor, (1, 1), span as u64, span, Ok(Some(original[span..].to_vec())),
+            &predecessor, (1, 1), span as u64, span, Ok(Some(original[span..].to_vec())), None,
         ).unwrap(), replacement);
         assert_eq!(child.complete_mutable_open_read(
-            &predecessor, (1, 1), span as u64, span, Err(FileSystemError::CorruptContent { inode_id: edited }),
+            &predecessor, (1, 1), span as u64, span, Err(FileSystemError::CorruptContent { inode_id: edited }), None,
         ).unwrap(), replacement);
         drop(predecessor);
         child.publish_open_read_selected(&child.borrow(), edited, (1, 1));

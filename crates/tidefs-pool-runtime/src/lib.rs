@@ -17,7 +17,7 @@ use pending_payload::PendingPayload;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,7 @@ use tidefs_local_object_store::pool::{
     IngestStartupRootIdentity,
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
-    RawCanonicalSelection, RawReceiptIdentity,
+    RawCanonicalSelection, RawReadCompletionGate, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementCommitCredit, ReplacementReadCredit};
@@ -711,13 +711,29 @@ impl Drop for StandaloneCheckpointTurn<'_> {
     }
 }
 
+/// Read-only observation of the two publication gates for a mounted raw read.
+#[derive(Debug)]
+pub struct LocalReadCompletionGate {
+    raw: RawReadCompletionGate,
+    publication_fenced: Arc<AtomicBool>,
+}
+
+impl LocalReadCompletionGate {
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        // Sample raw first. The runtime fence cannot reopen in this owner,
+        // so a clear second sample also holds at the first one.
+        self.raw.is_open() && !self.publication_fenced.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Debug)]
 pub struct PoolRuntime {
     committed_catalog: CommittedDatasetCatalog,
     pool: Pool,
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
-    publication_requires_reopen: bool,
+    publication_requires_reopen: Arc<AtomicBool>,
     #[cfg(feature = "root-sync-fault")]
     next_root_sync_failure: Option<std::io::Error>,
     external_mutation_deadline: Option<ExternalMutationDeadline>,
@@ -810,7 +826,7 @@ impl PoolRuntime {
             pool,
             root,
             pending_metadata: None,
-            publication_requires_reopen: false,
+            publication_requires_reopen: Arc::default(),
             #[cfg(feature = "root-sync-fault")]
             next_root_sync_failure: None,
             external_mutation_deadline: None,
@@ -997,7 +1013,22 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen || self.pool.mutation_requires_reopen()
+        self.publication_requires_reopen.load(Ordering::SeqCst) || self.pool.mutation_requires_reopen()
+    }
+
+    fn fence_publication(&self) {
+        self.publication_requires_reopen.store(true, Ordering::SeqCst);
+    }
+
+    /// Admit an authority observation, not bytes or a new operation.
+    pub fn local_read_completion_gate(&self) -> Option<LocalReadCompletionGate> {
+        if self.external_mutation_deadline.is_some() || self.publication_requires_reopen() {
+            return None;
+        }
+        Some(LocalReadCompletionGate {
+            raw: self.pool.raw_read_completion_gate()?,
+            publication_fenced: Arc::clone(&self.publication_requires_reopen),
+        })
     }
 
     /// Finish a local carrier's final barrier after admission. A failed
@@ -1005,7 +1036,7 @@ impl PoolRuntime {
     /// Keep the member error; subsequent edits and flushes require reopen.
     pub fn finish_local_carrier_sync(&mut self) -> tidefs_local_object_store::Result<()> {
         self.pool.sync_all().inspect_err(|_| {
-            self.publication_requires_reopen = true;
+            self.fence_publication();
         })
     }
 
@@ -1025,7 +1056,7 @@ impl PoolRuntime {
                     && prior.generation.checked_add(1) == Some(self.generation()))
         }) {
             if self.pool.try_reuse_scoped_file_barrier(selected).inspect_err(|_| {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
             })? {
                 return Ok(());
             }
@@ -1873,7 +1904,7 @@ impl PoolRuntime {
                 Ok(Selected)
             }
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             Err(error) => Err(error.into()),
@@ -1978,7 +2009,7 @@ impl PoolRuntime {
         let mut uncertain = false;
         match self.pool.refill_receipts_for_raw_checkpoint(dependencies, len, protected, &mut uncertain) {
             Err(error) if uncertain => {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             result => result.map_err(Into::into),
@@ -2009,7 +2040,7 @@ impl PoolRuntime {
         );
         match result {
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             result => result.map_err(Into::into),
@@ -2346,7 +2377,7 @@ impl PoolRuntime {
         // A failure here leaves the old selected queue replayable, even if
         // the member retirement is already durable. Never try a second path.
         if let Err(error) = self.publish_root_with_required_dependencies(next, &entries, Some(protected)) {
-            self.publication_requires_reopen = true;
+            self.fence_publication();
             return Err(error);
         }
         Ok(true)
@@ -4233,7 +4264,7 @@ impl PoolRuntime {
         match result {
             Ok(pool_barrier_complete) => self.finish_root_publication(next, len, pool_barrier_complete),
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             Err(error) => Err(error.into()),
@@ -4283,7 +4314,7 @@ impl PoolRuntime {
             .pool
             .put(DeviceIoClass::Data, canonical_pool_root_key(), &bytes)
         {
-            self.publication_requires_reopen = true;
+            self.fence_publication();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.finish_root_publication(next, bytes.len(), false)
@@ -4296,13 +4327,13 @@ impl PoolRuntime {
         pool_barrier_complete: bool,
     ) -> Result<()> {
         if let Err(error) = self.sync_written_root(pool_barrier_complete) {
-            self.publication_requires_reopen = true;
+            self.fence_publication();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         if self.canonical_root_len != encoded_len as u64 {
             let price = self.pool.data_object_append_cost(encoded_len as u64);
             if let Err(error) = price.and_then(|p| self.pending_payload.select(p).ok_or(StoreError::NoSpace)) {
-                self.publication_requires_reopen = true;
+                self.fence_publication();
                 return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
             }
             self.canonical_root_len = encoded_len as u64;
@@ -12771,7 +12802,7 @@ mod tests {
                 "restore target already matches the captured volume state"
             ))
         ));
-        owner.publication_requires_reopen = true;
+        owner.fence_publication();
         assert!(matches!(
             owner.create_volume_snapshot("vol@fenced"),
             Err(PoolRuntimeError::PublicationRequiresReopen)

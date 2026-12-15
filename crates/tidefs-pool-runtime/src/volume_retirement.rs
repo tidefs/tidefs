@@ -138,7 +138,7 @@ pub(super) fn resume_protected_release(
                 return Ok(0);
             }
             if !keys.is_empty() {
-                runtime.publication_requires_reopen = true;
+                runtime.fence_publication();
             }
             return Err(error);
         }
