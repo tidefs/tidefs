@@ -32527,6 +32527,10 @@ verified 32,768 reads across TideFS, OpenZFS, and both CephFS clients.
 TideFS hit on every reopened read but took longer per write–sync–read
 cycle than OpenZFS and kernel CephFS in both runs.
 
+**Taken — session 1550, skip overwrite refresh work without a resident copy.**
+Measure the locked size recheck and skip it only when the owner knows no
+eligible copy is present. Keep the write-time eviction and fill fence.
+
 **Recheck the file extent before refreshing cached overwrite bytes.**
 The adapter test shrinks a file and repopulates its packed windows after
 the writer's initial size observation. The accepted write grows the new
