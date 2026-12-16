@@ -1211,6 +1211,53 @@ performance, or replay at scale.
 | Witness-only cut | `409feb72b8029f705b9830d6a4bd1ca6c3a18ed867d70b0c209cac608268937b` |
 | Cut with both normal copies visible | `8aa00c2093b84df46aee689791640367b73b87adb88d205a587aa22f63d35aad` |
 
+#### Seal stable mapping tiers under the selected raw Pool owner
+
+A disposable Linux raw singleton sealed three real immutable
+records and their placement receipts: the replacement data chunk,
+the changed leaf page, and the changed parent page. The Pool returned
+each stable reference after its strict seal and readback. The reference
+holds both record sequences, the receipt generation and digest, and the
+payload checksum and length. It carries no physical offset. Each parent
+uses the birth returned by the preceding seal. The fixture changed 4 KiB
+within a 128 KiB chunk and retained the sibling mappings and old file root.
+
+The fixture reserved receipt generations and quoted the append demand
+for all three tiers and the final root. Each tier refused a physical
+write budget one byte short without advancing the raw frontier, receipt
+generation, or selection. At equality, each consumed one positioned
+write and one data barrier. An identical retry used no new record
+sequence or write credit, but still needed a barrier. A retry with
+different bytes at the same key was refused. After publication, the
+old predecessor could not stage another dependency or spend its credit.
+
+| Item | Bytes | Kind |
+| --- | ---: | --- |
+| Replacement chunk | 131,885 | Funded positioned write, including tail guard |
+| Changed leaf page | 4,269 | Funded positioned write, including tail guard |
+| Changed parent page | 4,269 | Funded positioned write, including tail guard |
+| Final file root | 949 | Quoted record and receipt append; excludes selector writes and barriers |
+
+Only the ordinary canonical selector made the successor reachable.
+After all three seals, a cold reopen before selection still read the
+old file. Process cuts with zero, one, and two normal copies visible
+recovered the exact predecessor, successor, and successor respectively.
+The retained root still read the original bytes. The arithmetic model
+checks when a seal can expose a birth; it does not prove device behavior.
+
+These are raw, per-stage physical credits, not the mounted logical
+claim from the preceding trial. The trial does not join that claim to
+these seals or qualify the three serial barriers for foreground use.
+The next candidate must connect an actual mounted `fsync()` to a funded
+plan and select one filesystem layout. Measure through export against
+both the mounted TideFS control and OpenZFS before considering promotion.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Funded birth API, fixture, and scoped model | `96bc5434113c8f05e042725b9d765af344a4976b` |
+| Linux test executable | `08e0e82a76c34fac2c717858c66563bc0cfc861fda1eefa8d8b96606cba0203c` |
+| Bound, retry, stale predecessor, and process-cut log | `bbeea3e3160fcad29c9395a8a531c0d5a4a168c36d94ddd5f31751aa0dbd032c` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

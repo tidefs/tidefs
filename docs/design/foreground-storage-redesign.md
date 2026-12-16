@@ -5098,6 +5098,15 @@ checkpoint. The trial still wrote the flat format. A writer for the new
 layout must bind the held budget to its selected predecessor and present
 the full dependency plan to the Pool before issuing member writes.
 
+The [funded raw seal trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-stable-mapping-tiers-under-the-selected-raw-pool-owner)
+used one raw Pool owner to seal the changed chunk and two mapping pages.
+It supplied the exact checked birth to each later tier. This avoided
+predicting a raw sequence from a receipt generation or storing an offset
+in the mapping. The trial paid a data barrier for each tier. Use it as a
+correctness control, not a reason to require those barriers on the
+mounted path. That path still needs one funded dependency plan and one
+filesystem selection, with no second writable layout.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

@@ -22020,8 +22020,10 @@ recovered exact live and snapshot bytes with the current format. The
 found the old claim can underfund a stable path. A
 [mounted debit trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#debit-the-selected-mapping-budget-in-the-mounted-pool-ledger)
 confirmed refusal and reuse in the existing Pool ledger while still
-writing the flat layout. Next seal an actual stable mapping against the
-funded claim. New-format performance, bounded large-file replay, grant
+writing the flat layout. A [funded raw seal trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-stable-mapping-tiers-under-the-selected-raw-pool-owner)
+sealed actual mapping tiers with physical credit and exact recovery. Next
+join the mounted logical claim to a funded dependency plan in the same
+checkpoint. New-format performance, bounded large-file replay, grant
 conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
