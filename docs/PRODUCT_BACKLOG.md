@@ -60100,6 +60100,12 @@ without another edit or member rewrite; successors read exact bytes after
 all three voters restarted. If the confirmation reply is also lost, the
 successor remains fenced. This does not recover an edit after holder death.
 
+**Taken — session three, close the clustered Linux FUSE acquisition cut.**
+Persist local FUSE custody before acquisition so a stopped process can
+recover the exact quorum-reported grant even when its reply never arrived.
+Do not infer a grant from timeout or recover a live, guest, card, or native
+kernel holder. Preserve the existing recall and release receipt protocols.
+
 **Fixed — recover a killed clustered Linux FUSE writer.**
 `filesystem-recover-return --stopped-fuse` uses the original holder's
 locked recovery record and committed recall. On the [mounted VM
