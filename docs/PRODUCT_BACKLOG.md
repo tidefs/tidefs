@@ -5900,10 +5900,13 @@ unchanged. A subsequent valid edit persisted through export and reopen,
 without carrying the refused flag. The successful persistence and policy
 refresh paths are unchanged.
 
-**Taken — snajpagent a013, keep feature prerequisites enabled.**
-Refuse strategy edits that remove a prerequisite while an enabled feature
-still depends on it. Cover offline and live planning before persistence; do
-not alter unknown-feature mount compatibility.
+**Strategy edits preserve prerequisites of enabled features.**
+On Linux, both the exported Pool and the live FUSE owner refused to remove
+`posix_acl` while `acl_support` depended on it. The offline refusal kept the
+member bytes and modification time unchanged; the live refusal kept the
+visible flags unchanged. Removing both flags in one request succeeded even
+with the prerequisite listed first, and cold reopen confirmed the removal.
+Mount compatibility and upgrade behavior are unchanged.
 
 **Offline strategy mutations validate the whole edit before writer activation.**
 Previously an invalid class could initialize a fresh filesystem before the

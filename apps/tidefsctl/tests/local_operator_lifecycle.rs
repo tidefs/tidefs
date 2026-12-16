@@ -5632,6 +5632,56 @@ fn live_strategy_refusal_does_not_leave_a_partial_flag_change() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn strategy_prerequisites_are_checked_before_offline_or_live_publication() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "filesys-strategy-prerequisites");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}/root", pool.name);
+    json(ctl().args(["filesystem", "create", &target, "--devices"]).arg(&pool.member));
+    let name = pool.name.clone();
+    let member = pool.member.clone();
+    let strategy = |offline: bool, options: &[&str]| {
+        let mut command = ctl();
+        command.args(["filesystem", "set-strategy", &name]).args(options);
+        if offline {
+            command.arg("--devices").arg(&member);
+        }
+        command.output().unwrap()
+    };
+    let digest = || blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+    let prerequisite = "org.tidefs:posix_acl";
+    let dependent = "org.tidefs:acl_support";
+    let both = format!("{prerequisite},{dependent}");
+    for offline in [true, false] {
+        if !offline {
+            pool.mount_again(&[]);
+        }
+        let initial = success(strategy(offline, &["--list"]));
+        success(strategy(offline, &["--enable", &both]));
+        let enabled = success(strategy(offline, &["--list"]));
+        assert!(String::from_utf8_lossy(&enabled).contains(dependent));
+        let before = offline.then(|| (digest(), std::fs::metadata(&member).unwrap().modified().unwrap()));
+        let refused = strategy(offline, &["--disable", prerequisite]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        let diagnostic = format!("feature {dependent} requires prerequisite {prerequisite}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(&diagnostic), "{refused:?}");
+        if let Some(before) = before {
+            assert_eq!((digest(), std::fs::metadata(&member).unwrap().modified().unwrap()), before);
+        }
+        assert_eq!(success(strategy(offline, &["--list"])), enabled);
+        // The prerequisite is listed first; the final candidate is still valid.
+        success(strategy(offline, &["--disable", &both]));
+        assert_eq!(success(strategy(offline, &["--list"])), initial);
+        if !offline {
+            pool.export();
+            assert_eq!(success(strategy(true, &["--list"])), initial);
+        }
+    }
+}
+
+#[test]
 fn live_strategy_preserves_reports_when_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-strategy-receipt");
