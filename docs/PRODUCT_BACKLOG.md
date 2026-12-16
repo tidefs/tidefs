@@ -21899,7 +21899,9 @@ fresh selected-page verification. The [mounted cut trial](../validation/performa
 recovered the exact old or new queue with the corresponding file
 contents, and refused damage in an untouched selected page. Replacement
 groups for single-file edits, grouped replacement rename, and cuts
-within selector activation remain open.
+within selector activation remain open. The [untraced comparison](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#compare-untraced-durable-waves-with-openzfs)
+showed higher median throughput through export but missed the OpenZFS
+first-file latency target. The overlay remains experimental.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

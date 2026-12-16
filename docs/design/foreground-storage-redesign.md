@@ -4141,7 +4141,13 @@ predecessor verification and still traverses the full queue. The
 [mounted cut trial](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#recover-the-mounted-root-and-reclaim-queue-together)
 recovered the exact old root and queue after the prepare barrier, and
 the exact successor after acknowledgement. Damage to an untouched
-selected page still made `fsync()` return `EIO`.
+selected page still made `fsync()` return `EIO`. The
+[untraced OpenZFS comparison](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#compare-untraced-durable-waves-with-openzfs)
+found higher median throughput through export, but much worse first-file
+sync tails. At 48 files the overlay also regressed all-file sync p95
+against its TideFS parent. Keep the prototype off `master`; distinguish
+the queue check from dependency preparation and selector latency before
+choosing the next optimization.
 
 Reject the design if mounted files that pass the existing funding checks
 still exceed the Pool's object limit, or if page rewrites shift the cost

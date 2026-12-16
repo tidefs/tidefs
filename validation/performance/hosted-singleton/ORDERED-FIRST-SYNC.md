@@ -768,6 +768,71 @@ to the image after the cut or restoration.
 | Mounted log | `2f97bdc7f195d33a9bf345764900019222cad95c6dba877dab67e0836ee8436d` |
 
 This test covers process cuts on the ordinary singleton path. It does
-not cover power loss between selector writes, mirrors, replacement of
-a member in an existing group, or matched OpenZFS performance. The
-prototype stays off `master`.
+not cover power loss between selector writes, mirrors, or replacement of
+a member in an existing group. The prototype stays off `master`.
+
+
+### Compare untraced durable waves with OpenZFS
+
+The overlay improved median throughput through export at both widths,
+but missed OpenZFS first-file sync latency. Keep it off `master`.
+
+The comparison alternated three runs per width and implementation on
+one six-vCPU Linux 7.0.0-44 guest. Each run used a fresh preallocated
+512 MiB loop member on the same scratch filesystem. One client wrote
+16 KiB per precreated file, synced every handle in order, closed them,
+and synced the directory. All 18 runs exported and reopened read-only
+with exact names and bytes. Timed work starts with the first file open
+and excludes precreation and verification. The throughput below also
+charges clean export. No QA gate overrides or storage tracing were on.
+
+Both TideFS arms use the packed extent-map writer and stock durability.
+The control still stages a full queue copy. OpenZFS used userspace
+`2.2.2-0ubuntu9.5` and kernel module `2.4.1-1ubuntu5.1`, one data vdev,
+`ashift=12`, 128 KiB records, `sync=standard`, `checksum=blake3`, and
+compression, deduplication, encryption, and atime disabled. The mounts
+use different filesystem implementations and log layouts. This is a
+comparison of the same application durability calls on equivalent
+media, not of identical on-disk work or usable space at capacity.
+
+| Files per wave | Arm | Through-export MiB/s | All-file `fsync()` p95 (ms) | First-file `fsync()` median / p95 (ms) | Loop flushes | Loop read / written MiB |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 32 | TideFS control | 0.782 | 26.48 | 244.04 / 605.18 | 66 | 0.137 / 5.496 |
+| 32 | TideFS overlay | 1.070 | 22.36 | 208.59 / 568.93 | 41 | 1.121 / 5.426 |
+| 32 | OpenZFS | 0.706 | 77.85 | 9.70 / 35.40 | 264 | 0.000 / 10.543 |
+| 48 | TideFS control | 0.811 | 10.61 | 328.57 / 897.19 | 65 | 1.176 / 8.066 |
+| 48 | TideFS overlay | 0.966 | 24.70 | 312.82 / 694.71 | 42 | 1.199 / 8.004 |
+| 48 | OpenZFS | 0.847 | 52.52 | 11.51 / 108.00 | 387 | 0.000 / 14.949 |
+
+Each entry is the median across runs. With eight waves per run, the
+nearest-rank first-file p95 is that run's maximum. Pooling every file
+sync hides the first file's wait: most later TideFS calls find a clean
+file. Loop counters cover the timed wave and export, not precreation or
+read-only verification, and do not identify which layer caused the wait.
+
+At 48 files the overlay's all-file p95 also regressed against its
+TideFS parent, from 10.61 to 24.70 ms. The candidate's final 48-file
+round was slower than both round-matched controls. Throughput was noisy
+and the first-file gap exceeded the 5% performance allowance at both
+widths. This workload does not establish parity, or attribute the
+remaining latency to any one phase. The next causal test should measure
+fresh selected-page verification separately from dependency preparation,
+selector sync, and reply. Do not trade away the current `EIO` check.
+
+| Files per wave | Arm | Timed wave + directory sync (s), rounds 1/2/3 | Export (s), rounds 1/2/3 | First-file p95 (ms), rounds 1/2/3 | All-file p95 (ms), rounds 1/2/3 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 32 | TideFS control | 4.969 / 5.679 / 4.173 | 0.147 / 0.164 / 0.220 | 605.2 / 931.2 / 429.2 | 57.5 / 26.5 / 2.8 |
+| 32 | TideFS overlay | 4.232 / 2.736 / 3.642 | 0.164 / 0.134 / 0.096 | 568.9 / 450.1 / 670.2 | 64.3 / 22.4 / 20.2 |
+| 32 | OpenZFS | 5.503 / 5.345 / 4.640 | 0.500 / 0.318 / 0.534 | 35.4 / 33.8 / 55.1 | 101.3 / 73.5 / 77.8 |
+| 48 | TideFS control | 7.509 / 5.704 / 6.935 | 0.358 / 0.166 / 0.461 | 1014.0 / 467.5 / 897.2 | 23.1 / 2.1 / 10.6 |
+| 48 | TideFS overlay | 6.023 / 6.048 / 8.012 | 0.185 / 0.162 / 0.262 | 583.5 / 725.2 / 694.7 | 32.8 / 24.7 / 10.3 |
+| 48 | OpenZFS | 6.686 / 6.839 / 4.609 | 0.397 / 0.538 / 0.238 | 210.4 / 41.7 / 108.0 | 52.5 / 60.7 / 12.3 |
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| TideFS control source | `7df38a37bc9ace2c51e04ee87c900d2a2e6925e6` |
+| TideFS overlay source | `ce57ad6dccbac160d3eecec695486ab42fc1b5bf` |
+| Control executable | `ca461f7e6e68c98e31da565b2ec60a4cf631e87658ec5d811b7bdfa57ace4d5d` |
+| Overlay executable | `51c494cac20f0857820e8d9178537e9c7a22a685582ff193dbb449d5cd500b41` |
+| Mounted loop runner | `9820e8b95388850da003638b775e897021ad1aac67fbd0810582c1872031629a` |
+| All 18 runs, including per-call timings | `838739a30cc109df40e3dbff95cd205791f70f2ab6a3571ab3a1a24d958b274b` |
