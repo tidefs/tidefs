@@ -56469,17 +56469,25 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
-**Taken — session three, fund metadata-only discard on the full raw singleton.**
-On VM 104, ordinary named ublk filled 252,968,960 bytes on a 256 MiB
-member. Standalone and FUSE-owned ublk synced fourteen 256 KiB discards,
-then refused the next at offset 3,932,160. Check the exact remaining leaf
-rows and the Pool credit for publishing them. Keep the existing recovery
-reserve and do not count old payload bytes before verified retirement.
-The same descriptor must complete discard and refill without losing the
-mapped guard. Kill the owner and verify every block through a fresh
-attachment. A narrower quote that still leaves a repeat refusal does
-not close this gate. This is ordinary raw discard (not zeroout with
-mappings retained, mirror retirement, or pack discard).
+**Near-full ordinary raw singleton discard can fund its metadata and refill.**
+On VM 104, the standalone and FUSE-owned ublk paths originally filled
+252,968,960 bytes on a 256 MiB member, synced fourteen 256 KiB discards,
+and refused the next at offset 3,932,160. An unadmitted discard can now
+request its exact append demand through the existing verified retirement
+checkpoint and retry admission without spending the recovery reserve.
+After a successful discard publication, the idle owner can retire named
+history without waiting for data-write pressure and consolidate the raw
+window. The hint does not authorize omission: the selected graph,
+snapshots, held readers, and durable reclaim obligations still protect
+live objects.
+
+Both carriers discarded 252,706,816 bytes without pacing, verified zeros
+and the retained guard, then filled to 253,231,104 bytes on the same
+open descriptor. After `SIGKILL`, standalone used Linux user recovery
+and mounted used a fresh read-only owner. Both matched all 256 MiB.
+See [the real-carrier check](../validation/named-ublk-geometry/README.md#discard-and-refill-a-nearly-full-raw-singleton).
+This does not change mapped zeroout, mirror or pack retirement, or qualify
+physical power-loss recovery or the OpenZFS performance target.
 
 **Standalone ublk zeroout and discard can verify committed leaves outside the Pool lock up to 1 MiB.**
 On Linux, a sibling write synced during the held leaf read for each single
