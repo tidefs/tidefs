@@ -40902,6 +40902,14 @@ not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered virtiofs on the signed host-handoff package
 
+**Taken — session b851, clustered virtiofs across independent voter kernels.**
+Replace the voter-process dependency in the installed guest filesystem
+check with three independently booted Linux voters and separate journals
+and member disks. Start with minority refusal and exact FUSE handback.
+Then cut a voter after a committed edit but before the reply and check that
+retry neither appends nor republishes that edit. This slice changes the
+validation topology, not the TideFS protocol or product paths.
+
 The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
 package passed four [clustered virtiofs histories](../validation/clustered-filesystem/README.md#clustered-virtiofs)
 after import into an empty Nix store with no external network. An ARM64
