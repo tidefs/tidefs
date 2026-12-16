@@ -101,3 +101,40 @@ Definition rebind (destination : page -> nat) (selected : list page) :=
 Theorem receive_retains_exact_selected_pages destination selected :
   map snd (rebind destination selected) = selected.
 Proof. induction selected; simpl; congruence. Qed.
+
+(* An unlink changes the framing, not the retained rows or their births. *)
+Definition remove_member (target : inode) (before : page) : page :=
+  filter (fun entry => negb (Nat.eqb (fst entry) target)) before.
+
+Inductive removal_shape := OnlyMember : row -> removal_shape
+  | StillGrouped : page -> removal_shape.
+
+Definition select_removal (target : inode) (before : page) : removal_shape :=
+  match remove_member target before with
+  | [(_, kept)] => OnlyMember kept
+  | kept => StillGrouped kept
+  end.
+
+Theorem removed_page_keeps_exact_peers before target peer body :
+  peer <> target ->
+  (In (peer, body) (remove_member target before) <-> In (peer, body) before).
+Proof.
+  intro Other. unfold remove_member. rewrite filter_In. simpl.
+  apply Nat.eqb_neq in Other. now rewrite Other; simpl; tauto.
+Qed.
+
+Theorem removed_page_excludes_target before target body :
+  ~ In (target, body) (remove_member target before).
+Proof.
+  unfold remove_member. rewrite filter_In. simpl.
+  now rewrite Nat.eqb_refl.
+Qed.
+
+Theorem two_member_page_collapses_without_rebirth target peer removed kept :
+  peer <> target ->
+  select_removal target [(target, removed); (peer, kept)] = OnlyMember kept /\
+  select_removal target [(peer, kept); (target, removed)] = OnlyMember kept.
+Proof.
+  intro Other. apply Nat.eqb_neq in Other.
+  unfold select_removal, remove_member. simpl. now rewrite Nat.eqb_refl, Other.
+Qed.
