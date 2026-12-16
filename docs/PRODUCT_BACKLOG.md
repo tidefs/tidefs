@@ -60088,6 +60088,13 @@ without another edit or member rewrite; successors read exact bytes after
 all three voters restarted. If the confirmation reply is also lost, the
 successor remains fenced. This does not recover an edit after holder death.
 
+**Taken — session three, recover a killed clustered FUSE writer.**
+Use an exact durable Linux FUSE lifetime binding and ranked quorum
+recall to close a stopped holder's grant without retrying its unknown
+edit. Verify recovery with an acknowledged prefix and a lost edit reply,
+including a live-owner refusal and cold voters. Do not recover guest or
+kernel holders from a local process lock or add a per-edit durability wait.
+
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.
 After [lost replies](../validation/clustered-filesystem/README.md#unmount-with-an-unresolved-edit),
