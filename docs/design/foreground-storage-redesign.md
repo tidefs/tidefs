@@ -5081,6 +5081,15 @@ checkpoint. Keep dependency sealing, extent and grant accounting,
 retirement, and the root selector under the same owner. Reuse the
 control's recovery cases before comparing latency and member writes.
 
+The [mounted claim comparison](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-the-stable-mapping-before-replacing-the-flat-claim)
+shows why admission must know the selected shape. For the trial geometry,
+the existing flat claim underfunded the fixed path on a 256 KiB file and
+covered it on a 32 MiB file. Charge the bound for the selected shape in
+the existing claim before accepting dirty bytes. A later plan may use
+less credit, but a change of shape must not spend credit the caller never
+secured. Do not select by the measured crossover: it omits conversion,
+checkpoint dependencies, and topology-dependent member credit.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

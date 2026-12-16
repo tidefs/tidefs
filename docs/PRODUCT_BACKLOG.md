@@ -22015,10 +22015,12 @@ reopened the exact root after process cuts. Stable references survived
 separate moves of the leaf and receipt through the selected inventory.
 An identical-byte rewrite under the same key was refused. The
 [mounted overwrite control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#overwrite-one-mounted-range-with-a-retained-snapshot)
-recovered exact live and snapshot bytes with the current format. Next
-put a stable-mapping replacement through that same checkpoint and Pool
-allocation authority. Mounted performance for the new mapping, bounded
-large-file replay, and power-loss recovery remain open.
+recovered exact live and snapshot bytes with the current format. The
+[mounted claim comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-the-stable-mapping-before-replacing-the-flat-claim)
+found the old claim can underfund a stable path. Next charge the chosen
+shape before dirty admission and seal it through the same checkpoint and
+Pool authority. New-format performance, bounded large-file replay, grant
+conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

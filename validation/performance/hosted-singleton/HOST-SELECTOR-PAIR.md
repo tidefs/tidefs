@@ -1119,6 +1119,52 @@ costs separately, and do not infer less total work from faster replies.
 | Worker loss with both normal copies visible | `e8edadc3fcc1bfee1d1bc8ddd5c95e557d097e446390efeb0a5a618ed22599eb` |
 | Owner loss with delegated claim | `b45773f532154a65da788288f01bef32ae6c2b71d1f463ecb44eb6f85139914b` |
 
+#### Price the stable mapping before replacing the flat claim
+
+On the mounted overwrite path, the owner observed the live buffered claim
+before sealing data. It used the same Pool append estimator to price a
+hypothetical fixed path: one full 128 KiB replacement chunk, two padded
+32-slot mapping pages, one small file root, and the same canonical root
+term. The observer did not reserve space, emit a new layout, or change
+admission. The comparison excludes additional filesystem checkpoint
+objects, retries, and any conversion of an unwritten reservation.
+
+| Dense file | Rows | Held flat claim | Current layout plus canonical term | Fixed-path quote | Quote minus hold |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 256 KiB | 2 | 133,987 | 133,947 | 142,393 | +8,406 |
+| 26.5 MiB | 212 | 142,387 | 142,347 | 142,393 | +6 |
+| 26.625 MiB | 213 | 142,427 | 142,387 | 142,393 | −34 |
+| 32 MiB | 256 | 144,147 | 144,107 | 142,393 | −1,754 |
+
+Numbers are Pool logical append units on one raw singleton, not a
+per-member append guarantee or a threshold for choosing a file format.
+The current claim included 40 units of row-growth allowance. The trial
+path price stayed flat across the four files; the flat claim grew by
+40 units per row. An arithmetic model checked the crossover with `coqc`
+and `coqchk` for these observed prices.
+
+All four aligned cases reopened with the exact successor and the exact
+predecessor snapshot. The observer skipped an unaligned edit. Killing
+the WRITE worker with only the witness visible preserved the predecessor
+under the existing format. These tests did not select a stable mapping
+or verify reservation conversion under low space.
+
+The writer cannot silently substitute the proposed path after accepting
+an edit against the cheaper claim. Select the shape before charging its
+bound in the existing Pool ledger. At seal, revalidate the predecessor
+and charge the full planned graph against the member's real credit.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Observation, fixtures, and arithmetic model | `1bc1b2f2050f7888ca55dd6e147f0a853864cb12` |
+| Mounted CLI | `4b7692a36e336cb6b029826476448b93e674f70938f90115678f9a4d5f4a409e` |
+| 2 rows | `e014b54ae4106013ba441ca7a6d83bc1b6a51c0dfce640a8b2d990eaf161ea4c` |
+| 212 rows | `d712c9f38b887a8af2e6efa1f8db54a907524b4a0983398a244b9c6a84d8b521` |
+| 213 rows | `b48e80e6b2022ec850de0b61a32f650682ad5be86a8662994240c23538222a01` |
+| 256 rows | `c10656398632e31726b9071194352725a0dcbab99beb5393d25d912cdb89b6e3` |
+| Unaligned edit | `0bd17893d00068637a45d74547b9708b2be202891b0883871b5af87e70d870d0` |
+| Witness-only cut | `42f56dbcfb581f71c649c47777aa79be421fb80c747e6949a59ac6af6fcc6379` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
