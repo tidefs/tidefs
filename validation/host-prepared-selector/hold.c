@@ -65,6 +65,16 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             if (!strcmp(path, getenv("TIDEFS_TEST_SELECTOR_MEMBER"))) {
                 int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
                 if (log < 0 || dprintf(log, "%lld %zu %zd\n", (long long)offset, count, n) < 0 || close(log)) _exit(195);
+                const char *held = getenv("TIDEFS_TEST_HOST_READ_HELD");
+                const char *release_read = getenv("TIDEFS_TEST_HOST_READ_RELEASE");
+                if (n > 8192 && held && release_read && access(release_read, F_OK)) {
+                    int marker = open(held, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                    if (marker < 0 || close(marker)) _exit(197);
+                    for (int i = 0; access(release_read, F_OK); i++) {
+                        if (i == 1000) _exit(198);
+                        usleep(10000);
+                    }
+                }
                 const char *fault = getenv("TIDEFS_TEST_HOST_READ_FAULT");
                 if (n > 8192 && fault) {
                     if (!strcmp(fault, "loss")) _exit(196);
