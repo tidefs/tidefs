@@ -33507,6 +33507,9 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
+**Taken — session 1550, combine handle and open-reference publication.**
+Retain existing open flags and orphan handling while removing a second table lock acquisition.
+
 **Check exclusive open flags before locking the handle table.**
 The adapter checks ordinary permissions without waiting for a handle
 lock used only by the exclusive-create guard. Exclusive opens still
