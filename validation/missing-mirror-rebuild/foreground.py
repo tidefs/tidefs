@@ -118,7 +118,7 @@ def measure(idx, loaded):
             print('raw member KiB:', MEMBER_BYTES // 1024, '; loop paths:', original, survivor, replacement, flush=True)
         pool = 'rebuildload' + secrets.token_hex(5)
         owner = None
-        worker = None
+        worker = fresh_worker = None
         rebuild = None
         retrying = False
         gate = row / 'release.fifo'
@@ -128,6 +128,7 @@ def measure(idx, loaded):
         ready = threading.Event()
         reads, failure = [], []
         fresh_read = []
+        fresh_entered = threading.Event()
         start_reads = threading.Event()
         scheduled_start = None
 
@@ -219,14 +220,8 @@ def measure(idx, loaded):
                             break
                         offset = rng.randrange(len(DATA) // 16384) * 16384
                         entered = now()
-                        if entered_gate and not entered_gate.is_set():
+                        if entered_gate:
                             entered_gate.set()
-                            fresh_fd = os.open(mnt / 'payload', read_flags)
-                            try:
-                                checked_read(fresh_fd, 0, aligned)
-                                fresh_read.append(now())
-                            finally:
-                                os.close(fresh_fd)
                         checked_read(fd, offset, aligned)
                         returned = now()
                         reads.append((scheduled, entered, returned))
@@ -239,6 +234,34 @@ def measure(idx, loaded):
                 failure.append(e)
                 ready.set()
 
+        def fresh_caller():
+            try:
+                assert start_reads.wait(30), 'rebuild never reached the held candidate operation'
+                if stop.is_set():
+                    return
+                entered = now()
+                fresh_entered.set()
+                # This name has not been looked up since the degraded mount.
+                fd = os.open(mnt / 'fresh-link', read_flags)
+                try:
+                    if a.direct_reads:
+                        with mmap.mmap(-1, 16384) as aligned:
+                            checked_read(fd, 0, aligned)
+                    else:
+                        checked_read(fd, 0, None)
+                    fresh_read.append((entered, now()))
+                finally:
+                    os.close(fd)
+            except BaseException as e:
+                failure.append(e)
+                fresh_entered.set()
+
+        def join_readers():
+            for thread in (worker, fresh_worker):
+                if thread is not None:
+                    thread.join(20)
+                    assert not thread.is_alive()
+
         try:
             backing = '--zero' if a.loop_members else '--file-devices'
             ctl('pool', 'create', pool, backing, '--no-mount', '--redundancy',
@@ -247,6 +270,13 @@ def measure(idx, loaded):
             sync_write('payload', OLD, 'xb')
             ctl('snapshot', 'create', pool+'@retained')
             sync_write('payload', DATA, 'wb')
+            if a.hold:
+                os.link(mnt / 'payload', mnt / 'fresh-link')
+                fd = os.open(mnt, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
             if a.near_full:
                 fs = os.statvfs(mnt)
                 avail = fs.f_frsize * fs.f_bavail
@@ -294,6 +324,9 @@ def measure(idx, loaded):
             entered = threading.Event() if a.hold else None
             if loaded:
                 begin_reader(entered)
+            if a.hold:
+                fresh_worker = threading.Thread(target=fresh_caller, daemon=True)
+                fresh_worker.start()
             if loaded and not a.hold:
                 scheduled_start = now() + PERIOD
                 start_reads.set()
@@ -324,7 +357,7 @@ def measure(idx, loaded):
                     scheduled_start = now() + PERIOD
                     start_reads.set()
                     try:
-                        assert entered.wait(5) and not failure, failure
+                        assert entered.wait(5) and fresh_entered.wait(5) and not failure, failure
                         time.sleep(.25)
                         if a.private_copy_refusal:
                             # This observation itself needs the mounted owner.
@@ -389,8 +422,8 @@ def measure(idx, loaded):
                 return
             if a.swap_candidate:
                 assert rebuild.returncode != 0 and 'lost its exact recovery binding' in stdout + stderr, (stdout, stderr)
-                worker.join(20)
-                assert not worker.is_alive() and not failure, failure
+                join_readers()
+                assert not failure, failure
                 assert any(hold_begin <= t < hold_released for _, _, t in reads)
                 status = json.loads(ctl('device', 'status', pool, '--json'))
                 assert status.get('replacement') is None, status
@@ -404,8 +437,8 @@ def measure(idx, loaded):
                 expected = ('private candidate' if a.private_copy_refusal == 'swap'
                             else 'Input/output error')
                 assert rebuild.returncode != 0 and expected in stdout + stderr, (stdout, stderr)
-                worker.join(20)
-                assert not worker.is_alive() and not failure, failure
+                join_readers()
+                assert not failure, failure
                 assert any(hold_begin <= t < hold_released for _, _, t in reads)
                 after = json.loads(ctl('device', 'status', pool, '--json'))
                 assert after['replacement'] == pending, (after, pending)
@@ -430,9 +463,8 @@ def measure(idx, loaded):
             else:
                 assert rebuild.returncode == 0, (stdout, stderr)
             outcome = json.loads(stdout)
-            if worker:
-                worker.join(20)
-                assert not worker.is_alive() and not failure, failure
+            join_readers()
+            assert not failure, failure
             if loaded and not a.hold:
                 assert any(begin <= s <= t <= rebuilt for s, _, t in reads), 'no checked read completed during rebuild'
             if a.hold:
@@ -441,6 +473,8 @@ def measure(idx, loaded):
             assert outcome['namespace_read_only'] is True and outcome['objects_failed'] == 0
             assert outcome['objects_rebuilt'] == outcome['verified_receipt_count'] == outcome['objects_total'] > 0
             assert (mnt/'payload').read_bytes() == DATA and not (mnt/'forbidden').exists()
+            if a.hold:
+                assert (mnt/'fresh-link').read_bytes() == DATA
             export()
             mount((survivor, replacement))
             try:
@@ -481,7 +515,9 @@ def measure(idx, loaded):
                          rebuild_done_ns=rebuilt, durable_write_ns=durable,
                          object_receipts=outcome['verified_receipt_count'], reads=reads,
                          hold_begin_ns=hold_begin, hold_release_ns=hold_released,
-                         held_authority_phase=a.hold_authority, fresh_read_ns=next(iter(fresh_read), None),
+                         held_authority_phase=a.hold_authority,
+                         fresh_enter_ns=fresh_read[0][0] if fresh_read else None,
+                         fresh_read_ns=fresh_read[0][1] if fresh_read else None,
                          direct_reads=a.direct_reads,
                          seed_live_bytes=len(DATA), seed_retained_bytes=len(OLD),
                          nominal_member_bytes=MEMBER_BYTES,
@@ -492,11 +528,13 @@ def measure(idx, loaded):
                   (durable-begin)/1e6, len(reads), flush=True)
             if a.hold:
                 completed = sum(hold_begin <= t < hold_released for _, _, t in reads)
-                print('exact_reads_completed_while_held=', completed, flush=True)
+                fresh_completed = bool(fresh_read and hold_begin <= fresh_read[0][0]
+                                       <= fresh_read[0][1] < hold_released)
+                print('exact_reads_completed_while_held=', completed,
+                      'fresh_open_and_read_completed_while_held=', fresh_completed, flush=True)
                 if a.require_progress:
-                    assert completed, 'foreground read did not complete while rebuild caller was held'
-                    assert fresh_read and hold_begin <= fresh_read[0] < hold_released, (
-                        'a fresh open and checked read did not complete in the held window')
+                    assert completed and fresh_completed, (
+                        f'held read progress: pre-opened={completed}, fresh={fresh_completed}')
         finally:
             stop.set()
             start_reads.set()
@@ -509,9 +547,8 @@ def measure(idx, loaded):
                 owner.wait(timeout=20)
             if mounted():
                 sp.run(['fusermount3','-u',mnt], check=True, timeout=15)
-            if worker:
-                worker.join(20)
-            assert not mounted() and (worker is None or not worker.is_alive())
+            join_readers()
+            assert not mounted()
 
 
 for idx, loaded in enumerate((True,) if a.hold or a.near_full else (False, True, True, False, False, True)):

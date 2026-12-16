@@ -107,10 +107,12 @@ This diagnostic needs GNU `nm` and an unstripped Linux development build.
 The shim holds only a survivor `fsync` whose stack runs through the named
 publication phase; it does not guess from a global sync count. The direct
 profile uses aligned `O_DIRECT` reads to bypass FUSE page and payload caches,
-not the backing device's cache. The test requires an exact fresh open and
-read as well as a verified read on a pre-opened handle before release. It
-also checks the live and retained bytes after reimport even if the progress
-assertion fails.
+not the backing device's cache. One reader uses a pre-opened handle. A
+separate reader opens a hard link not previously looked up on the degraded
+mount and verifies the returned bytes. Both must finish a checked read
+before release. The hold rows seed the extra link; the paced and near-full
+fixtures do not. Live and retained bytes are still checked after reimport
+even if the progress assertion fails.
 
 At `15c0d71e3`, neither ordinary nor direct reads finished during any of the
 three 252 ms holds. Direct reads finished correctly after release, and the
@@ -121,6 +123,13 @@ snapshot reconciliation, fallback rotation and final evidence. The trace
 adds overhead and is not a performance result. See
 `rebuild-development.T0RES6/rebuild-authority-direct.checks.sha256`,
 SHA-256 `e351d92546bd7121c691d84de34d3b1d47110791da1c36e147d82e1324eba718`.
+
+The independent-reader fixture reproduced zero completions for both
+readers in all three publication holds on the unstripped development
+build whose code matches `86a8e9fb4`. Both readers completed in the
+blank-scan and payload controls. The candidate swap and sync-error
+controls also passed. Evidence: `rebuild-parallel-readers-fixture/checks.sha256`,
+SHA-256 `fa48127ba36cf9286e2ef199a045dba3839703b5f208d82eda78f565841fac95`.
 
 Run `foreground.py` with `--near-full --direct-reads` to exercise read
 continuity through tight capacity. The 17,792 KiB members keep an 8 MiB live
