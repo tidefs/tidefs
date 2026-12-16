@@ -525,7 +525,8 @@ This path admits one aligned 4 KiB direct read from a clean, already open
 file on an opt-in writable raw singleton. On this run it transferred
 132,682 member bytes for the 4 KiB reply. There is no throughput win or
 matched OpenZFS result here. Buffered reads, normal foreground routing,
-cross-Pool capacity, and production admission remain open.
+and production admission remain open. The next section tests cross-Pool
+capacity for this same path.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -538,6 +539,36 @@ cross-Pool capacity, and production admission remain open.
 | Corrupt READ result | `47cc42a570692bd6405d6dfcf1a2871d346c69e004b17c09980631a7330db903` |
 | READ worker loss | `ee8fb808e201d05ee6cdb390a3ebaecf3f39ab6e82d90fda3ae7273ad19ae222` |
 | Rocq compile and kernel check | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |
+
+#### Two Pool owners share READ and WRITE capacity
+
+Two independently imported raw singleton Pools used the same WRITE
+process and, in the READ arms, the same separate READ process. Each Pool
+had its own member, mount, owner process, and expected bytes. The paired
+runs changed worker counts without changing either binary. The fixture
+observed connected operation sockets in the Pool owners and recorded
+actual member calls with the worker process and thread IDs.
+
+| WRITE workers | READ workers | Result before releasing the held worker |
+| ---: | ---: | --- |
+| 1 | Off | Pool B connected to the WRITE service while A held both copies. B issued no normal selector writes until A was released. One thread then wrote both Pools' copies. |
+| 2 | 1 | Both Pools reached the selector hold. While A held the only READ worker, B connected to the READ service but issued no member read. After release, one thread served both Pools and both reads returned exact bytes. |
+| 2 | 2 | B returned its exact 4 KiB page through the second READ worker while A still held its READ worker. Both original `fsync()` calls were still pending. |
+
+With two WRITE workers, B acknowledged `fsync()` after releasing only B's
+worker. A remained held at its unchanged selector. In all three arms,
+read-only remounts recovered each Pool's exact namespace and file bytes.
+These are capacity and ordering checks for the opt-in selector and direct
+page paths. They do not measure throughput, fair admission under load,
+or crash recovery with both Pools active. Ordinary foreground routing and
+matched OpenZFS qualification remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental fixture, with the same runtime and binaries as above | `fdaeedecc0c39009dd52df856221ad6d89608799` |
+| One WRITE worker | `f3bb2cf310de5aeafe41db10a51745596f3c6427783da5b0473f413f6e9261d1` |
+| Two WRITE, one READ | `10dd4b03f4fc09e584f93d64e1396a6816253666b72e744b7223d03f349c26d1` |
+| Two WRITE, two READ | `de707901f446eb8501fb1b61aeb9f8a9208f74b71052d238b5e9687c3c30cef4` |
 
 ### Data-only sync cost
 
