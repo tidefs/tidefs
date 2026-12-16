@@ -6666,10 +6666,16 @@ equal-size resize reported the original refusal and the cleanup error without
 changing member bytes or mtime. Actual label-export failures are unchanged.
 
 **Ordinary offline volume resize preserves the result when stdout fails.**
+
 On Linux, undeliverable text and JSON receipts left the selected size and
 generations on stderr. The new capacity reopened from the exported Pool with
 no retained claim. Same-size retries refused without writing to the member.
 Live and canonical resize are unchanged.
+
+**Taken — snajpagent a013, preserve the confirmed offline volume resize result on cleanup failure.**
+Include the target and selected geometry and generations in the error after
+a confirmed resize, whether label export or claim release failed. Do not
+report a commit when selection is uncertain.
 
 **Canonical volume resize preserves the verified root when stdout fails.**
 On Linux, undeliverable JSON growth receipts and text same-size confirmations
