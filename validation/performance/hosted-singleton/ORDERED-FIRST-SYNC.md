@@ -303,3 +303,27 @@ exported Pool test, not a mounted grouped write or power-loss test.
 | Focused Linux test | `7359771dc0afdf9bd9927c3beef103c125f705d3603cc932e3080cb4b0e128e7` |
 | Signed rebake Linux tests | `c605ac1897846d8f73f6bc2f82a1b1c8a021eae57e921e80e7e382768e277cef` |
 | Linux test binary | `25705afae803edc50a97e363171a7c956db27877d72affd8111c3c847799caec` |
+
+
+### Replace one grouped map during a dense native fold
+
+The prototype keeps the fold's existing object count and write order.
+It replaces one map within the selected page and copies the sibling
+bytes unchanged. The shared framing code rejects a missing target, a
+wrong inode, a nonadvancing map birth, or a replacement above the
+4 KiB page limit. Edits that need a split are outside this fold path.
+
+The Linux test changed the middle member of a three-map page and
+compared the exact bytes on both sides. All 17 focused extent-map tests
+passed. Rocq rechecked sibling preservation and retirement rules, and
+the replacement helper built without the Rust standard library.
+These checks did not build the native module or run a mounted fold.
+The grouped-page writer stays disabled.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Native fold prototype | `496f7cead9` |
+| Shared framing test | `6b931fb501e3a5a3a7d809d51539f3dc6140e302` |
+| Focused Linux tests | `d8178a857b698d7445b8306ed93ee3efe7b78db261b397ed30aa77a18f050ae4` |
+| Rocq check | `7b444a22aafb6a03c88f9ec521a56c4a0c798c48fd7a7059b13d36d7426d22a0` |
+| Linux test binary | `4491646ac7161e9810d4eef8a30b504859bc6007ab2f4d3a80f3553f8d673f66` |

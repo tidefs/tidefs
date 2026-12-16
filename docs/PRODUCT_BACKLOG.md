@@ -21703,8 +21703,9 @@ The [receive trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYN
 preserved the exact page across full and incremental receive. The
 [exported rebake trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#retain-the-grouped-page-through-exported-singleton-rebake)
 kept the same page and receipt and refused a damaged page before staging.
-Native edits and mounted publication still need verification before a
-writer emits grouped pages.
+The [dense fold prototype](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#replace-one-grouped-map-during-a-dense-native-fold)
+passed shared framing tests. Native module, growth, unlink, and mounted
+publication checks remain open. No grouped-page writer is enabled.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
