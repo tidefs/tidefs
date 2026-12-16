@@ -480,12 +480,18 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
 
     // Take the wider fill only with spare local credit. On refusal, the
     // demanded page still follows the ordinary replacement policy.
-    pub(super) fn install_forward(mut self, page: u32, data: &[u8]) {
+    pub(super) fn install_forward(self, page: u32, data: &[u8]) {
+        self.install_forward_with(page, data, ReadCache::prepare_payload);
+    }
+
+    fn install_forward_with(
+        mut self, page: u32, data: &[u8], prepare: impl FnOnce(&[u8]) -> Option<Box<[u8]>>,
+    ) {
         let Some(slot) = self.slot.take() else { return };
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
             let shape = FillShape::Window(page);
-            let len = cache.try_insert_forward(pending.inode, page, data);
+            let len = cache.try_insert_forward(pending.inode, page, data, prepare);
             let stats = &mut cache.stats;
             stats.forward_fill_attempts = stats.forward_fill_attempts.saturating_add(1);
             stats.forward_extra_offered_bytes = stats.forward_extra_offered_bytes
@@ -2297,7 +2303,10 @@ impl ReadCache {
         }
     }
 
-    fn try_insert_forward(&mut self, ino: u64, page: u32, data: &[u8]) -> Option<usize> {
+    fn try_insert_forward(
+        &mut self, ino: u64, page: u32, data: &[u8],
+        prepare: impl FnOnce(&[u8]) -> Option<Box<[u8]>>,
+    ) -> Option<usize> {
         if self.data.contains_key(&ino) || self.data.len() >= self.entry_limit() {
             return None;
         }
@@ -2322,8 +2331,14 @@ impl ReadCache {
             *dataset, BudgetCategory::DataCache, overhead, WINDOW_UNIT, 2..=maximum as u64, headroom as u64,
         )?;
         let len = (ticket.size - overhead) as usize;
+        let Some(payload) = prepare(&data[..len]) else {
+            // Return both the prefix and its table growth before the
+            // demanded page runs through ordinary admission.
+            governor.release_for_partition(*dataset, BudgetCategory::DataCache, ticket.size);
+            return None;
+        };
         self.recent_fills = 0;
-        self.install_copy(ino, FillShape::Forward(page), data[..len].into(), LIVE_HISTORY_TAG, Some(tables));
+        self.install_copy(ino, FillShape::Forward(page), payload, LIVE_HISTORY_TAG, Some(tables));
         Some(len)
     }
 
@@ -3328,6 +3343,51 @@ mod tests {
             state.invalidate(7);
             assert_eq!(governor.total_used(), 0);
         }
+    }
+
+    #[test]
+    fn failed_forward_payload_returns_table_and_prefix_credit_before_demand() {
+        let governor = Governor::mounted_read_cache();
+        let home = [1; 16].into();
+        let category = BudgetCategory::DataCache;
+        let mut state = ReadCache::with_byte_limit(4, 16 * PAGE_BYTES);
+        assert!(state.set_budget(governor.clone(), home));
+        // Force a table rebuild while the old copies remain resident.
+        for ino in 1..=3 {
+            state.insert(ino, [ino as u8; PAGE_BYTES], LIVE_HISTORY_TAG);
+        }
+        let held = governor.partition_used(home, category);
+        let tables = state.prepare_tables(4).unwrap().bytes - state.table_bytes();
+        assert!(tables > 0);
+        let cache = Mutex::new(state);
+        let offered = [0x94; 8 * PAGE_BYTES];
+        let mut attempted = false;
+        FillTicket::reserve(&cache, 4).unwrap().install_forward_with(3, &offered, |selected| {
+            attempted = true;
+            assert_eq!(selected, &offered);
+            assert_eq!(governor.total_used(), held + tables as u64 + selected.len() as u64);
+            None
+        });
+        let mut state = cache.into_inner().unwrap();
+        assert!(attempted);
+        let sample = state.sample();
+        assert_eq!(sample.history.pending_fills, 0);
+        assert_eq!(sample.activity.forward_fill_attempts, 1);
+        assert_eq!(sample.activity.forward_fill_fallbacks, 1);
+        assert_eq!(sample.activity.forward_extra_retained_bytes, 0);
+        assert_eq!(sample.activity.evictions, 0);
+        assert_eq!(sample.activity.sibling_grants, 0);
+        assert_eq!(sample.residency.whole_files, 3);
+        assert_eq!(sample.residency.windows, 1);
+        assert_eq!(governor.total_used(), held + tables as u64 + WINDOW_UNIT);
+        assert_eq!(governor.partition_used(home, category), (state.used_bytes() + state.table_bytes()) as u64);
+        assert_eq!(state.get_through_eof(4, 3 * WINDOW_UNIT, PAGE_BYTES as u32, 0).unwrap(), &offered[..PAGE_BYTES]);
+        assert_eq!(state.get_through_eof(4, 4 * WINDOW_UNIT, PAGE_BYTES as u32, 0), None);
+        for ino in 1..=3 {
+            assert_eq!(state.get(ino).unwrap(), &[ino as u8; PAGE_BYTES]);
+        }
+        state.clear();
+        assert_eq!(governor.total_used(), 0);
     }
 
     #[test]

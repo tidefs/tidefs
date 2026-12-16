@@ -1712,6 +1712,19 @@ rows of `pool status`. It follows the existing mounted read-cache
 sample and lifetime rules: the Pool keeps retired mounts' activity
 until export, and a fresh import starts at zero.
 
+### Return forward credit if payload preparation fails
+
+Prepare the selected forward prefix with a fallible allocation before
+installing it. On failure, return its entire charge, including table
+growth. Then run the ordinary one-page fallback. Keep the requested
+bytes, admission limits, and forward counters on their existing paths.
+This does not make the demanded-page allocator fallible.
+
+Inject a failure after charging both table growth and multiple pages.
+Check the exact charge of the fallback, the resident neighbor, and the
+absence of extra pages. Use the mounted prefix and first-hit checks to
+compare successful partial admission against the previous build.
+
 ### Show forward-fill activity
 
 The Pool's mounted read-cache activity and each active dataset's activity

@@ -136,3 +136,21 @@ Theorem unprepared_payload_cannot_spend_credit
 Proof. reflexivity. Qed.
 
 Print Assumptions unprepared_payload_cannot_spend_credit.
+
+(* The provisional forward charge includes table growth and all selected
+   pages. If preparation fails, demand starts from the original charge. *)
+Definition finish_forward_charge (prepared : bool) (held tables pages : nat) :=
+  let ticket := tables + pages in
+  let charged := held + ticket in
+  if prepared then charged else charged - ticket.
+
+Theorem failed_forward_prepare_releases_full_ticket held tables pages :
+  finish_forward_charge false held tables pages = held.
+Proof. unfold finish_forward_charge. lia. Qed.
+
+Theorem prepared_forward_copy_carries_full_charge held tables pages :
+  finish_forward_charge true held tables pages = held + (tables + pages).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_forward_prepare_releases_full_ticket.
+Print Assumptions prepared_forward_copy_carries_full_charge.

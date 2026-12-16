@@ -1428,6 +1428,30 @@ both reported three first hits and kept that total after the repeat.
 The one-page fallback stayed at zero. Each fresh import started at zero.
 The frame-boundary and eight-page fill checks still passed.
 
+### Verify forward allocation fallback
+
+The read-cache test injects a failed payload preparation after charging
+an eight-page prefix and table growth. Only the demanded 4 KiB page
+enters the cache. The test checks the remaining charge, the three prior
+resident files, and the absence of the extra pages.
+
+For mounted success cases on Linux `7.0.0-44-generic`, use a scratch
+copy of `fixed-forward-fit.py` with 253 fillers of `(64 << 10) + 256`
+bytes and padding lengths `range(1, 33)`. That leaves one entry slot
+for the target under the demand-headroom policy. In the two
+first-hit checks, expect the field on both builds: use `0` and
+`want - 1` instead of the conditional expectations. Set `PYTHONPATH`
+to `validation/mounted-ram-admission` if the copy lives outside the
+source tree. Run it in the private runtime with `--rounds 1
+--forward-first-hits`.
+
+Against `tidefs/tidefs@cf70001d61`, both builds installed four pages
+with 19,868 bytes spare and counted three first hits. With 7,580 bytes
+spare, both installed only the demanded page and counted no first hits
+on extra pages. All four imports checked exact bytes, EOF, and unchanged
+eviction counts. The allocation failure was injected only in the unit
+test. This comparison does not establish a timing gain.
+
 ### Measure forward page reuse under pressure
 
 On a disposable Linux QA guest, build the TideFS local read path from
