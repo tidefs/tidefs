@@ -261,3 +261,38 @@ predecessor selectors and the append frontier must stay unchanged, and a
 read-only open must still recover the guards. The same writer must then retry,
 select the new window, and reuse it. This is a short-transfer test, not a
 power cut. It does not qualify the sustained mounted refill gate.
+
+
+## Refill after unlink
+
+Run this smaller gate on a disposable Linux QA guest with root, `/dev/fuse`,
+loop utilities, and at least 256 MiB available in `$SCRATCH`. Use a private
+mount namespace so the test cannot reuse a running owner's control socket:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private sh -ec '
+    mount -t tmpfs -o size=8m tmpfs /run/tidefs
+    exec python3 validation/fuse-full-copy-reuse/unlink-refill.py "$@"
+  ' sh "$CLI" "$SCRATCH" --profile "$profile"
+done
+```
+
+Each arm fills an ordinary 256 MiB raw singleton with nonzero data, syncs
+and unlinks the file, and waits up to 120 seconds for at least 99% of
+initial available bytes. A second fill must sync at least as many bytes
+as the first. The runner kills the owner and imports read-only at a new
+mountpoint. It checks that the deleted file stays absent and verifies the
+entire refill and an independent guard before exporting.
+
+VM 104, `tidefs/tidefs@2aaa30cca8` (bytes):
+
+| Profile | Initial available | Available at 10 sec | First fsynced | Refill fsynced | Cold |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Strict | 259,342,336 | 259,354,624 | 257,425,408 | 257,556,480 | exact |
+| Writeback | 259,342,336 | 259,334,144 | 257,425,408 | 257,556,480 | exact |
+
+CLI SHA-256: `76d43e3608ef30d9351dd714d23d07fbdc1a2674d2d3ad97547d2794b1819a6e`. The [Rocq model](../../proofs/local-root/RawOnlineWindow.v)
+checks the reserve and when additional credit can be spent. It does not
+prove the Rust implementation or carrier I/O. This is a process-loss test,
+not physical power loss, mixed-tree replacement, or an OpenZFS comparison.

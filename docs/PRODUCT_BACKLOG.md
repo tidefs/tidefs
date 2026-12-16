@@ -42246,22 +42246,15 @@ at `c6debc5`. A separate mount of the same build matched 60 successful and
 90 refused operations against the extracted model, including identities
 and contents. Native K7 and interrupted rename recovery remain unverified.
 
-**Taken — session three, consolidate the mostly empty raw singleton after a mounted unlink.**
-On VM 104, Strict FUSE synced 257,425,408 bytes on a 256 MiB member and
-then synced the file's removal. `statvfs` stayed at 187,109,376 bytes
-through the 120-second sample, versus 259,342,336 before filling. The
-selected inventory had one remaining data chunk and no selected queue
-rows. The VM killed the owner for memory pressure during the second
-write; do not treat that run as a measured refill result.
-
-Test a bounded Store repack **after** real retirement, with the existing
-verified inventory switch and unchanged reserve. Give it at most one
-attempt at an exact frontier. Do not copy a substantial live set to
-satisfy an idle threshold or use retired-but-still-selectable storage as
-staging. Require near-initial available space, at least the first synced
-prefix on the second fill, and exact cold data and guard in both profiles.
-Neither the mixed replacement gate nor the mounted caller's claim/retry
-belongs to this slice.
+**Delivered — refill a mostly empty raw singleton after mounted unlink.**
+On VM 104, the [mounted unlink/refill gate](../validation/fuse-full-copy-reuse/README.md#refill-after-unlink)
+passed in Strict and Writeback on `tidefs/tidefs@2aaa30cca8`. Both profiles
+returned to at least 99% of initial available bytes within 10 seconds, then
+synced at least the first fill's byte count. Both fresh read-only imports
+verified every refill byte and the guard after owner loss. The bounded
+repack runs in the mounted scheduler after retirement, without changing
+reserve or on-disk format. This closes the isolated small-survivor case;
+the mixed replacement gate and the upstream `generic/015` test remain open.
 
 **Open — mounted fill admission:** `generic/015` models
 prefix preservation at ENOSPC and capacity recovery separately. The pinned
@@ -42285,9 +42278,9 @@ reclaim turn (`60b6b40`, including `6d74d10`) and singleton checkpoint
 retirement (`f2024c3`) independently reproduced the same 120-second result.
 A separate run of `60b6b40` still reported 205,537,280 at 300 seconds.
 Each preserved the acknowledged prefix and passed the replacement write,
-read-only reopen, and export checks. Keep space recovery open under the
-raw Pool space-reuse work below. This does not establish permanently lost
-space, a crash-recovery pass, or an upstream `generic/015` pass.
+read-only reopen, and export checks. That result predates the bounded
+repack above. It did not establish permanently lost space, a crash-recovery
+pass, or an upstream `generic/015` pass.
 
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
