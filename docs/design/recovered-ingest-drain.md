@@ -498,6 +498,15 @@ unchanged. With only the legacy copy left, writable open reconciled the
 deletion and advanced the raw frontier. Linux log SHA-256:
 `75277123a33d46d65d6736607f86726fa9fb8aca004bee3a063f3fdb1990632e`.
 
+The foreground userspace CLI also refused the mixed pair, the two marked
+copies, and either surviving marked copy on an exported singleton with a
+committed deletion still pending. All four refusals left the member's
+bytes and modification time unchanged and left no import claim. In the
+same fixture, direct writable Pool open with only the legacy copy still
+reconciled the pending deletion. The test did not mount a filesystem or
+exercise native custody. Linux log SHA-256:
+`05a557ddd67e781fbd7980afc08da839de84129c6987aac76189e379726b78d8`.
+
 Before selecting the first ingest debt, acquire exclusive custody, publish
 the compatibility guard to both singleton label copies, and verify both
 exact images after the barrier. A split or uncertain result cannot select
@@ -506,9 +515,10 @@ administrative rewrites; retiring one stream is not a downgrade. The guard
 does not identify the debt and never selects a root. Recover its exact
 descriptor only through the ordinary selected root. The Rocq model checks
 that the two-copy precondition excludes legacy open after either copy is
-lost. The fixture establishes refusal only for the ordinary userspace
-Pool opener. Audit native and other writable consumers before allocating
-a bit or writing a descriptor, and test fresh import at each guard cut.
+lost. The fixtures establish refusal only for the ordinary userspace
+opener and CLI. Audit native and other writable consumers before
+allocating a bit or writing a descriptor, and test fresh import at each
+guard cut.
 
 `with_exported_ingest_inspection` takes a local diagnostic import record
 before it opens the exported singleton. It passes the closed Pool to a

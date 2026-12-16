@@ -1856,6 +1856,9 @@ keeping this best-effort schedule with an explicit bounded handoff from
 selected retirement to the existing reuse path. Do not equate reported
 retirement bytes with write credit, change shared placement geometry, or
 relax the requirement to exclude incompatible writers before recovery.
+The [foreground import test](recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
+verified early refusal with a committed deletion pending on a file-backed
+singleton. Native writer exclusion and guard installation are unproven.
 
 For the first handoff trial, remember the selected Store inventory epoch
 in the completed payload cursor. Offer one retaining checkpoint under
