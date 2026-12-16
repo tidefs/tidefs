@@ -1903,8 +1903,13 @@ absence path. It priced the successor, a cold receipt reservation, and
 the retained filesystem's grant before selection. The tiny pair alone
 could not grow the append window; the successful fixture also had an
 already-retired trailing extent. The inventory path still needs disjoint
-staging and adds member verification. Compare fit and owner hold time
-against the existing handoff under mounted pressure before choosing it.
+staging and adds member verification. On cold copies of one near-full
+mounted image, it funded the same 16-subject cursor step as the handoff and
+left more append credit. Reversing the run order reproduced the credit,
+not the timing advantage. Before choosing it, compare owner hold time and
+refill on the mounted path. Try one inventory per selected plan prefix;
+do not replace the ordinary handoff on a clean refusal or claim a latency
+win from a single cold timing.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses

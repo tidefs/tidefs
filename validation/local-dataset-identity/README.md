@@ -675,6 +675,21 @@ did not append; the retired root, sibling receipt and retained filesystem
 with its 4 KiB grant remained exact. The scratch space makes this a recovery
 test, not evidence of refill gain attributable to destroy.
 
+At private revision `765de48eb2`, both paths advanced the same 16 rows
+from offset 96 on SHA-256-matched copies of a 128 MiB mounted destroy
+fixture after refill pressure. From 561,264 bytes of append credit, the
+handoff left 530,642 bytes and the 200,087-byte inventory left 1,743,509
+bytes, including the cursor publication. Cold inspection found the
+retired root intact and both slots absent for every advanced row. The
+original image's hash was unchanged.
+
+Reversing the order reproduced the byte counts. Inventory plus cursor
+took 74 ms and 747 ms, versus 628 ms and 602 ms for handoff plus cursor,
+respectively. This is one saved layout, with no held grants and no
+foreground writer during the replay. It shows fit and increased append
+credit for that layout, not a repeatable timing advantage or a mounted
+refill result.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
