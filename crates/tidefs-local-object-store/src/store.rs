@@ -343,6 +343,11 @@ pub use host_selector::run_host_selector;
 #[cfg(all(target_os = "linux", any(test, feature = "root-sync-fault")))]
 #[doc(hidden)]
 pub use host_selector::held_selector_test_listener;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn held_mapping_pair_test_listener(directory: &Path, requests: usize) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    host_selector::held_test_listener(directory, requests)
+}
+
 use blake3;
 mod raw_receipt_wire;
 #[cfg(all(test, target_os = "linux"))]
@@ -9321,9 +9326,18 @@ impl LocalObjectStore {
         result
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn can_post_mapping_prefix(&self) -> bool {
+        self.host_selector.is_some() && self.posted_mapping_prefix.is_none()
+            && self.prepared_receipt_activation.is_none()
+            && self.raw_span.is_some_and(|span| !span.needs_repair() && span.selector() == raw_span_wire::Selector::GENESIS)
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair()
+                && choice.intent().is_none() && choice.receipt().is_some())
+    }
+
     /// Transfer the exact prepared range; retain the owner's copy for readback.
     #[cfg(target_os = "linux")]
-    pub(crate) fn post_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64) -> Result<()> {
+    pub(crate) fn post_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64, pair: bool) -> Result<()> {
         let result = (|| {
             let invalid = || StoreError::InvalidOptions { reason: "host mapping prepare requires a settled genesis span and receipt" };
             self.ensure_writable("prepare hosted mapping prefix")?;
@@ -9343,7 +9357,7 @@ impl LocalObjectStore {
             if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| !gate.admit_selector()) {
                 return Err(invalid());
             }
-            let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes)
+            let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes, pair)
                 .map_err(|source| io_error("submit hosted mapping prefix", &self.root, source))?;
             self.posted_mapping_prefix = Some(PostedMappingPrefix { pending, span, witness, start, first, end });
             Ok(())

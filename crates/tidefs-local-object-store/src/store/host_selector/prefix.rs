@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! One coalesced append in a genesis raw span. This request cannot select a root.
 
-use super::{invalid, HostSelector, PendingSeal, PreparedSelectorIo, LEN, PREFIX, PREFIX_SIZE, SIZE};
+use super::{invalid, HostSelector, PendingSeal, PreparedSelectorIo, LEN, PREFIX, PREFIX_PAIR, PREFIX_SIZE, SIZE};
 use crate::store::{checked_record_range, checksum64, decode_header, raw_member_wire, raw_span,
     raw_span_wire, BlockStoreIdentity, LocalObjectStore, RawPositionedIo, RecordKind,
     BLOCK_DATA_FORMAT_HEADER_SIZE, BLOCK_DEVICE_DATA_REGION_OFFSET, POOL_LABEL_SIZE, RECORD_HEADER_LEN};
@@ -12,21 +12,24 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-const MAX_BYTES: usize = crate::pool::MAX_SHARED_PREPARE_BYTES as usize + RECORD_HEADER_LEN;
+fn max_bytes(pair: bool) -> usize {
+    let framed = if pair { crate::pool::MAX_MAPPING_PAIR_PREPARE_BYTES } else { crate::pool::MAX_SHARED_PREPARE_BYTES };
+    framed as usize + RECORD_HEADER_LEN
+}
 const SEALED: SealFlags = SealFlags::WRITE.union(SealFlags::SHRINK).union(SealFlags::GROW).union(SealFlags::SEAL);
 
 impl HostSelector {
     pub(in crate::store) fn submit_prefix(&self, member: &File, plan: &PreparedSelectorIo,
-        start: u64, receipt_at: u64, body: &[u8],
+        start: u64, receipt_at: u64, body: &[u8], pair: bool,
     ) -> io::Result<PendingSeal> {
-        if !(RECORD_HEADER_LEN + 1..=MAX_BYTES).contains(&body.len()) {
+        if !(RECORD_HEADER_LEN + 1..=max_bytes(pair)).contains(&body.len()) {
             return Err(invalid("prepared prefix length is out of bounds"));
         }
         let mut sealed = File::from(memfd_create("tidefs-prepared-prefix", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
         sealed.write_all(body)?;
         fcntl_add_seals(&sealed, SEALED)?;
         let mut frame = [0; PREFIX_SIZE];
-        frame[..4].copy_from_slice(&PREFIX);
+        frame[..4].copy_from_slice(if pair { &PREFIX_PAIR } else { &PREFIX });
         frame[4..20].copy_from_slice(&plan.id.pool_guid);
         frame[20..36].copy_from_slice(&plan.id.device_guid);
         frame[36..36 + LEN].copy_from_slice(&plan.predecessor.encode(plan.id));
@@ -47,12 +50,12 @@ pub(super) struct PrefixRequest {
 }
 
 impl PrefixRequest {
-    pub(super) fn decode(selector: PreparedSelectorIo, wire: &[u8], body: File) -> io::Result<Self> {
+    pub(super) fn decode(selector: PreparedSelectorIo, wire: &[u8], body: File, pair: bool) -> io::Result<Self> {
         let start = u64::from_le_bytes(wire[..8].try_into().unwrap());
         let receipt_at = u64::from_le_bytes(wire[8..16].try_into().unwrap());
         let len = usize::try_from(u64::from_le_bytes(wire[16..].try_into().unwrap()))
             .map_err(|_| invalid("prepared prefix length overflow"))?;
-        if !(RECORD_HEADER_LEN + 1..=MAX_BYTES).contains(&len)
+        if !(RECORD_HEADER_LEN + 1..=max_bytes(pair)).contains(&len)
             || !fcntl_get_seals(&body)?.contains(SEALED)
             || body.metadata()?.len() != len as u64
             || selector.predecessor.receipt.is_none() || selector.predecessor.intent.is_some()

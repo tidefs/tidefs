@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 const HEADER: [u8; 4] = *b"TPS1";
 const SIZE: usize = 36 + 2 * LEN;
 const PREFIX: [u8; 4] = *b"TPP1";
+const PREFIX_PAIR: [u8; 4] = *b"TPP2";
 const PREFIX_SIZE: usize = SIZE + 24;
 
 mod prefix;
@@ -159,7 +160,8 @@ fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let message = recvmsg(socket, &mut [IoSliceMut::new(&mut frame)], &mut control,
         RecvFlags::CMSG_CLOEXEC)?;
-    let prepares = message.bytes == PREFIX_SIZE && frame[..4] == PREFIX;
+    let pair = frame[..4] == PREFIX_PAIR;
+    let prepares = message.bytes == PREFIX_SIZE && (pair || frame[..4] == PREFIX);
     if !(prepares || message.bytes == SIZE && frame[..4] == HEADER)
         || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid("malformed prepared selector request"));
@@ -200,7 +202,7 @@ fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
     }
     let plan = PreparedSelectorIo { id, predecessor, next };
     let request = match body {
-        Some(body) => WriteRequest::Prefix(prefix::PrefixRequest::decode(plan, &frame[SIZE..], body)?),
+        Some(body) => WriteRequest::Prefix(prefix::PrefixRequest::decode(plan, &frame[SIZE..], body, pair)?),
         None => WriteRequest::Select(plan),
     };
     Ok((request, member, import))
@@ -254,13 +256,19 @@ pub(super) fn listen_private_lane(directory: &Path, lane: &str) -> io::Result<Ow
 #[cfg(any(test, feature = "root-sync-fault"))]
 #[doc(hidden)]
 pub fn held_selector_test_listener(directory: &Path) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    held_test_listener(directory, 1)
+}
+
+#[cfg(any(test, feature = "root-sync-fault"))]
+pub(super) fn held_test_listener(directory: &Path, requests: usize) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let listener = listen_private(directory).unwrap();
     let (release, held) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        if held.recv_timeout(Duration::from_secs(8)).is_ok() {
-            let socket = accept_with(&listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).unwrap();
+        for _ in 0..requests {
+            if held.recv_timeout(Duration::from_secs(8)).is_err() { break; }
             // Client has already sent the whole seqpacket. It keeps the
             // nonblocking completion fd until the owner consumes the result.
+            let socket = accept_with(&listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).unwrap();
             serve_request(&socket);
         }
     });

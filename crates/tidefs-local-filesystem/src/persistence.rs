@@ -593,7 +593,7 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
-        match self.start(runtime, queue, pending, false, None)? {
+        match self.start(runtime, queue, pending, false, &[])? {
             FilesystemSelection::Complete(publication) => Ok(publication),
             #[cfg(target_os = "linux")]
             FilesystemSelection::Posted(_) => unreachable!("inline selection could not post"),
@@ -606,7 +606,7 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
         park: bool,
-        mapping: Option<&MountedMappingPrefix>,
+        mappings: &[MountedMappingPrefix],
     ) -> Result<FilesystemSelection> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
@@ -627,7 +627,7 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if mapping.is_some() && (!park || self.protected_rollback || !cfg!(target_os = "linux")) {
+        if !mappings.is_empty() && (!park || self.protected_rollback || !cfg!(target_os = "linux")) {
             return Err(StoreError::InvalidOptions { reason: "mapping prefix requires combined checkpoint selection" }.into());
         }
         if self.protected_rollback {
@@ -638,11 +638,14 @@ impl CombinedFilesystemCheckpoint {
             #[cfg(target_os = "linux")]
             if park {
                 use tidefs_pool_runtime::FilesystemCheckpointStart;
-                let start = if let Some(prefix) = mapping {
-                    runtime.start_funded_mapping_checkpoint(&update, reclaim, &self.entries,
-                        prefix.claim.as_ref().ok_or(StoreError::NoSpace)?, &prefix.plan, prefix.marker_spent)?
-                } else {
-                    runtime.start_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?
+                let start = match mappings {
+                    [] => runtime.start_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?,
+                    [prefix] => runtime.start_funded_mapping_checkpoint(&update, reclaim, &self.entries,
+                        prefix.claim.as_ref().ok_or(StoreError::NoSpace)?, &prefix.plan, prefix.marker_spent)?,
+                    [a, b] => runtime.start_funded_mapping_pair(&update, reclaim, &self.entries,
+                        [a.claim.as_ref().ok_or(StoreError::NoSpace)?, b.claim.as_ref().ok_or(StoreError::NoSpace)?],
+                        &[a.plan.clone(), b.plan.clone()], a.marker_spent.checked_add(b.marker_spent).ok_or(StoreError::NoSpace)?)?,
+                    _ => return Err(StoreError::InvalidOptions { reason: "unbounded mounted mapping roster" }.into()),
                 };
                 match start {
                     FilesystemCheckpointStart::Posted => {
@@ -653,7 +656,7 @@ impl CombinedFilesystemCheckpoint {
                         }));
                     }
                     FilesystemCheckpointStart::Complete => {}
-                    FilesystemCheckpointStart::Unchanged if mapping.is_some() => return Err(StoreError::NoSpace.into()),
+                    FilesystemCheckpointStart::Unchanged if !mappings.is_empty() => return Err(StoreError::NoSpace.into()),
                     FilesystemCheckpointStart::Unchanged => {
                         runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
                     }
@@ -775,7 +778,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 ) -> Result<FilesystemStatePublication> {
     match start_filesystem_selection(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, false, None,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, false, &[],
     )? {
         FilesystemSelection::Complete(publication) => Ok(publication),
         #[cfg(target_os = "linux")]
@@ -794,13 +797,13 @@ pub(crate) fn start_filesystem_selection(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
     park: bool,
-    mapping: Option<&MountedMappingPrefix>,
+    mappings: &[MountedMappingPrefix],
 ) -> Result<FilesystemSelection> {
     let phase = tidefs_local_object_store::pool::MappingPhase::start;
-    let sign = phase(mapping.is_some(), "sign_and_stage_filesystem");
+    let sign = phase(!mappings.is_empty(), "sign_and_stage_filesystem");
     let staged = stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, mapping,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, mappings,
         #[cfg(all(test, target_os = "linux"))]
         false,
     );
@@ -808,12 +811,12 @@ pub(crate) fn start_filesystem_selection(
     match staged? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(FilesystemSelection::Complete(publication)),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
-            let queue_plan = phase(mapping.is_some(), "plan_reclaim_queue");
+            let queue_plan = phase(!mappings.is_empty(), "plan_reclaim_queue");
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
             drop(queue_plan);
-            checkpoint.start(runtime, &mut queue, pending, park, mapping)
+            checkpoint.start(runtime, &mut queue, pending, park, mappings)
         }
     }
 }
@@ -838,7 +841,7 @@ fn stage_filesystem_checkpoint<'q>(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
-    mapping: Option<&MountedMappingPrefix>,
+    mappings: &[MountedMappingPrefix],
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
@@ -853,13 +856,15 @@ fn stage_filesystem_checkpoint<'q>(
     }
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let planned = mapping.map(|prefix| {
+    let planned = mappings.iter().map(|prefix| {
         let _phase = tidefs_local_object_store::pool::MappingPhase::start(true, "verify_mapping_for_signer");
         let inode = state.inodes.get(&prefix.inode).ok_or(FileSystemError::CorruptState {
             reason: "mapping checkpoint lost its inode",
         })?;
-        planned_mapping_rows(runtime.pool(), inode, &prefix.mapping, &prefix.leaf, prefix.plan.birth(), FilesystemObjectKeyspace::new(source_dataset_id))
-    }).transpose()?;
+        let rows = planned_mapping_rows(runtime.pool(), inode, &prefix.mapping, &prefix.leaf, prefix.plan.birth(), FilesystemObjectKeyspace::new(source_dataset_id))?;
+        Ok((prefix.inode, rows))
+    }).collect::<Result<Vec<_>>>()?;
+    let planned_rows: Vec<_> = planned.iter().map(|(inode, rows)| (*inode, rows.as_slice())).collect();
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -878,9 +883,9 @@ fn stage_filesystem_checkpoint<'q>(
         Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
-        mapping.zip(planned.as_deref()).map(|(prefix, rows)| (prefix.inode, rows)),
+        &planned_rows,
     )?;
-    if let Some(prefix) = mapping {
+    for prefix in mappings {
         let inode = &state.inodes[&prefix.inode];
         let key = FilesystemObjectKeyspace::new(source_dataset_id).content(prefix.inode, inode.data_version);
         entries.push((prefix.plan.birth().key, prefix.leaf.clone()));
@@ -941,7 +946,7 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    if mapping.is_some() && (!try_combined || purpose != CheckpointPurpose::Ordinary) {
+    if !mappings.is_empty() && (!try_combined || purpose != CheckpointPurpose::Ordinary) {
         return Err(StoreError::NoSpace.into());
     }
     let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
@@ -1055,7 +1060,7 @@ fn stage_filesystem_checkpoint<'q>(
                     reason: "combined filesystem queue exceeds the staging bound",
                 });
             }
-            if mapping.is_some() { return Err(StoreError::NoSpace.into()); }
+            if !mappings.is_empty() { return Err(StoreError::NoSpace.into()); }
             // No bounded candidate to couple. Keep the existing metadata
             // path without adding partial rollback payload debt.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
@@ -1252,7 +1257,7 @@ fn stage_state_with_pool_at_transaction(
     retain_reclaim_evidence: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     stage_state_with_planned_content(pool, state, identity, root_authentication_key, prior,
-        chunk_evidence, retain_reclaim_evidence, None)
+        chunk_evidence, retain_reclaim_evidence, &[])
 }
 
 fn stage_state_with_planned_content(
@@ -1263,7 +1268,7 @@ fn stage_state_with_planned_content(
     prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
-    planned_content: Option<(InodeId, &[TransactionManifestEntry])>,
+    planned_content: &[(InodeId, &[TransactionManifestEntry])],
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride, fold) = match identity {
@@ -1758,7 +1763,7 @@ pub(crate) fn persist_received_transaction_objects(
         ManifestContent::Receipts {
             pool,
             chunk_evidence: None,
-            planned_content: None,
+            planned_content: &[],
         },
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
@@ -1862,7 +1867,7 @@ enum ManifestContent<'a> {
     Receipts {
         pool: &'a Pool,
         chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
-        planned_content: Option<(InodeId, &'a [TransactionManifestEntry])>,
+        planned_content: &'a [(InodeId, &'a [TransactionManifestEntry])],
     },
     #[cfg(test)]
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
@@ -1982,9 +1987,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 } if inode.size != 0 => {
                     // The same exact old inode bytes authorize reuse of its
                     // content span, unless its content needs receipt checks.
+                    let planned = planned_content.iter().find(|(id, _)| *id == inode.inode_id);
                     match (prior_manifest, inherited_inode.as_ref()) {
-                        _ if planned_content.is_some_and(|(id, _)| id == inode.inode_id) => {
-                            manifest_entries.extend_from_slice(planned_content.expect("matched planned content").1);
+                        _ if planned.is_some() => {
+                            manifest_entries.extend_from_slice(planned.expect("matched planned content").1);
                         }
                         (Some(prior), Some(entry))
                             if !state.dirty_content.contains(&inode.inode_id) =>
@@ -2699,7 +2705,7 @@ mod prior_manifest_tests {
             ManifestContent::Receipts {
                 pool: &pool,
                 chunk_evidence: None,
-                planned_content: None,
+                planned_content: &[],
             },
             keyspace,
             None,
@@ -3106,7 +3112,7 @@ mod prior_manifest_tests {
                 let rows = planned_mapping_rows(pool, &next_inode, wire, &leaf, birth, keyspace)?;
                 let (prepared, entries) = stage_state_with_planned_content(pool, &candidate,
                     TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
-                    Some((inode_id, &rows)))?;
+                    &[(inode_id, &rows)])?;
                 let root = encode_root_commit(&prepared.signed);
                 let mut price = 96; // guard header is written, not consumed append capacity
                 for len in [leaf.len(), wire.len(), root.len()].into_iter().chain(entries.iter().map(|(_, b)| b.len())) {

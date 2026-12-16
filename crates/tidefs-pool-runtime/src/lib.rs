@@ -2227,7 +2227,19 @@ impl PoolRuntime {
         mapping: &tidefs_local_object_store::pool::SharedMappingBirth, spent: u64,
     ) -> Result<FilesystemCheckpointStart> {
         claim.check_owner(self, ROOT_DATASET_ID)?;
-        self.start_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((mapping, claim.reserved_bytes(), spent)))
+        self.start_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((std::slice::from_ref(mapping), claim.reserved_bytes(), spent)))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn start_funded_mapping_pair(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)], claims: [&PayloadClaim; 2],
+        pair: &[tidefs_local_object_store::pool::SharedMappingBirth; 2], spent: u64,
+    ) -> Result<FilesystemCheckpointStart> {
+        for claim in claims { claim.check_owner(self, ROOT_DATASET_ID)?; }
+        let budget = claims[0].reserved_bytes().checked_add(claims[1].reserved_bytes()).ok_or(StoreError::NoSpace)?;
+        self.start_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((pair, budget, spent)))
     }
 
     fn start_combined_filesystem_checkpoint_impl(
@@ -2235,7 +2247,7 @@ impl PoolRuntime {
         update: &DatasetRootUpdate<'_>,
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
-        mapping: Option<(&tidefs_local_object_store::pool::SharedMappingBirth, u64, u64)>,
+        mapping: Option<(&[tidefs_local_object_store::pool::SharedMappingBirth], u64, u64)>,
     ) -> Result<FilesystemCheckpointStart> {
         self.ensure_publishable()?;
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
@@ -2266,10 +2278,17 @@ impl PoolRuntime {
         } else {
             self.protect_root_growth(protected, len)?
         };
-        if !self
-            .pool
-            .can_append_combined_raw_checkpoint(&entries, len, preview)?
-        {
+        #[cfg(target_os = "linux")]
+        let pair = mapping.and_then(|(births, _, _)| <&[_; 2]>::try_from(births).ok());
+        #[cfg(target_os = "linux")]
+        let fits = if pair.is_some() {
+            self.pool.can_append_combined_mapping_pair(&entries, len, preview)?
+        } else {
+            self.pool.can_append_combined_raw_checkpoint(&entries, len, preview)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let fits = self.pool.can_append_combined_raw_checkpoint(&entries, len, preview)?;
+        if !fits {
             return Ok(FilesystemCheckpointStart::Unchanged);
         }
         // The filesystem quote funds these exact dependencies and the
@@ -2284,7 +2303,12 @@ impl PoolRuntime {
             encode_pool_root(&next)
         };
         let result = if let Some((mapping, _, _)) = mapping {
-            self.pool.start_shared_mapping_checkpoint(&entries, len, preview, &mut started, encode, mapping)
+            match mapping {
+                [single] => self.pool.start_shared_mapping_checkpoint(&entries, len, preview, &mut started, encode, single),
+                #[cfg(target_os = "linux")]
+                [a, b] => self.pool.start_shared_mapping_pair(&entries, len, preview, &mut started, encode, &[a.clone(), b.clone()]),
+                _ => Err(StoreError::InvalidOptions { reason: "invalid shared mapping roster" }),
+            }
         } else {
             self.pool.start_shared_checkpoint(&entries, len, preview, false, &mut started, &mut || {}, encode)
         };

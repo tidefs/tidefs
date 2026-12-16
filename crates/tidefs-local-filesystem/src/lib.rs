@@ -2410,7 +2410,7 @@ pub struct PoolDatasetOwner {
     #[cfg(target_os = "linux")]
     posted_inode_sync: Option<PreparedInodeSync>,
     fused_mapping_inode: Option<InodeId>,
-    fused_mapping: Option<persistence::MountedMappingPrefix>,
+    fused_mappings: Vec<persistence::MountedMappingPrefix>,
 }
 
 // Lives under the exclusive publication admission. The preparation can change live state;
@@ -8105,7 +8105,7 @@ impl PoolDatasetOwner {
             #[cfg(target_os = "linux")]
             posted_inode_sync: None,
             fused_mapping_inode: None,
-            fused_mapping: None,
+            fused_mappings: Vec::new(),
         };
         fs.apply_write_worker_policy();
 
@@ -10443,7 +10443,7 @@ impl PoolDatasetOwner {
         new_record: &InodeRecord,
         content_write: &ContentWriteOutcome,
     ) -> Result<(RewriteTrimPlan, Option<BTreeMap<ObjectKey, u64>>)> {
-        let planned = self.fused_mapping.as_ref().is_some_and(|p| p.inode == inode_id);
+        let planned = self.fused_mappings.iter().any(|p| p.inode == inode_id);
         let Some(new_layout) = content_write.receipted_layout().or_else(|| planned.then(|| content_write.layout())) else {
             return Ok((
                 self.rewrite_trim_plan_for_layout(inode_id, old_layout, new_record)?,
@@ -13692,7 +13692,7 @@ impl PoolDatasetOwner {
         // A FUSE flush can stage every byte without selecting the filesystem.
         // Transfer one root to the group, even after its last buffer drains.
         if let Some(buffered) = self.filesystem.buffered_space.remove(&inode_id) {
-            if let Some(prefix) = self.fused_mapping.as_mut().filter(|prefix| prefix.inode == inode_id) {
+            if let Some(prefix) = self.fused_mappings.iter_mut().find(|prefix| prefix.inode == inode_id) {
                 prefix.claim = Some(buffered.claim);
                 return;
             }
@@ -13936,10 +13936,20 @@ impl PoolDatasetOwner {
             encoding::encode_content_manifest_sparse(manifest)
         };
         if fused {
-            let (plan, marker_spent) = self.store.plan_mounted_mapping_checkpoint(&held.claim, leaf_key, &leaf)?
-                .ok_or(StoreError::NoSpace)?;
+            #[cfg(target_os = "linux")]
+            let second = self.fused_mappings.first().map(|first| {
+                self.store.pool().plan_second_shared_mapping(&first.plan, leaf_key, &leaf)
+                    .map(|plan| (plan, 0)).ok_or(StoreError::NoSpace)
+            }).transpose()?;
+            #[cfg(not(target_os = "linux"))]
+            let second = None;
+            let (plan, marker_spent) = if let Some(plan) = second {
+                plan
+            } else {
+                self.store.plan_mounted_mapping_checkpoint(&held.claim, leaf_key, &leaf)?.ok_or(StoreError::NoSpace)?
+            };
             let mapping = encode_birth(&mut manifest, plan.birth());
-            self.fused_mapping = Some(persistence::MountedMappingPrefix {
+            self.fused_mappings.push(persistence::MountedMappingPrefix {
                 inode: old.inode_id, plan, leaf, mapping, marker_spent, claim: None,
             });
             // Side-state planning may use the exact candidate layout, but
@@ -20315,14 +20325,22 @@ impl PoolDatasetOwner {
 
     #[cfg(target_os = "linux")]
     fn start_inode_sync(&mut self, inode: InodeId, datasync: bool) -> Result<MountedCommitStart> {
-        if !datasync && self.fused_mapping_enabled() && self.filesystem.write_buffers.len() == 1
+        let quiet = !datasync && self.fused_mapping_enabled()
             && self.filesystem.write_buffers.contains_key(&inode)
             && self.filesystem.staged_checkpoint.is_none()
             && self.filesystem.intent_log.is_empty()
             && !self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
             && self.filesystem.pending_snapshot_root_rewrites.is_empty()
-            && checkpoint_retirement_enabled(self.store.pool())
+            && checkpoint_retirement_enabled(self.store.pool());
+        let other = if quiet && self.filesystem.write_buffers.len() == 2
+            && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && self.store.pool().can_plan_shared_mapping_pair()
+            && self.accepted_mapping_shape(inode)?
         {
+            let peer = self.filesystem.write_buffers.keys().copied().find(|&id| id != inode).expect("two dirty inodes");
+            self.accepted_mapping_shape(peer)?.then_some(peer)
+        } else { None };
+        if quiet && (self.filesystem.write_buffers.len() == 1 || other.is_some()) {
             self.fused_mapping_inode = Some(inode);
         }
         let phase = tidefs_local_object_store::pool::MappingPhase::start(self.fused_mapping_inode.is_some(), "materialize_and_prepare_sync");
@@ -20335,6 +20353,18 @@ impl PoolDatasetOwner {
         self.fused_mapping_inode = None;
         let result = prepared.and_then(|prepared| {
             let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
+            if let Some(peer) = other {
+                if self.fused_mappings.len() != 1 {
+                    return Err(FileSystemError::CorruptState { reason: "admitted first mapping did not produce its planned leaf" });
+                }
+                self.fused_mapping_inode = Some(peer);
+                let peer_result = self.materialize_write_buffer(peer, None);
+                self.fused_mapping_inode = None;
+                peer_result?;
+                if self.fused_mappings.len() != 2 {
+                    return Err(FileSystemError::CorruptState { reason: "admitted second mapping did not produce its planned leaf" });
+                }
+            }
             let state = self.start_mounted_commit()?;
             match state {
                 MountedCommitStart::Complete => self.finish_prepared_inode_sync(prepared)?,
@@ -20344,10 +20374,26 @@ impl PoolDatasetOwner {
         });
         // Never release a live tentative layout back to ordinary mutation.
         // A shape/funding refusal after live preparation requires cold reopen.
-        if self.fused_mapping.take().is_some() && result.is_err() {
+        if (!self.fused_mappings.is_empty() || other.is_some()) && result.is_err() {
             self.arm_mutation_reopen_fence();
         }
+        self.fused_mappings.clear();
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn accepted_mapping_shape(&self, inode: InodeId) -> Result<bool> {
+        let Some((base, next, buffer)) = self.filesystem.buffered_write_base_records.get(&inode)
+            .zip(self.filesystem.state.inodes.get(&inode))
+            .zip(self.filesystem.write_buffers.get(&inode))
+            .map(|((base, next), buffer)| (base, next, buffer)) else { return Ok(false); };
+        let patches = Self::coalesced_write_buffer_patches(buffer.segments());
+        let [patch] = patches.as_slice() else { return Ok(false); };
+        if patch.bytes.len() != 4096 || patch.offset % 4096 != 0 || !self.filesystem.buffered_space.contains_key(&inode) {
+            return Ok(false);
+        }
+        let layout = self.mounted_content_reader().read_layout(inode, base)?;
+        Ok(self.uses_small_map(base.size, next.size, patch.offset, &layout))
     }
 
     #[cfg(target_os = "linux")]
@@ -20503,7 +20549,7 @@ impl PoolDatasetOwner {
         }
         let mut attempt = self.begin_mounted_commit();
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
-        let phase = tidefs_local_object_store::pool::MappingPhase::start(self.fused_mapping.is_some(), "prepare_commit_accounting");
+        let phase = tidefs_local_object_store::pool::MappingPhase::start(!self.fused_mappings.is_empty(), "prepare_commit_accounting");
         let prepared = self.prepare_mounted_commit(&mut attempt, protect_snapshot_append);
         drop(phase);
         match prepared {
@@ -20877,14 +20923,14 @@ impl PoolDatasetOwner {
                 retain_reclaim_evidence,
                 purpose,
                 purpose == persistence::CheckpointPurpose::Ordinary,
-                self.fused_mapping.as_ref(),
+                &self.fused_mappings,
             );
             drop(staged);
             let publication = match result {
                 Ok(persistence::FilesystemSelection::Complete(publication)) => Ok(publication),
                 #[cfg(target_os = "linux")]
                 Ok(persistence::FilesystemSelection::Posted(selection)) => {
-                    let traced_mapping = self.fused_mapping.is_some();
+                    let traced_mapping = !self.fused_mappings.is_empty();
                     self.posted_mounted_commit = Some(PostedMountedCommit {
                         attempt, selection, previous_accounting, had_intent_log_entries, traced_mapping,
                         selector_wait: tidefs_local_object_store::pool::MappingPhase::start(traced_mapping, "posted_to_collected_selector"),

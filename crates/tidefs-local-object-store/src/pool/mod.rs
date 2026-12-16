@@ -1009,9 +1009,9 @@ impl Drop for MappingPhase {
     }
 }
 
-/// A tentative first dependency under one exact Pool selection.
+/// One tentative dependency under an exact Pool selection and append position.
 #[doc(hidden)]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SharedMappingBirth {
     selected: RawCanonicalSelection,
     birth: RawDependencyBirth,
@@ -2384,10 +2384,15 @@ enum CanonicalWriteStart<'a> {
 
 /// Per-member framed bound for a bounded shared checkpoint preparation.
 pub const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
+// Two maximum-sized mapping leaves plus one bounded metadata tail. Leave the
+// existing limit on ordinary checkpoints and keep one in-flight job per Pool.
+pub(crate) const MAX_MAPPING_PAIR_PREPARE_BYTES: u64 = 384 * 1024;
+
+type MappingBirths<'a> = &'a [SharedMappingBirth];
 
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
-    mapping: Option<&'a SharedMappingBirth>,
+    mappings: MappingBirths<'a>,
     inventory_owns_mirror_predecessor: bool,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
@@ -2404,7 +2409,7 @@ struct PreparedSharedCheckpoint {
     obsolete: Vec<ObsoletePhysicalPlacement>,
     inventory_owns_mirror_predecessor: bool,
     #[cfg(target_os = "linux")]
-    posted_prepare: Option<RawDependencyBirth>,
+    posted_prepare: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -2412,7 +2417,7 @@ struct PreparedSharedCheckpoint {
 
 struct PostedSharedPrepare {
     root: PreparedSharedCheckpoint,
-    birth: RawDependencyBirth,
+    births: Vec<RawDependencyBirth>,
     inputs: Vec<(PlacementReceipt, IntegrityDigest64, Vec<u8>, bool)>,
 }
 
@@ -11381,12 +11386,16 @@ impl Pool {
             }
         }
 
+        let mapping_births = match &parent {
+            Some(BatchParent::SharedCheckpoint(shared)) => shared.mappings.iter().map(SharedMappingBirth::birth).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         if let Some(BatchParent::SharedCheckpoint(shared)) = parent.as_ref() {
-            if let Some(plan) = shared.mapping {
+            for (slot, plan) in shared.mappings.iter().enumerate() {
                 let Some(index) = absent.iter().position(|(key, _, _)| *key == plan.birth.key) else {
                     return Err(StoreError::ImmutableKeyOccupied { key: plan.birth.key });
                 };
-                absent[..=index].rotate_right(1);
+                absent[slot..=index].rotate_right(1);
             }
         }
 
@@ -11731,7 +11740,14 @@ impl Pool {
                     }
                 };
                 let mut stage_error = None;
-                for (key, payload, payload_checksum, placement) in planned {
+                for (slot, (key, payload, payload_checksum, placement)) in planned.into_iter().enumerate() {
+                    if let Some(birth) = mapping_births.get(slot) {
+                        if key != birth.key || self.raw_member_next_records().get(&birth.member) != Some(&birth.payload_sequence)
+                            || self.next_placement_receipt_generation != birth.receipt_generation
+                        {
+                            return Err(StoreError::InvalidOptions { reason: "mapping leaf moved before append" });
+                        }
+                    }
                     let result = self.put_preflighted_absent_pool_wide(
                         key,
                         payload,
@@ -11806,13 +11822,13 @@ impl Pool {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Some(birth) = shared_root.as_ref().and_then(|root| root.posted_prepare) {
+        if shared_root.as_ref().is_some_and(|root| root.posted_prepare) {
             let inputs = expected_payloads.iter().map(|(&key, &(payload, checksum))| {
                 (expected_receipts.remove(&key).expect("staged or reused receipt"), checksum,
                     payload.to_vec(), newly_staged.contains(&key))
             }).collect();
             self.posted_shared_prepare = Some(Box::new(PostedSharedPrepare {
-                root: shared_root.take().expect("posted shared root"), birth, inputs,
+                root: shared_root.take().expect("posted shared root"), births: mapping_births, inputs,
             }));
             return Ok(Some(PreparedDependencyBatch { placements: Vec::new(), direct_member_frontier: None, shared_root: None }));
         }
@@ -12028,7 +12044,7 @@ impl Pool {
             prepared.push((idx, birth));
         }
         #[cfg(target_os = "linux")]
-        let mut posted_prepare = None;
+        let mut posted_prepare = false;
         if let [(0, birth)] = prepared.as_slice() {
             let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
             let first = starts[&self.device_guid_for_index(0)];
@@ -12039,16 +12055,16 @@ impl Pool {
                 && shared.root.predecessor.as_ref()
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
-            let append_barrier = MappingPhase::start(shared.mapping.is_some(), "append_and_prepare_barrier");
+            let append_barrier = MappingPhase::start(!shared.mappings.is_empty(), "append_and_prepare_barrier");
             #[cfg(target_os = "linux")]
-            let hosted = shared.mapping.is_some() && witness
-                && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"));
+            let hosted = witness && (shared.mappings.len() == 2 || (!shared.mappings.is_empty()
+                && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"))));
             #[cfg(not(target_os = "linux"))]
             let hosted = false;
             #[cfg(target_os = "linux")]
             if hosted {
-                store.post_hosted_mapping_prefix(*birth, &encoded, first, end)?;
-                posted_prepare = shared.mapping.map(SharedMappingBirth::birth);
+                store.post_hosted_mapping_prefix(*birth, &encoded, first, end, shared.mappings.len() == 2)?;
+                posted_prepare = true;
             }
             if !hosted && witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
@@ -12057,7 +12073,7 @@ impl Pool {
             }
             drop(append_barrier);
             if !hosted {
-                let _readback = MappingPhase::start(shared.mapping.is_some(), "readback_raw_prefix");
+                let _readback = MappingPhase::start(!shared.mappings.is_empty(), "readback_raw_prefix");
                 store.verify_raw_checkpoint_prefix(first, end)?;
             }
         } else {
@@ -12230,7 +12246,7 @@ impl Pool {
         if matches!(seal, Ok(false)) {
             return Ok(false);
         }
-        let PostedSharedPrepare { root, birth, inputs } = *self.posted_shared_prepare.take().expect("posted shared prepare");
+        let PostedSharedPrepare { root, births, inputs } = *self.posted_shared_prepare.take().expect("posted shared prepare");
         let bytes = root.bytes.len();
         let result = seal.and_then(|_| {
             for (receipt, _, payload, staged) in &inputs {
@@ -12243,7 +12259,9 @@ impl Pool {
                     return Err(StoreError::InvalidOptions { reason: "hosted prepare changed a reused dependency" });
                 }
             }
-            self.verify_shared_mapping_readback(birth, inputs.iter().map(|(receipt, checksum, ..)| (receipt, *checksum)))?;
+            for birth in births {
+                self.verify_shared_mapping_readback(birth, inputs.iter().map(|(receipt, checksum, ..)| (receipt, *checksum)))?;
+            }
             let [(0, birth)] = root.prepared.as_slice() else { unreachable!("posted singleton"); };
             let birth = *birth;
             self.verify_single_raw_checkpoint(&root.bytes, &root.receipt)?;
@@ -12813,7 +12831,14 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
-        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false)
+        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false, MAX_SHARED_PREPARE_BYTES)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn can_append_combined_mapping_pair(&self, entries: &[(ObjectKey, &[u8])], root_len: usize, protected_data: u64) -> Result<bool> {
+        if !self.can_plan_shared_mapping_pair() { return Ok(false); }
+        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false, MAX_MAPPING_PAIR_PREPARE_BYTES)
     }
 
     /// A cheap hint; the funded refill rechecks all shape and credit rules.
@@ -12843,7 +12868,7 @@ impl Pool {
         let Some(last) = self.checkpoint_refill_last(entries.len()) else {
             return Ok(());
         };
-        if !self.can_append_checkpoint_after_retirement(entries, len, protected_data, None, true)? {
+        if !self.can_append_checkpoint_after_retirement(entries, len, protected_data, None, true, MAX_SHARED_PREPARE_BYTES)? {
             return Ok(());
         }
         *uncertain = true;
@@ -12861,8 +12886,8 @@ impl Pool {
         protected_data: u64,
         retirement: Option<u64>,
         allow_receipt_refill: bool,
+        max_framed_bytes: u64,
     ) -> Result<bool> {
-        const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
         let bounded_combined = retirement.is_none();
@@ -12929,7 +12954,7 @@ impl Pool {
                 sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
             });
             if bodies.saturating_add(receipts)
-                .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
+                .saturating_add(member.payload_append_cost(root_len as u64)) > max_framed_bytes
             {
                 return false;
             }
@@ -13756,21 +13781,69 @@ impl Pool {
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<SharedCheckpointStart> {
         self.start_shared_checkpoint_impl(entries, len, protected_data, inventory_owns_mirror_predecessor,
-            write_started, before_unscoped, &mut encode, None)
+            write_started, before_unscoped, &mut encode, &[])
     }
 
     #[doc(hidden)]
     pub fn plan_shared_mapping_birth(&self, selected: RawCanonicalSelection, key: ObjectKey, bytes: &[u8]) -> Option<SharedMappingBirth> {
+        self.plan_shared_mapping_at(selected, key, bytes, 0)
+    }
+
+    fn plan_shared_mapping_at(&self, selected: RawCanonicalSelection, key: ObjectKey, bytes: &[u8], slot: u64) -> Option<SharedMappingBirth> {
         if self.raw_canonical_selection() != Some(selected) || !self.absent_data_has_no_raw_retirement(key) {
             return None;
         }
-        let first = self.raw_primary_store().raw_member_next_record()?;
+        let first = self.raw_primary_store().raw_member_next_record()?.checked_add(slot.checked_mul(2)?)?;
         Some(SharedMappingBirth { selected, birth: RawDependencyBirth {
             key, member: self.device_guids[0], topology: self.placement_epoch,
             payload_sequence: first, receipt_sequence: first.checked_add(1)?,
-            receipt_generation: self.next_placement_receipt_generation, payload_digest: digest32(bytes),
+            receipt_generation: self.next_placement_receipt_generation.checked_add(slot)?, payload_digest: digest32(bytes),
             payload_checksum: crate::store::checksum64(bytes), payload_len: bytes.len() as u64,
         } })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn can_plan_shared_mapping_pair(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.raw_primary_store().can_post_mapping_prefix()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn plan_second_shared_mapping(&self, first: &SharedMappingBirth, key: ObjectKey, bytes: &[u8]) -> Option<SharedMappingBirth> {
+        let origin = self.raw_primary_store().raw_member_next_record()?;
+        if origin != first.birth.payload_sequence || self.next_placement_receipt_generation != first.birth.receipt_generation
+            || key == first.birth.key || bytes.is_empty() || bytes.len() > 132 * 1024
+        { return None; }
+        self.plan_shared_mapping_at(first.selected, key, bytes, 1)
+    }
+
+    /// Plan two private leaves against one selected root, without reserving or moving it.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn plan_shared_mapping_pair(&self, selected: RawCanonicalSelection, leaves: [(ObjectKey, &[u8]); 2]) -> Option<[SharedMappingBirth; 2]> {
+        let [(first, left), (second, right)] = leaves;
+        if first == second || [left, right].into_iter().any(|bytes| bytes.is_empty() || bytes.len() > 132 * 1024) {
+            return None;
+        }
+        Some([self.plan_shared_mapping_at(selected, first, left, 0)?,
+              self.plan_shared_mapping_at(selected, second, right, 1)?])
+    }
+
+    /// Run one hosted prepare and one selector for both exact mapping leaves.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn start_shared_mapping_pair(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        write_started: &mut bool, mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        pair: &[SharedMappingBirth; 2],
+    ) -> Result<SharedCheckpointStart> {
+        if entries.len() > 64 || !self.has_single_raw_checkpoint_inventory()
+            || !self.raw_primary_store().can_post_mapping_prefix()
+        {
+            return Ok(SharedCheckpointStart::Unchanged);
+        }
+        self.start_checked_mapping_checkpoint(entries, len, protected_data, write_started, &mut encode, pair)
     }
 
     #[doc(hidden)]
@@ -13779,13 +13852,27 @@ impl Pool {
         write_started: &mut bool, mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
         mapping: &SharedMappingBirth,
     ) -> Result<SharedCheckpointStart> {
-        let Some((key, bytes)) = entries.iter().find(|(key, _)| *key == mapping.birth.key) else {
-            return Err(StoreError::InvalidOptions { reason: "mapping leaf missing from shared checkpoint" });
-        };
-        if self.plan_shared_mapping_birth(mapping.selected, *key, bytes).is_none_or(|now| now.birth != mapping.birth) {
-            return Ok(SharedCheckpointStart::Unchanged);
+        self.start_checked_mapping_checkpoint(entries, len, protected_data, write_started, &mut encode, std::slice::from_ref(mapping))
+    }
+
+    fn start_checked_mapping_checkpoint(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        write_started: &mut bool, encode: &mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        mappings: MappingBirths<'_>,
+    ) -> Result<SharedCheckpointStart> {
+        for (slot, plan) in mappings.iter().enumerate() {
+            let mut matching = entries.iter().filter(|(key, _)| *key == plan.birth.key);
+            let Some((key, bytes)) = matching.next() else {
+                return Err(StoreError::InvalidOptions { reason: "mapping leaf missing from shared checkpoint" });
+            };
+            if matching.next().is_some() {
+                return Err(StoreError::InvalidOptions { reason: "repeated mapping leaf in shared checkpoint" });
+            }
+            if self.plan_shared_mapping_at(plan.selected, *key, bytes, slot as u64).is_none_or(|now| now.birth != plan.birth) {
+                return Ok(SharedCheckpointStart::Unchanged);
+            }
         }
-        self.start_shared_checkpoint_impl(entries, len, protected_data, false, write_started, &mut || {}, &mut encode, Some(mapping))
+        self.start_shared_checkpoint_impl(entries, len, protected_data, false, write_started, &mut || {}, encode, mappings)
     }
 
     fn verify_shared_mapping_readback<'a>(
@@ -13812,13 +13899,14 @@ impl Pool {
         write_started: &mut bool,
         before_unscoped: &mut dyn FnMut(),
         encode: &mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-        mapping: Option<&SharedMappingBirth>,
+        mappings: MappingBirths<'_>,
     ) -> Result<SharedCheckpointStart> {
-        let quote = MappingPhase::start(mapping.is_some(), "raw_checkpoint_quote");
+        let quote = MappingPhase::start(!mappings.is_empty(), "raw_checkpoint_quote");
+        let max_bytes = if mappings.len() == 2 { MAX_MAPPING_PAIR_PREPARE_BYTES } else { MAX_SHARED_PREPARE_BYTES };
         #[cfg(target_os = "linux")]
-        if mapping.is_some() && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"))
+        if !mappings.is_empty() && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"))
             && entries.iter().try_fold(0u64, |sum, (_, bytes)| sum.checked_add(bytes.len() as u64))
-                .is_none_or(|len| len > MAX_SHARED_PREPARE_BYTES)
+                .is_none_or(|len| len > max_bytes)
         {
             return Ok(SharedCheckpointStart::Unchanged);
         }
@@ -13857,7 +13945,7 @@ impl Pool {
             });
             let root_bound = store.payload_append_cost(len as u64).saturating_add(receipt);
             let bound = dependency_bound.saturating_add(root_bound);
-            if bound > MAX_SHARED_PREPARE_BYTES || !store.can_share_raw_checkpoint_prefix(bound) {
+            if bound > max_bytes || !store.can_share_raw_checkpoint_prefix(bound) {
                 return Ok(SharedCheckpointStart::Unchanged);
             }
             // The dependency batch does its own exact absent-key plan under
@@ -13891,6 +13979,10 @@ impl Pool {
         if mirror {
             let Some(predecessor) = root.predecessor.as_ref() else { return Ok(SharedCheckpointStart::Unchanged) };
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
+        } else if mappings.len() == 2 && root.predecessor.as_ref()
+            .is_none_or(|prior| prior.epoch != self.placement_epoch)
+        {
+            return Ok(SharedCheckpointStart::Unchanged);
         } else if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
             return Ok(SharedCheckpointStart::Unchanged);
         }
@@ -13905,11 +13997,11 @@ impl Pool {
         let inventory_owns_mirror_predecessor = mirror && inventory_owns_mirror_predecessor
             && root.predecessor.as_ref().is_some_and(|receipt| receipt.epoch == self.placement_epoch);
         let mut attempt = SharedCheckpoint {
-            root, mapping, inventory_owns_mirror_predecessor,
+            root, mappings, inventory_owns_mirror_predecessor,
             encode, write_started, before_unscoped,
         };
         drop(quote);
-        let prepare = MappingPhase::start(mapping.is_some(), "raw_batch_prepare_and_readback");
+        let prepare = MappingPhase::start(!mappings.is_empty(), "raw_batch_prepare_and_readback");
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -13919,11 +14011,11 @@ impl Pool {
             if self.posted_shared_prepare.is_some() {
                 return Ok(SharedCheckpointStart::Posted);
             }
-            let _post = MappingPhase::start(mapping.is_some(), "verify_and_post_selector");
+            let _post = MappingPhase::start(!mappings.is_empty(), "verify_and_post_selector");
             let shared = batch.shared_root.ok_or(StoreError::InvalidOptions {
                 reason: "shared checkpoint did not prepare a root",
             })?;
-            if let Some(mapping) = mapping {
+            for mapping in mappings {
                 self.verify_shared_mapping_readback(mapping.birth, batch.placements.iter().map(|(receipt, checksum)| (receipt, *checksum)))?;
             }
             self.select_shared_checkpoint(indices, shared, before_unscoped)
@@ -16283,6 +16375,7 @@ impl Pool {
                     protected_data,
                     Some(bound),
                     true,
+                    MAX_SHARED_PREPARE_BYTES,
                 )?
             {
                 return Ok(Vec::new());
@@ -41456,6 +41549,103 @@ mod tests {
             // The worker completed the barrier even when the owner declined
             // to install the result. A new owner selects the sealed choice.
             assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(next.as_slice()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a disposable Linux root namespace for the private host socket"]
+    fn posted_mapping_pair_keeps_both_births_under_one_selector() {
+        use std::os::unix::fs::{FileExt, PermissionsExt};
+        use crate::store::{RAW_RECEIPT_SELECTOR_LEN, RAW_RECEIPT_SELECTOR_OFFSETS};
+
+        for bad_readback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let config = regular_file_pool_config(dir.path(), "hosted-mapping-pair", 64 << 20);
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            let old = b"selected predecessor";
+            pool.put(IoClass::Data, root, old).unwrap();
+            pool.sync_all().unwrap();
+            let member = std::fs::File::open(&config.devices[0].path).unwrap();
+            let selectors = || RAW_RECEIPT_SELECTOR_OFFSETS.map(|offset| {
+                let mut bytes = [0; RAW_RECEIPT_SELECTOR_LEN];
+                member.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            });
+            let original = selectors();
+            assert_eq!(original, [original[0]; 3]);
+            let selected = pool.raw_canonical_selection().unwrap();
+            let first = pool.raw_member_next_records();
+            let generation = pool.next_placement_receipt_generation;
+            let left = ObjectKey::from_name(b"first 128 KiB replacement");
+            let right = ObjectKey::from_name(b"second 128 KiB replacement");
+            let a = vec![0x31; 128 << 10];
+            let b = vec![0x52; 128 << 10];
+            let leaves = [(left, a.as_slice()), (right, b.as_slice())];
+            assert!(pool.plan_shared_mapping_pair(selected, [leaves[0]; 2]).is_none());
+            let pair = pool.plan_shared_mapping_pair(selected, leaves).unwrap();
+            let [l, r] = pair.each_ref().map(SharedMappingBirth::birth);
+            assert_eq!((l.payload_sequence, r.payload_sequence), (first[&l.member], first[&l.member] + 2));
+            assert_eq!((l.receipt_generation, r.receipt_generation), (generation, generation + 1));
+            let sealed_root = [l.payload_sequence, r.payload_sequence].map(u64::to_le_bytes).concat();
+            let (release, worker) = crate::store::held_mapping_pair_test_listener(dir.path(), if bad_readback { 1 } else { 2 });
+            let claim = tempfile::tempfile_in(dir.path()).unwrap();
+            rustix::fs::flock(&claim, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+            pool.configure_host_selector(dir.path().into(), claim).unwrap();
+            let mut started = false;
+            let stale = [leaves[0], (right, b"different bytes")];
+            assert_eq!(pool.start_shared_mapping_pair(&stale, sealed_root.len(), 0, &mut started,
+                |_| panic!("a stale leaf must not encode a root"), &pair).unwrap(), SharedCheckpointStart::Unchanged);
+            let excess = vec![0u8; 128 << 10];
+            let oversized = [leaves[0], leaves[1], (ObjectKey::from_name(b"over cap"), &excess)];
+            assert_eq!(pool.start_shared_mapping_pair(&oversized, sealed_root.len(), 0, &mut started,
+                |_| panic!("an oversized pair must not encode a root"), &pair).unwrap(), SharedCheckpointStart::Unchanged);
+            assert!(!started);
+            assert_eq!(pool.raw_member_next_records(), first);
+            assert_eq!(pool.next_placement_receipt_generation, generation);
+            assert_eq!(selectors(), original);
+            assert_eq!(pool.start_shared_mapping_pair(&[leaves[1], leaves[0]], sealed_root.len(), 0,
+                &mut started, |_| sealed_root.clone(), &pair).unwrap(), SharedCheckpointStart::Posted);
+            assert!(started && !pool.try_finish_posted_shared_checkpoint().unwrap());
+            assert_eq!(selectors(), original);
+            assert!(pool.put(IoClass::Data, root, b"competing root").is_err());
+
+            release.send(()).unwrap();
+            pool.wait_posted_shared_checkpoint_ready().unwrap();
+            if bad_readback {
+                crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+                assert!(pool.try_finish_posted_shared_checkpoint().is_err());
+                assert!(pool.mutation_requires_reopen());
+                assert!(pool.posted_shared_checkpoint_completion().is_none());
+                assert_eq!(selectors()[..2], original[..2]);
+            } else {
+                assert!(!pool.try_finish_posted_shared_checkpoint().unwrap());
+                assert_eq!(selectors()[..2], original[..2]);
+                assert_ne!(selectors()[2], original[2]);
+                release.send(()).unwrap();
+                pool.wait_posted_shared_checkpoint_ready().unwrap();
+                assert!(pool.try_finish_posted_shared_checkpoint().unwrap());
+                assert_eq!(selectors(), [selectors()[0]; 3]);
+                assert_ne!(selectors()[0], original[0]);
+            }
+            worker.join().unwrap();
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.read_canonical_root_for_open().unwrap().0.as_deref(),
+                Some(if bad_readback { old.as_slice() } else { sealed_root.as_slice() }));
+            if !bad_readback {
+                for ((key, bytes), birth) in leaves.into_iter().zip([l, r]) {
+                    let (observed, receipt) = cold.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+                    assert_eq!(observed, bytes);
+                    assert_eq!(receipt.generation, birth.receipt_generation);
+                    assert_eq!(cold.raw_receipt_identity_at(key).unwrap().stable_coordinates(),
+                        (birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence));
+                }
+            }
         }
     }
 
