@@ -36988,12 +36988,15 @@ fresh plain regular-file candidates. A swapped name or sync error does
 not publish a receipt; a fresh owner reuses the pending GUID. The
 [remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
 must preserve reads during receipt publication and root reconciliation.
-The three phase-specific FUSE rows now reproduce zero direct reads during
-held receipt sync, live-root reconciliation and fallback rotation, versus
-125 during the payload-sync control. The publication experiment must keep
-the authenticated predecessor available to a fresh open without cloning the
-Pool or widening read authority. Namespace writes stay refused until
-writable reimport. Near-full FUSE now reproduces a separate recovery
+The phase-specific baseline stalled both readers during receipt sync,
+live-root reconciliation and fallback rotation. A private development
+build now completes both readers during the held receipt sync, including
+fresh-handle close through the same local lock tracker. Both root holds
+still stall. See the [matched trace, near-full sweep and owner cuts](../validation/missing-mirror-rebuild/README.md#receipt-publication-prototype).
+The prototype has not landed; live-root and fallback publication still
+need an exact selected read view, including explicit exclusion during
+an uncertain selector. Namespace writes stay refused until writable
+reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
 on the still-mounted live file. The joined-roster receipt check now keeps
 that mount readable, with the old durable roster still selected. A fresh

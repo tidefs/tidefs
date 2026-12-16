@@ -131,6 +131,50 @@ blank-scan and payload controls. The candidate swap and sync-error
 controls also passed. Evidence: `rebuild-parallel-readers-fixture/checks.sha256`,
 SHA-256 `fa48127ba36cf9286e2ef199a045dba3839703b5f208d82eda78f565841fac95`.
 
+### Receipt publication prototype
+
+On VM102, an unstripped development build of `f54b9e057` plus a private
+patch completed 125 pre-opened direct reads and the fresh checked open and
+read during the survivor's receipt `fsync`. The unchanged payload control
+also completed 125 and the fresh read. Both live-root and fallback-root
+holds still completed neither reader. The blank scan and candidate swap
+and sync-error controls passed. Reimport verified the live file, retained
+snapshot and the first new file and directory `fsync`.
+
+During diagnosis, delaying only the fresh handle's close let the older
+prototype complete 125 pre-opened reads. FUSE close performs read-only
+`FLUSH` and releases advisory locks before replying. Both previously
+entered the busy owner; the prototype validates the same handle under the
+admitted read view and uses the same mount-scoped lock tracker. The final
+run did not delay close or change the reader fixture. The predecessor is
+admitted only through ordinary receipt appends and withdrawn before the
+canonical selection; it does not serve through ambiguous selections.
+The root hold stacks put live-root in a content-manifest receipt barrier
+and fallback-root in the dependency barrier before canonical publication.
+Any extension needs a verified predecessor or successor at each of those
+barriers, with admission closed before any unverified selector.
+
+The same executable passed two 17,792 KiB regular-file refusals, both
+missing positions at nine raw-loop capacities, and two intact raw-loop
+controls. Refusals retained exact live and cold reads and the pending
+binding. Larger success rows persisted the first new write. The blank
+and receipt-prefix owner cuts both passed with the original candidate,
+retained snapshot and writable successor. These are process cuts and
+development results, not packaged, kernel-reset or physical-power evidence.
+The raw-loop rows qualify capacity and recovery, not concurrent receipt
+reads on raw devices. The advisory-lock test run reported 27 passes; a
+broader `lock_` filter also matched five unrelated tests that failed
+identically on the unchanged `95863ca2` base.
+
+| VM102 evidence, exact development executable | SHA-256 |
+| --- | --- |
+| `predecessor-fs-build5/build.sha256` | `9925337989240ba4200654c9970c4b4f712ef46e0d7a1090c318a3f8cb5ffd34` |
+| `predecessor-fs-holds5/checks.sha256` | `eb5f2f5f705e24883afbdd0c34f373516999ef00632b31aa530cfc6e5879d385` |
+| `predecessor-fs-floor5/checks.sha256` | `048043b0da3d13e55bbd5bc244991e4b1712099a8a27c0e156466233e1e92710` |
+| `predecessor-fs-cuts5/checks.sha256` | `1352fb77b7fb2ae89f00e5f4ace14583df04949e9afc508aaae075cc0d161549` |
+
+### Capacity and first writable import
+
 Run `foreground.py` with `--near-full --direct-reads` to exercise read
 continuity through tight capacity. The 17,792 KiB members keep an 8 MiB live
 file and a distinct 8 MiB retained snapshot. At 77,824 mounted bytes
