@@ -21694,8 +21694,10 @@ waves. The [userspace decoder trial](../validation/performance/hosted-singleton/
 passed focused recovery checks. The [raw offline checker trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#check-the-selected-page-in-the-raw-offline-diagnostic)
 accepted the authenticated page and refused a damaged newer candidate.
 The [receive trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#preserve-grouped-pages-across-full-and-incremental-receive)
-preserved the exact page across full and incremental receive. Native
-edits, rebake, and mounted publication still need verification before a
+preserved the exact page across full and incremental receive. The
+[exported rebake trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#retain-the-grouped-page-through-exported-singleton-rebake)
+kept the same page and receipt and refused a damaged page before staging.
+Native edits and mounted publication still need verification before a
 writer emits grouped pages.
 
 **Measured — first-file sync waits on root publication.**

@@ -279,3 +279,27 @@ The fixture supplied the pages; no mounted writer emitted them.
 | Focused Linux tests | `e2a6b4089ab6af8654c7bb038020e038ea126fdbc7e357ee830ff35f0a2608a6` |
 | Send/receive Linux suite | `4ab045995da91a6bc68d2ed6a2965a58b41db669abc80b015dfad721bee89301` |
 | Linux test binary | `0c92b67488244a1f459e8950a133f95e4aac51d590d24dcfc93dda5677fdf376` |
+
+
+### Retain the grouped page through exported singleton rebake
+
+The fixture seeded a signed named filesystem on an exported, file-backed
+Linux singleton. The existing bounded rebake moved one content chunk and
+carried the grouped extent-map edge unchanged. A cold read-only import
+verified the page's key, bytes, and exact receipt identity, along with
+both files and the retained snapshot reference. No rebake runtime change
+was needed.
+
+Flipping a byte in the selected page refused the move before staging.
+The append frontier, write count, selected root, and receipt reservation
+were unchanged. Restoring the byte let the same fixture complete the
+move. The signed rebake filter passed 20 tests. It skipped one existing
+case that requires an injected staging `fdatasync` error. This was an
+exported Pool test, not a mounted grouped write or power-loss test.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Exported singleton fixture | `55ea73e8693fb6cb6484c64ad3471d21b44f45e4` |
+| Focused Linux test | `7359771dc0afdf9bd9927c3beef103c125f705d3603cc932e3080cb4b0e128e7` |
+| Signed rebake Linux tests | `c605ac1897846d8f73f6bc2f82a1b1c8a021eae57e921e80e7e382768e277cef` |
+| Linux test binary | `25705afae803edc50a97e363171a7c956db27877d72affd8111c3c847799caec` |
