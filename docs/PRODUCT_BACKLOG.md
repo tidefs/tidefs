@@ -64111,13 +64111,37 @@ the exact-observation assumption; it did not verify Rust or Linux I/O.
 | Existing-range comparison | `5decf66a3c2072708d21ad622ccb2c3bac8ce7b7f24f904326c1780944f3d8d5` |
 | Native lower-I/O failure | `80a2fb7e077aeb0be2ac435fcad7c2381357f959f4414c8af2cdfa14eaa8055d` |
 
-**Taken — session three, fresh authenticated frame comparison on standalone ublk.**
-Cut warm 4 KiB hashing cost under real `block attach` without changing the
-writer or what the device reads and checks. Test a bounded byte comparison
-against a previously authenticated raw allocation; a different or incomplete
-fresh observation must not return cached data. Require exact range reads,
-late-body and envelope refusal, and a matched OpenZFS comparison. This does
-not cover mounted ublk, cache-only reads, new records, or recovery changes.
+**Measured — no authenticated-frame cache on standalone ublk.** The
+prototype retained a bounded copy of a verified allocation and compared
+it with a fresh full frame after checking the selected receipt. It did
+not return retained bytes. On Linux 7.3.8, median 4 KiB throughput rose
+from 4,899 to 5,319 IOPS; p95 was unchanged (251 to 252 µs). Median
+128 KiB throughput was 3,015 versus 2,972 IOPS (393 versus 395 µs p95).
+With the allocation primed, both arms returned `EIO` without changing the
+4 KiB caller buffer after live corruption of an unrequested data page
+or the integrity trailer. Both read exact bytes after restoration and
+reattach. A separate prior-arm scatter check saw the expected `EIO` and
+unchanged buffer, but kernel output broke the serial restore handshake;
+that run did not finish. The candidate scatter check finished.
+
+On Linux 7.0.0-44 with OpenZFS 2.4.1 on the same guest kernel:
+
+| Carrier | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| TideFS ublk with frame comparison | 4,402 / 289 µs | 2,645 / 454 µs |
+| OpenZFS zvol | 22,293 / 74 µs | 4,052 / 324 µs |
+
+Timed reads were exact; ublk spread exceeded 5%. The small throughput
+win with unchanged p95 does not justify retaining about 4 MiB of frames
+per eligible Store. No runtime, format or verification change landed.
+Another warm byte cache does not address the remaining carrier gap.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Linux 7.3.8 frame comparison console, prior | `7457c0693b3000167124d51a27b07787ad8e58c35bd2c902739d4e421dfab20b` |
+| Linux 7.3.8 frame comparison console, candidate | `ad0b671e29feb37e1efad30ca0d54f4b77e0ef44538fb074c1dc6c1c3d34bdb8` |
+| Matched Linux 7.0.0-44 console | `9f7cf9b5dc9e0cd0821e7ee099fb409dbb89b721b633c5e5a7669dc9398ea356` |
+| Matched run timings | `f2aa5ebc6529f32b0aef6f3d26465417806536ea237dc4486e611d51f2345244` |
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
