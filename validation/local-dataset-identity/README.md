@@ -471,6 +471,16 @@ CLI SHA-256: `0d3fc21a293fb647836bc56aa59d543e49799f352420b1aad9e14b98daea4d30`.
 
 ### Bounded discovery outside the owner lock
 
+The private LZ4 regression (`92c3f23b18`, `55bb73145f`) wrote three
+direct compressed chunks with their matching encoded checksums and receipt
+generations in a signed inline descriptor. The previous worker selected
+none. After the change, the mounted-owner test retired the two unchanged
+pairs after writable reopen and kept the byte-identical newer receipt.
+A second reopen verified both retirements and kept the retired root,
+descriptor and unrelated control. The plain-chunk and stale-descriptor
+tests also passed. This did not measure mounted refill or establish
+ownership of writes outside the signed descriptor.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched

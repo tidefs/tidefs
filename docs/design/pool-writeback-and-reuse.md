@@ -1754,6 +1754,15 @@ the replacement, retired root, file descriptor, and control file readable.
 This file-backed test exercises the mounted worker, not a FUSE refill run.
 It leaves queue, metadata, dedup, and unqueued births pending.
 
+The private LZ4 follow-up found exact ownership for another narrow case
+without changing receipt format. A signed inline descriptor still binds
+the encoded frame and receipt generation. The detached worker checks
+those same identities, then expands only to the signed length (at most
+256 KiB). Each wave charges the larger of framed reads and decoded bytes
+per row within its existing 1 MiB budget. A reissued receipt still does
+not inherit that authority. This does not discover untagged abandoned
+writes and leaves Zstd and dedup redirects outside the trial.
+
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
 two for the envelope. Before selecting a plan, the worker compares the
