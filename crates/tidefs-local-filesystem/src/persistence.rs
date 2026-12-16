@@ -1936,6 +1936,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     // Cold publication binds each map to this transaction; a mounted
     // successor may retain the exact map from its authenticated predecessor.
     let extent_maps = state.extent_maps.lock().unwrap();
+    let quote_small_maps = prior_manifest.is_some() && !receive_extent_maps
+        && std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some();
+    let (mut quote_count, mut quote_total, mut quote_max) = (0, 0, 0);
     for (&inode_id, extent_map) in extent_maps.iter() {
         let Some(inode) = state.inodes.get(&inode_id) else {
             continue;
@@ -1961,6 +1964,11 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
         let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
         if !retained {
+            if quote_small_maps && encoded.pages.is_empty() {
+                quote_count += 1;
+                quote_total += encoded.root.len();
+                quote_max = quote_max.max(encoded.root.len());
+            }
             if !receive_extent_maps { crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id); }
             if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
         }
@@ -1986,6 +1994,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
     }
     drop(extent_maps);
+    if quote_small_maps {
+        eprintln!("QA checkpoint-gate inline_maps={quote_count} inline_map_body_bytes={quote_total} largest_inline_map={quote_max}");
+    }
 
     let superblock = SuperblockRecord {
         next_inode_id: state.next_inode_id_raw(),
