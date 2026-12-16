@@ -7138,6 +7138,11 @@ not. Preserve the historical envelope until dependent records have settled,
 or retain equivalent durable evidence before retiring it. No retirement
 authority changed in this inspection.
 
+**Taken — snajpagent a013, preserve historical manifests across partial detached reclaim.**
+Withdraw the private worker's manifest-first retirement rule until it can
+prove that all dependent queue records have settled. Verify the signed
+history and remaining debt after reopen; do not broaden retirement.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
