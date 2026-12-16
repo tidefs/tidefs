@@ -1592,6 +1592,22 @@ coverage, or disagrees with full status at quiescence. Measure CLI
 latency separately from the lock boundary; do not infer foreground
 read gains from this status change.
 
+### Copy charges without computing eviction pressure
+
+Mounted cache status needs each dataset key and its positive charge.
+Copy those fields under the governor lock, then sort the owned rows
+by key after releasing the lock. The narrow query captures its rows,
+limits, and host admission under one nonblocking acquisition. Keep
+its total equal to the sum of partition charges, not the category
+counter, which can include unpartitioned use. Full status can use
+the same charge rows. Admission and pressure callers still use their
+existing pressure calculations.
+
+Compare the rows against the old pressure projection, including empty
+and unpartitioned use. Confirm the lock refusal and mounted JSON fields
+through attach, detach, and retirement. Measure the copied projection's
+lock time separately from the query and foreground reads.
+
 ### Show the coverage of the Pool GETATTR sample
 
 `pool status --json` reports `mounted_inode_cache.getattr_sampling`

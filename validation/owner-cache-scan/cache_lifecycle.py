@@ -102,6 +102,23 @@ def read(file, body, repeats=0):
             read_from(fd, body)
 
 
+def unmount(pool, target, *, expect_drain=False):
+    command = [pool.cli, 'fs', 'umount', target]
+    deadline = monotonic() + 10
+    while True:
+        result = sp.run(command, env=pool.env, text=True, capture_output=True, timeout=30)
+        if result.returncode == 0:
+            assert not expect_drain, result
+            return
+        assert result.returncode == 1, result
+        draining = 'was detached but its carrier is still draining;' in result.stderr
+        if draining and expect_drain:
+            return
+        busy = 'live Pool owner busy; retry filesystem unmount' in result.stderr
+        assert (busy or draining) and monotonic() < deadline and pool.owner.poll() is None, result
+        sleep(.025)
+
+
 def detach_with_reader(pool, child, target, body, dataset, uuid):
     with (child / 'payload').open('rb', buffering=0) as reader:
         fd = reader.fileno()
@@ -113,9 +130,7 @@ def detach_with_reader(pool, child, target, body, dataset, uuid):
         root = activity(1, 1)
         view(pool, 'child path detached', 2, 3, 2, {ROOT: root, dataset: activity(2, 1)}, uuid)
         read_from(fd, body)
-        args = [pool.cli, 'fs', 'umount', target]
-        refusal = sp.run(args, env=pool.env, text=True, capture_output=True, timeout=30)
-        assert refusal.returncode == 1 and 'was detached but its carrier is still draining;' in refusal.stderr, refusal
+        unmount(pool, target, expect_drain=True)
         view(pool, 'child close refused', 2, 4, 2, {ROOT: root, dataset: activity(3, 1)}, uuid)
         read_from(fd, body)
         view(pool, 'reader still served', 2, 5, 2, {ROOT: root, dataset: activity(4, 1)}, uuid)
@@ -161,17 +176,17 @@ def run(cli, scratch, detached_drain):
         if detached_drain:
             detach_with_reader(pool, child, target, child_body, dataset, uuid)
             extra_hits = 2
-        pool.ctl('fs', 'umount', target)
+        unmount(pool, target)
         view(pool, 'child retired', 1, 3 + extra_hits, 2, {ROOT: primary}, uuid)
         pool.ctl('fs', 'mount', target, child, '--read-only')
         view(pool, 'child reattached empty', 2, 3 + extra_hits, 2, {ROOT: primary}, uuid)
         read(child / 'payload', child_body, repeats=1)
         view(pool, 'child refilled', 2, 4 + extra_hits, 3, {ROOT: primary, dataset: activity(1, 1)}, uuid)
-        pool.ctl('fs', 'umount', target)
+        unmount(pool, target)
         view(pool, 'child retired again', 1, 4 + extra_hits, 3, {ROOT: primary}, uuid)
         view(peer, 'peer unchanged', 1, 3, 1, peer_active, peer_uuid)
 
-        pool.ctl('fs', 'umount', pool.name + '/root')
+        unmount(pool, pool.name + '/root')
         view(pool, 'no live mounts', 0, 4 + extra_hits, 3, {}, uuid)
         pool.export()
         status(pool, unavailable=True)

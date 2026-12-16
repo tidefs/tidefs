@@ -32967,9 +32967,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, shorten the mounted cache charge snapshot.**
-Copy only charged bytes while holding the budget lock and sort afterward.
-Check lock time and quiescent full and cache-only status fields.
+**Copy cache charges without computing pressure under the lock.**
+The [charge snapshot comparison](../validation/owner-cache-scan/README.md#measure-cache-charge-snapshot-lock-time)
+cut median lock hold time from 25.02 to 2.30 µs with 128 charged
+partitions. Full and cache-only status kept their existing fields and
+lifetime totals in the paired FUSE trials. This is a lock measurement,
+not an application read speedup.
 
 **Cache status follows the FUSE carrier through detach and drain.**
 The [detached-reader check](../validation/owner-cache-scan/README.md#check-a-detached-cache-with-an-open-reader)

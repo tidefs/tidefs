@@ -4330,7 +4330,7 @@ fn read_cache_status_json(
     used: u64,
     limit: u64,
     dataset_limit: u64,
-    rows: &[tidefs_cache_core::governor::GovernorPartitionPressureState],
+    rows: &[tidefs_cache_core::governor::GovernorPartitionCharge],
 ) -> serde_json::Value {
     let stats = report.and_then(|report| report.reads.as_ref());
     let datasets: Vec<_> = rows.iter().map(|row| {
@@ -4397,7 +4397,7 @@ fn pool_status(
             // The same owner turn keeps manifest install/eviction from racing
             // either the observed slot or the governor's dataset rows.
             let buffered_manifest = owner.buffered_read_manifest_charge();
-            let data_rows = budget.partition_pressure_states(DataCache);
+            let data_rows = budget.partition_charges(DataCache);
             (
                 owner.pool_topology_status(),
                 owner.mutation_requires_reopen(),
@@ -4406,7 +4406,7 @@ fn pool_status(
                 Some(budget.clone()),
                 Some(owner.inode_arc_stats()),
                 data_rows,
-                budget.partition_pressure_states(InodeState),
+                budget.partition_charges(InodeState),
                 buffered_manifest,
                 owner.pool_runtime().volume_reclaim_debt(),
             )

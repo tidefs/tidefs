@@ -274,6 +274,15 @@ pub struct GovernorPartitionPressureState {
     pub shared_unused_bytes: u64,
 }
 
+/// Positive charge for one dataset, without derived pressure fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GovernorPartitionCharge {
+    /// Dataset whose charge was sampled.
+    pub partition: BudgetPartitionKey,
+    /// Charged bytes in the selected category.
+    pub used: u64,
+}
+
 /// Single observation of mounted data-cache charges, without waiting for admission.
 #[derive(Debug)]
 pub struct MountedReadCacheCharges {
@@ -286,7 +295,7 @@ pub struct MountedReadCacheCharges {
     /// Host RAM admission state.
     pub host_admission: &'static str,
     /// Positive charge rows sorted by dataset identity.
-    pub datasets: Vec<GovernorPartitionPressureState>,
+    pub datasets: Vec<GovernorPartitionCharge>,
 }
 
 /// Read-only usage and pressure snapshot for one budget partition.
@@ -1527,21 +1536,39 @@ impl Governor {
         Self::partition_pressure_states_locked(&self.inner.lock().unwrap(), category)
     }
 
+    /// Capture positive partition charges for a category and sort by dataset identity.
+    #[must_use]
+    pub fn partition_charges(&self, category: BudgetCategory) -> Vec<GovernorPartitionCharge> {
+        let mut rows = Self::partition_charges_locked(&self.inner.lock().unwrap(), Self::category_index(category));
+        Self::sort_partition_charges(&mut rows);
+        rows
+    }
+
     /// Try the mounted read-cache ledger once. None is not a zero charge.
     #[must_use]
     pub fn try_mounted_read_cache_charges(&self) -> Option<MountedReadCacheCharges> {
         let inner = self.inner.try_lock().ok()?;
-        let category = BudgetCategory::DataCache;
-        let idx = Self::category_index(category);
-        let datasets = Self::partition_pressure_states_locked(&inner, category);
+        let idx = Self::category_index(BudgetCategory::DataCache);
+        let mut datasets = Self::partition_charges_locked(&inner, idx);
+        let limit = inner.category_configs[idx].cap;
+        let dataset_limit = Self::partition_protected_limit_locked(&inner, idx);
+        let host_admission = Self::mounted_read_cache_host_status_locked(&inner);
+        drop(inner);
+        Self::sort_partition_charges(&mut datasets);
+        // Unlike the category counter, dataset rows exclude unpartitioned use.
         let used = datasets.iter().map(|row| row.used).sum();
-        Some(MountedReadCacheCharges {
-            used,
-            limit: inner.category_configs[idx].cap,
-            dataset_limit: Self::partition_protected_limit_locked(&inner, idx),
-            host_admission: Self::mounted_read_cache_host_status_locked(&inner),
-            datasets,
-        })
+        Some(MountedReadCacheCharges { used, limit, dataset_limit, host_admission, datasets })
+    }
+
+    fn partition_charges_locked(inner: &GovernorInner, idx: usize) -> Vec<GovernorPartitionCharge> {
+        inner.partitions.iter().filter_map(|(&partition, state)| {
+            let used = state.categories[idx].used;
+            (used > 0).then_some(GovernorPartitionCharge { partition, used })
+        }).collect()
+    }
+
+    fn sort_partition_charges(rows: &mut [GovernorPartitionCharge]) {
+        rows.sort_unstable_by_key(|row| *row.partition.as_bytes());
     }
 
     fn partition_pressure_states_locked(
@@ -2406,6 +2433,33 @@ mod tests {
         assert_eq!(charges.used, 0);
         assert_eq!(charges.limit, governor.category_cap(BudgetCategory::DataCache));
         assert!(charges.datasets.is_empty());
+    }
+
+    #[test]
+    fn mounted_charge_rows_match_pressure_without_counting_unpartitioned_use() {
+        let governor = Governor::mounted_read_cache_with_limit(32 << 20);
+        let category = BudgetCategory::DataCache;
+        let first = BudgetPartitionKey::from_bytes([1; 16]);
+        let last = BudgetPartitionKey::from_bytes([9; 16]);
+        governor.admit_for_partition(last, category, 8192).unwrap();
+        governor.admit_for_partition(first, category, 4096).unwrap();
+        let _unpartitioned = governor.admit(category, 2048).unwrap();
+        governor.admit_for_partition([2; 16].into(), BudgetCategory::InodeState, 1024).unwrap();
+        let expected = vec![
+            GovernorPartitionCharge { partition: first, used: 4096 },
+            GovernorPartitionCharge { partition: last, used: 8192 },
+        ];
+        let charges = governor.try_mounted_read_cache_charges().unwrap();
+        assert_eq!(charges.datasets, expected);
+        assert_eq!(charges.used, 12288);
+        assert_eq!(governor.total_used(), 15360);
+        for category in [category, BudgetCategory::InodeState] {
+            let old: Vec<_> = governor.partition_pressure_states(category).into_iter()
+                .map(|r| GovernorPartitionCharge { partition: r.partition, used: r.used }).collect();
+            assert_eq!(governor.partition_charges(category), old);
+        }
+        governor.release_for_partition(first, category, 4096);
+        assert_eq!(governor.try_mounted_read_cache_charges().unwrap().datasets, expected[1..]);
     }
 
     use super::*;

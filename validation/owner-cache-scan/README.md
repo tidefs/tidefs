@@ -664,6 +664,36 @@ stayed at five until the next read. Each run also checked a separate
 Pool and verified all three files after read-only reimport.
 
 
+### Measure cache charge snapshot lock time
+
+Pool status needs the dataset key and retained bytes. The governor now
+copies those fields and sorts them after releasing the ledger lock. It
+no longer computes per-dataset pressure to render charges. Cache-only
+status still captures its limits and host admission in the same lock
+acquisition as its charges.
+
+An optimized governor test on Linux `7.0.0-44-generic` compared the old
+pressure projection with the new charge projection. It allocated 64 KiB
+per partition in each group and alternated which path ran first in eight
+rounds of 4,096 snapshots per path. Timing starts after lock acquisition
+and ends before guard release. Both paths use the same ledger. Values
+are medians of the eight per-round percentiles, in microseconds.
+
+| Charged partitions | Previous p50 / p95 | Charge-only p50 / p95 |
+| --- | ---: | ---: |
+| 1 | 0.90 / 2.66 | 0.77 / 2.27 |
+| 16 | 3.47 / 7.15 | 1.22 / 2.27 |
+| 128 | 25.02 / 37.78 | 2.30 / 3.24 |
+
+Three paired runs of `cache_lifecycle.py --detached-drain` used
+`tidefs/tidefs@0c4f748185` as the control. Both builds agreed on
+activity, coverage, residency, and charge in 90 quiescent full and
+cache-only comparisons. Each run checked the drain refusal and verified
+three files after read-only reimport. The 128-partition result is from
+the governor test, not a 128-mount run. It does not measure CLI latency
+or foreground read throughput.
+
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`

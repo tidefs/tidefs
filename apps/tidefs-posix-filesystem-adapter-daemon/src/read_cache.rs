@@ -845,7 +845,7 @@ impl ReadCacheReport {
     // uncharged sections against the same snapshot used for dataset rows.
     fn without_charge<'a>(
         &'a self,
-        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionCharge],
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.by_dataset.iter().filter_map(move |(key, sample)| {
             charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
@@ -855,14 +855,14 @@ impl ReadCacheReport {
 
     pub(crate) fn uncharged_history<'a>(
         &'a self,
-        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionCharge],
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.without_charge(charges).filter(|(_, sample)| sample.in_uncharged_history())
     }
 
     pub(crate) fn uncharged_activity<'a>(
         &'a self,
-        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionCharge],
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.without_charge(charges).filter(|(_, sample)| {
             !sample.in_uncharged_history() && sample.activity != ReadCacheStats::default()
@@ -3213,7 +3213,7 @@ mod tests {
         let category = BudgetCategory::DataCache;
         let charged = BudgetPartitionKey::from_bytes([1; 16]);
         governor.admit_for_partition(charged, category, 4096).unwrap();
-        let charges = governor.partition_pressure_states(category);
+        let charges = governor.partition_charges(category);
         let mut report = ReadCacheReport::default();
         for (byte, hits, hints) in [(1, 1, 0), (2, 2, 1), (3, 3, 0), (4, 0, 0)] {
             let mut sample = ReadCacheSample { dataset: Some([byte; 16].into()), ..ReadCacheSample::default() };

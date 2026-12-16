@@ -2423,3 +2423,29 @@ Qed.
 
 Print Assumptions cache_only_missing_registry_or_ledger_refuses.
 Print Assumptions cache_only_reports_no_partial_mount_total.
+
+(* The governor owns the captured ledger. Rendering may reorder these
+   rows, but must not reread pressure or substitute unpartitioned use. *)
+From Stdlib Require Import Sorting.Permutation.
+
+Definition positive_charge (row : nat * nat) := 0 <? snd row.
+Definition charge_rows (ledger : list (nat * nat)) := filter positive_charge ledger.
+
+Theorem positive_charge_projection_matches_pressure (pressure : (nat * nat) -> nat)
+    (ledger : list (nat * nat)) :
+  map fst (filter (fun row => positive_charge (fst row))
+                  (map (fun row => (row, pressure row)) ledger)) = charge_rows ledger.
+Proof.
+  induction ledger as [|row ledger IH]; simpl; [reflexivity|].
+  unfold charge_rows in *. simpl. destruct (positive_charge row); simpl; now rewrite IH.
+Qed.
+
+Definition sum_charge (rows : list (nat * nat)) : nat :=
+  fold_right (fun row total => snd row + total) 0 rows.
+
+Theorem sort_after_charge_capture_preserves_total captured ordered :
+  Permutation captured ordered -> sum_charge captured = sum_charge ordered.
+Proof. intro H. induction H; simpl; lia. Qed.
+
+Print Assumptions positive_charge_projection_matches_pressure.
+Print Assumptions sort_after_charge_capture_preserves_total.
