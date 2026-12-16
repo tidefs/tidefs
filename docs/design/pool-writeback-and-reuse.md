@@ -2028,6 +2028,12 @@ adds 108 bytes per certified row, plus a two-byte count, and caps the
 number of certificates at 128. It does not authorize reclaim for an
 uncertified key or let the worker drop the retained queue or root.
 
+The private maintenance publisher checks carried certificates against the
+currently selected index before writing. It accepts a subset of those
+exact bytes, not a certificate recovered from a historical index. This
+separates maintenance from issuance; the semantic checkpoint path still
+trusts the filesystem encoder to issue certificates correctly.
+
 Keep the detached row and frontier until the worker can account for the
 graph and queue and establish that no live receipt depends on that frontier.
 Do not scan the whole member under the Pool owner to prove this. A bounded

@@ -619,6 +619,14 @@ new receipt after discovery prevented plan selection. Cold reopen
 preserved the selected index, its newer receipt, and all three chunk
 pairs. The page-rewrite refusal and delayed-destroy control still passed.
 
+At private revision `cc2a9641ce`, both queue-maintenance entry points
+rejected reuse of the exact prior index after a queue-only publication
+removed one certificate. Neither rejection advanced the append frontier
+or changed the selected index. Normal re-add without the old certificate
+still succeeded. Cold destroy retired only the continuously certified,
+unchanged pair and preserved the two others. This tests maintenance,
+not certificate issuance by a semantic checkpoint writer.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
