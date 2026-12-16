@@ -32986,9 +32986,11 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, check owner-cache eviction on writable close.**
-Compare a clean writer close with read-only close and write publication
-on the mounted noatime FUSE owner.
+**Keep clean daemon data after a local buffered writer closes.**
+The [mounted close comparison](../validation/owner-cache-scan/README.md#check-owner-cache-retention-after-a-writable-close)
+turned eight reopen misses into hits after clean closes and synced
+overwrites. Dirty and resized files still missed, and all 40 file
+comparisons after reimport passed. This does not close the OpenZFS gate.
 
 **Copy cache charges without computing pressure under the lock.**
 The [charge snapshot comparison](../validation/owner-cache-scan/README.md#measure-cache-charge-snapshot-lock-time)

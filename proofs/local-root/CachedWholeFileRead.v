@@ -2449,3 +2449,25 @@ Proof. intro H. induction H; simpl; lia. Qed.
 
 Print Assumptions positive_charge_projection_matches_pressure.
 Print Assumptions sort_after_charge_capture_preserves_total.
+
+(* Close has no new source of bytes. It can keep an already-current
+   copy only when the carrier and close outcome allow it. *)
+Definition writer_close_copy eligible clean linked released (resident : option (list nat)) :=
+  if eligible && clean && linked && released then resident else None.
+
+Theorem writer_close_retains_only_current eligible clean linked released authoritative resident payload :
+  (forall bytes, resident = Some bytes -> bytes = authoritative) ->
+  writer_close_copy eligible clean linked released resident = Some payload ->
+  payload = authoritative /\ clean = true /\ linked = true /\ released = true.
+Proof.
+  unfold writer_close_copy.
+  destruct eligible, clean, linked, released; simpl; intros Current Close;
+    try discriminate; auto.
+Qed.
+
+Theorem uncertain_writer_flush_discards_copy resident :
+  writer_close_copy true true true false resident = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions writer_close_retains_only_current.
+Print Assumptions uncertain_writer_flush_discards_copy.

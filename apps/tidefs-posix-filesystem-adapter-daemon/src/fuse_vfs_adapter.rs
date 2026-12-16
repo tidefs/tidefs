@@ -4181,6 +4181,18 @@ impl FuseVfsAdapter {
             && (open_flags & libc::O_ACCMODE as u32) == libc::O_RDONLY as u32
     }
 
+    fn may_retain_on_writer_close(&self, open_flags: u32) -> bool {
+        cfg!(target_os = "linux")
+            && self.local_read_retention == LocalReadRetention::Daemon
+            && !self.read_only
+            && !self.writeback_cache_enabled
+            && !self.force_direct_io
+            && !self.guest_transport
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+            && open_flags & (libc::O_DIRECT | libc::O_TRUNC) as u32 == 0
+            && matches!(open_flags_allow_write(open_flags), Ok(true))
+    }
+
     fn active_read_atime_policy(&self) -> bool {
         !self.read_only && self.timestamp_policy != TimestampPolicy::NoAtime
     }
@@ -7707,6 +7719,8 @@ impl FuseVfsAdapter {
         } else {
             Ok(())
         };
+        let unchanged = matches!(flush_result, Ok(tidefs_vfs_engine::FlushEffect::Unchanged))
+            && release_result.is_ok();
         let flushed = flush_result.and_then(|effect| {
             release_result?;
             if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
@@ -7719,6 +7733,11 @@ impl FuseVfsAdapter {
             self.writeback_cache_stats.lock().unwrap().record_flush();
             Ok(())
         });
+        if self.may_retain_on_writer_close(efh.open_flags) && !unchanged {
+            // RELEASE may follow even when FLUSH failed. It cannot make
+            // an uncertain copy safe or admit a revoked in-flight fill.
+            self.invalidate_read_cache_entry(ino);
+        }
         drop(write_cache_reconciliation_guard);
 
         // A failed flush still closes the descriptor. Release its POSIX
@@ -8730,7 +8749,7 @@ impl FuseVfsAdapter {
         let kernel_only = self.local_read_retention == LocalReadRetention::OfflineSnapshot;
         #[cfg(not(target_os = "linux"))]
         let kernel_only = false;
-        let (keep_cache, release_read_open_flags) = {
+        let (keep_cache, buffered_writer, release_read_open_flags) = {
             let fht = self.file_handles.lock().unwrap();
             match fht.handles.get(&fh) {
                 Some(handle) => (
@@ -8739,9 +8758,11 @@ impl FuseVfsAdapter {
                             handle.engine_handle.open_flags,
                             handle.fuse_open_flags,
                         ),
+                    handle.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
+                        && self.may_retain_on_writer_close(handle.engine_handle.open_flags),
                     Some(handle.engine_handle.open_flags),
                 ),
-                None => (false, None),
+                None => (false, false, None),
             }
         };
 
@@ -8769,7 +8790,9 @@ impl FuseVfsAdapter {
                 (fht.open_ref_count(ino) == 0, false)
             }
         };
-        if !keep_cache && !last_unlinked {
+        let clean_writer = buffered_writer && removed_registered_handle && !last_unlinked
+            && release_error.is_none() && !self.inode_has_dirty_owners(ino);
+        if !keep_cache && !last_unlinked && !clean_writer {
             if let Ok(mut cache) = self.page_cache.lock() {
                 cache.evict_inode(ino);
             }
@@ -8842,7 +8865,8 @@ impl FuseVfsAdapter {
             }
         }
         self.reconcile_writeback_inode_cache(ino);
-        if !self.inode_has_dirty_owners(ino) {
+        let still_dirty = self.inode_has_dirty_owners(ino);
+        if !still_dirty {
             self.writeback_cache.lock().unwrap().invalidate(ino);
         }
 
@@ -8893,8 +8917,12 @@ impl FuseVfsAdapter {
             Self::emit_open_lifecycle_observation(OpenLifecycleObservation::released(ino, fh, efh));
         }
 
-        // flags are recorded for observability; the adapter does not
-        // alter release semantics based on open flags at this layer.
+        if clean_writer && (release_error.is_some() || still_dirty) {
+            self.invalidate_read_cache_entry(ino);
+        }
+
+        // Request flags are recorded for observability. Retention uses
+        // the registered handle, not flags supplied at release.
         let _ = flags;
 
         release_error.map_or(Ok(()), Err)
@@ -43137,6 +43165,44 @@ mod tests {
             .dispatch_write(&ctx, inode.get(), open.adapter_fh, 0, &[], 0)
             .expect("zero-length write");
         assert_eq!(written, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_writer_close_fences_a_failed_or_uncertain_flush_and_failed_release() {
+        let ctx = root_ctx();
+        for (flush, expected) in [(Some(Errno::EIO), Err(Errno::EIO)), (None, Ok(()))] {
+            let engine = AclMockEngine::new()
+                .with_root(1)
+                .with_attr(0, 0, 0o666)
+                .with_no_acl()
+                .with_open_ok();
+            // The default engine projection marks a successful flush uncertain.
+            let engine = match flush {
+                Some(error) => engine.with_flush_error(error),
+                None => engine.with_flush_ok(),
+            };
+            let mut adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+                .with_local_read_cache_retention(false)
+                .with_timestamp_policy(TimestampPolicy::NoAtime)
+                .with_writeback_cache_disabled();
+            let open = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDWR as u32).unwrap();
+            assert_eq!(open.open_flags & fuser::consts::FOPEN_KEEP_CACHE, 0);
+            let cache = Arc::clone(&adapter.page_cache);
+            let late = FillTicket::reserve(&cache, 1).unwrap();
+            adapter.page_cache.lock().unwrap().insert(1, b"old!", 0);
+            assert_eq!(adapter.dispatch_flush(&ctx, 1, open.adapter_fh, 0), expected);
+            late.install(None, b"old!");
+            assert!(adapter.page_cache.lock().unwrap().get(1).is_none());
+
+            // A new fill can succeed after that flush, but a failed
+            // release must evict it and revoke any still pending fill.
+            let late = FillTicket::reserve(&cache, 1).unwrap();
+            adapter.page_cache.lock().unwrap().insert(1, b"new!", 0);
+            assert_eq!(adapter.dispatch_release(1, open.adapter_fh, 0, None, false), Err(Errno::ENOSYS));
+            late.install(None, b"new!");
+            assert!(adapter.page_cache.lock().unwrap().get(1).is_none());
+        }
     }
 
     #[test]

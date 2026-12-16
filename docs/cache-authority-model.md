@@ -940,6 +940,25 @@ The Pool reports the number of pending workers. Closing a handle waits
 for its own replies; unmount drains both slots. Writable buffered reads
 stay inline.
 
+### Keep clean daemon copies across writable close
+
+A linked local buffered file with no pending dirty ownership does not
+need a cache refill merely because its writable descriptor closed.
+Keep an existing daemon copy after successful release on the Linux
+local noatime path without writeback caching. Do not retain kernel
+pages or admit a copy at close. Check dirtiness under the inode's
+existing write reconciliation guard. A failed or uncertain flush
+invalidates that inode's derived data and pending fills. A dirty
+close, failed release, direct or truncating open, and orphan cleanup
+keep the conservative path. Writes and resize keep their existing
+publication rules. A small synced overwrite can retain the refreshed
+copy. Resize cannot preserve an old EOF.
+
+Compare the next read after confirmed FUSE release on writable mounts.
+Check clean and dirty close, synced overwrite, resize, exact reopen
+bytes, and durability after read-only reimport. Do not infer changed
+kernel caching, durability, or cross-filesystem parity from an owner hit.
+
 ### Revalidate a writable mount's pinned read at completion
 
 The fixed-view worker can also serve explicit `O_DIRECT` reads on a

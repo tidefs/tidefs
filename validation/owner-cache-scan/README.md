@@ -694,6 +694,44 @@ the governor test, not a 128-mount run. It does not measure CLI latency
 or foreground read throughput.
 
 
+### Check owner cache retention after a writable close
+
+Use `writer_close.py` in the [private mount namespace](#run-the-workload)
+to compare the previous policy with retention on the local Linux
+`noatime` FUSE path. The fixture warms one 128 KiB file. It waits for the
+kernel trace to confirm a successful FUSE `RELEASE`, checks the charge,
+then reopens and reads through EOF with page-drop advice. It checks the
+file again after read-only reimport.
+
+```sh
+python3 -B validation/owner-cache-scan/writer_close.py CONTROL SCRATCH --candidate TIDEFSCTL
+```
+
+Four paired rounds on Linux `7.0.0-44-generic` used the build from the
+`tidefs/tidefs@7976d377e8` cache charge comparison as the control. Every
+reopen read matched the expected bytes and EOF. All 40 files
+matched on reimport. A retained 128 KiB copy charged 131,260 bytes
+including tables. The dirty copy could disappear before release when
+a flush changed the engine view or could not confirm it was unchanged.
+
+The table gives hits out of four reopens and the median `pread` time.
+Each cell shows control → candidate. These short trials do not measure
+an application latency bound or match OpenZFS.
+
+| Close case | Reopen hits | Median `pread` |
+| --- | ---: | ---: |
+| Reader | 4 → 4 | 1.39 ms → 6.94 ms |
+| Clean writer | 0 → 4 | 6.22 ms → 4.36 ms |
+| Synced overwrite | 0 → 4 | 17.27 ms → 3.60 ms |
+| Synced resize | 0 → 0 | 22.96 ms → 15.46 ms |
+| Unsynced overwrite | 0 → 0 | 35.16 ms → 4.71 ms |
+
+The unchanged reader control varied, so use the hit and charge changes
+as the result. The broad adapter test run passed 955 tests, ignored
+8, and failed 21. All 21 failures reproduced when rerun with the
+previous adapter source in the same build tree.
+
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`
