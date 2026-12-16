@@ -317,25 +317,36 @@ fn serve_request(socket: &OwnedFd, credits: Option<&[PathBuf]>, reserve_enabled:
     let _ = send(socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
 }
 
-fn serve(listener: &OwnedFd, reserved: Option<(&OwnedFd, &[PathBuf])>) -> io::Result<()> {
+// A worker can take only the sockets assigned from the host WRITE budget.
+// A selector-only worker never drains a prefix, even when it is idle.
+#[derive(Clone, Copy)]
+struct WriteQueues<'a> {
+    selector: Option<&'a OwnedFd>,
+    prefix: Option<(&'a OwnedFd, &'a [PathBuf])>,
+    reserve_enabled: bool,
+}
+
+fn serve(queues: WriteQueues<'_>) -> io::Result<()> {
+    use rustix::event::{poll, PollFd, PollFlags};
+    let first = queues.selector.or_else(|| queues.prefix.map(|(fd, _)| fd)).expect("one WRITE queue");
+    let last = queues.prefix.map_or(first, |(fd, _)| fd);
+    let mut fds = [PollFd::new(first, PollFlags::IN), PollFd::new(last, PollFlags::IN)];
+    let count = if queues.selector.is_some() && queues.prefix.is_some() { 2 } else { 1 };
     loop {
-        use rustix::event::{poll, PollFd, PollFlags};
-        let mut fds = [PollFd::new(listener, PollFlags::IN),
-            PollFd::new(reserved.map_or(listener, |(fd, _)| fd), PollFlags::IN)];
-        match poll(&mut fds, None) {
+        match poll(&mut fds[..count], None) {
             Err(rustix::io::Errno::INTR) => continue,
             outcome => { outcome?; }
         }
-        let (ready, credits) = if fds[0].revents().contains(PollFlags::IN) {
-            (listener, None)
-        } else if let Some((fd, paths)) = reserved {
+        let (ready, credits) = if let Some(fd) = queues.selector.filter(|_| fds[0].revents().contains(PollFlags::IN)) {
+            (fd, None)
+        } else if let Some((fd, paths)) = queues.prefix {
             (fd, Some(paths))
         } else { continue; };
         let socket = match accept_with(ready, SocketFlags::CLOEXEC) {
             Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
             outcome => outcome?,
         };
-        serve_request(&socket, credits, reserved.is_some());
+        serve_request(&socket, credits, queues.reserve_enabled);
     }
 }
 
@@ -384,18 +395,29 @@ pub fn run_host_selector(directory: &Path, workers: usize) -> io::Result<()> {
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(invalid("prepared selector service needs root and 1 to 16 workers"));
     }
+    let protected = std::env::var_os("TIDEFS_EXPERIMENT_HOST_WRITE_PROTECT_SELECTOR").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    if protected && (workers < 2 || std::env::var_os("TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION").is_none()) {
+        return Err(invalid("protected selector needs prefix admission and at least two WRITE workers"));
+    }
     let listener = listen_private(directory)?;
     let reserved = create_credits(directory)?.map(|root| -> io::Result<_> {
         Ok((listen_private_lane(directory, RESERVED_LANE)?, std::sync::Arc::new(credit_paths(&root)?)))
     }).transpose()?;
     let mut threads = Vec::with_capacity(workers);
     for id in 0..workers {
-        let fd = listener.try_clone()?;
-        let reserve = reserved.as_ref().map(|(fd, paths)| -> io::Result<_> {
-            Ok((fd.try_clone()?, std::sync::Arc::clone(paths)))
-        }).transpose()?;
+        let selector = (!protected || id == 0).then(|| listener.try_clone()).transpose()?;
+        let prefix = match &reserved {
+            Some((fd, paths)) if !protected || id != 0 => Some((fd.try_clone()?, std::sync::Arc::clone(paths))),
+            _ => None,
+        };
+        let reserve_enabled = reserved.is_some();
         threads.push(std::thread::Builder::new().name(format!("tidefs-write-{id}"))
-            .spawn(move || serve(&fd, reserve.as_ref().map(|(fd, paths)| (fd, paths.as_slice()))))?);
+            .spawn(move || serve(WriteQueues {
+                selector: selector.as_ref(),
+                prefix: prefix.as_ref().map(|(fd, paths)| (fd, paths.as_slice())),
+                reserve_enabled,
+            }))?);
     }
     for thread in threads {
         thread.join().map_err(|_| io::Error::other("prepared selector worker panicked"))??;
