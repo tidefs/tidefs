@@ -36422,6 +36422,14 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — session b851, host mirror rebuild on the CI producer's package.**
+Use the retained `1e5f9d063` QA-signed payload and its installed Linux to
+repeat the two rebuild cuts: an untouched replacement and a committed
+receipt prefix before topology publication. Verify read-only recovery,
+wrong-target refusal and an exact cold reopen after resuming the same
+replacement. This does not claim near-full rebuild performance or physical
+power loss.
+
 **Initial real-loop admission passes; mounted replacement is blocked on
 supervised import.** The offline default package for the product sources at
 `tidefs/tidefs@b30c0778b` passed the real-loop import fixture on Linux
