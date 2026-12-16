@@ -66092,3 +66092,12 @@ where the earlier mismatch originated.
 Coq checked eight properties in `VolumeRanges` and `NativeGraphAdmission`.
 The focused run passed 127 catalog and 105 Pool runtime tests. Guest evidence
 manifest SHA-256: `b61ab3c7b14150c0827e4a4b082d1aa5e00fcdaa4a5b1a39df138bcb6c6cd278`.
+
+**Taken — session three, drain selected volume release on standalone ublk.**
+After a bounded destroy handoff, the standalone idle worker only services
+raw inventory and consolidation. Test the outstanding cursor on the same
+live Linux attachment. Reuse the bounded Pool release path under the same
+owner, with no change to file admission, format, or sync acknowledgment.
+Require exact surviving bytes on cold reopen and an allocation made from
+released space. This is separate from mounted filesystem destroy queues
+and first-write pricing.
