@@ -630,6 +630,15 @@ retirement refused without advancing the member frontier. The surviving
 slot and unrelated sibling remained exact. This models durable split
 prefixes; it is not a torn-write test.
 
+At `79778f124a`, the same three split fixtures selected a retaining
+inventory without nominating either slot for deletion. After another
+cold open, the missing slot had neither birth history nor its prior
+retirement witness. The surviving slot retained its exact sequence and
+bytes, and the canonical root and unrelated sibling retained their exact
+payloads and receipts. Strict retirement still refused without advancing
+the member frontier. First-reopen retirement evidence is therefore not
+a durable retry witness across inventory selection.
+
 At `cbeedcb2fd`, a separate fault failed Runtime completion after the
 cursor selector I/O. The old owner reported an uncertain outcome and
 could not append again. Cold reopen found the advanced cursor, the

@@ -1883,10 +1883,14 @@ retry rule: either split leaves the cursor unable to proceed, even if the
 surviving frame is the original. A successor design needs proof that the
 missing slot's exact birth was retired and that the survivor still has
 the physical sequence selected by the plan. A byte-identical receipt is
-not enough. If an inventory can prune the missing birth's evidence before
-the cursor selects, preserve that proof across the inventory switch or
-make the pair indivisible on replay. Keep the existing barriers until one
-of those designs passes the cuts.
+not enough. A retaining inventory erased the missing birth's evidence in
+all three split fixtures while preserving the surviving slot. Do not
+use an absent slot or the latest inventory epoch as a substitute for that
+proof. Carry the exact proof across inventory selection or avoid a split
+by making the pair indivisible on replay. Prefer testing the latter against
+a bounded retained proof before adding another durable index; the test must
+cover torn records, reissued receipts and a cut before cursor selection.
+Keep the existing barriers until one design passes those cuts.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
