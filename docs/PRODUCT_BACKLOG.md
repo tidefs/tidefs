@@ -63782,12 +63782,42 @@ Kernel, test TideFS module, zvol module, log and console archive SHA-256:
 `019e228c8fec6ae93c5136f0adc82303eb5546ea3df12e2e541fa68a4fd7a633`,
 `414a48b9d976fa1aa08ecb597713af3f58cb22a4189356cc25fa50ef605d13ad`.
 
-**Taken — session three, full-frame native read cost.** Reduce lower
-buffered read calls and reuse the native filesystem's BLAKE3 batch path
-for ordinary clean block reads. Keep fresh full-frame/body authentication
-and the late-damage failure, neither retaining payloads nor changing the
-record format. Own the block read gate and shared verifier glue, not
-mounted policy, ZFS packaging, or native writes.
+**Full-frame native read cost.** The clean native block and filesystem
+readers now share one bounded transfer of the exact selected frame and
+one batched BLAKE3 verifier. Admission still verifies the full record;
+each new fill compares the header, footer and trailer and authenticates
+the entire body before giving consumers a slice. No payload cache,
+format change or writable admission change is involved.
+
+VM104 Linux 7.3.8, three warm runs of the same direct reads per arm
+(2,048 requests per size per boot), with the full data checked before
+timing and every timed request checked:
+
+| Request | Stock median IOPS / p95 | Full frame with AVX2 | Same module, AVX2 masked |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 4193 / 260.8 µs | 11491 / 107.6 µs | 4243 / 258.5 µs |
+| 128 KiB | 2494 / 505.9 µs | 5560 / 217.5 µs | 2491 / 505.1 µs |
+
+The 4 KiB AVX2 measurements exceeded the 5% spread cap; the 128 KiB
+improvement was larger than that cap and its observed spread. The direct
+block tests still refused live body and trailer damage without returning
+bytes, including late damage in a 128 KiB request, and recovered exact
+bytes after restoration. Cold split-allocation admission and writable
+prepared/first-normal handoff recovery also passed. On native VFS the
+live body, header, footer, trailer and later SIMD-batch fault cases
+returned no unverified data; the sparse verified neighbor window was not
+published on failure. These are not physical power-loss tests.
+
+Rocq 9.3.0 and `rocqchk` checked `NativeSelectedFrameRead.v`
+(`4a941bf9ce46cc3b0207ad63a6ec2fd6e28a44d845944636d8c731368cc77eba`)
+and rechecked the selected envelope, chunk batches and bounded range
+models. The results assume exact provider bytes, envelope comparison,
+digest identity and SIMD leaf equivalence; they do not prove Linux I/O
+or the digest code. Block run log and mounted console archive SHA-256:
+`8e38d9668f9add0103fde399b3a2643d3d1e75b24185d804da374d86c8908701`,
+`fa6618c6ed857f3bfa674025ce13bf7334732969a66607c8096ec417bd6f1925`.
+The updated same-kernel zvol bracket is separate; the required parity
+is not established by this stock-versus-fixed comparison.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
