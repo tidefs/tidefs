@@ -2054,6 +2054,69 @@ def explicit_file_times():
     print('PASS explicit ordinary regular-file times and exact cold handback')
 
 
+def grouped_extent_records(path, selector, count):
+    # Locate objects in these small, append-only fixtures. This is a byte
+    # comparison, not another importer or an authentication check.
+    objects = {}
+    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        previous = None
+        birth = u64(selector, 8)
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1':
+            end = at + 96 + u64(media, at + 24)
+            sequence = u64(media, at + 16)
+            body = media[at + 96:end]
+            if body.startswith(b'TFSPRC3\0') and previous is not None:
+                key, location, written, payload = previous
+                if body[8:40] == key and written + 1 == sequence:
+                    pair = (location, written, payload, media[at:end + 128])
+                    objects[key] = pair
+                    if sequence == birth:
+                        pool = payload
+                        break
+            previous = (media[at + 56:at + 88], at + 96, sequence, body)
+            assert sequence < birth
+            at = end + 128
+        else:
+            raise AssertionError(f'no Pool-root receipt at sequence {birth}')
+
+    assert pool.startswith(b'TFSPOOL1') and u64(pool, 10) == u64(selector, 0)
+    version, = struct.unpack_from('<H', pool, 8)
+    catalog, properties, roots = struct.unpack_from('<III', pool, 18)
+    start = {2: 39, 3: 43}[version] + catalog + properties
+    dataset_id = bytes([count]) * 16
+    root_key, = [pool[row + 25:row + 57] for row in range(start, start + roots * 97, 97)
+                 if pool[row:row + 16] == dataset_id and pool[row + 16] == 1]
+    _, root_seq, root, _ = objects[root_key]
+    assert root.startswith(b'VFSROOT1')
+    manifest, = [body for _, seq, body, _ in objects.values()
+                 if seq < root_seq and body.startswith(b'VLFSPLAN')
+                 and body[12:28] == root[20:36]]
+    assert len(manifest) == 36 + 44 * u64(root, 68)
+    key, = [manifest[row + 4:row + 36] for row in range(36, len(manifest), 44)
+            if manifest[row:row + 4] == b'\x07\0\0\0']
+    return objects[key], objects
+
+
+def grouped_extent_members(body):
+    if body.startswith(b'VFSEMAP1'):
+        return [body]
+    assert body.startswith(b'VFSEMGRP')
+    rows, = struct.unpack_from('<H', body, 8)
+    assert rows in (2, 3)
+    members = []
+    at = 10
+    for _ in range(rows):
+        size, = struct.unpack_from('<H', body, at)
+        at += 2
+        member = body[at:at + size]
+        assert len(member) == size and member.startswith(b'VFSEMAP1')
+        members.append(member)
+        at += size
+    assert at == len(body)
+    return members
+
+
 def grouped_unlink(seed_directory):
     slots = (282624, 286720, 290816)
 
@@ -2076,6 +2139,11 @@ def grouped_unlink(seed_directory):
         original_media = digest(seed)
         old = selectors(seed)
         assert old == [old[0]] * 3 and u64(old[0], 0) and u64(old[0], 8)
+        page, old_objects = grouped_extent_records(seed, old[0], count)
+        members = grouped_extent_members(page[2])
+        assert len(members) == count
+        assert [u64(member, 8) for member in members] == sorted(u64(member, 8) for member in members)
+        survivors = members[1:]
         first = (u64(old[0], 0) + 1) & 1
         for arm in ('ack', 'prepared'):
             label = f'grouped-{count}-{arm}'
@@ -2096,12 +2164,21 @@ def grouped_unlink(seed_directory):
             successor = staged[2]
             assert u64(successor, 0) == u64(old[0], 0) + 1
             assert u64(successor, 8) > u64(old[0], 8)
+            replacement, objects = grouped_extent_records(disk, successor, count)
+            assert grouped_extent_members(replacement[2]) == survivors
+            assert page in objects.values()
+            if count == 2:
+                original, = [pair for pair in old_objects.values() if pair[2] == survivors[0]]
+                assert replacement == original
+            else:
+                assert replacement[1] > u64(old[0], 8)
             if arm == 'prepared':
                 assert staged[:2] == old[:2]
                 same_media(disk, 'groupedold', f'{label}-read-old', count)
                 boot(disk, 'inline', 'groupedrepair', f'{label}-repair',
                      extra=f'tidefs_grouped_count={count}')
             assert selectors(disk) == [successor] * 3
+            assert grouped_extent_records(disk, successor, count)[0] == replacement
             same_media(disk, 'groupednew', f'{label}-read-new', count)
             assert digest(seed) == original_media
             print(f'PASS native grouped unlink members={count} arm={arm}')
