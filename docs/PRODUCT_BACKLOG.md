@@ -36880,10 +36880,22 @@ recover it. See [the installed sweep](../validation/offline-transfer/README.md#o
 The next-marker accounting and minimum cold admission fixes (`4cfadbe1c`,
 `1722adb97`) make both 17,952 KiB slots succeed, and both 17,936 KiB slots
 stay pending with the exact binding and readable predecessor. The larger
-rebuilt and intact controls still pass. This was the development CLI,
-not the integrated bundle. Earlier full-closure pricing, selected
-open-time work, raw block copy progress and matched-reference
-performance remain open.
+rebuilt and intact controls still pass. The [exact installed candidate](../validation/offline-transfer/README.md#offline-verified-8152fcb64)
+repeated the strict sweep on both slots. Earlier full-closure pricing, raw
+block copy progress and matched-reference performance remain open.
+
+Session b851 is checking the selected volume reclaim cursor at writable
+reopen on a complete raw mirror. The private `d5bace9c5` probe selected a
+4 MiB file grant and a pending volume destroy, then filled the append tail.
+At the tightest row the cold Pool had 5,007,047 bytes of Data credit against
+5,006,336 owed to the grant. Startup advanced the cursor and returned with
+4,989,982 bytes. The retained volume read exactly. This reproduces the
+accounting failure with manufactured pressure, not on a rebuilt pair or
+an installed FUSE run. Reuse the protected mounted release planner for
+this path and check that unfunded work stays pending until it can fit.
+The private QA archive `cold-mirror-open-reclaim-d5bace9c507a0a7764fc6f0351c99c632ea22227`
+contains the probe and log (`baseline.sha256` SHA-256
+`b4afb9dbf031024c5cf962a3a89a1dcfddf5405c0523538810febe6adedfdcb6`).
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

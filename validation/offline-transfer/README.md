@@ -1569,6 +1569,15 @@ touch a physical test device. The test still needs an approved scratch
 NVMe, an independent console recorder, and a controller that can cut power
 to the test machine and device.
 
+Twenty-five same-host clustered histories passed on this package: eight
+across FUSE, virtiofs and vhost-user-blk; seven through native block; eight
+through native VFS; and two virtiofs histories with VM voters. The latter
+cold-restarted all voters or cut the leader between commit and reply.
+The voter-VM run started only after the QA host recovered its required
+memory headroom; the first attempt did not start that suite. All nodes
+shared one physical host, and standalone clustered ublk was not tested.
+These are regression results, not independent-node fencing acceptance.
+
 | Evidence | SHA-256 |
 | --- | --- |
 | `bundle/manifest` | `cafa43e6215a21ef33e22c0f92fa47e45fb3b9073fa5be697b8823b826a65276` |
@@ -1582,6 +1591,10 @@ to the test machine and device.
 | `device-lifecycle/checks.sha256` | `8bb5304f1caa97971a7d13d321802c8adad160028ffd7e2c46cfbdf1d2022255` |
 | `m4-guests/checks.sha256` | `e0b0d8f06e0cdbbf014d960956a194fcd31c1909311ed951c0652cff3faa87be` |
 | `physical-boot-stage/checks.sha256` (staging only) | `9d94b0e3e25829d58ed5372a6ede4b974aa1fb3a37c82562b3cbfac625f5e312` |
+| `m5-userspace/results.sha256` | `d47f76f55f2dc1bf84e228b58c804376d9cf21eaef410f919c6c3928c3a68fac` |
+| `m5-native/results.sha256` | `d4bc0f9cbf322206446454f8bc1f3272dfe5b4a629e3029d8c0532290d0e6d40` |
+| `m5-virtiofs-voter-vms/checks.sha256` | `045bce19a517580c87e1c38688990c336ec6b6ba45baac0a3ce5e91164044a70` |
+| `local-and-cluster.sha256` | `080790ea94371da88fb3f27e42f91cb1c96bdbd4d38385866599b0ebb1cfdb34` |
 
 The bundle and verifier are on the VM102 QA archive volume described above,
 under `exact-candidate-8152fcb.j99uoP`. No QA private key is in the archive.
