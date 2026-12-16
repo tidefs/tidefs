@@ -2528,6 +2528,16 @@ impl PostedDetachedObject {
     pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
         self.pending.completion()
     }
+
+    /// Drain the original host operation without reading or using its bytes.
+    pub fn drain(&mut self) -> std::io::Result<bool> {
+        self.pending.drain()
+    }
+
+    /// Only the worker completion or a closed peer proves physical I/O ended.
+    pub fn terminal(&self) -> bool {
+        self.pending.terminal()
+    }
 }
 
 /// Exact indexed copies that backed a checked detached metadata read.
@@ -2573,10 +2583,10 @@ impl DetachedMemberRead {
     /// Check the exact raw frames, placement digest and still-current births.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
-    pub fn collect_host_object(&self, posted: &PostedDetachedObject)
+    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject)
         -> Result<Option<(Vec<u8>, IntegrityDigest64)>>
     {
-        let Some([(payload, checksum), (copy, _)]) = self.lease.collect_read_frames(&posted.pending, posted.pair)?
+        let Some([(payload, checksum), (copy, _)]) = self.lease.collect_read_frames(&mut posted.pending, posted.pair)?
         else { return Ok(None); };
         let receipt = decode_strict_receipt(&copy, posted.key)?;
         let [target] = receipt.targets.as_slice() else {
@@ -11833,6 +11843,14 @@ impl Pool {
         });
         self.finish_single_raw_checkpoint_attempt(posted.bytes, result.is_ok());
         result.map(|()| true)
+    }
+
+    /// Do not recycle member bytes after losing a delegated read's terminal
+    /// state. A queued or live worker retains the independent import claim.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn fence_unconfirmed_host_read(&mut self) {
+        self.raw_store_mutation_allowed.fence_transition();
     }
 
     /// Stop waiting without installing a successor or permitting another mutation.

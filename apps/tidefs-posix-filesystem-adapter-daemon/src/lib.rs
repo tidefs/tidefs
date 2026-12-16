@@ -2028,14 +2028,18 @@ fn prepare_mount(
                     .map_err(|error| error.to_string())?;
                 park_native_selector = !config.mount_authority.is_cluster_authorized()
                     && std::env::var_os("TIDEFS_EXPERIMENT_PARK_SELECTOR").is_some();
-                if park_native_selector {
-                    if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ") {
-                        let claim = import_owner.as_deref().expect("admitted import owner").retain_member_io()
-                            .map_err(|error| format!("retain mounted import for host READ: {error}"))?;
-                        host_read = Some(tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
-                            .map_err(|error| format!("configure host READ: {error}"))?);
-                    }
+            }
+            if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ") {
+                if !admitted || writable_block_sibling || selected_dataset_path != "root"
+                    || config.mount_authority.is_cluster_authorized()
+                    || !lfs.pool_runtime().pool().has_single_raw_checkpoint_inventory()
+                {
+                    return Err("host READ requires an ordinary local raw singleton root mount".into());
                 }
+                let claim = import_owner.as_deref().expect("admitted import owner").retain_member_io()
+                    .map_err(|error| format!("retain mounted import for host READ: {error}"))?;
+                host_read = Some(tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
+                    .map_err(|error| format!("configure host READ: {error}"))?);
             }
         }
 
@@ -2211,8 +2215,8 @@ fn prepare_mount(
         adapter = adapter.with_local_linux_request_flags();
     }
     #[cfg(target_os = "linux")]
-    if park_native_selector {
-        adapter = adapter.with_native_selector_park(shared_pool_owner.clone(), host_read);
+    if park_native_selector || host_read.is_some() {
+        adapter = adapter.with_native_foreground(shared_pool_owner.clone(), park_native_selector, host_read);
     }
 
     if !effective_mode.read_only {

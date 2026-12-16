@@ -60,7 +60,7 @@ impl HostReadClient {
         {
             return Err(invalid());
         }
-        Ok(PendingRead { socket, output, len, deadline: Instant::now() + TIMEOUT })
+        Ok(PendingRead { socket, output, len, deadline: Instant::now() + TIMEOUT, terminal: false })
     }
 }
 
@@ -69,6 +69,7 @@ pub(crate) struct PendingRead {
     output: File,
     len: usize,
     deadline: Instant,
+    terminal: bool,
 }
 
 impl PendingRead {
@@ -76,19 +77,38 @@ impl PendingRead {
         (self.socket.as_fd(), self.deadline)
     }
 
-    pub(crate) fn collect(&self) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    // A worker sends status after its final media operation and releases
+    // the socket only after dropping its request. Neither a client-side
+    // deadline nor an interrupted FUSE reply is a provider completion.
+    fn poll_terminal(&mut self) -> io::Result<Option<i32>> {
         let mut status = [0; 4];
         let n = loop {
             match recv(&self.socket, &mut status, RecvFlags::TRUNC) {
                 Ok((_, n)) => break n,
                 Err(rustix::io::Errno::INTR) => continue,
-                Err(rustix::io::Errno::AGAIN) if Instant::now() < self.deadline => return Ok(None),
-                Err(rustix::io::Errno::AGAIN) => return Err(io::ErrorKind::TimedOut.into()),
+                Err(rustix::io::Errno::AGAIN) => return Ok(None),
                 Err(error) => return Err(error.into()),
             }
         };
+        if n == 0 {
+            self.terminal = true;
+            return Ok(Some(rustix::io::Errno::IO.raw_os_error()));
+        }
         if n != status.len() { return Err(invalid()); }
-        let status = i32::from_le_bytes(status);
+        self.terminal = true;
+        Ok(Some(i32::from_le_bytes(status)))
+    }
+
+    pub(crate) fn drain(&mut self) -> io::Result<bool> {
+        Ok(self.terminal || self.poll_terminal()?.is_some())
+    }
+
+    pub(crate) fn collect(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let Some(status) = self.poll_terminal()? else { return Ok(None); };
         if (1..=4095).contains(&status) { return Err(io::Error::from_raw_os_error(status)); }
         if status != 0 || !fcntl_get_seals(&self.output)?.contains(seals())
             || self.output.metadata()?.len() != self.len as u64

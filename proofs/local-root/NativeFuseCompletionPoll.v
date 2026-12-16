@@ -79,3 +79,39 @@ Proof. reflexivity. Qed.
 
 Print Assumptions unqualified_read_never_returns_bytes.
 Print Assumptions write_does_not_collect_over_read_pin.
+
+(* The application reply and the member operation have independent lives.
+   The following states track one submitted read and its physical pin. *)
+Inductive ReadCustody := ReadWaiting | ReadDraining | ReadFinished | ReadFenced.
+Inductive ReadEvent := ReplyAbandoned | WorkerTerminal | LoseCustody.
+
+Definition read_step custody event :=
+  match custody, event with
+  | ReadWaiting, ReplyAbandoned => ReadDraining
+  | (ReadWaiting | ReadDraining), WorkerTerminal => ReadFinished
+  | (ReadWaiting | ReadDraining), LoseCustody => ReadFenced
+  | _, _ => custody
+  end.
+
+Definition pin_retained custody :=
+  match custody with ReadWaiting | ReadDraining => true | _ => false end.
+Definition reuse_allowed custody :=
+  match custody with ReadFinished => true | _ => false end.
+
+Theorem ending_reply_retains_pin custody :
+  pin_retained custody = true ->
+  pin_retained (read_step custody ReplyAbandoned) = true.
+Proof. destruct custody; simpl; intuition discriminate. Qed.
+
+Theorem live_pin_needs_worker_terminal_before_reuse custody event :
+  pin_retained custody = true ->
+  reuse_allowed (read_step custody event) = true -> event = WorkerTerminal.
+Proof. destruct custody, event; simpl; intuition discriminate. Qed.
+
+Theorem fence_stays_after_late_worker_status :
+  reuse_allowed (read_step ReadFenced WorkerTerminal) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions ending_reply_retains_pin.
+Print Assumptions live_pin_needs_worker_terminal_before_reuse.
+Print Assumptions fence_stays_after_late_worker_status.

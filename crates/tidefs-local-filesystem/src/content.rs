@@ -1998,9 +1998,18 @@ impl PostedOpenRead {
         self.pending.completion()
     }
 
+    /// Keep the pinned view while discarding an abandoned request's result.
+    pub fn drain(&mut self) -> std::io::Result<bool> {
+        self.pending.drain()
+    }
+
+    pub fn terminal(&self) -> bool {
+        self.pending.terminal()
+    }
+
     /// Advance at most one stage, with no fallback reads or Pool lock.
     pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
-        let Some((bytes, checksum)) = self.reader.collect_host_object(&self.pending)? else { return Ok(None); };
+        let Some((bytes, checksum)) = self.reader.collect_host_object(&mut self.pending)? else { return Ok(None); };
         let file = self.view.file;
         if let Some((chunk, grain)) = &self.chunk {
             let payload = decode_plain_member_chunk(file.inode, chunk, &bytes, checksum)

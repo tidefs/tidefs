@@ -4349,6 +4349,18 @@ impl SharedPoolDatasetOwner {
         }
     }
 
+    /// Fail closed before dropping a raw pin without proof that the worker
+    /// stopped. A queued or live worker retains the independent import claim.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn fence_unconfirmed_host_read(&self) {
+        let mut owner = self.lock_selected();
+        owner.abandon_posted_mounted_commit();
+        owner.store.pool_mut().fence_unconfirmed_host_read();
+        owner.arm_mutation_reopen_fence();
+        self.open_file_reads.lock().unwrap().fill(None);
+    }
+
     /// Abort a posted file sync without releasing the worker's import custody.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]

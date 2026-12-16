@@ -463,6 +463,14 @@ pub trait Filesystem {
         false
     }
 
+    /// Register a cancellable reply for a potentially parked native read.
+    #[cfg(target_os = "linux")]
+    fn can_park_read(&self, _size: u32) -> bool { false }
+
+    /// The kernel interrupted a native read with a live abort handle.
+    #[cfg(target_os = "linux")]
+    fn interrupt_parked_read(&mut self, _unique: u64) -> bool { false }
+
     /// The kernel interrupted an original request with a live abort handle.
     #[cfg(target_os = "linux")]
     fn interrupt_parked_file_sync(&mut self, _unique: u64) -> bool {

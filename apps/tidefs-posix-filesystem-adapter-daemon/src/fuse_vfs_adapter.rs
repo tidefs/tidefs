@@ -2770,8 +2770,10 @@ struct ParkedFileSync {
 
 #[cfg(target_os = "linux")]
 struct ParkedHostRead {
+    unique: u64,
     read: tidefs_local_filesystem::PostedOpenRead,
-    reply: ReplyData,
+    // None means the kernel reply ended; the physical pin has not.
+    reply: Option<ReplyData>,
 }
 
 #[cfg(target_os = "linux")]
@@ -3305,7 +3307,9 @@ pub struct FuseVfsAdapter {
     directory_replies: DirectoryReplyLane,
     fixed_read_completion: Mutex<[Option<FixedReadCompletion>; FIXED_READ_SLOTS]>,
     #[cfg(target_os = "linux")]
-    park_sync_owner: Option<tidefs_local_filesystem::SharedPoolDatasetOwner>,
+    native_owner: Option<tidefs_local_filesystem::SharedPoolDatasetOwner>,
+    #[cfg(target_os = "linux")]
+    park_native_selector: bool,
     #[cfg(target_os = "linux")]
     parked_file_sync: Option<ParkedFileSync>,
     #[cfg(target_os = "linux")]
@@ -3458,7 +3462,9 @@ impl FuseVfsAdapter {
             directory_replies: DirectoryReplyLane::default(),
             fixed_read_completion: Mutex::new([None, None]),
             #[cfg(target_os = "linux")]
-            park_sync_owner: None,
+            native_owner: None,
+            #[cfg(target_os = "linux")]
+            park_native_selector: false,
             #[cfg(target_os = "linux")]
             parked_file_sync: None,
             #[cfg(target_os = "linux")]
@@ -7991,11 +7997,12 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn with_native_selector_park(
-        mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    pub(crate) fn with_native_foreground(
+        mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner, park_native_selector: bool,
         host_read: Option<tidefs_local_object_store::HostReadClient>,
     ) -> Self {
-        self.park_sync_owner = Some(owner);
+        self.native_owner = Some(owner);
+        self.park_native_selector = park_native_selector;
         self.host_read = host_read;
         self
     }
@@ -8006,54 +8013,88 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn try_park_direct_read(&mut self, ino: u64, fh: u64, offset: i64, size: u32,
-        lock_owner: Option<u64>, reply: ReplyData,
+    fn try_park_direct_read(&mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
+        lock_owner: Option<u64>, reply: &mut Option<ReplyData>,
     ) {
-        let result = (|| {
-            let sync = self.parked_file_sync.as_ref().ok_or(Errno::EBUSY)?;
-            if sync.dirty.inode.get() == ino || self.parked_host_read.is_some()
+        let during_write = self.parked_file_sync.is_some();
+        let post = (|| {
+            if self.parked_host_read.is_some()
+                || self.parked_file_sync.as_ref().is_some_and(|sync| sync.dirty.inode.get() == ino)
+                || req.abort_handle().is_none()
                 || self.timestamp_policy != TimestampPolicy::NoAtime || self.guest_transport
                 || offset < 0 || offset as u64 % DIRECT_IO_ALIGNMENT != 0 || size != 4096
             {
-                return Err(Errno::EBUSY);
+                return Ok(None);
             }
-            let client = self.host_read.as_ref().ok_or(Errno::EBUSY)?;
-            let owner = self.park_sync_owner.as_ref().ok_or(Errno::EBUSY)?;
+            let (Some(client), Some(owner)) = (&self.host_read, &self.native_owner) else { return Ok(None); };
             let entry = self.file_handles.lock().unwrap().handles.get(&fh).copied().ok_or(Errno::EBADF)?;
             let handle = entry.engine_handle(ino, lock_owner.unwrap_or(0))?;
             if entry.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
                 || handle.open_flags & libc::O_DIRECT as u32 == 0
                 || handle.open_flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32
             {
-                return Err(Errno::EBUSY);
+                return Ok(None);
             }
-            let generation = entry.native_generation.ok_or(Errno::EBUSY)?;
-            owner.post_host_open_read(client, &handle, generation, offset as u64)
-                .map_err(|_| Errno::EIO)?.ok_or(Errno::EBUSY)
+            let Some(generation) = entry.native_generation else { return Ok(None); };
+            owner.post_host_open_read(client, &handle, generation, offset as u64).map_err(|_| Errno::EIO)
         })();
-        match result {
-            Ok(read) => self.parked_host_read = Some(ParkedHostRead { read, reply }),
-            Err(error) => reply.reply_errno(error),
+        match post {
+            Ok(Some(read)) => self.parked_host_read = Some(ParkedHostRead { unique: req.unique(), read, reply: reply.take() }),
+            Ok(None) if !during_write => {},
+            Ok(None) => reply.take().unwrap().reply_errno(Errno::EBUSY),
+            Err(error) => reply.take().unwrap().reply_errno(error),
         }
     }
 
     #[cfg(target_os = "linux")]
-    fn settle_parked_host_read(&mut self, forced: Option<Errno>) {
+    fn cancel_parked_host_read(&mut self, error: Errno) {
+        if let Some(reply) = self.parked_host_read.as_mut().and_then(|pending| pending.reply.take()) {
+            reply.reply_errno(error);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settle_parked_host_read(&mut self) {
         let Some(pending) = &mut self.parked_host_read else { return; };
-        let result = match forced {
-            Some(error) => Err(error),
-            None => match pending.read.collect(self.host_read.as_ref().expect("posted host READ")) {
+        if pending.reply.is_none() {
+            match pending.read.drain() {
+                Ok(false) => return,
+                Ok(true) => {},
+                Err(_) => return self.fence_unconfirmed_host_read(Errno::EIO),
+            }
+        } else if std::time::Instant::now() >= pending.read.completion().1 {
+            self.cancel_parked_host_read(Errno::EIO);
+            // The next poll waits only for worker status or EOF. Keep the
+            // pin, even if the worker has not dequeued this operation yet.
+            return;
+        } else {
+            let result = match pending.read.collect(self.host_read.as_ref().expect("posted host READ")) {
                 Ok(None) => return,
                 Ok(Some(bytes)) => Ok(bytes),
-                Err(_) => Err(Errno::EIO),
-            },
-        };
-        let pending = self.parked_host_read.take().unwrap();
-        match result {
-            Ok(bytes) => pending.reply.data(&bytes),
-            Err(error) => pending.reply.reply_errno(error),
+                Err(_) if pending.read.terminal() => Err(Errno::EIO),
+                Err(_) => return self.fence_unconfirmed_host_read(Errno::EIO),
+            };
+            let reply = pending.reply.take().unwrap();
+            match result {
+                Ok(bytes) => reply.data(&bytes),
+                Err(error) => reply.reply_errno(error),
+            }
         }
+        self.parked_host_read = None;
         self.drain_native_cleanup();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fence_unconfirmed_host_read(&mut self, error: Errno) {
+        if let Some(pending) = &mut self.parked_host_read {
+            if !pending.read.drain().unwrap_or(false) {
+                self.native_owner.as_ref().expect("native READ owner").fence_unconfirmed_host_read();
+                self.settle_parked_file_sync(Some(error));
+            }
+            self.cancel_parked_host_read(error);
+            self.parked_host_read = None;
+            self.drain_native_cleanup();
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -8062,7 +8103,7 @@ impl FuseVfsAdapter {
         started: std::time::Instant, reply: ReplyEmpty,
     ) {
         use tidefs_vfs_engine::NativeFileSyncStart;
-        let owner = self.park_sync_owner.as_ref().expect("native selector owner").clone();
+        let owner = self.native_owner.as_ref().expect("native selector owner").clone();
         let mut reply = Some(reply);
         let result = (|| {
             if self.read_only { return Err(Errno::EROFS); }
@@ -8127,7 +8168,7 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn settle_parked_file_sync(&mut self, forced: Option<Errno>) {
         let Some(pending) = &self.parked_file_sync else { return; };
-        let owner = self.park_sync_owner.as_ref().expect("native selector owner");
+        let owner = self.native_owner.as_ref().expect("native selector owner");
         let abort = forced.or_else(|| pending.abort.is_aborted().then_some(Errno::EINTR));
         let result = match abort {
             Some(error) => {
@@ -8165,7 +8206,7 @@ impl FuseVfsAdapter {
         if self.parked_cleanup.len() == MAX_CLEANUP {
             // A request which cannot be retried (RELEASE) must not be lost.
             // Fence publication before running the existing cleanup path.
-            self.settle_parked_host_read(Some(Errno::EIO));
+            self.fence_unconfirmed_host_read(Errno::EIO);
             self.settle_parked_file_sync(Some(Errno::EIO));
             self.run_parked_cleanup(entry);
         } else {
@@ -10496,21 +10537,38 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn can_park_file_sync(&self) -> bool {
-        self.park_sync_owner.is_some() && !self.guest_transport
+        self.park_native_selector && !self.guest_transport
+    }
+
+    #[cfg(target_os = "linux")]
+    fn can_park_read(&self, size: u32) -> bool {
+        size == 4096 && self.host_read.is_some() && !self.guest_transport
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_parked_read(&mut self, unique: u64) -> bool {
+        if !self.parked_host_read.as_ref().is_some_and(|read| read.unique == unique && read.reply.is_some()) {
+            return false;
+        }
+        self.cancel_parked_host_read(Errno::EINTR);
+        true
     }
 
     #[cfg(target_os = "linux")]
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         use std::os::fd::AsFd;
-        let read = self.parked_host_read.as_ref().map(|pending| pending.read.completion());
+        let read = self.parked_host_read.as_ref().map(|pending| {
+            let (fd, deadline) = pending.read.completion();
+            (fd, pending.reply.as_ref().map(|_| deadline))
+        });
         // A successful WRITE tail may reclaim member space. Let an already
         // admitted READ release its physical pin first. A READ advances at
-        // most twice, each with a finite deadline independent of WRITE.
-        let write = self.parked_file_sync.as_ref().filter(|_| read.is_none());
+        // most twice. Keep the WRITE deadline even when its socket is masked.
+        let write = self.parked_file_sync.as_ref();
         fuser::CompletionSources {
             read: read.map(|(fd, _)| fd),
-            read_deadline: read.map(|(_, deadline)| deadline),
-            write: write.map(|sync| sync.fd.as_fd()),
+            read_deadline: read.and_then(|(_, deadline)| deadline),
+            write: write.filter(|_| read.is_none()).map(|sync| sync.fd.as_fd()),
             write_deadline: write.map(|sync| sync.deadline),
         }
     }
@@ -10518,10 +10576,11 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
         if ready.read {
-            self.settle_parked_host_read(None);
+            self.settle_parked_host_read();
         }
         if ready.write {
-            self.settle_parked_file_sync(None);
+            let forced = self.parked_host_read.is_some().then_some(Errno::EIO);
+            self.settle_parked_file_sync(forced);
         }
         Ok(())
     }
@@ -10531,7 +10590,7 @@ impl Filesystem for FuseVfsAdapter {
         if !self.parked_file_sync.as_ref().is_some_and(|sync| sync.unique == unique) {
             return false;
         }
-        self.settle_parked_host_read(Some(Errno::EINTR));
+        self.cancel_parked_host_read(Errno::EINTR);
         self.settle_parked_file_sync(Some(Errno::EINTR));
         true
     }
@@ -10641,7 +10700,7 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(target_os = "linux")]
         {
-            self.settle_parked_host_read(Some(Errno::EINTR));
+            self.fence_unconfirmed_host_read(Errno::EINTR);
             self.settle_parked_file_sync(Some(Errno::EINTR));
             self.host_read = None;
         }
@@ -11038,11 +11097,15 @@ impl Filesystem for FuseVfsAdapter {
         lock_owner: Option<u64>,
         reply: ReplyData,
     ) {
+        let admission = self.admit_fuse_request(FuseAdmissionOp::Read);
         #[cfg(target_os = "linux")]
-        if self.parked_file_sync.is_some() && self.host_read.is_some() {
-            return self.try_park_direct_read(ino, fh, offset, size, lock_owner, reply);
-        }
-        if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Read) {
+        let reply = if self.host_read.is_some() && (admission.is_ok() || self.parked_file_sync.is_some()) {
+            let mut slot = Some(reply);
+            self.try_park_direct_read(req, ino, fh, offset, size, lock_owner, &mut slot);
+            let Some(reply) = slot else { return; };
+            reply
+        } else { reply };
+        if let Err(errno) = admission {
             reply.reply_errno(errno);
             return;
         }

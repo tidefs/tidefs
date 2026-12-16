@@ -489,7 +489,7 @@ impl RawMutationGate {
         self.0.fetch_and(!Self::SELECTOR_POSTED, Ordering::Release);
     }
 
-    fn fence_transition(&self) {
+    pub(crate) fn fence_transition(&self) {
         self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
     }
 }
@@ -1142,7 +1142,7 @@ impl RawReadLease {
     }
 
     pub(crate) fn collect_read_frames(
-        &self, pending: &host_read::PendingRead, [payload, receipt]: [ObjectLocation; 2],
+        &self, pending: &mut host_read::PendingRead, [payload, receipt]: [ObjectLocation; 2],
     ) -> Result<Option<[(Vec<u8>, IntegrityDigest64); 2]>> {
         assert!(self.held, "host READ requires a held raw generation");
         let Some(mut bytes) = pending.collect().map_err(|error| io_error("collect host READ", &self.path, error))?

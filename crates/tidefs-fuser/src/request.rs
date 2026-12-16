@@ -609,7 +609,7 @@ impl<'a> Request<'a> {
                 let _signalled = se.signal_abort(target);
                 #[cfg(target_os = "linux")]
                 if _signalled && matches!(&self.ch, RequestSender::Host(_))
-                    && se.filesystem.interrupt_parked_file_sync(target)
+                    && (se.filesystem.interrupt_parked_read(target) || se.filesystem.interrupt_parked_file_sync(target))
                 {
                     return Ok(None);
                 }
@@ -730,6 +730,16 @@ impl<'a> Request<'a> {
                     .open(self, self.request.nodeid().into(), x.flags(), self.reply());
             }
             ll::Operation::Read(x) => {
+                #[cfg(not(target_os = "linux"))]
+                let reply = self.reply();
+                #[cfg(target_os = "linux")]
+                let reply = if matches!(&self.ch, RequestSender::Host(_)) && se.filesystem.can_park_read(x.size()) {
+                    let unique = self.unique();
+                    self.attach_abort(se.register_abort(unique));
+                    Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
+                } else {
+                    self.reply()
+                };
                 se.filesystem.read(
                     self,
                     self.request.nodeid().into(),
@@ -738,7 +748,7 @@ impl<'a> Request<'a> {
                     x.size(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::Write(x) => {
