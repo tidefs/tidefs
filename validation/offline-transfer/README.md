@@ -1527,3 +1527,33 @@ The verified archive manifest SHA-256 is
 The archive includes the QA public key, not a private key. This is
 persistent guest storage, not independent retention or a qualification
 of physical storage durability.
+
+### Offline verified 8152fcb64
+
+The QA-signed package at `8152fcb64dde1cd586c8a999faeb92c7991e7665`
+(tree `629fd828560aceb73db86f91be8c100e9b753a3b`) installed into an empty
+store and database in a disconnected namespace. The receiver verified
+42 paths and both Linux 7.3.8 modules. It refused unsigned and wrong-revision
+installs before importing a path. This is a QA signature, not release signing.
+
+The installed CLI passed the same raw loop sweep on both replacement slots.
+At 17,920, 17,921, 17,922, 17,924, 17,928 and 17,936 KiB it refused before
+topology selection, kept FUSE direct reads exact and writes refused, and
+recovered the live bytes, snapshot bytes, and exact pending GUID and path on
+cold survivor import. At 17,952, 17,984 and 18,048 KiB both rebuilt slots
+passed the 8 KiB durable write, exact cold readback and scrub. The matched
+17,936 and 17,952 KiB intact controls passed. These sizes apply only to the
+fixture, not to the minimum size of a writable pool. The same package also
+passed the two-cut emulated NVMe recovery test. The tests do not qualify
+physical power loss or independent failure domains.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `bundle/manifest` | `cafa43e6215a21ef33e22c0f92fa47e45fb3b9073fa5be697b8823b826a65276` |
+| `bundle.sha256` | `b6fbae627ba43004870423f5883a3d8edf7f569670b689c4a1bec6a66a7d037f` |
+| Receiver `checks.sha256` | `2b0e1cdc50de4b123373835c0f6fb4d6e0d9bd83fa985b286ef781414ef0ae64` |
+| `loop-capacity-sweep/checks.sha256` | `eb678eec57394d55dce231bee1a23ad8dd8fb1e222dbcbc1b8c6467cb6bddd5e` |
+| `recovery/checks.sha256` | `ea945834ccb373f0b95371888ce9be538cbfeeec713953f8a27fda4c769d5235` |
+
+The bundle and verifier are on the VM102 QA archive volume described above,
+under `exact-candidate-8152fcb.j99uoP`. No QA private key is in the archive.
