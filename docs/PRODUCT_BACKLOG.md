@@ -21648,10 +21648,14 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, bound the small extent-map closure.**
-Price packing the independent small file maps in the mounted sync wave.
-This covers extent-map grouping and its reader and edit constraints, not
-manifest construction, reclaim page turnover, or the Pool append budget.
+**Taken — foreground redesign, prototype bounded small extent-map pages.**
+The [mounted count](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#small-extent-maps-account-for-a-third-of-the-object-quote)
+found 48 new 172-byte maps in each 48-file wave. Test replacing those
+independent objects with bounded pages under the existing root, without
+changing the reclaim queue, manifest transcript, or Pool budgets. The
+[first trial](design/foreground-storage-redesign.md#bound-the-small-extent-map-closure)
+must preserve exact mapped state and qualify single-file edits as well as
+waves. This does not claim packed format or performance support.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

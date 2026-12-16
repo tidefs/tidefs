@@ -141,3 +141,31 @@ funding before measuring first-sync and full-wave performance.
 | Binary and runner manifest | `a7479b988feedef1824941d5aaa4d7b5734c39eaac9bacbd8ccb286122f28916` |
 | Mounted quote results | `24565ff11aa750e1136ea83521439d9c2628d6eb0267bce897511b004e7f91d7` |
 | Guest kernel | Linux `7.0.0-44-generic` |
+
+
+## Small extent maps account for a third of the object quote
+
+The same mounted runner added a counter at transaction staging. It
+counts newly staged inline map roots that have no separate extent pages.
+It does not count retained maps or measure receipt or frame bytes. Both
+widths used the test-only queue limit. Each ran eight waves and reopened
+byte-exact after clean export.
+
+| Files per wave | New inline maps | Encoded map bytes | Total Pool objects | Combined checkpoints |
+| --- | ---: | ---: | ---: | ---: |
+| 32 | 32 | 5,504 | 99–104 | 8/8 |
+| 48 | 48 | 8,256 | 145–149 | 0/8 |
+
+Every map body was 172 bytes. The seventh 48-file wave had only 69
+receipt generations remaining, so lowering its object count to 100
+would still not fund the append. That estimate also assumes no change
+in other dependencies. See the [bounded small-map design](../../../docs/design/foreground-storage-redesign.md#bound-the-small-extent-map-closure)
+for the proposed trial. No packed format was written in this run.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Inline map counter | `d5c9d894b5a73d4d8888ba395f5ad1686cca446c` |
+| Mounted quote runner | `33c6f2b9d4622cb965880110d22b639dce7ee943` |
+| Binary and runner manifest | `01b8764e29d20cb58abd98b50ae10db2dd2f54dbf66ec271b47575e61c8d731d` |
+| Mounted small-map results | `92addb7eb3ac87896488e6978f674863e2469ac4c6665b09c60ec07124943bb9` |
+| Guest kernel | Linux `7.0.0-44-generic` |

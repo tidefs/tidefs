@@ -4073,6 +4073,67 @@ Compare direct and staged ingest at the same final layout, including
 export, retirement, and foreground sync tail. Until that is faster than
 the existing eligible route and meets the matched gate, leave staging off.
 
+#### Bound the small extent-map closure
+
+The ordinary grouped FUSE drain already seals the file bodies before
+staging the filesystem transaction. A 48-file wave still quotes up to
+149 checkpoint objects against a limit of 128. The
+[mounted count](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#small-extent-maps-account-for-a-third-of-the-object-quote)
+attributes 48 of them to 172-byte extent maps. The maps are small enough
+that a per-map envelope and receipt cost more objects than the logical
+edit needs. This is separate from the work to encode manifest transcripts
+or retire reclaim pages.
+
+Test bounded immutable extent-map pages for small files. Keep the
+existing per-file mapper and store multiple complete inline maps in one
+physical object. Start with at most 16 rows and 4 KiB per page, indexed
+by fixed inode-number ranges. Keep large or complex maps on the existing
+path. Match a member by dataset, inode, map birth and canonical bytes;
+verify the authenticated page before returning a row. Reject duplicate
+maps across pages and standalone roots, and reject a missing or damaged
+selected row rather than looking for an older version. The page has one
+physical receipt, not 16 independently placed receipts. A sibling copied
+into a replacement page keeps its logical map identity. Keep the prior
+page and its exact placement alive while a snapshot, older selected view,
+or admitted reader still needs it. Splitting a large file's map out of the
+page must change both references in the same selection.
+
+Update every reader of the changed layout together, including native
+lookup and edit, import, send/receive, and bounded rebake. The current
+native editor expects a single manifest row for a file map. It must use
+the authenticated page and replace its exact member without dropping any
+siblings; it cannot treat the page as a standalone map. Keep leaf and
+page resource limits in both decoders. Do not pack the inode records in
+this trial: the current content transcript ends each file's chunk rows at
+its owning inode row, and native editing uses that row. The extent-map
+trial leaves that ordering alone.
+
+With all other counts unchanged, 48 consecutive maps would need three
+or four pages and bring the observed quote to 100–105 objects. That is
+arithmetic, not a passing quote. Manifest paging, reclaim page fan-out,
+and framed byte cost can change. One measured wave had only 69 receipt
+generations left, and the stock 64 KiB queue-copy guard still stops the
+wide wave before Pool admission. Keep both safeguards. Test the map
+economics first under the same test-only queue limit. The current Pool
+must quote every remaining object, actual framed bytes, and available
+receipt credit before any append. An exhausted receipt window must take
+the existing protected path or decline before mutation; do not extend a
+reservation or stage metadata behind the queue limit to make the trial pass.
+
+Reject the design if mounted files that pass the existing funding checks
+still exceed the Pool's object limit, or if page rewrites shift the cost
+to single-file sync or snapshot retention. Test the 32- and 48-file waves,
+then repeatedly edit one member beside unchanged, open, and snapshotted
+siblings. Include a short write, growth out of the page, truncate, and
+unlink. Check process cuts before and after selection, torn or missing
+selected pages, and stale placement after reuse. Require exact recovery
+and no extra visibility domain. Compare untraced first-file sync, full
+wave plus export, one-file sync, read cost and retained bytes against the
+parent on the same host. Before shipping, repeat on the named ordinary
+profile under production limits and against matched OpenZFS with the
+same media, dataset settings and sync boundaries. A diagnostic quote or
+clean reopen alone is not a pass.
+
 #### Keep the direct payload batch
 
 Ordinary buffered FUSE writeback already writes the final content
