@@ -36433,13 +36433,20 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — session b851, host mirror rebuild on the CI producer's package.**
-Use the retained `1e5f9d063` QA-signed payload and its installed Linux to
-repeat the two rebuild cuts: an untouched replacement and a committed
-receipt prefix before topology publication. Verify read-only recovery,
-wrong-target refusal and an exact cold reopen after resuming the same
-replacement. This does not claim near-full rebuild performance or physical
-power loss.
+**Both mirror rebuild cuts passed on `1e5f9d063`.** The QA-signed
+candidate installed into an empty, disconnected Nix store. On packaged
+Linux 7.3.8, the fixture killed the entire VM before the replacement's
+first write and, in a separate run, after its sixteenth successful sync.
+The interrupted replacement was blank in the first run and had a durable
+prefix in the second. Both cold boots read the exact prior file from the
+degraded pool, reported the pending replacement, and refused another device
+without changing the media. Retrying the original device kept its GUID;
+a final cold reopen verified the exact live and snapshot bytes.
+
+The `m7-b851-offline-producer.KnyERm/mirror-rebuild` evidence retains both
+interrupted pairs, consoles and the checked media hashes. Manifest SHA-256:
+`d8cc4e1a9b16d6662b05f57b69ddd1663e34f6aec924c49b5861e1a18259f38c`.
+This covers VM loss, not near-full rebuild performance or physical power loss.
 
 **Initial real-loop admission passes; mounted replacement is blocked on
 supervised import.** The offline default package for the product sources at
