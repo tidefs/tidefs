@@ -57,10 +57,8 @@ def view(pool, label, mounts, hits, fills, residents, uuid=None):
         assert narrow['pool_uuid'] == uuid, narrow
     assert narrow['mounted_cache_host_admission'] == full['mounted_cache_host_admission'] == 'reserved'
     data = narrow['mounted_read_cache']
-    assert data['buffered_manifest_bytes'] is None, data
-    full_data = full['mounted_read_cache']
-    assert {k:v for k,v in data.items() if k not in ('datasets', 'buffered_manifest_bytes')} == {
-        k:v for k,v in full_data.items() if k not in ('datasets', 'buffered_manifest_bytes')}, data
+    assert data == full['mounted_read_cache'], (data, full['mounted_read_cache'])
+    assert data['buffered_manifest_bytes'] == 0, data
     assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0,
                                     retired_activity_complete=True), data
     assert (data['limit_bytes'], data['dataset_limit_bytes']) == (32 << 20, 16 << 20), data
@@ -68,9 +66,6 @@ def view(pool, label, mounts, hits, fills, residents, uuid=None):
     assert data['uncharged_activity'] == data['uncharged_history'] == [], data
     rows = {r['dataset_id']: r for r in data['datasets']}
     assert len(rows) == len(data['datasets']) and set(rows) == set(residents), data
-    full_rows = {r['dataset_id']: {k: v for k, v in r.items() if k != 'buffered_manifest_bytes'}
-                 for r in full_data['datasets']}
-    assert rows == full_rows, (rows, full_rows)
     gauges = dict.fromkeys(data['residency'], 0)
     charge = 0
     for id_, expected in residents.items():

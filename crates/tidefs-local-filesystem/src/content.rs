@@ -6,7 +6,7 @@ use std::vec;
 
 use rayon::prelude::*;
 
-use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
+use tidefs_cache_core::{governor::BufferedManifestCharge, Governor};
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
@@ -1108,25 +1108,8 @@ struct RetainedBufferedManifest {
     _charge: BufferedManifestCharge,
 }
 
-#[derive(Debug)]
-struct BufferedManifestCharge {
-    governor: Governor,
-    dataset: BudgetPartitionKey,
-    bytes: u64,
-}
-
-impl Drop for BufferedManifestCharge {
-    fn drop(&mut self) {
-        self.governor.release_for_partition(self.dataset, BudgetCategory::DataCache, self.bytes);
-    }
-}
-
 impl BufferedReadManifest {
     const MAX_ENTRY_BYTES: usize = 32 * 1024;
-
-    pub(crate) fn retained_charge(&self) -> Option<(BudgetPartitionKey, u64)> {
-        self.entry.as_ref().map(|entry| (entry._charge.dataset, entry._charge.bytes))
-    }
 
     pub(crate) fn read_range(
         &mut self,
@@ -1172,11 +1155,11 @@ impl BufferedReadManifest {
                 .filter(|&bytes| bytes <= Self::MAX_ENTRY_BYTES);
             if let Some(bytes) = charge.filter(|_| direct && selected() == Some(identity)) {
                 let dataset = (*reader.keyspace.dataset_id().as_bytes()).into();
-                if let Ok(ticket) = budget.admit_for_partition(dataset, BudgetCategory::DataCache, bytes as u64) {
+                if let Some(charge) = budget.admit_buffered_manifest(dataset, bytes as u64) {
                     self.entry = Some(RetainedBufferedManifest {
                         key,
                         manifest,
-                        _charge: BufferedManifestCharge { governor: budget.clone(), dataset, bytes: ticket.size },
+                        _charge: charge,
                     });
                 }
             }

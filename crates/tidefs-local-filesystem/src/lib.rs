@@ -5526,12 +5526,6 @@ impl PoolDatasetOwner {
             .insert(previous.mounted_dataset_id, previous);
     }
 
-    /// Dataset and bytes charged to the Pool-owned buffered manifest slot.
-    #[must_use]
-    pub fn buffered_read_manifest_charge(&self) -> Option<(tidefs_cache_core::BudgetPartitionKey, u64)> {
-        self.buffered_read_manifest.borrow().retained_charge()
-    }
-
     /// Sample each attached ARC once. Only activity survives detach.
     #[must_use]
     pub fn inode_arc_stats(&self) -> InodeArcStats {

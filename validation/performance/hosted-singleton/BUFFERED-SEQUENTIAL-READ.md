@@ -292,10 +292,11 @@ exact reopen after restoration. The fixture landed at `3128744d9`.
 
 ## Inspect buffered manifest residency
 
-On a live read-only import, check `pool status --json` for
-`mounted_read_cache.buffered_manifest_bytes`. The owning dataset row
-reports the same field. The cache total already includes those bytes.
-The ordinary text output shows the charge in the Pool and dataset rows.
+On a live read-only import, check `pool status POOL --cache-only --json`
+for `mounted_read_cache.buffered_manifest_bytes`. The owning dataset
+row reports the same field. The cache total already includes those
+bytes. Full status reports the same charges in JSON and text. A
+cache-only query does not take the data-owner lock.
 
 Run `buffered-manifest-fault.py TIDEFSCTL SCRATCH --admission reserved`
 as root on a disposable Linux guest with a fresh private tmpfs at
@@ -304,6 +305,12 @@ as root on a disposable Linux guest with a fresh private tmpfs at
 648 bytes with credit. The charge cleared on eviction and started at
 zero after reimport. It stayed zero without credit. Both runs refused
 damaged data and reopened with exact file bytes.
+
+With the governor-owned charge, the same reserved fixture reported
+624 bytes in both JSON views. The reservation now stores only a
+governor handle in the manifest entry, so the charge is 24 bytes
+smaller. The bypassed case stayed at zero. Both views agreed through
+admission, eviction, and reimport.
 
 ## Two interleaved files
 

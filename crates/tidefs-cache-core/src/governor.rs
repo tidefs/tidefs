@@ -296,6 +296,21 @@ pub struct MountedReadCacheCharges {
     pub host_admission: &'static str,
     /// Positive charge rows sorted by dataset identity.
     pub datasets: Vec<GovernorPartitionCharge>,
+    /// Existing charge for the Pool's one buffered manifest, if admitted.
+    pub buffered_manifest: Option<(BudgetPartitionKey, u64)>,
+}
+
+/// Owns the tagged charge until the buffered manifest is dropped.
+#[must_use]
+#[derive(Debug)]
+pub struct BufferedManifestCharge(Governor);
+
+impl Drop for BufferedManifestCharge {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.lock().unwrap();
+        let (partition, bytes) = inner.buffered_manifest.take().expect("live manifest charge");
+        Governor::release_locked(&mut inner, BudgetCategory::DataCache, bytes, Some(partition));
+    }
 }
 
 /// Read-only usage and pressure snapshot for one budget partition.
@@ -873,6 +888,7 @@ struct GovernorInner {
     categories: [CategoryState; 6],
     category_configs: [CategoryConfig; 6],
     partitions: HashMap<BudgetPartitionKey, PartitionState>,
+    buffered_manifest: Option<(BudgetPartitionKey, u64)>,
     /// Total bytes currently allocated across all categories.
     total_used: u64,
     #[cfg(target_os = "linux")]
@@ -929,6 +945,7 @@ impl Governor {
                 categories: std::array::from_fn(|_| CategoryState::new()),
                 category_configs,
                 partitions: HashMap::new(),
+                buffered_manifest: None,
                 total_used: 0,
                 #[cfg(target_os = "linux")]
                 mounted_ram_slot: None,
@@ -1089,8 +1106,30 @@ impl Governor {
         size: u64,
         partition: Option<BudgetPartitionKey>,
     ) -> Result<AdmissionTicket, BudgetError> {
-        let mut inner = self.inner.lock().unwrap();
+        Self::admit_locked(&mut self.inner.lock().unwrap(), category, size, partition)
+    }
 
+    /// Admit the Pool's one buffered manifest from the existing data budget.
+    /// A busy slot or denied charge leaves the ledger unchanged.
+    pub fn admit_buffered_manifest(&self, dataset: BudgetPartitionKey, bytes: u64) -> Option<BufferedManifestCharge> {
+        if bytes == 0 {
+            return None;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.buffered_manifest.is_some() {
+            return None;
+        }
+        Self::admit_locked(&mut inner, BudgetCategory::DataCache, bytes, Some(dataset)).ok()?;
+        inner.buffered_manifest = Some((dataset, bytes));
+        Some(BufferedManifestCharge(self.clone()))
+    }
+
+    fn admit_locked(
+        inner: &mut GovernorInner,
+        category: BudgetCategory,
+        size: u64,
+        partition: Option<BudgetPartitionKey>,
+    ) -> Result<AdmissionTicket, BudgetError> {
         let idx = Self::category_index(category);
         let hard_limit = inner.category_configs[idx].hard_limit;
         let used = inner.categories[idx].used;
@@ -1116,8 +1155,8 @@ impl Governor {
         }
 
         if let Some(partition) = partition {
-            let partition_used = Self::partition_used_locked(&inner, partition, idx);
-            let partition_limit = Self::partition_limit_locked(&inner, partition, idx).limit;
+            let partition_used = Self::partition_used_locked(inner, partition, idx);
+            let partition_limit = Self::partition_limit_locked(inner, partition, idx).limit;
             let new_partition_used = partition_used.saturating_add(size);
             if new_partition_used > partition_limit {
                 return Err(BudgetError::OverBudget {
@@ -1128,7 +1167,7 @@ impl Governor {
             }
         }
 
-        Ok(Self::charge_locked(&mut inner, category, idx, size, partition))
+        Ok(Self::charge_locked(inner, category, idx, size, partition))
     }
 
     fn charge_locked(
@@ -1174,13 +1213,22 @@ impl Governor {
         size: u64,
         partition: Option<BudgetPartitionKey>,
     ) {
-        let mut inner = self.inner.lock().unwrap();
-        let idx = Self::category_index(category);
+        Self::release_locked(&mut self.inner.lock().unwrap(), category, size, partition);
+    }
 
+    // Only the owner of the reservation can return these tagged bytes.
+    fn manifest_bytes(inner: &GovernorInner, category: BudgetCategory, partition: BudgetPartitionKey) -> u64 {
+        inner.buffered_manifest.filter(|(dataset, _)| category == BudgetCategory::DataCache && *dataset == partition)
+            .map_or(0, |(_, bytes)| bytes)
+    }
+
+    fn release_locked(inner: &mut GovernorInner, category: BudgetCategory, size: u64, partition: Option<BudgetPartitionKey>) {
+        let idx = Self::category_index(category);
         let released = if let Some(partition) = partition {
+            let manifest = Self::manifest_bytes(inner, category, partition);
             let (released, remove_partition) =
                 if let Some(state) = inner.partitions.get_mut(&partition) {
-                    let released = state.categories[idx].used.min(size);
+                    let released = (state.categories[idx].used - manifest).min(size);
                     state.categories[idx].used -= released;
                     (released, state.is_empty())
                 } else {
@@ -1197,7 +1245,7 @@ impl Governor {
         inner.categories[idx].used = inner.categories[idx].used.saturating_sub(released);
         inner.total_used = inner.total_used.saturating_sub(released);
 
-        Self::refresh_pressure_locked(&mut inner, idx);
+        Self::refresh_pressure_locked(inner, idx);
     }
 
     /// Move an already-admitted allocation between categories without changing
@@ -1283,7 +1331,8 @@ impl Governor {
         if next > Self::partition_limit_locked(&inner, recipient, idx).limit {
             return None;
         }
-        let max_victim = available.checked_sub(next)?;
+        let untagged = available - Self::manifest_bytes(&inner, BudgetCategory::DataCache, donor);
+        let max_victim = available.checked_sub(next)?.min(untagged);
         let (victim, _) = victims.find(|(_, bytes)| (growth..=max_victim).contains(bytes))?;
         inner.partitions.entry(recipient).or_default().categories[idx].used = next;
         inner.partitions.get_mut(&donor).expect("funded donor").categories[idx].used -= growth;
@@ -1306,7 +1355,8 @@ impl Governor {
         let mut inner = self.inner.lock().unwrap();
         let from_idx = Self::category_index(from);
         let to_idx = Self::category_index(to);
-        let partition_from_used = Self::partition_used_locked(&inner, partition, from_idx);
+        let partition_from_used = Self::partition_used_locked(&inner, partition, from_idx)
+            - Self::manifest_bytes(&inner, from, partition);
         if partition_from_used < size {
             return Err(BudgetError::OverBudget {
                 category: from,
@@ -1547,17 +1597,27 @@ impl Governor {
     /// Try the mounted read-cache ledger once. None is not a zero charge.
     #[must_use]
     pub fn try_mounted_read_cache_charges(&self) -> Option<MountedReadCacheCharges> {
-        let inner = self.inner.try_lock().ok()?;
+        Some(Self::mounted_read_cache_charges_locked(self.inner.try_lock().ok()?))
+    }
+
+    /// Snapshot charges for full mounted status, which may wait for the ledger.
+    #[must_use]
+    pub fn mounted_read_cache_charges(&self) -> MountedReadCacheCharges {
+        Self::mounted_read_cache_charges_locked(self.inner.lock().unwrap())
+    }
+
+    fn mounted_read_cache_charges_locked(inner: std::sync::MutexGuard<'_, GovernorInner>) -> MountedReadCacheCharges {
         let idx = Self::category_index(BudgetCategory::DataCache);
         let mut datasets = Self::partition_charges_locked(&inner, idx);
         let limit = inner.category_configs[idx].cap;
         let dataset_limit = Self::partition_protected_limit_locked(&inner, idx);
         let host_admission = Self::mounted_read_cache_host_status_locked(&inner);
+        let buffered_manifest = inner.buffered_manifest;
         drop(inner);
         Self::sort_partition_charges(&mut datasets);
         // Unlike the category counter, dataset rows exclude unpartitioned use.
         let used = datasets.iter().map(|row| row.used).sum();
-        Some(MountedReadCacheCharges { used, limit, dataset_limit, host_admission, datasets })
+        MountedReadCacheCharges { used, limit, dataset_limit, host_admission, datasets, buffered_manifest }
     }
 
     fn partition_charges_locked(inner: &GovernorInner, idx: usize) -> Vec<GovernorPartitionCharge> {
@@ -2433,6 +2493,31 @@ mod tests {
         assert_eq!(charges.used, 0);
         assert_eq!(charges.limit, governor.category_cap(BudgetCategory::DataCache));
         assert!(charges.datasets.is_empty());
+    }
+
+    #[test]
+    fn manifest_charge_moves_with_its_owned_reservation() {
+        let governor = Governor::mounted_read_cache();
+        let category = BudgetCategory::DataCache;
+        let first = [1; 16].into();
+        let next = [2; 16].into();
+        governor.admit_for_partition(first, category, 4096).unwrap();
+        let slot = governor.admit_buffered_manifest(first, 220).unwrap();
+        assert!(governor.admit_buffered_manifest(next, 220).is_none());
+        let snapshot = governor.try_mounted_read_cache_charges().unwrap();
+        assert_eq!(snapshot.buffered_manifest, Some((first, 220)));
+        assert_eq!(snapshot.datasets, [GovernorPartitionCharge { partition: first, used: 4316 }]);
+        assert!(governor.transfer_for_partition(first, category, BudgetCategory::InodeState, 4316).is_err());
+        governor.release_for_partition(first, category, 4316);
+        assert_eq!(governor.mounted_read_cache_charges().used, 220);
+        drop(slot);
+        assert!(governor.mounted_read_cache_charges().datasets.is_empty());
+        assert!(governor.admit_buffered_manifest(next, u64::MAX).is_none());
+        assert_eq!(governor.mounted_read_cache_charges().buffered_manifest, None);
+        let slot = governor.admit_buffered_manifest(next, 172).unwrap();
+        assert_eq!(governor.mounted_read_cache_charges().buffered_manifest, Some((next, 172)));
+        drop(slot);
+        assert_eq!(governor.total_used(), 0);
     }
 
     #[test]

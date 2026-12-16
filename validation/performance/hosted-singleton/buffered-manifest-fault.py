@@ -99,6 +99,9 @@ def run(cli, scratch, admission):
             status = json.loads(command(cli, 'pool', 'status', name, '--json', env=env))
             assert status['mounted_cache_host_admission'] == admission, status
             data = status['mounted_read_cache']
+            narrow = json.loads(command(cli, 'pool', 'status', name, '--cache-only', '--json', env=env))
+            assert narrow['pool_uuid'] == status['pool_uuid'], narrow
+            assert narrow['mounted_read_cache'] == data, (narrow, data)
             manifest_bytes = data['buffered_manifest_bytes']
             assert 0 <= manifest_bytes <= data['retained_bytes'], data
             rows = {row['dataset_id']: row for row in data['datasets']}

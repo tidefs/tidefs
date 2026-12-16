@@ -4326,12 +4326,9 @@ fn pool_read_cache_status(
     let Some(charges) = budget.try_mounted_read_cache_charges() else {
         return pool_status_owner_busy();
     };
-    let mut cache = read_cache_status_json(
-        report.as_ref(), charges.used, charges.limit, charges.dataset_limit, &charges.datasets,
+    let cache = read_cache_status_json(
+        report.as_ref(), charges.used, charges.limit, charges.dataset_limit, &charges.datasets, charges.buffered_manifest,
     );
-    // The governor total includes manifest charges, but the manifest
-    // breakdown needs the data owner. Absence does not mean zero.
-    cache["buffered_manifest_bytes"] = serde_json::Value::Null;
     LivePoolAdminResponse::ok_machine_json(json!({
         "pool_name": manifest.pool_name,
         "pool_uuid": manifest.pool_uuid,
@@ -4347,6 +4344,7 @@ fn read_cache_status_json(
     limit: u64,
     dataset_limit: u64,
     rows: &[tidefs_cache_core::governor::GovernorPartitionCharge],
+    buffered_manifest: Option<(tidefs_cache_core::BudgetPartitionKey, u64)>,
 ) -> serde_json::Value {
     let stats = report.and_then(|report| report.reads.as_ref());
     let datasets: Vec<_> = rows.iter().map(|row| {
@@ -4354,6 +4352,8 @@ fn read_cache_status_json(
         json!({
             "dataset_id": row.partition.to_string(),
             "retained_bytes": row.used,
+            "buffered_manifest_bytes": buffered_manifest.filter(|(dataset, _)| *dataset == row.partition)
+                .map_or(0, |(_, bytes)| bytes),
             "mount_activity": active.map(|s| s.activity),
             "mount_residency": active.map(|s| s.residency),
             "mount_history": active.map(|s| s.history),
@@ -4361,6 +4361,7 @@ fn read_cache_status_json(
     }).collect();
     json!({
         "retained_bytes": used,
+        "buffered_manifest_bytes": buffered_manifest.map_or(0, |(_, bytes)| bytes),
         "limit_bytes": limit,
         "dataset_limit_bytes": dataset_limit,
         "datasets": datasets,
@@ -4397,7 +4398,7 @@ fn pool_status(
     let attr_sampling = cache_report.as_ref().map(|report| report.attr_sampling);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
-        data_rows, inode_rows, buffered_manifest, release_debt) = match admin {
+        data_charges, inode_rows, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -4410,10 +4411,7 @@ fn pool_status(
                     .map_err(|errno| format!("live owner statfs failed with {errno:?}"))
             });
             let budget = pool_owner.read_cache_budget().0;
-            // The same owner turn keeps manifest install/eviction from racing
-            // either the observed slot or the governor's dataset rows.
-            let buffered_manifest = owner.buffered_read_manifest_charge();
-            let data_rows = budget.partition_charges(DataCache);
+            let data_charges = budget.mounted_read_cache_charges();
             (
                 owner.pool_topology_status(),
                 owner.mutation_requires_reopen(),
@@ -4421,9 +4419,8 @@ fn pool_status(
                 owner.pool_runtime().physical_capacity(),
                 Some(budget.clone()),
                 Some(owner.inode_arc_stats()),
-                data_rows,
+                Some(data_charges),
                 budget.partition_charges(InodeState),
-                buffered_manifest,
                 owner.pool_runtime().volume_reclaim_debt(),
             )
         }
@@ -4436,9 +4433,8 @@ fn pool_status(
                 runtime.physical_capacity(),
                 None,
                 None,
-                Vec::new(),
-                Vec::new(),
                 None,
+                Vec::new(),
                 runtime.volume_reclaim_debt(),
             ),
             Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
@@ -4462,10 +4458,14 @@ fn pool_status(
         .map(|result| result.as_ref().map_err(String::as_str));
     let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
     let cache_status = |category| read_cache_budget.as_ref().map(|budget| {
-        let rows = if category == DataCache { data_rows.as_slice() } else { inode_rows.as_slice() };
-        let used = rows.iter().map(|row| row.used).sum::<u64>();
-        (used, budget.category_cap(category), budget.partition_protected_limit(category), rows)
+        if category == DataCache {
+            let charges = data_charges.as_ref().expect("filesystem cache charges");
+            return (charges.used, charges.limit, charges.dataset_limit, charges.datasets.as_slice());
+        }
+        let used = inode_rows.iter().map(|row| row.used).sum::<u64>();
+        (used, budget.category_cap(category), budget.partition_protected_limit(category), inode_rows.as_slice())
     });
+    let buffered_manifest = data_charges.as_ref().and_then(|charges| charges.buffered_manifest);
     let pool_manifest_bytes = buffered_manifest.map_or(0, |(_, bytes)| bytes);
     let dataset_manifest_bytes = |partition| {
         buffered_manifest.filter(|(dataset, _)| *dataset == partition).map_or(0, |(_, bytes)| bytes)
@@ -4508,14 +4508,9 @@ fn pool_status(
             status["mounted_cache_host_admission"] = json!(budget.mounted_read_cache_host_status());
         }
         if let Some((used, limit, dataset_limit, rows)) = cache_status(DataCache) {
-            let mut cache = read_cache_status_json(cache_report.as_ref(), used, limit, dataset_limit, rows);
-            cache["buffered_manifest_bytes"] = json!(pool_manifest_bytes);
-            if let Some(datasets) = cache["datasets"].as_array_mut() {
-                for (dataset, row) in datasets.iter_mut().zip(rows) {
-                    dataset["buffered_manifest_bytes"] = json!(dataset_manifest_bytes(row.partition));
-                }
-            }
-            status["mounted_read_cache"] = cache;
+            status["mounted_read_cache"] = read_cache_status_json(
+                cache_report.as_ref(), used, limit, dataset_limit, rows, buffered_manifest,
+            );
         }
         if let Some((used, limit, dataset_limit, rows)) = cache_status(InodeState) {
             let datasets: Vec<_> = rows.iter().map(|row| {
@@ -5634,6 +5629,9 @@ mod tests {
         drop(held);
 
         let LiveOwnerAdmin::Fuse { pool_owner, .. } = &admin else { unreachable!() };
+        let dataset = tidefs_cache_core::BudgetPartitionKey::from_bytes([3; 16]);
+        let budget = pool_owner.read_cache_budget().0;
+        let _charge = budget.admit_buffered_manifest(dataset, 220).unwrap();
         let _turn = pool_owner.borrow_mut();
         assert_eq!(dispatch(false).exit_code, 1);
         let sampled = dispatch(true);
@@ -5646,6 +5644,9 @@ mod tests {
         assert_eq!(value["pool_uuid"], manifest.pool_uuid);
         assert_eq!(value["mounted_read_cache"]["activity"]["hits"], 0);
         assert!(value.get("mounted_inode_cache").is_none());
+        assert_eq!(value["mounted_read_cache"]["buffered_manifest_bytes"], 220);
+        assert_eq!(value["mounted_read_cache"]["datasets"][0]["buffered_manifest_bytes"], 220);
+        assert_eq!(value["mounted_read_cache"]["datasets"][0]["dataset_id"], dataset.to_string());
 
         let _cache = adapter.page_cache.lock().unwrap();
         let partial = pool_read_cache_status(&manifest, &admin, None);
@@ -5657,7 +5658,8 @@ mod tests {
         let cache = &value["mounted_read_cache"];
         assert_eq!(cache["sampling"]["unavailable_mounts"], 1);
         assert_eq!(cache["activity"], serde_json::Value::Null);
-        assert_eq!(cache["retained_bytes"], 0);
+        assert_eq!(cache["retained_bytes"], 220);
+        assert_eq!(cache["buffered_manifest_bytes"], 220);
     }
 
     #[cfg(target_os = "linux")]
@@ -5674,7 +5676,7 @@ mod tests {
         assert_eq!(json!(report.read_sampling), json!({
             "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
         }));
-        let report_json = read_cache_status_json(Some(&report), 1024, 4096, 2048, &[]);
+        let report_json = read_cache_status_json(Some(&report), 1024, 4096, 2048, &[], None);
         assert_eq!(report_json["retained_bytes"], 1024);
         for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
             assert_eq!(report_json[field], serde_json::Value::Null);

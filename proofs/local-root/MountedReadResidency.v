@@ -154,3 +154,31 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_forward_prepare_releases_full_ticket.
 Print Assumptions prepared_forward_copy_carries_full_charge.
+
+(* The one manifest reservation is part of the same ledger as payload.
+   There is no independently sampled copy of its charge. *)
+Definition manifest_charge (slot : option row) (dataset : nat) :=
+  match slot with
+  | Some (owner, bytes) => if owner =? dataset then bytes else 0
+  | None => 0
+  end.
+
+Definition manifest_view rows slot dataset :=
+  let bytes := manifest_charge slot dataset in
+  (used (owned dataset rows) + bytes, bytes).
+
+Theorem manifest_is_part_of_each_dataset_total rows slot dataset :
+  snd (manifest_view rows slot dataset) <= fst (manifest_view rows slot dataset).
+Proof. unfold manifest_view; simpl; lia. Qed.
+
+Theorem release_manifest_keeps_payload_charge rows dataset :
+  manifest_view rows None dataset = (used (owned dataset rows), 0).
+Proof. unfold manifest_view; simpl; now rewrite Nat.add_0_r. Qed.
+
+Theorem manifest_charge_belongs_to_one_dataset owner other bytes :
+  owner <> other -> manifest_charge (Some (owner, bytes)) other = 0.
+Proof. intro different; unfold manifest_charge; apply Nat.eqb_neq in different; now rewrite different. Qed.
+
+Print Assumptions manifest_is_part_of_each_dataset_total.
+Print Assumptions release_manifest_keeps_payload_charge.
+Print Assumptions manifest_charge_belongs_to_one_dataset.

@@ -33196,8 +33196,12 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
-**Taken — session 1550, show buffered manifest bytes in cache-only status.**
-Use the Pool ledger to report the existing charge without the data-owner lock.
+**Show buffered manifest bytes in cache-only status.**
+Both status paths read the manifest breakdown and dataset charge from
+one governor snapshot. The cache-only query still works with the data
+owner held. The [mounted manifest check](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#inspect-buffered-manifest-residency)
+verified the charge and its release in both views without changing the
+cache limits.
 
 **Read mounted cache status without a Pool data turn.**
 Use `pool status POOL --cache-only --json` for read activity and charges.

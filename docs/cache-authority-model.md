@@ -1659,6 +1659,28 @@ coverage, or disagrees with full status at quiescence. Measure CLI
 latency separately from the lock boundary; do not infer foreground
 read gains from this status change.
 
+### Show buffered manifest charges in cache-only status
+
+Keep one manifest reservation in the Pool governor. Set or clear the
+manifest tag in the same governor turn that admits or releases its
+existing dataset charge. Use one owned reservation to keep the bytes
+charged until the manifest allocation drops. Do not copy the slot state
+into a second lock or take the data-owner turn to read it.
+
+Full and cache-only status obtain the breakdown from the same ledger
+as the dataset totals. The sum of dataset manifest bytes must equal
+the Pool manifest bytes, and those bytes remain part of the existing
+read-cache limits, not a second budget. Both outputs report zero when
+the slot is uncharged. A busy ledger still returns an unavailable
+cache-only response. Mount counters remain a separate observation.
+
+Compare both outputs on a real buffered read, when the slot clears,
+and after reimport. Hold the data owner in the adapter test and check
+that a charged manifest still appears; hold the governor in the ledger
+test and check that cache-only sampling does not wait. Reject separate
+locking or any additional read-hit work. This changes neither the
+manifest admission policy nor data-path performance qualification.
+
 ### Copy charges without computing eviction pressure
 
 Mounted cache status needs each dataset key and its positive charge.
