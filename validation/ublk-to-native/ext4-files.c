@@ -87,6 +87,42 @@ static void write_file(int dir, const char *name, unsigned seed, size_t blocks, 
     require(close(fd) == 0, "close written file");
 }
 
+#define REUSE_WRITES 4096u
+
+static void reuse_block(unsigned char bytes[BLOCK], uint32_t sequence)
+{
+    fill(bytes, sequence, 0);
+    memcpy(bytes, &sequence, sizeof(sequence));
+}
+
+static void check_reuse(int dir, int write)
+{
+    unsigned char actual[BLOCK], expected[BLOCK];
+    int fd = openat(dir, "target", (write ? O_RDWR : O_RDONLY) | O_NOFOLLOW);
+    require(fd >= 0, "open fixed overwrite target");
+    check_name(dir, "guard", 0x31, 2, 0640);
+    if (write) {
+        check_file(fd, 0x57, 1, 0600);
+        for (uint32_t i = 1; i <= REUSE_WRITES; ++i) {
+            reuse_block(expected, i);
+            if (pwrite(fd, expected, BLOCK, 0) != BLOCK || fsync(fd) != 0) {
+                fprintf(stderr, "ext4-files: overwrite %u did not sync: %s\n", i, strerror(errno));
+                exit(1);
+            }
+        }
+        require(fsync(dir) == 0, "sync overwrite directory");
+    }
+    struct stat s;
+    reuse_block(expected, REUSE_WRITES);
+    require(fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && (s.st_mode & 0777) == 0600 &&
+            s.st_uid == 0 && s.st_gid == 0 && s.st_nlink == 1 && s.st_size == BLOCK,
+            "overwrite target metadata");
+    require(pread(fd, actual, BLOCK, 0) == BLOCK && !memcmp(actual, expected, BLOCK),
+            "final durable overwrite");
+    require(close(fd) == 0, "close overwrite target");
+    printf("M3B:ext4-reuse-%s-exact writes=%u\n", write ? "live" : "cold", REUSE_WRITES);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) return 2;
@@ -95,7 +131,10 @@ int main(int argc, char **argv)
     require(root >= 0, "open mounted ext4");
     int seed = !strcmp(argv[1], "seed");
     int change = !strcmp(argv[1], "replace");
-    if (!seed && !change && strcmp(argv[1], "verify")) return 2;
+    int original = seed || !strcmp(argv[1], "verify-seed");
+    int reuse = !strcmp(argv[1], "reuse");
+    int verify_reuse = !strcmp(argv[1], "verify-reuse");
+    if (!original && !change && !reuse && !verify_reuse && strcmp(argv[1], "verify")) return 2;
     if (seed) require(mkdirat(root, "check", 0750) == 0, "mkdir fixture");
     int dir = openat(root, "check", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     require(dir >= 0, "open fixture directory");
@@ -121,7 +160,10 @@ int main(int argc, char **argv)
     }
     check_entries(dir);
     check_name(dir, "guard", 0x31, 2, 0640);
-    check_name(dir, "target", seed ? 0x57 : 0xb9, seed ? 1 : 8, seed ? 0600 : 0644);
+    if (reuse || verify_reuse)
+        check_reuse(dir, reuse);
+    else
+        check_name(dir, "target", original ? 0x57 : 0xb9, original ? 1 : 8, original ? 0600 : 0644);
     require(close(dir) == 0 && close(root) == 0, "close verification directories");
     printf("M3B:ext4-%s-files-exact\n", argv[1]);
     return 0;

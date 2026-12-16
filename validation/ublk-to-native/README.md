@@ -159,6 +159,23 @@ member digest. A fresh ublk boot must recover the exact acknowledged
 volume and retained clone after QEMU SIGKILL. This is not a physical
 power-loss test.
 
+## Sustain mounted ext4 on ordinary ublk
+
+Use `--profile ordinary-ublk-ext4-reuse-cut --ext4-tools /usr/sbin` with
+KVM and the same runner inputs as the native ext4 test below. This profile
+uses ordinary ublk throughout; it never loads the native module. It seeds
+a journaled ext4 filesystem and takes a volume snapshot. A single mount
+and file descriptor then perform 4,096 synced 4 KiB replacements of one
+block. The test checks the target and an unrelated guard, requires lower
+writes totaling more than twice the 64 MiB member size, and checks that
+the settled raw span advanced repeatedly to a selected inventory.
+
+QEMU is killed after file and directory `fsync`, without unmount. Another
+boot replays the journal, runs `e2fsck -fn`, and verifies both files and
+their metadata. A final boot rolls back the retained volume snapshot and
+verifies the original files. This is a guest cut, not a physical power-loss
+or performance test.
+
 ## Mounted ext4 on native block
 
 For an ordinary named raw Pool volume, run `--profile ordinary-ext4-cut

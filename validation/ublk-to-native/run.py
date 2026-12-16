@@ -133,7 +133,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-ublk-scatter', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-serial-over-budget', 'ordinary-native-repeat-readonly-handoff', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-ublk-scatter', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-serial-over-budget', 'ordinary-native-repeat-readonly-handoff', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', 'ordinary-ublk-ext4-reuse-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -346,7 +346,7 @@ def measure_indexed(opts, dst):
         print(f'{size}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
 
 
-EXT4_CUTS = ('native-ext4-cut', 'ordinary-ext4-cut')
+EXT4_CUTS = ('native-ext4-cut', 'ordinary-ext4-cut', 'ordinary-ublk-ext4-reuse-cut')
 
 PENDING_HEIGHT_CUTS = ('native-height-pending-cut', 'native-height-mixed-pending-cut')
 PENDING_HEIGHT_REOPENS = tuple(p.removesuffix('cut') + 'recovery' for p in PENDING_HEIGHT_CUTS)
@@ -640,7 +640,7 @@ def exercise(opts, dst, profile):
         profile = 'ordinary-native-write-cut'
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
-    if profile in (*EXT4_CUTS, 'native-flat-promotion-cut', 'native-zero-cut',
+    if profile in ('native-ext4-cut', 'ordinary-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut',
                    'native-height-cut', 'native-height-mixed-cut', *PENDING_HEIGHT_CUTS):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
@@ -726,6 +726,26 @@ def exercise(opts, dst, profile):
         boot(opts, dst, clean, handoff + '-native-updated', log_name=profile + '-clean-native')
         clean.unlink()
         ordinary_readonly_handoff(opts, dst, disk, handoff, repeat=True)
+        return
+    if profile == 'ordinary-ublk-ext4-reuse-cut':
+        def span_selection():
+            with disk.open('rb') as raw:
+                first, second = [os.pread(raw.fileno(), 88, at) for at in (274432, 278528)]
+                if first != second or first[:8] != b'TFRAWSEL':
+                    raise SystemExit('ext4 reuse needs settled raw span selectors')
+                generation, descriptor = struct.unpack_from('<QQ', first, 8)
+                inventory = struct.unpack('<Q', os.pread(raw.fileno(), 8, descriptor + 72))[0] if descriptor else 0
+                return generation, inventory
+
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-seed')
+        generation, _ = span_selection()
+        boot(opts, dst, disk, profile)
+        advanced, inventory = span_selection()
+        if advanced < generation + 2 or not inventory:
+            raise SystemExit('ext4 reuse did not advance to a new inventory across repeated selections')
+        print(f'ordinary ext4 raw span selection: {generation} -> {advanced} ({inventory} inventory bytes)')
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-recover')
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-retained')
         return
     if profile == 'ordinary-native-range-io-error':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
@@ -923,6 +943,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             'steady-zvol-cut': b'M3B:steady-zvol-live-exact',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'ordinary-ext4-cut': b'M3B:native-ext4-rename-synced',
+            'ordinary-ublk-ext4-reuse-cut': b'M3B:ext4-reuse-cut-ready',
             'native-zero-cut': b'M3B:native-zero-final-flush-acked',
             'native-height-cut': b'M3B:native-height-final-flush-acked',
             'native-height-mixed-cut': b'M3B:native-height-final-flush-acked',
@@ -1068,7 +1089,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut') and profile not in ('ordinary-native-serial-over-budget-cut', 'ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-reservation-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
+    if profile.endswith('-cut') and profile not in ('ordinary-ublk-ext4-reuse-cut', 'ordinary-native-serial-over-budget-cut', 'ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-reservation-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):
@@ -1260,6 +1281,15 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
                    'M3B-host: SIGKILL QEMU after block flush']
     if profile == 'native-flat-promotion-recovery':
         markers = ['M3B:promotion-exact rows=81 blocks=2048', 'M3B:exit=0']
+    if profile.startswith('ordinary-ublk-ext4-reuse-'):
+        boundary = {
+            'seed': ['M3B:ext4-seed-files-exact', 'M3B:exit=0'],
+            'cut': ['M3B:ext4-reuse-live-exact writes=4096', 'M3B:ext4-reuse-cut-ready',
+                    'M3B-host: SIGKILL QEMU after ext4 file and directory fsync'],
+            'recover': ['M3B:ext4-reuse-cold-exact writes=4096', 'M3B:ext4-fsck-clean', 'M3B:exit=0'],
+            'retained': ['M3B:ext4-verify-seed-files-exact', 'M3B:ext4-fsck-clean', 'M3B:exit=0'],
+        }
+        markers = boundary[profile.rsplit('-', 1)[1]]
     if profile in ('native-ext4-recovery', 'ordinary-ext4-recovery'):
         markers = ['M3B:ext4-journaled-volume-remounted', 'M3B:ext4-fsck-clean',
                    'M3B:ext4-verify-files-exact', 'M3B:exit=0']
@@ -1313,7 +1343,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             inputs.append(blkdebug)
         if profile.startswith('ordinary-'):
             inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
-        if profile in (*EXT4_CUTS, 'native-ext4-recovery', 'ordinary-ext4-recovery'):
+        if profile in (*EXT4_CUTS, 'native-ext4-recovery', 'ordinary-ext4-recovery') or profile.startswith('ordinary-ublk-ext4-reuse-'):
             inputs.extend((*opts.ext4_tools, HERE / 'ext4-files.c', opts.boot_image))
         for image in inputs:
             with image.open('rb') as src:

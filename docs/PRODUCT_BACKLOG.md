@@ -57924,15 +57924,28 @@ clean-close rollback, not an interrupted restore or a clone test.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
-**Taken — session three, sustained ext4 reuse through ordinary named ublk.**
-Use an ordinary singleton raw member and one unchanged Linux ublk attachment
-for repeated synced ext4 overwrites. Require actual lower writes beyond
-member capacity, repeated selected inventory turnover, and exact files,
-metadata and retained snapshot recovery after a guest cut. If an ordinary
-operation refuses while the fixed working set still fits, trace the first
-failed boundary and fix it without relaxing recovery or enlarging the member.
-This does not take native writes, shared FUSE/ublk admission, or mirrored
-reuse from their owners.
+**Landed — sustained ext4 reuse through ordinary named singleton ublk.**
+On Linux 7.3.8 KVM the stock `e1486ccd58` build reached overwrite 3,210
+before ext4 got `EIO` and aborted the journal. Byte pressure called the
+retirement scan only after it exceeded the 1,024-birth bound. The fix
+starts that scan earlier without raising the bound or changing what
+recovery trusts.
+
+Two runs completed 4,096 synced 4 KiB replacements on one open attachment
+with a 64 MiB lower member. Lower writes totaled 318,776 and 317,744
+512-byte sectors; both advanced the raw span selector from 1 to 7.
+After killing QEMU, both fresh attaches replayed the journal, passed
+`e2fsck -fn`, and verified exact files and metadata. Offline snapshot
+rollback then recovered the originals. Repeat read-only handoff, the
+native ext4 cut, and the 12,288-write native retained-snapshot/clone cut
+also passed. This does not qualify physical power loss or OpenZFS parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock journal abort | `03f8ed66420dec04415bdfe80b4e17d0186c0416da1d1f5cb094fefea90289b8` |
+| Traced history limit and staging refusal | `16cc0757c580f0a46384fc61a569030f287acd2469323ebaa6c76380cb2818aa` |
+| Sustained ext4, guest cut and rollback | `fd2f6f7aa4dc3abe9512265d4004c24f441e6f4522596e5c4c24a25b653bb80a` |
+| Repeat sustained ext4 gate | `488705d00a671b5e5c3d75813cfc471e9064208a9d56fcfdfec2fc3ea83a4914` |
 
 **Named ublk durable 4 KiB comparison on `1af0421e4`.** VM 104 ran four
 alternating pairs per profile: 192 single-threaded `O_DIRECT` 4 KiB

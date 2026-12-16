@@ -149,7 +149,7 @@ steady-zvol-cut|steady-zvol-recovery|ordinary-zvol-range-seed|ordinary-zvol-rang
     while :; do $bb sleep 60; done;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-ublk-scatter-*|ordinary-native-range-*|ordinary-native-serial-over-budget-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-ublk-scatter-*|ordinary-native-range-*|ordinary-native-serial-over-budget-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -181,7 +181,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         done
         for command in "$@"; do
             case "$command" in
-                ext4_seed|ext4_recover|ordinary_full_recover|scatter_live_damage) "$command" /dev/ublkb0;;
+                ext4_seed|ext4_recover|ext4_reuse|ext4_reuse_recover|ordinary_full_recover|scatter_live_damage) "$command" /dev/ublkb0;;
                 *) indexed-cost "$command" /dev/ublkb0;;
             esac
         done
@@ -224,8 +224,27 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         e2fsck -fn "$1"
         echo M3B:ext4-fsck-clean
         $bb mount -t ext4 -o ro,noload "$1" /mnt
-        ext4-files verify /mnt
+        ext4-files "${2:-verify}" /mnt
         $bb umount /mnt
+    }
+    ext4_reuse() {
+        $bb mount -t ext4 -o rw "$1" /mnt
+        set -- $($bb cat /sys/class/block/vda/stat)
+        before=$7
+        if ! ext4-files reuse /mnt; then
+            $bb cat /ordinary-carrier
+            $bb dmesg | $bb tail -40
+            return 1
+        fi
+        set -- $($bb cat /sys/class/block/vda/stat)
+        sectors=$(($7 - before))
+        echo "M3B:ext4-reuse-member-sectors=$sectors"
+        [ "$sectors" -gt "$(($($bb cat /sys/class/block/vda/size) * 2))" ]
+        echo M3B:ext4-reuse-cut-ready
+        while :; do $bb sleep 60; done
+    }
+    ext4_reuse_recover() {
+        ext4_recover "$1" "$verify"
     }
     ordinary_full_recover() {
         acknowledged=$($bb sed -n 's/.* tidefs_m3b_ordinary_acked=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
@@ -495,6 +514,24 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         echo M3B:ordinary-retained-snapshot-exact
         exit 0;;
     ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
+    ordinary-ublk-ext4-reuse-seed)
+        tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+        tidefsctl volume create "$target" --size 25165824 --devices /dev/vda
+        ublk_check ext4_seed
+        tidefsctl snapshot create "$target@retained" --devices /dev/vda
+        exit 0;;
+    ordinary-ublk-ext4-reuse-cut)
+        ublk_check ext4_reuse
+        exit 1;;
+    ordinary-ublk-ext4-reuse-recover)
+        verify=verify-reuse
+        ublk_check ext4_reuse_recover
+        exit 0;;
+    ordinary-ublk-ext4-reuse-retained)
+        verify=verify-seed
+        tidefsctl snapshot rollback "$target@retained" --devices /dev/vda
+        ublk_check ext4_reuse_recover
+        exit 0;;
     ordinary-ext4-cut)
         tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
         tidefsctl volume create "$target" --size 25165824 --devices /dev/vda
