@@ -47,3 +47,39 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions accept_requires_both_writes_one_barrier_and_all_readbacks.
 Print Assumptions failed_barrier_cannot_install_or_retry.
+
+(* One descriptor handoff. A failed or missing result after posting is
+   uncertain even if the currently observed live choice is unchanged. *)
+Inductive custody := Unposted | Posted (ticket : nat) | Settled | Uncertain.
+
+Definition settle own (received : nat) (terminal durable : bool) :=
+  match own with
+  | Posted ticket =>
+      if terminal then
+        if (ticket =? received) && durable then Settled else Uncertain
+      else Uncertain
+  | _ => own
+  end.
+
+Definition may_retry own :=
+  match own with Unposted => true | _ => false end.
+
+Theorem no_local_retry_after_posting ticket received terminal durable :
+  may_retry (settle (Posted ticket) received terminal durable) = false.
+Proof. destruct terminal; simpl; [now destruct ((ticket =? received) && durable) | reflexivity]. Qed.
+
+Theorem ownership_loss_is_not_positive_settlement ticket received durable :
+  settle (Posted ticket) received false durable = Uncertain.
+Proof. reflexivity. Qed.
+
+Theorem settlement_requires_exact_terminal ticket received terminal durable :
+  settle (Posted ticket) received terminal durable = Settled ->
+  ticket = received /\ terminal = true /\ durable = true.
+Proof.
+  destruct terminal; [|discriminate]. simpl.
+  destruct ((ticket =? received) && durable) eqn:H; [|discriminate].
+  apply andb_true_iff in H as [E D]. apply Nat.eqb_eq in E. auto.
+Qed.
+
+Print Assumptions no_local_retry_after_posting.
+Print Assumptions settlement_requires_exact_terminal.
