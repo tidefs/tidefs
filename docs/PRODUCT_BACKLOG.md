@@ -49473,6 +49473,15 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
+**Taken — session three, remove the separate file receipt allocation from mapped singleton refill.**
+Use the existing private mapped gap and cold-selection code, not a second
+arena. Keep the exact logical receipt identity/stamp for current file
+consumers, but make one selected leaf authoritative for the body and its
+custody. Do not change the hosted plain-leaf verification experiment or
+ordinary canonical, named volume, and replicated receipt policies. Run
+mounted truncate and refill with named ublk writes, compare capacity at
+the unchanged reserve, and require exact reopen or refusal before reuse.
+
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old
 indexes when it could not retire every nominated pair. It could omit
