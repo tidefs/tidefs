@@ -47,17 +47,24 @@ impl PoolDatasetOwner {
                 (0, cost)
             }
         };
+        self.buffered_manifest_root_cost(entries)?.checked_add(migration)
+            .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
+    }
+
+    fn buffered_manifest_root_cost(&self, entries: u64) -> Result<u64> {
         let bytes = encoding::manifest_wire_len(entries).ok_or(FileSystemError::SizeOverflow {
             requested: u64::MAX,
         })?;
-        self.store
-            .pool()
-            .data_object_append_cost(bytes)?
-            .checked_add(migration)
-            .and_then(|bytes| bytes.checked_add(self.store.canonical_root_append_cost()))
-            .ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })
+        self.store.pool().data_object_append_cost(bytes)?
+            .checked_add(self.store.canonical_root_append_cost())
+            .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
+    }
+
+    /// The smallest nonempty buffered write into an empty file. This is the
+    /// ordinary writer's admission claim, not a promise of later publication.
+    pub(super) fn minimum_new_file_buffered_claim(&self) -> Result<u64> {
+        self.buffered_manifest_root_cost(0)?.checked_add(self.buffered_chunk_cost(1)?)
+            .ok_or(FileSystemError::SizeOverflow { requested: 1 })
     }
 
     // A changed EOF can give a retained chunk a new encoded length even

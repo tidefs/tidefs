@@ -31,6 +31,10 @@ p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-r
 p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
 p.add_argument('--near-full', action='store_true',
                help='exercise read continuity through a capacity refusal on small members')
+p.add_argument('--missing-member', choices=('first', 'second'), default='first',
+               help='choose which original member is missing after the seed export')
+p.add_argument('--require-pending-binding', action='store_true',
+               help='require an exact pending replacement on both sides of a capacity-refusal reopen')
 p.add_argument('--member-kib', type=int, help='override the disposable member size for a capacity test')
 p.add_argument('--loop-members', action='store_true', help='use disposable Linux loop devices for a capacity test')
 p.add_argument('--capacity-expect', choices=('refusal', 'success', 'intact'),
@@ -49,6 +53,8 @@ if a.near_full and (a.hold or a.hold_scan or a.hold_authority):
     p.error('--near-full is a separate capacity test')
 if (a.loop_members or a.member_kib is not None or a.capacity_expect) and not a.near_full:
     p.error('capacity options require --near-full')
+if a.require_pending_binding and a.capacity_expect != 'refusal':
+    p.error('--require-pending-binding requires --capacity-expect refusal')
 if a.member_kib is not None and not 16384 <= a.member_kib <= 131072:
     p.error('--member-kib must be between 16384 and 131072')
 a.hold = a.hold or a.hold_scan or a.hold_authority is not None
@@ -263,6 +269,8 @@ def measure(idx, loaded):
             known = {Path(d['runtime_locator']).resolve(): d['device_guid'] for d in devices}
             assert set(known) == {original, survivor}, devices
             export()
+            if a.missing_member == 'second':
+                original, survivor = survivor, original
             if not a.loop_members:
                 original.rename(row/'detached')
             mount((survivor,), '--read-only', '--rebuild-only')
@@ -365,6 +373,10 @@ def measure(idx, loaded):
                 mount((survivor,), '--read-only', '--rebuild-only')
                 assert (mnt/'payload').read_bytes() == DATA
                 evidence = json.loads(ctl('device','status',pool,'--json')).get('replacement')
+                if a.require_pending_binding:
+                    assert evidence and evidence['topology_commit_pending'], evidence
+                    assert evidence['old_device_guid'] == known[original], evidence
+                    assert evidence['new_device_path'] == str(replacement), evidence
                 if evidence is not None:
                     assert not evidence['complete'] and evidence['new_device_guid'] == result['new_device_guid']
                 ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')

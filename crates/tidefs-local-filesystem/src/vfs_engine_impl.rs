@@ -5296,10 +5296,9 @@ impl PoolDatasetOwner {
             if preparation.objects_failed > 0 {
                 return Ok(preparation);
             }
-            let result = self
-                .store
-                .pool_mut()
-                .finish_missing_member_rebuild(missing_device_guid)?;
+            let minimum_claim = self.minimum_new_file_buffered_claim()
+                .map_err(|_| StoreError::NoSpace);
+            let result = self.store.finish_missing_member_rebuild(missing_device_guid, minimum_claim)?;
             self.store.pool_mut().sync_all()?;
             self.refresh_capacity_from_selected_accounting();
             Ok(result)

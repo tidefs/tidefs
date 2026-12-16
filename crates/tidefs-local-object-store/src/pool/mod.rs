@@ -18037,6 +18037,7 @@ impl Pool {
     pub fn finish_missing_member_rebuild(
         &mut self,
         missing_device_guid: [u8; 16],
+        minimum_data_claim: impl FnOnce() -> Result<u64>,
     ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("pool finish missing-member rebuild")?;
         let mut evidence = self
@@ -18065,12 +18066,20 @@ impl Pool {
         let successor_already_durable = self.durable_device_guids == self.device_guids
             && self.persisted_label_epoch == Some(evidence.topology_epoch);
         if !successor_already_durable {
-            // Every required member must still admit Data after the closure.
-            // A full recovery reserve cannot fund a normal Data claim. Keep
-            // the predecessor selected and the verified rebuild pending.
-            // This is a lower bound, not a quote for a future write size.
-            if self.raw_data_append_credit()? == Some(0) {
-                return Err(StoreError::NoSpace);
+            // Neither the warm receipt range nor the recovery reserve can
+            // fund an ordinary claim on the cold successor. Reuse the Data
+            // check on both read-only views of these exact member frontiers.
+            if let Some(warm) = self.raw_data_append_credit()? {
+                let cold = self.raw_data_append_credit_at(true)?.ok_or(StoreError::NoSpace)?;
+                let required = minimum_data_claim()?.max(1);
+                if warm.min(cold) < required {
+                    return Err(StoreError::NoSpace);
+                }
+                let (total, used) = self.space_geometry();
+                if total.saturating_sub(used) < required {
+                    return Err(StoreError::NoSpace);
+                }
+                self.check_data_claim_admission(required)?;
             }
             let payload = encode_device_replacement_evidence(&evidence)?;
             self.persist_lifecycle_record_on_current_topology(
@@ -19236,6 +19245,10 @@ impl Pool {
     /// reduce the exact amount that fits.
     /// Compatibility stores have no raw append-tail authority.
     pub fn raw_data_append_credit(&self) -> Result<Option<u64>> {
+        self.raw_data_append_credit_at(self.ingest_startup_inspection)
+    }
+
+    fn raw_data_append_credit_at(&self, cold_generation_cursor: bool) -> Result<Option<u64>> {
         let required = self.properties.redundancy_policy.total_targets()?;
         let receipt = self.placement_receipt_record_bytes()?;
         // Receipt sizing validates the layout width. Only wider rosters
@@ -19253,10 +19266,10 @@ impl Pool {
         };
         // Inspection does not arm a generation allocator. A subsequent cold
         // writer must start above the durable ceiling, not at the zero cursor.
-        if self.ingest_startup_inspection && self.reserved_placement_receipt_generation_through >= u64::MAX - 1 {
+        if cold_generation_cursor && self.reserved_placement_receipt_generation_through >= u64::MAX - 1 {
             return Ok(Some(0));
         }
-        let extends_generation_bound = self.ingest_startup_inspection
+        let extends_generation_bound = cold_generation_cursor
             || self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
         let mut all_can_publish_receipt = true;
         let mut count = 0;
@@ -24217,7 +24230,7 @@ mod tests {
         recovery.begin_missing_member_rebuild_mutation().unwrap();
 
         let completed = recovery
-            .finish_missing_member_rebuild(missing_device_guid)
+            .finish_missing_member_rebuild(missing_device_guid, || Ok(0))
             .expect("publish same-cardinality successor topology");
         assert!(completed.complete);
         assert_eq!(completed.device_index, 0);
@@ -24601,7 +24614,7 @@ mod tests {
         let rebuilt = recovery.rebuild_missing_member(missing, replacement, &options).unwrap();
         assert_eq!(rebuilt.objects_failed, 0);
         assert_eq!(rebuilt.verified_receipt_count, rebuilt.objects_total);
-        recovery.finish_missing_member_rebuild(missing).unwrap();
+        recovery.finish_missing_member_rebuild(missing, || Ok(0)).unwrap();
         recovery.end_missing_member_rebuild_mutation();
         let config = recovery.config().clone();
         drop(recovery);
@@ -24658,7 +24671,7 @@ mod tests {
         let replacement = regular_file_device_config(dir.path().join("replacement.img"));
         size(&replacement);
         recovery.rebuild_missing_member(missing, replacement, &options).unwrap();
-        recovery.finish_missing_member_rebuild(missing).unwrap();
+        recovery.finish_missing_member_rebuild(missing, || Ok(0)).unwrap();
         recovery.end_missing_member_rebuild_mutation();
         let config = recovery.config().clone();
         drop(recovery);
@@ -24737,7 +24750,7 @@ mod tests {
             recovery.begin_missing_member_rebuild_mutation().unwrap();
             let candidate = regular_file_device_config(dir.path().join("replacement.img"));
             recovery.rebuild_missing_member(old, candidate, &options).unwrap();
-            recovery.finish_missing_member_rebuild(old).unwrap();
+            recovery.finish_missing_member_rebuild(old, || Ok(0)).unwrap();
             recovery.end_missing_member_rebuild_mutation();
             let config = recovery.config().clone();
             drop(recovery);
@@ -24875,7 +24888,7 @@ mod tests {
         recovery.begin_missing_member_rebuild_mutation().unwrap();
         let candidate = regular_file_device_config(dir.path().join("replacement.img"));
         recovery.rebuild_missing_member(old, candidate, &options).unwrap();
-        recovery.finish_missing_member_rebuild(old).unwrap();
+        recovery.finish_missing_member_rebuild(old, || Ok(0)).unwrap();
         recovery.end_missing_member_rebuild_mutation();
         let final_config = recovery.config().clone();
         drop(recovery);
@@ -25090,7 +25103,7 @@ mod tests {
         assert_eq!(prepared.objects_failed, 0);
         assert_eq!(prepared.objects_rebuilt, 1);
         let completed = resumed
-            .finish_missing_member_rebuild(missing_device_guid)
+            .finish_missing_member_rebuild(missing_device_guid, || Ok(0))
             .expect("finish resumed rebuild");
         assert!(completed.complete);
         let final_config = resumed.config().clone();
@@ -25217,7 +25230,7 @@ mod tests {
             .expect("reattach exact successor candidate");
         assert!(!prepared.complete);
         let completed = resumed
-            .finish_missing_member_rebuild(missing_device_guid)
+            .finish_missing_member_rebuild(missing_device_guid, || panic!("a selected retry must not quote a fresh claim"))
             .expect("complete terminal evidence");
         assert!(completed.complete);
         assert_eq!(completed.new_device_guid, crash_cut.new_device_guid);

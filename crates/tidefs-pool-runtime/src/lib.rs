@@ -1265,6 +1265,24 @@ impl PoolRuntime {
         self.pending_payload.root_price()
     }
 
+    /// Check the ordinary admission floor before selecting a rebuilt raw pair.
+    /// All selected file grants remain liabilities on the successor.
+    pub fn finish_missing_member_rebuild(
+        &mut self,
+        missing_device_guid: [u8; 16],
+        minimum_buffered_claim: tidefs_local_object_store::Result<u64>,
+    ) -> Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
+        let held = self.held_administrative_payload_bytes();
+        Ok(self.pool.finish_missing_member_rebuild(missing_device_guid, || {
+            let held = match held {
+                Ok(held) => held,
+                Err(PoolRuntimeError::Store(error)) => return Err(error),
+                Err(_) => return Err(StoreError::NoSpace),
+            };
+            minimum_buffered_claim?.checked_add(held).ok_or(StoreError::NoSpace)
+        })?)
+    }
+
     /// Return the current physical capacity owned by the opened Pool.
     ///
     /// Filesystem and volume carriers sharing this runtime therefore observe
