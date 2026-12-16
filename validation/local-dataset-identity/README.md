@@ -816,6 +816,24 @@ not remove the foreground tail or improve refill. Cold read-only checks
 and the same-name successor witness passed in every run. Use pre-synced
 copies in subsequent matched replays; this is not the 120-sync gate.
 
+On pre-synced copies of the same image, the existing capture-only control
+left the selected destroy cursor pending while ordinary maintenance kept
+running. Handoff finished the last 32 subjects in both orders; neither
+paused run selected a cursor step. The first file was still the slowest of
+twelve in all four runs. Timing its individual operations put most of the
+delay in `fsync`, including with retirement paused.
+
+| Run order | Handoff / paused first `fsync` (ms) | Handoff / paused paced p95 (ms) | Handoff / paused refill (MiB) |
+| --- | ---: | ---: | ---: |
+| Handoff first | 898 / 848 | 980 / 884 | 2.813 / 2.625 |
+| Paused first | 822 / 807 | 839 / 905 | 3.250 / 1.875 |
+
+All twelve foreground files synced in each run, the same-name successor
+stayed exact, and cold read-only reopen verified the control and the newly
+synced files without changing the copies. This identifies the foreground
+operation, not the cause inside `fsync`. Neither the small refill gains nor
+the mixed latency results qualify the 120-sync product gate.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

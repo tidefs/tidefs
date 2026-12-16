@@ -1980,6 +1980,9 @@ second to under 50 ms in both orders. The slowest foreground file still
 took about one second, after that cursor step had finished. Settle the
 copy before comparing paths, and time the first foreground operation
 separately before attributing its latency to retirement.
+On pre-synced copies, most of that operation was `fsync` even when the
+destroy worker did not retire a single subject. The remaining latency
+cannot be attributed to destroy handoff alone.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
