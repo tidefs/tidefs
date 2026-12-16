@@ -153,6 +153,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                         env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
                     if read_bad:
                         env['TIDEFS_TEST_OWNER_READ_BAD'] = '1'
+                        env['TIDEFS_EXPERIMENT_MAPPING_BORROWED_FRAMES'] = '1'
             if prefix_stage:
                 env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
                 if hosted_prepare:

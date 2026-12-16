@@ -13,11 +13,18 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
+reported_arm = arm
+borrowed = arm == 'pair-borrowed'
+if borrowed:
+    arm = 'pair'
+grain = {'grain-128': 128 << 10, 'grain-32': 32 << 10, 'grain-4': 4 << 10}.get(arm)
+if grain is not None:
+    arm = 'shared'
 assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
 two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
 trace_pair = sys.argv[6:] == ['two-ready-phases']
 assert arm != 'pair' or (two_ready and count % 2 == 0)
-assert not two_ready or (arm in ('posted', 'pair', 'zfs') and count % 2 == 0)
+assert not two_ready or ((arm in ('posted', 'pair', 'zfs') or grain is not None) and count % 2 == 0)
 record_phases = (len(sys.argv) == 6 and arm != 'posted') or (trace_pair and arm != 'zfs')
 assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'pair', 'zfs') and 1 <= count <= 16
 assert os.geteuid() == 0 and scratch.is_mount()
@@ -87,6 +94,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
     owner = worker = None
     imported = False
     env = os.environ.copy()
+    if grain is not None:
+        env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(grain)
     log = root / 'owner.log'
     worker_log = root / 'worker.log'
 
@@ -129,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         argv = [cli, 'pool', 'import', name, '--foreground', '--devices', disk,
                 '--mountpoint', mountpoint, '-o', 'noatime']
         if read_only:
+            child_env.pop('TIDEFS_CONTENT_CHUNK_SIZE', None)
             argv += ['--read-only']
         if hosted:
             child_env['TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL'] = '1'
@@ -148,6 +158,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
                 if arm == 'pair':
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
+                    if borrowed:
+                        child_env['TIDEFS_EXPERIMENT_MAPPING_BORROWED_FRAMES'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -358,7 +370,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             export()
             with log.open('ab') as out:
                 owner = sp.Popen([cli, 'snapshot', 'export', f'{name}@before', mountpoint, '--devices', disk],
-                                 stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
+                                 stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT,
+                                 env={k: v for k, v in env.items() if k != 'TIDEFS_CONTENT_CHUNK_SIZE'})
             deadline = time.monotonic() + 15
             while not mounted():
                 assert owner.poll() is None and time.monotonic() < deadline, log.read_text()
@@ -367,7 +380,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
-        print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+        print(json.dumps(dict(arm=reported_arm, grain_bytes=grain, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
