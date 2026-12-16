@@ -17,6 +17,8 @@ use std::time::Duration;
 use std::{io, ops::DerefMut};
 
 use crate::abort::{AbortHandle, AbortRegistry};
+#[cfg(target_os = "linux")]
+use crate::{channel::SessionEvent, CompletionSources};
 use crate::ll::fuse_abi as abi;
 use crate::request::Request;
 use crate::Filesystem;
@@ -28,7 +30,7 @@ use crate::{channel::ChannelSender, notify::Notifier};
 #[cfg(all(test, target_os = "linux"))]
 mod parked_reply_test;
 
-#[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+#[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
 type TestReceiveGate<FS> = fn(&mut FS, std::os::fd::BorrowedFd<'_>) -> io::Result<()>;
 
 /// The max size of write requests from the kernel. The absolute minimum is 4k,
@@ -291,8 +293,9 @@ impl<FS: Filesystem> Session<FS> {
     }
 
     /// Finish the session loop when `stop` is readable. Finish any request
-    /// already dispatched, but do not receive another once stop is observed.
-    /// Drop the session on return; its device will not serve a later loop.
+    /// already dispatching, but do not receive or collect another once stop
+    /// is observed. Filesystem teardown settles unresolved custody. Drop the
+    /// session on return; its device will not serve a later loop.
     pub fn run_until_readable(mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
         self.run_inner(Some(stop))
     }
@@ -300,7 +303,7 @@ impl<FS: Filesystem> Session<FS> {
     fn run_inner(&mut self, stop: Option<BorrowedFd<'_>>) -> io::Result<()> {
         let run = self.run_loop(
             stop,
-            #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+            #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
             None,
         );
         // Destroy can wait behind another carrier's startup. Readiness must
@@ -347,15 +350,9 @@ impl<FS: Filesystem> Session<FS> {
     fn run_loop(
         &mut self,
         stop: Option<BorrowedFd<'_>>,
-        #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+        #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
-        // Linux can remove a canceled request between poll and read. An
-        // empty receive must return EAGAIN so we can poll the stop fd again.
-        #[cfg(target_os = "linux")]
-        if stop.is_some() {
-            self.ch.set_nonblocking()?;
-        }
         let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.
@@ -364,13 +361,42 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let (mut polling, mut prefer_kernel) = (false, false);
         loop {
+            #[cfg(target_os = "linux")]
+            {
+                let sources = if self.dispatch.initialized && self.dispatch.destroy_result.is_none() {
+                    self.dispatch.filesystem.completion_sources()
+                } else {
+                    CompletionSources::default()
+                };
+                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some()) {
+                    // A request can disappear between poll and read. Yield back
+                    // to poll on EAGAIN, even after the last completion.
+                    self.ch.set_nonblocking()?;
+                    polling = true;
+                }
+                if polling {
+                    match self.ch.wait_for_event(stop, sources, prefer_kernel)? {
+                        SessionEvent::Stop => break,
+                        SessionEvent::Kernel => prefer_kernel = false,
+                        SessionEvent::Completion(ready) => {
+                            prefer_kernel = true;
+                            let _demand = demand.as_deref().map(DispatchDemand::enter);
+                            self.dispatch.filesystem.complete_ready(ready)?;
+                            continue;
+                        }
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             if let Some(fd) = stop {
                 if !self.ch.request_ready(fd)? {
                     break;
                 }
             }
-            #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+            #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;
             }

@@ -417,6 +417,27 @@ impl KernelConfig {
     }
 }
 
+/// Ready or disconnected completion sources on the native Linux session.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompletionReady {
+    /// A read completion source is ready.
+    pub read: bool,
+    /// A write completion source is ready.
+    pub write: bool,
+}
+
+/// Borrowed completion descriptors for parked work; guests and other carriers
+/// do not poll these descriptors.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub struct CompletionSources<'a> {
+    /// Read work completion source, when read work is pending.
+    pub read: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Write work completion source, when write work is pending.
+    pub write: Option<std::os::fd::BorrowedFd<'a>>,
+}
+
 /// Filesystem trait.
 ///
 /// This trait must be implemented to provide a userspace filesystem via FUSE.
@@ -430,6 +451,21 @@ pub trait Filesystem {
     /// for the kernel or after the callback returns.
     fn request_demand(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
+    }
+
+    /// Return the native session's completion sources, if requests are parked.
+    /// The receiver borrows the descriptors; custody stays with the filesystem.
+    #[cfg(target_os = "linux")]
+    fn completion_sources(&self) -> CompletionSources<'_> {
+        CompletionSources::default()
+    }
+
+    /// Collect ready results without waiting. Drain or withdraw the indicated
+    /// sources, handle terminal errors, and revalidate before replying. Destroy
+    /// remains responsible for unresolved custody if the receive loop stops.
+    #[cfg(target_os = "linux")]
+    fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<()> {
+        Err(io::Error::other("filesystem did not handle completion readiness"))
     }
 
     /// Initialize filesystem.
