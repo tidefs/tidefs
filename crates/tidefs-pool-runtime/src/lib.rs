@@ -3850,8 +3850,21 @@ impl PoolRuntime {
         Ok(self.pool.checkpoint_raw_for_readonly_handoff()?)
     }
 
-    /// Reuse the Pool's named retirement path from a standalone idle worker
-    /// or at a clean write admission boundary. Never touch held append credit.
+    /// One quiescent turn of the existing standalone idle worker. Reads
+    /// draining an admitted checkpoint must not contend with a new selector.
+    pub fn service_standalone_raw_idle(&mut self) -> Result<()> {
+        if self.standalone_turn.closed() {
+            return Ok(());
+        }
+        if self.checkpoint_published_volume_discards()? == 0 {
+            self.checkpoint_standalone_raw_retirement()?;
+            self.consolidate_raw_idle_window()?;
+        }
+        Ok(())
+    }
+
+    /// Reuse the Pool's named retirement path at a clean write admission
+    /// boundary. Never touch held append credit.
     pub fn checkpoint_standalone_raw_retirement(&mut self) -> Result<()> {
         if self.standalone_turn.closed() || self.external_mutation_deadline.is_some()
             || self.publication_requires_reopen()
