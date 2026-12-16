@@ -1907,9 +1907,11 @@ staging and adds member verification. On cold copies of one near-full
 mounted image, it funded the same 16-subject cursor step as the handoff and
 left more append credit. Reversing the run order reproduced the credit,
 not the timing advantage. Before choosing it, compare owner hold time and
-refill on the mounted path. Try one inventory per selected plan prefix;
-do not replace the ordinary handoff on a clean refusal or claim a latency
-win from a single cold timing.
+refill on the mounted path. The first pressure-gated trial made no
+inventory attempt: one arm had no plan, and the other exhausted its plan
+via the ordinary handoff before pressure. Use the same pending cursor and
+pressure in both modes for the next comparison. Keep the ordinary handoff
+on a clean refusal.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses

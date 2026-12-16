@@ -690,6 +690,20 @@ foreground writer during the replay. It shows fit and increased append
 credit for that layout, not a repeatable timing advantage or a mounted
 refill result.
 
+The opt-in mounted build at `99795463ea` tried to leave one inventory
+attempt per imported plan, gated by existing file-retirement pressure.
+With early reuse disabled and 120 paced foreground syncs, it made no
+inventory attempt in either order. Destroy-first completed 21 discovery
+read turns but selected no plan; both arms refilled 87 MiB. Keep-first
+selected at 15.470 s and finished all 128 subjects through ordinary
+handoff by 23.473 s. Its first maintenance checkpoint was at 51.367 s,
+during refill. Keep and destroy refilled 87 and 103 MiB, respectively.
+Keep/destroy foreground p95 was 161.029/141.503 ms in the first pair and
+182.001/147.890 ms in the reverse. All arms preserved their control,
+successor and paced files. These are scheduling observations, not results
+for whole-pair inventory selection; the next comparison needs the same
+pending prefix at pressure in both modes.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
