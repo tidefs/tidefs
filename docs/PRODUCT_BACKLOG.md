@@ -33474,8 +33474,11 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
-**Taken — session 1550, retire inactive mmap registrations.**
-Check physical residency after a closed-file scan without changing invalidation decisions.
+**Retire inactive mmap registrations.**
+The [adapter regression and mounted check](../validation/owner-cache-scan/README.md#retire-mmap-invalidation-rows-at-last-close)
+show that 128 closed inodes no longer occupy registry rows. The remaining
+row lasts until the final handle closes, and the mounted mapping stays
+readable after its source descriptor closes.
 
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)

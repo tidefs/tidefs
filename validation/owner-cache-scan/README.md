@@ -884,6 +884,23 @@ separate. Asynchronous release can still consume owner capacity. This
 isolates remaining operations after payload reads move into Linux;
 it does not quantify a speedup or qualify performance against a reference.
 
+### Retire mmap invalidation rows at last close
+
+The adapter regression opens the same inode twice, closes one handle,
+and opens and closes 128 other inodes. The old registry held 129 rows,
+although only one inode still had an open handle. The fix keeps one row
+until the final handle closes, then drops it. Separate tests check that
+an absent inode does not trigger invalidation and that reopening an
+inode sets the generation used by later invalidations.
+
+Run `python3 -B validation/owner-cache-scan/mmap_registry_retirement.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The mounted check
+closes a descriptor while its read-only mapping remains live, then
+reads and closes 128 other files. The old and fixed builds both return
+exact bytes through the mapping and from all 129 files after fresh
+read-only import. The mounted check tests reader behavior, while the
+adapter regression verifies the row count. Neither measures throughput.
+
 ### Retire a buffered manifest when the root carrier joins
 
 Run `python3 -B validation/owner-cache-scan/manifest_detach.py TIDEFSCTL SCRATCH`

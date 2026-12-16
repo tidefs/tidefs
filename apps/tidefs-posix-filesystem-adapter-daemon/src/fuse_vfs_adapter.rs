@@ -21484,6 +21484,43 @@ mod tests {
     }
 
     #[test]
+    fn mmap_registration_rows_follow_open_inode_lifetimes() {
+        let mut fixture = adapter_fixture();
+        let ctx = root_ctx();
+        let create = |adapter: &FuseVfsAdapter, name: &[u8]| {
+            let engine = adapter.engine.lock().unwrap();
+            let root = engine.get_root_inode(&ctx).unwrap();
+            let (attr, fh) = engine.create(root, name, 0o644, libc::O_RDWR as u32, &ctx).unwrap();
+            engine.release(&fh).unwrap();
+            attr.inode_id.get()
+        };
+        let open = |adapter: &FuseVfsAdapter, ino| {
+            adapter.dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32).unwrap().adapter_fh
+        };
+        let close = |adapter: &mut FuseVfsAdapter, ino, fh| {
+            adapter.dispatch_release(ino, fh, 0, None, false).unwrap();
+        };
+        let adapter = &mut fixture.adapter;
+        let registry = adapter.mmap_coherency_cell();
+        let held = create(adapter, b"held");
+        let first = open(adapter, held);
+        let second = open(adapter, held);
+        close(adapter, held, first);
+        assert!(registry.is_registered(held));
+        assert_eq!(registry.retained_registration_count(), 1);
+
+        for i in 0..128 {
+            let ino = create(adapter, format!("scan-{i}").as_bytes());
+            let fh = open(adapter, ino);
+            close(adapter, ino, fh);
+        }
+        assert_eq!(registry.registration_count(), 1);
+        assert_eq!(registry.retained_registration_count(), 1);
+        close(adapter, held, second);
+        assert_eq!(registry.retained_registration_count(), 0);
+    }
+
+    #[test]
     fn vfs_adapter_open_ref_count_multiple_inodes_independent() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();

@@ -59,15 +59,9 @@ pub struct MmapCoherencyStatsSnapshot {
     pub coherency_conflicts: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MmapRegistration {
-    generation: u64,
-    active: bool,
-}
-
 /// Mmap cluster coherency manager.
 pub struct MmapCoherency {
-    registrations: Mutex<BTreeMap<u64, MmapRegistration>>,
+    registrations: Mutex<BTreeMap<u64, u64>>,
     processor: Mutex<FollowerInvalidationProcessor>,
     notifier: Arc<Mutex<Option<fuser::Notifier>>>,
     pub stats: MmapCoherencyStats,
@@ -84,25 +78,14 @@ impl MmapCoherency {
     }
 
     pub fn register(&self, ino: u64, generation: u64) {
-        let mut regs = self.registrations.lock().unwrap();
-        let entry = regs.entry(ino).or_insert(MmapRegistration {
-            generation: 0,
-            active: false,
-        });
-        entry.generation = generation;
-        entry.active = true;
-        drop(regs);
+        self.registrations.lock().unwrap().insert(ino, generation);
         self.stats
             .mmap_registrations
             .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn deregister(&self, ino: u64) {
-        let mut regs = self.registrations.lock().unwrap();
-        if let Some(entry) = regs.get_mut(&ino) {
-            entry.active = false;
-        }
-        drop(regs);
+        self.registrations.lock().unwrap().remove(&ino);
         self.stats
             .mmap_deregistrations
             .fetch_add(1, Ordering::Relaxed);
@@ -112,17 +95,19 @@ impl MmapCoherency {
         self.registrations
             .lock()
             .unwrap()
-            .get(&ino)
-            .is_some_and(|r| r.active)
+            .contains_key(&ino)
     }
 
     pub fn registration_count(&self) -> usize {
         self.registrations
             .lock()
             .unwrap()
-            .values()
-            .filter(|r| r.active)
-            .count()
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_registration_count(&self) -> usize {
+        self.registrations.lock().unwrap().len()
     }
 
     pub fn enqueue_batch(&self, batch: InvalidationBatch) {
@@ -147,7 +132,7 @@ impl MmapCoherency {
 }
 
 struct MmapInvalidationSink<'a> {
-    registrations: &'a Mutex<BTreeMap<u64, MmapRegistration>>,
+    registrations: &'a Mutex<BTreeMap<u64, u64>>,
     notifier: &'a Arc<Mutex<Option<fuser::Notifier>>>,
     stats: &'a MmapCoherencyStats,
 }
@@ -161,8 +146,8 @@ impl InvalidationSink for MmapInvalidationSink<'_> {
         let should_invalidate = {
             let mut regs = self.registrations.lock().unwrap();
             match regs.get_mut(&ino_u64) {
-                Some(ref mut entry) if entry.active && generation > entry.generation => {
-                    entry.generation = generation;
+                Some(seen) if generation > *seen => {
+                    *seen = generation;
                     true
                 }
                 _ => false,
@@ -264,6 +249,21 @@ mod tests {
         c.process_tick(10);
         let s = c.stats.snapshot();
         assert_eq!(s.coherency_conflicts, 0);
+    }
+
+    #[test]
+    fn reopened_inode_restarts_at_supplied_generation() {
+        let c = new_coherency();
+        c.register(42, 9);
+        c.deregister(42);
+        c.enqueue_batch(batch(42, 10));
+        c.process_tick(10);
+        assert_eq!(c.stats.snapshot().pages_invalidated, 0);
+
+        c.register(42, 1);
+        c.enqueue_batch(batch(42, 2));
+        c.process_tick(10);
+        assert_eq!(c.stats.snapshot().pages_invalidated, 1);
     }
 
     #[test]

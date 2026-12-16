@@ -676,6 +676,25 @@ exclusive creation, permission checks, write dispatch and last-close
 handling unchanged. Compare reopens with thousands of held handles.
 Check that a writeback reader still keeps pages for a live writer.
 
+### Drop inactive mmap invalidation rows at last close
+
+The adapter registers an inode for mmap invalidation at open. The
+existing last-close decision deactivates the row, but retaining that
+inactive row makes the table grow with the number of files visited.
+Remove the row under the same registry lock. A later open installs the
+supplied generation, just as reactivating an old row did. The feed
+still ignores inactive or absent inodes, and sends notifications only
+for a newer generation of an active inode. An invalidation selected
+before deregistration still follows the existing notification path.
+Do not change handle lifetimes, stat counters, or the conditions for
+calling deregister.
+
+Check distinct closed files and a file with two open handles on the
+adapter path. Verify that only the surviving inode occupies the table
+and that a higher generation still invalidates it. The model in
+`MmapRegistrationRetirement.v` checks this state substitution, not
+Linux mmap lifetime or notification delivery.
+
 ### Rule out orphan cleanup before searching unrelated handles
 
 At `tidefs/tidefs@b2d67c0f1`, a warm reopen can avoid both an owner
