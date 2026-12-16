@@ -190,6 +190,34 @@ The `frame-source-return` profile is for recovery only. If the optional
 source route is invalid, you can reopen the voter without
 `--frame-source-config`. This does not release a source grant.
 
+### Recover a managed Linux writer after its original node reboots
+
+If `block attach-writer` admitted a device and then lost its kernel before
+saving a return, reboot the **same holder node** using its original private
+state, enrollment, and key. After a voter majority is available, run:
+
+```sh
+tidefsctl cluster volume-recover-return --deployment /secure/deployment.toml \
+  --holder "$HOLDER_ID" --private-key /secure/holder.key \
+  --state-dir /secure/holder-state --grant "$GRANT_SERIAL" --rebooted-ublk
+```
+
+Use the exact grant serial reported by a fresh `volume-status`. Recovery
+checks the authenticated admission record and the old Linux boot UUID,
+recalls only that grant, and saves and confirms its return. It does not
+open a block device. If the receipt is lost, retry the same command.
+After a committed return, a different holder can attach. Writes committed
+before recall remain in the volume; the command does not recover data that
+was only buffered in the stopped kernel or an application.
+
+Do not use this option on a replacement node, with copied or restored
+holder state, or if the old kernel can resume. A process kill in the same
+boot, missing or old-format admission evidence, and a minority do not
+release the grant. This option is only for the managed Linux ublk writer,
+not guest, card, or native attachments, readers, or external consumers.
+The original enrollment is required to start recall; a certificate reissue
+can only recover an exact already-saved return as described below.
+
 ### Recover a saved holder return after certificate expiry
 
 If `volume-recover-return` refuses an expired writer, block reader, or

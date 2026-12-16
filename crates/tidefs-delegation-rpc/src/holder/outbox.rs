@@ -79,19 +79,46 @@ impl Outbox {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn verify_arm(&self, mut file: &File, expected: &[u8]) -> io::Result<()> {
+    pub(super) fn append_arm(&self, mut file: &File, binding: &[u8], suffix: &[u8]) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let mut signed = binding.to_vec();
+        signed.extend(suffix);
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(suffix)?;
+        file.write_all(hmac::sign(&self.key, &signed).as_ref())?;
+        file.sync_all()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_arm(&self, file: &File, expected: &[u8]) -> io::Result<()> {
+        self.verify_arm_suffix(file, expected, &mut [])
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_arm_suffix(&self, mut file: &File, expected: &[u8], suffix: &mut [u8]) -> io::Result<()> {
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
+        let suffix_len = if suffix.is_empty() { 0 } else { suffix.len() + 32 };
+        if !meta.is_file() || meta.len() != (expected.len() + 32 + suffix_len) as u64 {
             return Err(invalid());
         }
         let mut record = vec![0; expected.len()];
         let mut tag = [0; 32];
         file.read_exact(&mut record)?;
         file.read_exact(&mut tag)?;
-        if record != expected || file.read(&mut [0])? != 0 {
+        if record != expected {
             return Err(invalid());
         }
-        hmac::verify(&self.key, &record, &tag).map_err(|_| invalid())
+        hmac::verify(&self.key, &record, &tag).map_err(|_| invalid())?;
+        if !suffix.is_empty() {
+            file.read_exact(suffix)?;
+            file.read_exact(&mut tag)?;
+            record.extend_from_slice(suffix);
+            hmac::verify(&self.key, &record, &tag).map_err(|_| invalid())?;
+        }
+        if file.read(&mut [0])? != 0 {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     pub(super) fn load(&self, scope: Scope) -> io::Result<Recall> {

@@ -89,7 +89,8 @@ fn launch_writer<S>(
             rt.block_on(owner.discover());
             let roster = owner.roster_seal();
             let (client, holder) = owner.start()?;
-            let mut arm = managed_ublk.then(|| holder.arm_ublk_writer(roster)).transpose()?;
+            let boot = managed_ublk.then(crate::commands::quorum_holder::ublk_boot_id).transpose()?;
+            let mut arm = boot.as_ref().map(|_| holder.arm_ublk_writer(roster)).transpose()?;
             let (id, offer) = match handoff {
                 None => rt
                     .block_on(acquire(&client, &holder, Access::Write, 1))
@@ -104,7 +105,9 @@ fn launch_writer<S>(
                 ))?,
             };
             // No device or write queue may see the offer before this is stable.
-            let spend = arm.as_mut().map_or(Ok(()), |arm| arm.spend());
+            let spend = arm.as_mut().zip(boot.as_ref()).map_or(Ok(()), |(arm, boot)| {
+                arm.spend(offer.serial, boot)
+            });
             let served = spend.map_err(ManagedStop::Unused).and_then(|()| {
                 serve(endpoint, &client, &holder, offer, id, shutdown)
             });

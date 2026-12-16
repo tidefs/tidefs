@@ -202,14 +202,14 @@ impl Client {
         self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
     }
 
-    /// Recall only the exact writer bound to this unused managed ublk launch.
+    /// Recall only the exact writer bound to this stopped managed ublk launch.
     #[cfg(target_os = "linux")]
-    pub async fn recall_unused_ublk(
+    pub async fn recall_stopped_ublk(
         &self,
         id: u64,
-        unused: &tidefs_delegation_rpc::UnusedUblkWriter,
+        stopped: &tidefs_delegation_rpc::StoppedUblkWriter,
     ) -> io::Result<Recall> {
-        let (scope, roster, grant, leaf) = unused.binding();
+        let (scope, roster, grant, leaf) = stopped.binding();
         if !self.domain.canonical_volume() || leaf != &self.leaf {
             return Err(denied());
         }
@@ -219,7 +219,7 @@ impl Client {
             && row.mode == tidefs_delegation_rpc::Access::Write)
         {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "no exact committed unused ublk writer grant"));
+                "no exact committed stopped ublk writer grant"));
         }
         self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
     }

@@ -7,7 +7,7 @@ use super::{
     TIDEFS_UBLK_FIXED_FEATURES,
 };
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
@@ -32,22 +32,6 @@ pub struct FixedDeviceReceipt {
 fn stale() -> io::Error {
     io::Error::from_raw_os_error(libc::ESTALE)
 }
-fn boot() -> io::Result<String> {
-    let s = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let s = s.trim();
-    if s.len() != 36
-        || !s.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
-        return Err(stale());
-    }
-    Ok(s.to_owned())
-}
 fn owner(fd: BorrowedFd<'_>, id: u32, pid: i32) -> io::Result<()> {
     let i = issue_get_dev_info2(fd, id)
         .map_err(|e| io::Error::other(format!("GET_DEV_INFO2: {e:?}")))?;
@@ -64,7 +48,7 @@ impl FixedDeviceReceipt {
     pub fn from_started(control: BorrowedFd<'_>, id: u32) -> io::Result<Self> {
         let pid = i32::try_from(std::process::id()).map_err(|_| stale())?;
         owner(control, id, pid)?;
-        let boot_id = boot()?;
+        let boot_id = super::block_sysfs::boot_id()?;
         let diskseq =
             super::block_sysfs::read_attribute(&super::block_sysfs::directory(id), "diskseq")
                 .map_err(|e| {
@@ -114,7 +98,7 @@ impl FixedDeviceReceipt {
         if unsafe { libc::ioctl(f.as_raw_fd(), libc::_IOR::<u64>(0x12, 128), &mut seq) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        if !rule::incarnation(&self.boot_id, &boot()?, self.diskseq, seq) {
+        if !rule::incarnation(&self.boot_id, &super::block_sysfs::boot_id()?, self.diskseq, seq) {
             return Err(stale());
         }
         owner(c.as_fd(), self.dev_id, self.server_pid)?;

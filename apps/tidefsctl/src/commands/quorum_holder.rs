@@ -104,14 +104,15 @@ impl Owner {
         Ok((self.client, permit))
     }
     #[cfg(all(feature = "block-volume", target_os = "linux"))]
-    pub fn recover_unused_ublk(
+    pub fn recover_stopped_ublk(
         self,
         grant: Nz,
-    ) -> io::Result<(Client, tidefs_delegation_rpc::UnusedUblkWriter)> {
-        let unused = tidefs_delegation_rpc::UnusedUblkWriter::recover(
-            &self.dir, self.scope, self.seal, grant, self.roots, self.chain, self.key,
+        recovery: tidefs_delegation_rpc::UblkRecovery<'_>,
+    ) -> io::Result<(Client, tidefs_delegation_rpc::StoppedUblkWriter)> {
+        let stopped = tidefs_delegation_rpc::StoppedUblkWriter::recover(
+            &self.dir, self.scope, self.seal, grant, recovery, self.roots, self.chain, self.key,
         )?;
-        Ok((self.client, unused))
+        Ok((self.client, stopped))
     }
 
     pub fn rdma_identity(&self) -> io::Result<tidefs_rdma_stage::peer::Identity> {
@@ -457,6 +458,12 @@ pub(super) async fn wait_for_handoff(
     Err(io::Error::other(format!(
         "writer handoff refused: {refusal}; {status}; {unattached}"
     )))
+}
+
+#[cfg(all(feature = "block-volume", target_os = "linux"))]
+pub(super) fn ublk_boot_id() -> io::Result<[u8; 36]> {
+    tidefs_block_volume_adapter_ublk_control_runtime::block_sysfs::boot_id()?
+        .into_bytes().try_into().map_err(|_| bad("invalid Linux boot UUID"))
 }
 
 pub(super) fn paired_gids(

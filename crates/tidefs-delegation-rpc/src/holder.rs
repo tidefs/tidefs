@@ -7,7 +7,7 @@ pub use fuse_arm::{FuseWriterArm, StoppedFuseWaiter, StoppedFuseWriter};
 #[cfg(target_os = "linux")]
 mod ublk_arm;
 #[cfg(target_os = "linux")]
-pub use ublk_arm::{UblkWriterArm, UnusedUblkWriter};
+pub use ublk_arm::{StoppedUblkWriter, UblkRecovery, UblkWriterArm};
 mod outbox;
 use outbox::Outbox;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};

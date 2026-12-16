@@ -189,6 +189,52 @@ wrong binding, damaged state, and minority, and replay a lost return receipt.
 This changes the one-time attachment cost, not per-write durability; it does
 not replace the equal-durability OpenZFS gate.
 
+### Recover an admitted managed ublk writer after a Linux reboot
+
+Same-boot launcher loss is not a fence. The recovered node might still
+have an opener or a retained kernel request even if the device path is
+absent. Keep that case refused. A real reboot of the original, exclusive
+holder node ends its old kernel and local consumers. Reuse the one-way
+admission record: before the managed ublk adapter can allocate a device,
+append the exact granted serial and the current Linux boot UUID with an
+HMAC bound to the original holder, volume, and roster. Persist the append
+on the same locked file before giving the offer to any device code. The
+ordinary no-admission record and its recovery remain unchanged. A missing,
+short, old-format, or unauthentic append is not reboot evidence. The new
+record costs no extra flush per write or per admission.
+
+Use a separate explicit `volume-recover-return --rebooted-ublk --grant N`
+option, on that same node with the original protected state and enrolled
+identity. Re-read the canonical boot UUID locally, not from an operator
+argument. Recover only under the exact record lock, with a different boot
+and exact serial. This is not a proof of node identity from a boot UUID:
+operator custody must keep the original private directory and credential on
+one node without cloning, moving, rollback, nested bind-mounted fake procfs,
+or resuming an old kernel or VM snapshot. A lost or inaccessible node, a
+same-boot kill, and external guest, card, native or multi-node consumers do
+not qualify. Do not recover grants without this recorded evidence.
+
+The reboot ends local admission; it does not decide a request already sent.
+Under a fresh majority, commit the exact recall before issuing a saved
+return. The voter applies volume writes against the exact *open* grant at
+apply, not only ingress. A delayed write ordered before recall remains in
+the quorum prefix; one ordered after recall cannot change the volume.
+Existing exact results are historical, not another mutation. Never replay
+from the holder's old buffers, infer a drain from a lack of new writes, or
+use a read-only observation as a commit receipt. Repeat from the exact
+saved return after a lost reply. This does not claim that unacknowledged
+kernel data survived or repair local filesystem caches after a crash.
+
+Extend the existing writer machine cut: hold a live Linux block opener,
+verify acknowledged guard data, and require the reboot-only option to
+refuse while still in the original boot. Kill the writer VM, restart all
+three voters, show a distinct writer still blocked, and boot the original
+writer with its unchanged state. Check same grant, no minority mutation,
+wrong serial, saved receipt replay, and a distinct writer's exact old
+blocks plus a newly synced successor block. Use the existing machine-cut
+refusal as control. If custody, exact quorum recall or the acknowledged
+bytes cannot be demonstrated, do not enable this route on that carrier.
+
 ### Native block on clustered backing
 
 **Opt-in first route, not a supported attachment.** Keep the native

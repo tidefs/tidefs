@@ -53,8 +53,20 @@ pub struct UblkDiskIncarnation {
 
 /// Return the current kernel boot UUID.
 pub fn boot_id() -> io::Result<String> {
-    let raw = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    Ok(raw.trim().to_owned())
+    let s = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let s = s.trim();
+    if s.len() != 36
+        || !s.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+    {
+        return Err(io::Error::from_raw_os_error(libc::ESTALE));
+    }
+    Ok(s.to_owned())
 }
 
 impl UblkDiskIncarnation {

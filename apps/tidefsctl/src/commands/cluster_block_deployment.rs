@@ -350,6 +350,10 @@ pub struct RecoverReturnArgs {
     #[cfg(target_os = "linux")]
     #[arg(long, conflicts_with = "holder_certificate")]
     unused_ublk: bool,
+    /// Recover a managed Linux ublk writer after rebooting its original holder node
+    #[cfg(target_os = "linux")]
+    #[arg(long, conflicts_with_all = ["unused_ublk", "holder_certificate"])]
+    rebooted_ublk: bool,
     /// Exact grant serial to replay; never inferred from a missing row
     #[arg(long)]
     grant: NonZeroU64,
@@ -1372,15 +1376,18 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     let scope = id.scope;
     let owner = deploy.owner(id, args.state_dir)?;
     #[cfg(target_os = "linux")]
-    if args.unused_ublk {
-        let (client, unused) = owner.recover_unused_ublk(args.grant)?;
+    if args.unused_ublk || args.rebooted_ublk {
+        use tidefs_delegation_rpc::UblkRecovery;
+        let boot = args.rebooted_ublk.then(crate::commands::quorum_holder::ublk_boot_id).transpose()?;
+        let mode = boot.as_ref().map_or(UblkRecovery::Unused, UblkRecovery::Rebooted);
+        let (client, stopped) = owner.recover_stopped_ublk(args.grant, mode)?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         rt.block_on(client.discover_block_service(scope, roster));
-        let permit = if let Some(permit) = unused.saved_return()? {
+        let permit = if let Some(permit) = stopped.saved_return()? {
             permit
         } else {
             let result = rt.block_on(crate::commands::quorum_holder::route(&client, 1, async |slot| {
-                client.recall_unused_ublk(slot, &unused).await
+                client.recall_stopped_ublk(slot, &stopped).await
             }));
             let (_, recall) = match result {
                 Ok(recall) => recall,
@@ -1389,7 +1396,7 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
                     return Ok(false);
                 }
             };
-            unused.checkpoint_recall(recall)?
+            stopped.checkpoint_recall(recall)?
         };
         return report_return(scope, args.grant, rt.block_on(replay_return(&client, permit)));
     }
