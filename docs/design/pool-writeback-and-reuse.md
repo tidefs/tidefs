@@ -1783,6 +1783,15 @@ source. This trial has no durable scan position; it does not yet bound
 repeated discovery or reclaim the superseded plan bodies. Those costs
 belong in the worker comparison, not in claimed refill credit.
 
+The worker comparison rejected restarting at the envelope after every
+32-subject plan. It recovered a partially drained batch and retired the
+same exact pairs as the single plan, but it examined nearly five times as
+many entries and spent more total time publishing plans in both run
+orders. The longest plan turn did not improve. Keep the single plan for
+the bounded inline worker. Before adding another durable scan position,
+separate authentication of a larger envelope from publication and test
+which facts a bounded worker can retain across turns without rescanning.
+
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
 two for the envelope. Before selecting a plan, the worker compares the

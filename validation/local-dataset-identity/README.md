@@ -502,6 +502,25 @@ and sibling receipt on a final reopen. The test supplies both batches
 directly. It does not show scheduler progress, bound scan retries, or
 measure physical reuse.
 
+The private worker at `b4a6e318f5` rediscovered work after each selected
+partial plan drained. On the same 257-chunk fixture, both modes retired the
+256 unchanged pairs, retained the newer receipt, and preserved the retired
+root, descriptor and control after cold reopen. A separate batched run
+reopened after two entries drained, resumed the selected plan, and reached
+the same result. Early reuse was disabled in both modes.
+
+| Run order | Single / batched plan publications | Longest plan turn (ms) | Total plan time (ms) |
+| --- | ---: | ---: | ---: |
+| Single first | 1 / 8 | 149.210 / 158.300 | 149.210 / 286.646 |
+| Batched first | 1 / 8 | 19.288 / 147.708 | 19.288 / 331.344 |
+
+Both modes made 18 cursor publications per run; only batching added plan
+publications. The measured check count rose from 267 to 1,247 and worker
+turns from 213 to 415 in each pair. A check can skip an absent pair without
+reading it; the counts are not member I/O totals. This comparison drove
+the worker on regular files, without foreground load or a refill phase.
+It does not qualify batching for the mounted gate.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
