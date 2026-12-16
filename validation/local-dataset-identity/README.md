@@ -549,8 +549,17 @@ arm had none. After the same 20-second worker window, both had eight
 covered receipts and no pending receipts, with the old root and reclaim
 index still selected as detached custody. The tagged births were gone and
 the untagged births, root control, and replacement remained exact. This
-run did not refill the member. It shows that the frontier still suppresses
-live receipts after this worker pass; it does not identify those records.
+run did not refill the member.
+
+Read-only inspection at private commit `e9beea96b3` classified the eight
+exact receipts in both saved images. Five belong to the selected detached
+transaction: its superblock and manifest, one signed directory record, and
+two signed inode records. The other three are an older superblock, manifest,
+and inode, each named by a selected filesystem-metadata decrement row and
+absent from the selected transaction. Both image hashes stayed unchanged.
+The queue identifies candidates, not authority to delete them. The selected
+envelope still has to support verification until the Pool can safely replace
+or drop detached custody.
 
 ### Earlier reclaim worker trials
 

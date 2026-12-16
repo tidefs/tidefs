@@ -7115,10 +7115,12 @@ queue, and replacement stayed intact. The [mounted evidence](../validation/local
 rules out using an empty pending index to drop custody. No completion or
 production behavior changed.
 
-**Taken — snajpagent a013, identify the mounted fixture's surviving covered receipts.**
-Inspect the saved private singleton images read-only. Distinguish exact
-receipt births from their roles in the selected detached graph and queue.
-Do not change the worker, publication, or placement.
+**The eight surviving covered receipts are detached filesystem metadata.**
+Read-only inspection of both saved Linux images matched five receipts to the
+selected transaction and three to older metadata named by decrement rows.
+Both member hashes stayed unchanged. The [fixture results](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
+separate queued retirement candidates from metadata needed to authenticate
+the detached graph. The worker, publication, and placement are unchanged.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
