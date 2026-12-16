@@ -21648,6 +21648,11 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, bound the small extent-map closure.**
+Price packing the independent small file maps in the mounted sync wave.
+This covers extent-map grouping and its reader and edit constraints, not
+manifest construction, reclaim page turnover, or the Pool append budget.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
