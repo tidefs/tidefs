@@ -832,7 +832,7 @@ impl fmt::Display for ReadCacheResidency {
     }
 }
 
-// Group after releasing the adapter lock. Only the Pool includes retired mounts.
+// Aggregate live mounts after releasing each adapter lock.
 #[derive(Default)]
 pub(crate) struct ReadCacheReport {
     pub(crate) pool: ReadCacheSample,

@@ -33267,8 +33267,11 @@ kept the child charge and counted two hits through an open descriptor
 while the path was gone. After the owner closed the carrier, the charge
 disappeared and both hits remained in the Pool totals.
 
-**Taken — session 1550, preserve live read-cache gauges after incomplete retirement.**
-Keep lifetime activity unavailable when any required sample is missing.
+**Keep live read-cache gauges after a missed retirement sample.**
+With complete live coverage, Pool status shows current residency,
+read history, and active dataset activity. Lifetime Pool activity stays
+unavailable when a retired sample is missing. A regression test covers
+that case and checks that a blocked live cache still withholds aggregates.
 
 **Cache-only status keeps activity after the last unmount.**
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts)

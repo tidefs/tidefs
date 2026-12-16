@@ -201,3 +201,25 @@ Proof.
 Qed.
 
 Print Assumptions getattr_unavailable_keeps_complete_read_total.
+
+(* Live gauges require every live mount, but no retired samples. The
+   lifetime activity uses the same live coverage and the retirement tally. *)
+Definition read_cache_coverage (mounts : list (option nat)) (retired : option nat) :=
+  (pool_cache_activity mounts retired, pool_cache_activity mounts (Some 0)).
+
+Theorem missing_retirement_preserves_complete_live_gauge mounts :
+  unavailable_mounts mounts = 0 ->
+  exists live, read_cache_coverage mounts None = (None, Some live).
+Proof.
+  intros Complete.
+  assert (Life : pool_cache_activity mounts None = None).
+  { destruct (pool_cache_activity mounts None) eqn:E; [|reflexivity].
+    assert (Known : pool_cache_activity mounts None <> None) by congruence.
+    apply pool_total_requires_complete_cache_sampling in Known. tauto. }
+  assert (Live : pool_cache_activity mounts (Some 0) <> None).
+  { apply pool_total_requires_complete_cache_sampling. split; congruence. }
+  unfold read_cache_coverage. rewrite Life.
+  destruct (pool_cache_activity mounts (Some 0)); [eauto | contradiction].
+Qed.
+
+Print Assumptions missing_retirement_preserves_complete_live_gauge.

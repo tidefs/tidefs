@@ -1711,11 +1711,15 @@ holds the FUSE carrier, status can still include its cache and charges.
 Once the owner closes the carrier, it releases those charges and keeps
 the final activity in the Pool totals since import.
 
-If a table is unavailable or retirement lost a sample, the Pool's read
-activity, residency, and history remain unavailable. Read-cache charges
-come from the governor and remain separate. Zero retained bytes with a
-complete sample means the cache is empty; check
-`mounted_cache_host_admission` to see whether it can retain data.
+Pool read activity since import requires both complete live coverage
+and every retired sample. A missed retirement leaves that total
+unavailable until reimport. Current payload residency, read history,
+and active dataset activity use only live tables. They remain available
+when all live tables respond, even if a retired sample is missing.
+If a live table is unavailable, withhold the aggregates rather than
+reporting partial sums. Read-cache charges come from the governor and
+remain separate. Check `mounted_cache_host_admission` to see whether
+the cache can retain data.
 
 ### Read mounted cache stats without a Pool data turn
 
@@ -1729,9 +1733,10 @@ Try the carrier registry once. Sample each mounted read cache without
 waiting and include the captured retirement tally. Release the registry
 before taking a single nonblocking governor snapshot. Read-cache
 activity and governor charges are separate observations. A busy registry
-or governor returns `owner_busy`; a missing mount or retirement sample
-leaves the activity, residency, and history totals null. No stale or
-partial sum takes their place. A standalone block owner does not have
+or governor returns `owner_busy`. A missing live mount sample leaves
+activity, residency, and history totals null. A missing retired sample
+only leaves the activity since import null. No stale or partial sum
+takes its place. A standalone block owner does not have
 this mounted read-cache surface. Leave the existing full status path
 and the foreground data path unchanged.
 

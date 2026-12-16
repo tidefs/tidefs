@@ -987,9 +987,10 @@ struct KernelDirectoryCacheReport {
     plus_child_retention_mounts: usize,
 }
 
-// A busy cache must not turn its Pool total into a partial sum.
+// A busy live cache must not turn a Pool aggregate into a partial sum.
 struct MountedCacheReport {
     reads: Option<ReadCacheReport>,
+    retired_reads: Option<ReadCacheStats>,
     read_sampling: CacheSampling,
     #[cfg(target_os = "linux")]
     kernel_directory_cache: KernelDirectoryCacheReport,
@@ -1001,6 +1002,7 @@ impl MountedCacheReport {
     fn empty() -> Self {
         Self {
             reads: Some(ReadCacheReport::default()),
+            retired_reads: Some(ReadCacheStats::default()),
             read_sampling: CacheSampling::complete_empty(),
             #[cfg(target_os = "linux")]
             kernel_directory_cache: KernelDirectoryCacheReport::default(),
@@ -1012,10 +1014,11 @@ impl MountedCacheReport {
     #[cfg(target_os = "linux")]
     fn include_retired_reads(&mut self, retired: Option<ReadCacheStats>) {
         self.read_sampling.retired_activity_complete = retired.is_some();
-        self.reads = self.reads.take().zip(retired).map(|(mut reads, previous)| {
-            reads.pool.activity = reads.pool.activity.plus(previous);
-            reads
-        });
+        self.retired_reads = retired;
+    }
+
+    fn pool_read_activity(&self) -> Option<ReadCacheStats> {
+        Some(self.reads.as_ref()?.pool.activity.plus(self.retired_reads?))
     }
 
     fn include_read(&mut self, mount: Option<ReadCacheSample>) {
@@ -4377,7 +4380,7 @@ fn read_cache_status_json(
         "dataset_limit_bytes": dataset_limit,
         "datasets": datasets,
         "sampling": report.map(|r| r.read_sampling),
-        "activity": stats.map(|s| s.pool.activity),
+        "activity": report.and_then(MountedCacheReport::pool_read_activity),
         "residency": stats.map(|s| s.pool.residency),
         "history": stats.map(|s| s.pool.history),
         "uncharged_history": stats.map(|s| s.uncharged_history(rows).map(|(key, sample)| json!({
@@ -4402,6 +4405,7 @@ fn pool_status(
     }
 
     let read_stats = cache_report.as_ref().and_then(|report| report.reads.as_ref());
+    let read_activity = cache_report.as_ref().and_then(MountedCacheReport::pool_read_activity);
     let read_sampling = cache_report.as_ref().map(|report| report.read_sampling);
     #[cfg(target_os = "linux")]
     let kernel_directory_cache = cache_report.as_ref().map(|report| &report.kernel_directory_cache);
@@ -4598,9 +4602,13 @@ fn pool_status(
                 } else {
                     text.push_str("\n    cache sampling: unavailable");
                 }
+                if let Some(activity) = read_activity {
+                    let _ = write!(text, "\n    activity since import: {activity}");
+                } else {
+                    text.push_str("\n    activity since import: unavailable");
+                }
                 if let Some(report) = read_stats {
                     let stats = &report.pool;
-                    let _ = write!(text, "\n    activity since import: {}", stats.activity);
                     let _ = write!(text, "\n    payload now: {}", stats.residency);
                     let _ = write!(text, "\n    read history: {}", stats.history);
                     for (key, sample) in report.uncharged_history(rows) {
@@ -4611,7 +4619,7 @@ fn pool_status(
                         let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
                     }
                 } else {
-                    text.push_str("\n    activity since import: unavailable\n    payload now: unavailable");
+                    text.push_str("\n    payload now: unavailable");
                     text.push_str("\n    read history: unavailable");
                 }
             } else if let Some(stats) = arc {
@@ -5692,14 +5700,51 @@ mod tests {
         for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
             assert_eq!(report_json[field], serde_json::Value::Null);
         }
+    }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_retirement_preserves_live_read_cache_gauges() {
+        use crate::read_cache::ReadCache;
+        use tidefs_cache_core::{BudgetPartitionKey, governor::Governor};
+
+        let budget = Governor::mounted_read_cache();
+        let dataset = BudgetPartitionKey::from_bytes([3; 16]);
+        let mut mount = ReadCache::new(4);
+        assert!(mount.set_budget(budget.clone(), dataset));
+        mount.insert(9, b"live", 1);
+        let charges = budget.mounted_read_cache_charges();
+        assert!(charges.used > 0);
         let mut report = MountedCacheReport::empty();
         report.include_retired_reads(None);
-        report.include_read(Some(ReadCacheSample::default()));
-        assert!(report.reads.is_none());
-        assert_eq!(json!(report.read_sampling), json!({
+        let view = |report: &MountedCacheReport| read_cache_status_json(
+            Some(report), charges.used, charges.limit, charges.dataset_limit, &charges.datasets, None,
+        );
+        let empty = read_cache_status_json(Some(&report), 0, charges.limit, charges.dataset_limit, &[], None);
+        assert!(empty["activity"].is_null());
+        assert_eq!(empty["residency"]["whole_files"], 0);
+
+        report.include_read(Some(mount.sample()));
+        let live = view(&report);
+        assert_eq!(live["sampling"], json!({
             "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
         }));
+        assert!(live["activity"].is_null());
+        assert_eq!(live["residency"]["whole_files"], 1);
+        assert_eq!(live["residency"]["whole_file_bytes"], 4);
+        assert_eq!(live["history"]["pending_fills"], 0);
+        assert_eq!(live["datasets"][0]["dataset_id"], dataset.to_string());
+        assert_eq!(live["datasets"][0]["mount_activity"]["fills"], 1);
+        assert_eq!(live["datasets"][0]["mount_residency"], live["residency"]);
+        assert_eq!(live["datasets"][0]["mount_history"], live["history"]);
+
+        report.include_read(None);
+        let incomplete = view(&report);
+        for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
+            assert!(incomplete[field].is_null(), "{field}");
+        }
+        assert!(incomplete["datasets"][0]["mount_activity"].is_null());
+        assert_eq!(incomplete["retained_bytes"], live["retained_bytes"]);
     }
 
     #[cfg(target_os = "linux")]
