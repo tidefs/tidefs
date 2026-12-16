@@ -14053,7 +14053,7 @@ impl PoolDatasetOwner {
         let dataset_id = self.object_keyspace().dataset_id();
         let mut store =
             FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
-        let outcomes = match store.seal_small_files(&files) {
+        let mut outcomes = match store.seal_small_files(&files) {
             // The batch wrote nothing. Let the individual file recover its version.
             Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(0),
             result => result?,
@@ -14074,6 +14074,9 @@ impl PoolDatasetOwner {
             })
             .collect::<Result<_>>()?;
 
+        for outcome in &mut outcomes {
+            self.filesystem.publication_chunk_evidence.record_checked_batch(outcome);
+        }
         self.snapshot_write_buffers_for_rollback();
         self.filesystem.mutation_recorded_commit_group_write = true;
         for (file, (trim, entries)) in files.into_iter().zip(side_state) {
@@ -22588,6 +22591,7 @@ mod mutation_reopen_fence_tests {
         });
         let claim_sizes = ids.map(|id| fs.buffered_space[&id].claim.reserved_bytes());
         assert!(claim_sizes.iter().all(|&bytes| bytes > 0));
+        assert!(checkpoint_retirement_enabled(fs.store.pool()));
         let root_before = fs.selected_committed_root_summary().unwrap();
         fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
         assert!(matches!(
@@ -22601,8 +22605,13 @@ mod mutation_reopen_fence_tests {
         for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
             assert_eq!(fs.read_file(path).unwrap(), bytes);
         }
+        let keys = ids.map(|id| {
+            fs.object_keyspace().content_chunk(id, fs.inode(id).unwrap().data_version, 0)
+        });
+        assert!(keys.iter().all(|&key| !fs.publication_chunk_evidence.has_sealed(key)));
         fs.store.pool_mut().set_low_watermark_bytes(0);
         assert_eq!(fs.materialize_small_file_group(&ids).unwrap(), 2);
+        assert!(keys.iter().all(|&key| fs.publication_chunk_evidence.has_sealed(key)));
         assert!(ids.iter().all(|id| !fs.write_buffers.contains_key(id)
             && !fs.buffered_write_base_records.contains_key(id)));
         assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
@@ -22612,6 +22621,7 @@ mod mutation_reopen_fence_tests {
             assert!(implicit_keys.iter().all(|key| queue.get(key).is_none()));
         }
         fs.fsync_directory("/").unwrap();
+        assert!(keys.iter().all(|&key| !fs.publication_chunk_evidence.has_sealed(key)));
         fs.close_mounted().unwrap();
         drop(fs);
         let reopened = open();
