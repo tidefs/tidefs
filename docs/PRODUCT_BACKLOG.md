@@ -57947,6 +57947,13 @@ also passed. This does not qualify physical power loss or OpenZFS parity.
 | Sustained ext4, guest cut and rollback | `fd2f6f7aa4dc3abe9512265d4004c24f441e6f4522596e5c4c24a25b653bb80a` |
 | Repeat sustained ext4 gate | `488705d00a671b5e5c3d75813cfc471e9064208a9d56fcfdfec2fc3ea83a4914` |
 
+**Taken — session three, sustained ext4 reuse through ordinary standalone mirrored ublk.**
+Repeat the standalone ext4 journal workload on a complete two-member raw
+mirror. Check whether both members can keep funding writes on the same
+attachment and recover the exact current and retained snapshot files
+across a guest cut. This does not take degraded import, replacement,
+mounted mirror admission, or signed-bundle validation from their owners.
+
 **Named ublk durable 4 KiB comparison on `1af0421e4`.** VM 104 ran four
 alternating pairs per profile: 192 single-threaded `O_DIRECT` 4 KiB
 overwrites, each followed by `fsync`, on an 8 MiB named ublk volume and
