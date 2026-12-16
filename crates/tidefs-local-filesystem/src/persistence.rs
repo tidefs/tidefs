@@ -3034,6 +3034,80 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn ordinary_checkpoint_packs_new_small_maps_and_keeps_exact_groups_live() {
+        use crate::recovery::load_canonical_committed_state_for_dataset as load;
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0]).unwrap().set_len(96 << 20).unwrap();
+        let id = ROOT_DATASET_ID;
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), &devices, "tidefs", PoolRedundancyPolicy::default(),
+                StoreOptions::default(), auth, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let view = |fs: &LocalFileSystem| {
+            let runtime = fs.pool_runtime();
+            let (state, root) = load(runtime, id, auth).unwrap();
+            let groups: Vec<_> = state.selected_extent_groups.iter().map(|group| {
+                let key = group.edge.object_key;
+                (
+                    key,
+                    group.members.clone(),
+                    runtime.pool().raw_receipt_identity(DeviceIoClass::Metadata, key).unwrap(),
+                )
+            }).collect();
+            (groups, state.last_extent_map_write_tx, root.transaction_id)
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.set_auto_commit(false).unwrap();
+        let mut files = Vec::new();
+        for byte in 1..=18 {
+            let path = format!("/file{byte:02}");
+            let inode = fs.create_file(&path, 0o600).unwrap().inode_id;
+            files.push((path, inode, byte));
+        }
+        fs.sync_all().unwrap();
+        assert!(view(&fs).0.is_empty());
+        for (path, _, byte) in &files {
+            fs.write_file(path, 0, &[*byte; 4096]).unwrap();
+        }
+        fs.sync_all().unwrap();
+        let (groups, births, tx) = view(&fs);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups.iter().map(|(_, rows, _)| rows.len()).collect::<Vec<_>>(), [15, 3]);
+        for (inode, birth) in files.iter().map(|(_, id, _)| (*id, births[id])) {
+            assert_eq!(birth, tx);
+            assert_eq!(groups.iter().flat_map(|(_, rows, _)| rows).filter(|(id, _)| *id == inode).count(), 1);
+        }
+
+        // The second selection uses the same mounted owner, with no reopen
+        // to reconstruct its in-memory group projection.
+        fs.create_dir("/guard", 0o700).unwrap();
+        fs.sync_all().unwrap();
+        let (kept, kept_births, next) = view(&fs);
+        assert!(next > tx);
+        assert_eq!(kept, groups);
+        assert_eq!(kept_births, births);
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(view(&fs), (groups, births, next));
+        for (path, _, byte) in files {
+            assert_eq!(fs.read_file(path).unwrap(), [byte; 4096]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn check_grouped_extent_growth(retire_standalone: bool) {
         use crate::{LocalFileSystem, RecoveryPolicy};
         use crate::recovery::load_canonical_committed_state_for_dataset as load;
