@@ -1711,6 +1711,17 @@ shared native decoder must refuse this authority before it can serve or
 rewrite such a root. Only enable the new destroy path on the ordinary
 userspace singleton after its recovery path can resume the retirement.
 
+The private port at `53eb4baca9` kept the retired root and selected queue
+index across a Linux singleton checkpoint that pruned the old canonical
+roots. The queue page and its queued object survived, and recreating the
+name required a different identity. In the exported CLI, a failed selector
+write kept the original name and payload readable. A failed export after
+selection left the name absent with the retired root and queue index still
+readable. These are I/O fault tests, not power cuts or a reuse result.
+The root decoder refuses the retired authority on the native path, but that
+check cannot substitute for excluding old writers before any Pool recovery
+writes. The format is not enabled on `master`.
+
 Pool Runtime owns the retired row and the selected progress. The filesystem
 supplies verified retirement edges from the signed graph and existing queue.
 The existing paged singleton walk checks the signed manifest in bounded turns
