@@ -302,7 +302,10 @@ fn supported(root: &Root<'_>, scope: Scope) -> bool {
         && root.pack_directory.is_none()
         && root.reclaim_cursors.is_empty()
         && (matches!(scope, Scope::UnchangedSiblings { .. }) || root.reclaim_indexes.is_empty())
-        && root.dataset_count() <= ROOT_LIMIT
+        // Mixed projection walks only the selected volume. Sibling equality
+        // is checked over the complete root bytes, within the existing
+        // per-root and cumulative ancestry byte budgets.
+        && (!matches!(scope, Scope::AllVolumeRoots) || root.dataset_count() <= ROOT_LIMIT)
         && {
             let mut selected = 0;
             let valid = root.datasets().filter(|r| scope.includes(r.id)).all(|r| {
