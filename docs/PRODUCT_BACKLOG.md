@@ -36671,12 +36671,31 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M5: installed deployment generator and clustered recovery
 
-**Taken — session b851, clustered FUSE lost reply and guest handback on the new host package.**
-After the local guest gates, run the signed `d265928c6` bundle through
-voter loss and minority refusal over the mounted FUSE path, clustered
-virtiofs retry and recall after owner loss, and clustered vhost-user-blk
-receipt replay and minority refusal. This slice does not own the clustered
-native lanes, standalone ublk cold-read work, or comparative timings.
+Eight clustered rows passed on the same QA-signed `d265928c6` bundle as
+the local host and guest runs. Each lane reinstalled it into an empty,
+disconnected Nix store before setup.
+
+* **Mounted FUSE, independent voter VMs:** cut the leader before the
+  second committed edit reply reached FUSE on the same connection. All
+  three reopened members recovered both edits at index 4. In the minority
+  run, Linux refused reads, writes and both syncs; the reopened members
+  recovered only the first edit at index 3.
+* **Mounted virtiofs:** passed ordinary handback, exact retry without an
+  extra commit after a lost reply, and live recall with a drained grant.
+  When the VM stopped instead of retrying, a fresh guest remained fenced
+  by the outstanding old grant. This fixture uses separate voter processes,
+  not separate voter kernels.
+* **Guest block, independent voter VMs:** cut the leader after the write
+  committed but before the reply. The receipt lookup recovered the write;
+  host ublk verified both guest blocks and the hole and synced a third
+  block. A fresh guest verified the ublk write. A minority write returned
+  `EIO` and the healed majority retained the faulted grant.
+
+Evidence: `m5-b851-post-headers.Sa4EVO/results.sha256`, SHA-256
+`2a536824575ec535c17b6cafcaa1cc82795841bc95785a50b32bdd0d58af3b8e`.
+The index links the row results to the checked per-lane evidence. These
+runs do not qualify clustered native carriers, standalone ublk cold read,
+comparative performance, or physical loss.
 
 On the exact default package from `tidefs/tidefs@f6cee443`, both raw
 clustered ublk rows generated their public deployment with `cluster
