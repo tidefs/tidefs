@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Disposable raw carrier fixture, not a filesystem format or allocator.
 
-use super::{decode_strict_receipt, placement_receipt_object_key, verify_detached_payload, IoClass, ObjectKey, Pool, PoolRedundancyPolicy};
-use crate::store::{RawReadLease, RawReadSource};
+use super::{decode_strict_receipt, placement_receipt_object_key, verify_detached_payload, IoClass, ObjectKey, Pool, PoolRedundancyPolicy, RawCanonicalSelection, ReplacementCommitCredit, ReplacementReadCredit};
+use crate::store::{LocalObjectStore, RawReadLease, RawReadSource};
 use crate::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties, StoreOptions};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
@@ -241,6 +241,59 @@ fn stage(pool: &mut Pool, objects: &[(ObjectKey, &[u8])]) -> Vec<Reference> {
     }).collect()
 }
 
+// Keep the admission comparison and the actual seal on the same owner.
+// This quote is physical positioned I/O, not mounted logical claim units.
+fn funded_stage(pool: &mut Pool, selected: RawCanonicalSelection, key: ObjectKey, payload: &[u8],
+    protected: u64, check_short: bool,
+) -> (Reference, u64) {
+    let prefix = pool.raw_primary_store().payload_append_cost(payload.len() as u64)
+        + pool.placement_receipt_record_bytes().unwrap();
+    let write_bytes = LocalObjectStore::replacement_stage_bytes(prefix);
+    let full = ReplacementCommitCredit {
+        read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+        writes: 1, write_bytes, data_barriers: 1,
+    };
+    if check_short {
+        let mut short = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..full };
+        let frontier = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        let writes = pool.stats().total_write_ops;
+        assert!(pool.stage_canonical_mapping_dependency(selected, (key, payload), protected, &mut short)
+            .unwrap().is_none());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.stats().total_write_ops, writes);
+        assert!(pool.absent_data_has_no_raw_retirement(key));
+        assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, write_bytes - 1, 1));
+    }
+    let mut exact = full;
+    let sealed = pool.stage_canonical_mapping_dependency(selected, (key, payload), protected, &mut exact)
+        .unwrap().expect("funded raw mapping stage");
+    assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
+    assert_eq!(pool.raw_canonical_selection(), Some(selected));
+    let domain = Domain::current(pool).unwrap();
+    assert_eq!((sealed.member, sealed.topology), (domain.member, domain.topology));
+    let row = Reference { key: sealed.key, digest: sealed.payload_digest, receipt_sequence: sealed.receipt_sequence,
+        sequence: sealed.payload_sequence, receipt_generation: sealed.receipt_generation,
+        checksum: sealed.payload_checksum.0, size: u32::try_from(sealed.payload_len).unwrap() };
+    if check_short {
+        assert_eq!(load(pool, &pin(pool).unwrap(), domain, row, payload.len(), &mut Visits::default()).unwrap(), payload);
+        let mut retry = ReplacementCommitCredit { writes: 0, write_bytes: 0, ..full };
+        let frontier = pool.raw_member_next_records();
+        assert_eq!(pool.stage_canonical_mapping_dependency(selected, (key, payload), protected, &mut retry)
+            .unwrap(), Some(sealed));
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(retry.data_barriers, 0);
+        let mut wrong = payload.to_vec();
+        wrong[0] ^= 0x80;
+        let mut conflict = full;
+        assert!(matches!(pool.stage_canonical_mapping_dependency(selected, (key, &wrong), protected, &mut conflict),
+            Err(crate::StoreError::ImmutableKeyOccupied { .. })));
+        assert_eq!(pool.raw_member_next_records(), frontier);
+    }
+    (row, write_bytes)
+}
+
 fn select(pool: &mut Pool, parent: super::RawCanonicalSelection, encoded: &[u8]) {
     assert_eq!(pool.raw_canonical_selection(), Some(parent));
     publish(pool, encoded);
@@ -355,13 +408,29 @@ fn exercise(cut: Option<usize>) {
     select(&mut pool, base, &old_root);
     let selected = pool.raw_canonical_selection().unwrap();
 
-    let new_data = vec![0x64; CHUNK];
-    let newest = stage(&mut pool, &[(key("new"), &new_data)])[0];
+    let mut new_data = old_data.clone();
+    new_data[4096..8192].fill(0x64);
+    // Reserve all three dependencies and the final canonical record through
+    // the same authority. The selected predecessor is still the old file.
+    let (receipts, append) = pool.quote_cold_replacement_append([CHUNK, PAGE], &[PAGE], ROOT)
+        .unwrap().expect("raw successor quote");
+    assert_eq!(receipts, 4);
+    let protected = 1 << 20;
+    let mut marker = ReplacementCommitCredit {
+        read: ReplacementReadCredit { reads: 32, bytes: 64 << 10 },
+        writes: 1, write_bytes: 4096, data_barriers: 1,
+    };
+    assert!(pool.reserve_cold_replacement_receipts(selected, receipts, append, protected, &mut marker).unwrap());
+    let (newest, data_io) = funded_stage(&mut pool, selected, key("new"), &new_data, protected, true);
     let new_leaf = page(domain, 0, BASE, &[(0, data[1]), (1, newest)]);
-    let left = stage(&mut pool, &[(key("new left"), &new_leaf)])[0];
+    let (left, leaf_io) = funded_stage(&mut pool, selected, key("new left"), &new_leaf, protected, true);
     let new_parent = page(domain, 1, 0, &[(1, left), (2, pages[1])]);
-    let replacement = stage(&mut pool, &[(key("new parent"), &new_parent)])[0];
+    let (replacement, parent_io) = funded_stage(&mut pool, selected, key("new parent"), &new_parent, protected, true);
     let new_root = root(domain, 2, replacement);
+    let disk_cost = pool.raw_primary_store().payload_append_cost(ROOT as u64) + pool.placement_receipt_record_bytes().unwrap();
+    let padding = LocalObjectStore::replacement_stage_bytes(0);
+    assert_eq!(append, data_io + leaf_io + parent_io - 3 * padding + disk_cost);
+    eprintln!("funded immutable tiers {data_io}/{leaf_io}/{parent_io} write bytes; future canonical append {disk_cost}; exact predecessor still selected");
     assert_eq!(pool.raw_canonical_selection(), Some(selected));
     drop(pool);
     let pool = read_only();
@@ -431,6 +500,22 @@ fn exercise(cut: Option<usize>) {
     expect(&pool, &root, EDIT, &new_data, &[replacement.key, left.key, newest.key]);
     drop(pool);
     let mut pool = open();
+    let stale = key("unselected late dependency");
+    let frontier = pool.raw_member_next_records();
+    let generation = pool.next_placement_receipt_generation;
+    let mut stale_credit = ReplacementCommitCredit {
+        read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+        writes: 1, write_bytes: 4096, data_barriers: 1,
+    };
+    let before = stale_credit;
+    assert!(pool.stage_canonical_mapping_dependency(selected, (stale, b"old selection"), protected, &mut stale_credit)
+        .unwrap().is_none());
+    assert_eq!(stale_credit, before);
+    assert_eq!(pool.raw_member_next_records(), frontier);
+    assert_eq!(pool.next_placement_receipt_generation, generation);
+    assert!(pool.absent_data_has_no_raw_retirement(stale));
+    assert_eq!(selected_root(&pool).unwrap(), new_root);
+    eprintln!("old selector cannot stage a late dependency or spend credit");
     let noise = key("unrelated retiree");
     stage(&mut pool, &[(noise, b"not reachable by either file root")]);
     assert!(pool.delete_unreachable_data(noise).unwrap());

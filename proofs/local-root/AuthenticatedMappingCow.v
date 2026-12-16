@@ -80,3 +80,22 @@ Proof. unfold resolve_current. destruct (stable_birth_eq wanted indexed); congru
 
 Print Assumptions same_birth_resolves_at_selected_offset.
 Print Assumptions a_new_birth_cannot_serve_an_old_reference.
+
+(* The wrapper may expose the birth after a strict seal under the same
+   selected owner. This model does not derive a seal from device writes. *)
+Definition funded_birth (same_selection sealed : bool) (wanted offered : nat)
+    (birth : stable_birth) :=
+  if (same_selection && sealed && Nat.leb wanted offered)%bool
+  then Some birth else None.
+
+Theorem unselected_owner_cannot_expose_birth sealed need credit birth :
+  funded_birth false sealed need credit birth = None.
+Proof. reflexivity. Qed.
+
+Theorem underfunding_cannot_expose_birth need credit birth :
+  credit < need -> funded_birth true true need credit birth = None.
+Proof. intro Short. unfold funded_birth. simpl. apply Nat.leb_gt in Short. now rewrite Short. Qed.
+
+Theorem funded_seal_exposes_only_its_observed_birth need credit birth :
+  need <= credit -> funded_birth true true need credit birth = Some birth.
+Proof. intro Fits. unfold funded_birth. simpl. apply Nat.leb_le in Fits. now rewrite Fits. Qed.
