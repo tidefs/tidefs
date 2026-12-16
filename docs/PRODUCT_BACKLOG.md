@@ -36449,6 +36449,11 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — session b851, mirror-rebuild cuts on `220dd99e4`.**
+After the first two-cut replay, boot the signed bundle's kernel and repeat
+blank and durable-prefix replacement. Compare the interrupted images and
+cold readback; electrical cuts remain untested.
+
 **Both mirror rebuild cuts passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty, disconnected Nix store. On packaged
 Linux 7.3.8, the fixture killed the entire VM before the replacement's
@@ -36689,7 +36694,9 @@ or near-full rebuild performance evidence.
 After the exact integrated bundle installs and passes the M2 replay, use its
 pinned kernel and signed modules for pending FUSE/ublk owner-loss refusal,
 native write/flush and cold ublk readback, and writable native VFS/FUSE
-handoff. This does not cover new read-only inventory work or performance.
+handoff. Then run the existing supervised replacement and rebuild matrix
+with real loop devices, FUSE and ublk. This does not cover new read-only
+inventory work or performance.
 
 **Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty disconnected Nix store. On packaged
@@ -37704,6 +37711,12 @@ before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
 ### M4: retest local guest handback on one installed package
+
+**Taken — session b851, same-bundle local guest handback on `220dd99e4`.**
+After M2 replay and the host lifecycle/handoff rows, reinstall the same
+bundle and replay the seven named/reset local guest rows with pinned guest
+inputs. Stop at an earlier failed prerequisite rather than carry a pass
+forward. Clustered handback and performance are separate.
 
 **Seven local guest rows passed on `1e5f9d063`.** The QA-signed candidate
 installed into an empty disconnected store. The named virtiofs fixture
