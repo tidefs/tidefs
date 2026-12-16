@@ -63868,11 +63868,56 @@ Comparison module, log and console archive SHA-256:
 `b10a9c5250a6b98d17c9c348e1d6b610a212e050bff7f9e33b5d701bd5719ea1`,
 `d0e1a84942e707c436da5852ce8f6a323fd9800198cbacc2eccd059c54594023`.
 
-**Taken — session three, exact-copy verification of clean native block reads.**
-Try comparing each fresh complete record against a bounded admission-time
-body rather than rehashing it. Never return the retained copy as the read
-result. Test both a fitting resident set and a cap miss with the unchanged
-late-damage refusal. Own read verification only; no writable or layout work.
+**M3/M7: bounded exact-copy verification of clean native block reads.**
+Clean read-only native block admission can keep up to 4 MiB of already
+verified bodies. A read still takes the whole fresh frame from the held
+member and matches the envelope and body before publishing; retained bytes
+are never returned. A graph over the cap discards all comparison bodies
+and uses the full digest path. No writer, recovery selector or format
+changes.
+
+On pinned Linux 7.3.8, the matched 8 MiB block fixture with 4 MiB of
+64 KiB backing and holes improved from 11,345 to 22,374 IOPS at 4 KiB
+(p95 108.5 to 48.6 µs), and from 5,496 to 8,610 IOPS at 128 KiB
+(p95 221.9 to 133.5 µs). Live late-body and trailer faults returned
+`EIO` without changing the caller buffer; the multi-record request did
+the same when only the second record was damaged. Exact restoration
+worked without reattach. A 24 MiB fragmented volume above the cap passed
+three fresh alternating pairs. Median was 11,183 to 11,325 IOPS
+(p95 113.8 to 112.7 µs); cold damage blocked attach, live damage outside
+the requested page returned `EIO` without exposing bytes, and exact
+restoration left the member unchanged. See `validation/ublk-to-native`
+profiles `ordinary-native-read`, `ordinary-native-range` and
+`ordinary-native-split`.
+The pinned native VFS separately passed its live body, header, footer,
+trailer and later-batch damage checks; it does not retain comparison bytes.
+
+The `--compare-ordinary-read-zvol` runner repeated three alternating pairs
+on Linux `7.0.0-44-generic` and OpenZFS 2.4.1 (4 KiB volblocksize),
+QD1 direct reads, 2 vCPUs and 768 MiB. All verified exact bytes and
+the member SHA-256 stayed unchanged. The Ubuntu build adapts its kernel
+ABI locally and excludes the unsupported cluster disk; it is not the
+pinned release module.
+
+| Request and arm | IOPS trials | p95 trials (µs) | Median IOPS / p95 (µs) | Spread IOPS / p95 |
+| --- | --- | --- | --- | --- |
+| 4 KiB TideFS | 18477 / 18335 / 18044 | 86.24 / 85.40 / 110.25 | 18335 / 86.24 | 2.36% / 28.81% |
+| 4 KiB zvol | 22176 / 21898 / 22421 | 73.80 / 73.91 / 74.44 | 22176 / 73.91 | 2.36% / 0.86% |
+| 128 KiB TideFS | 7408 / 7365 / 7184 | 168.60 / 169.76 / 188.07 | 7365 / 169.76 | 3.04% / 11.47% |
+| 128 KiB zvol | 4029 / 4056 / 4081 | 323.11 / 322.96 / 331.17 | 4056 / 323.11 | 1.30% / 2.54% |
+
+4 KiB still trails by 17.3% in throughput and 16.7% in median p95;
+128 KiB leads both medians, but both TideFS p95 spreads exceed 5%.
+Neither size qualifies the performance gate. Larger working sets still
+hash fresh bodies. Do not expand the RAM cap to qualify a fixture; remove
+the remaining cost of obtaining complete fresh backing records.
+
+Pinned block log, fragmented comparison log, and same-kernel archive
+SHA-256: `eba221dc5f32525830ef119e201de9fc4a5b52bd3d1fdf49d0c9a5e1a2527b22`,
+`75134492faac83bc34a08f4591fff446ccdc7fd19990c3e1df485e1dc87266d2`,
+`b72254a407d521f9e27f13c177efd0220c2e09537a1c90c149c5c774506f402e`.
+Mounted runner log SHA-256:
+`0299fcf89cf30a930455ff5da9dfd0fa35e138bd2e31c167a50e8ebc2c151fc2`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
