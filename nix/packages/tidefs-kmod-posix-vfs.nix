@@ -37,6 +37,7 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-local-filesystem"
       || rel == "crates/tidefs-local-filesystem/src"
       || rel == "crates/tidefs-local-filesystem/src/root_authentication_wire.rs"
+      || rel == "crates/tidefs-local-filesystem/src/extent_map_group_wire.rs"
       || rel == "crates/tidefs-local-object-store"
       || rel == "crates/tidefs-local-object-store/src"
       || rel == "crates/tidefs-local-object-store/src/store"

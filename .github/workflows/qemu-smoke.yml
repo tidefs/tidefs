@@ -10,6 +10,8 @@ on:
       - 'apps/tidefsctl/src/**'
       - 'crates/tidefs-kmod-posix-vfs/Kbuild'
       - 'crates/tidefs-kmod-posix-vfs/Makefile'
+      - 'crates/tidefs-kmod-posix-vfs/ordinary_mount/**'
+      - 'crates/tidefs-local-filesystem/src/extent_map_group_wire.rs'
       - 'crates/tidefs-kmod-posix-vfs/src/**'
       - 'crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs'
       - 'crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c'
