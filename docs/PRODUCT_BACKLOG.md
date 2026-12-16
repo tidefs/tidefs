@@ -32666,6 +32666,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, measure a cold scan across unequal resident sizes.**
+Compare a uniform cold tail with an equal-byte tail of half-sized
+files, holding the warm files and incoming scan fixed.
+
 **Protect a mixed owner cache under single-victim byte pressure.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#check-protection-for-equal-sized-files)
 turned 448 warm return misses into hits at the same charge. The scan
