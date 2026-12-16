@@ -21917,6 +21917,15 @@ selector was held, a disjoint direct read waited in the FUSE kernel.
 The candidate must return that read before release without acknowledging
 the blocked sync.
 
+**Taken — snajpagent, park the prepared singleton selector barrier.**
+The [historical host-lane control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#read-exact-bytes-during-selector-sync)
+returned exact bytes on the same mount during a held selector sync.
+Carry the handoff to the current prepared selector without changing its
+media order or adding a mount-local executor. Keep the one Pool
+publisher, and test the current held barrier, lone completion, and
+exact recovery on ordinary Linux FUSE. General mutation scheduling and
+matched performance qualification remain open.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for

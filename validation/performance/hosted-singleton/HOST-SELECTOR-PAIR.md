@@ -274,6 +274,39 @@ recovery. They do not remove a durability barrier.
 | Rocq compile and kernel check | `fccc406eb5e364dd2546ffcdd0da6db598c589c106ac2feeff3e0e8e52299a89` |
 
 
+### Read exact bytes during selector sync
+
+A preopened `O_DIRECT` read of a disjoint file returned 4 KiB of exact
+bytes while the shared WRITE service held the second selector's
+`fdatasync`. The runner observed the real FUSE READ and the tagged
+payload on a worker of the separate host READ service. The original
+dirty `fdatasync` remained pending. With the continuation disabled in
+the same binary, the read stayed in the FUSE kernel until release.
+
+The Linux test used the historical opt-in singleton carrier with
+`noatime`. It released a held detached append, then stopped the actual
+`fdatasync` after the second normal selector write. Both records already
+showed the same successor bytes at the hold; that observation is not
+proof of durability. The dirty sync advanced the selectors by one
+generation and a later clean sync left them unchanged. An owner process
+cut without export recovered exact contents and names in both arms.
+
+The historical provider syncs each normal copy separately. The
+[current prepared writer](ORDERED-FIRST-SYNC.md#hold-selector-sync-on-the-real-fuse-path)
+uses a witness and a single sync after both normal writes. Preserve its
+checks and ordering when carrying the handoff forward. This test proves
+same-mount progress on the historical carrier; it neither qualifies the
+current writer nor reopens the failed performance gate. It did not
+measure cross-Pool capacity or power-loss recovery.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Historical runtime | `2478c3f9559fc34fabb45c7a4b3eabb5ac803873` |
+| Mounted test and syscall hold | `d1daea410ff3ebd12ec0c2f0c43c99fd47745943` |
+| Linux CLI | `14529fbca335148254e187a67e17bea045b244d695e72e30c8c67fe20681844b` |
+| Linux host I/O provider | `a1cec510b01b841825d7b4a5317dc15bd6fdc2b8feb6e51ff7fa10a213adb32d` |
+| Paired test log | `d17687b38aa3a1594bc811a8b9a3f7f8111e3a887acabbe59b01c15c5d5bc7c1` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

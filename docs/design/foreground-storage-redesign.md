@@ -4153,8 +4153,13 @@ inode-sync call, or in selector completion. The trace did not reproduce
 the longer untraced tails. A [finer trace and hold](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#hold-selector-sync-on-the-real-fuse-path)
 separated the dirty buffer drain from the normal selector's `fdatasync`.
 The ordinary receiver still blocked a disjoint direct read while that
-barrier was held. Prove progress across this boundary before qualifying
-any read executor. Measure the all-inode buffer drain as a separate
+barrier was held. A [historical hosted control](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#read-exact-bytes-during-selector-sync)
+returned exact bytes before release when the receiver parked the sync
+and the separate host READ service performed the read. Port the handoff,
+not that branch's two-barrier selector format. Leave the current
+prepared witness and normal writes in order. Only the Pool owner may
+accept completion and settle the original reply. Prove the same result
+with the current writer and keep the all-inode buffer drain a separate
 write-path target.
 
 Reject the design if mounted files that pass the existing funding checks
