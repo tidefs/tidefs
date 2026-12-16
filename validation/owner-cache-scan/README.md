@@ -732,6 +732,47 @@ as the result. The broad adapter test run passed 955 tests, ignored
 previous adapter source in the same build tree.
 
 
+### Check writable close at the owner cache limit
+
+To compare two TideFS close policies on a full cache, run this workload
+in the [private mount namespace](#run-the-workload). Each mount starts
+from a copy of the same exported member. The script warms 127 files
+of 128 KiB each, then runs one of two cases:
+
+- **Revisit:** Write eight bytes into each warm file, sync each file,
+  close the writers, and reopen the same files for reading.
+- **One pass:** Open 254 unrelated files for writing without changing
+  their contents, read each once through a separate reader, then close
+  the writers and reopen the original warm set.
+
+```sh
+python3 -B validation/owner-cache-scan/writer_churn.py CONTROL CANDIDATE SCRATCH --rounds 1
+```
+
+The fixture checks the owner charge and counters after the kernel
+reports every writer release. It compares all 381 files on each
+read-only reimport. To reverse binary order as well, use `--rounds 2`.
+
+One paired round on Linux `7.0.0-44-generic` compared
+`tidefs/tidefs@7976d377e8` with `tidefs/tidefs@4d045adb6f`.
+All 1,524 post-import comparisons passed.
+
+| Workload | Control: bytes after close / hits on return | Candidate: bytes after close / hits on return |
+| --- | ---: | ---: |
+| Synced overwrites | 0 / 0 of 127 | 16,657,680 / 127 of 127 |
+| One-pass scan | 16,657,680 / 127 of 127 | 16,657,680 / 127 of 127 |
+
+Both builds refreshed the 127 overwritten copies before close. On
+reopen, the control filled all 127 again; the candidate filled none.
+In the scan case, both builds bypassed all 254 cold files without an
+eviction. This checks a hot, full cache where the scan cannot admit
+new files. It does not answer whether keeping a cold copy costs a
+useful fill when the cache starts below its limit.
+
+The guest reported 37.7–38.8% CPU steal across these runs. Use the
+cache counts and byte checks, not the timings, as the result. This
+workload has no OpenZFS or Ceph comparison.
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`

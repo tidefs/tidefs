@@ -32999,8 +32999,11 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, test writable close retention at the owner cache limit.**
-Compare revisits after synced overwrites and a one-use writable scan.
+**Check writable close retention at the owner cache limit.**
+In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writable-close-at-the-owner-cache-limit),
+127 synced overwrites needed no refills after close. A 254-file scan
+filled neither build's cache and left the original hot set intact.
+The comparison does not establish a latency or throughput gain.
 
 **Keep clean daemon data after a local buffered writer closes.**
 The [mounted close comparison](../validation/owner-cache-scan/README.md#check-owner-cache-retention-after-a-writable-close)
