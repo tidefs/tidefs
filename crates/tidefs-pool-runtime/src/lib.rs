@@ -33,7 +33,7 @@ use tidefs_local_object_store::pool::{
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
     RawCanonicalSelection, RawReceiptIdentity,
-    ReplacementCommitAdmission, ReplacementReread,
+    ReplacementCommitAdmission, ReplacementReread, SharedCheckpointStart,
 };
 pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementCommitCredit, ReplacementReadCredit};
 pub use ingest_startup::{IngestGraphRead, IngestStreamExtent, IngestStreamTarget};
@@ -110,6 +110,8 @@ pub enum PoolRuntimeError {
     },
     PublicationOutcomeUncertain(StoreError),
     PublicationRequiresReopen,
+    #[cfg(target_os = "linux")]
+    PublicationInFlight,
     ExternalMutationAuthorityExpired {
         operation: &'static str,
     },
@@ -172,6 +174,8 @@ impl fmt::Display for PoolRuntimeError {
             Self::PublicationRequiresReopen => f.write_str(
                 "canonical Pool publication outcome is uncertain; reopen before mutation",
             ),
+            #[cfg(target_os = "linux")]
+            Self::PublicationInFlight => f.write_str("canonical Pool publication still in flight"),
             Self::ExternalMutationAuthorityExpired { operation } => write!(
                 f,
                 "external mutation authority expired before {operation}; reopen with current authority"
@@ -711,6 +715,28 @@ impl Drop for StandaloneCheckpointTurn<'_> {
     }
 }
 
+/// Result of starting a combined filesystem checkpoint on the Pool owner.
+#[doc(hidden)]
+#[must_use]
+#[derive(Debug, Eq, PartialEq)]
+pub enum FilesystemCheckpointStart {
+    /// Nothing changed; the caller can still choose the ordinary fallback.
+    Unchanged,
+    /// Both the Pool and the runtime have installed the result.
+    Complete,
+    /// Continue the exact pending runtime publication on this owner.
+    #[cfg(target_os = "linux")]
+    Posted,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PostedFilesystemCheckpoint {
+    predecessor: LocalFileSyncStart,
+    next: CanonicalPoolRoot,
+    encoded_len: usize,
+}
+
 #[derive(Debug)]
 pub struct PoolRuntime {
     committed_catalog: CommittedDatasetCatalog,
@@ -718,6 +744,8 @@ pub struct PoolRuntime {
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
     publication_requires_reopen: bool,
+    #[cfg(target_os = "linux")]
+    posted_filesystem_checkpoint: Option<PostedFilesystemCheckpoint>,
     #[cfg(feature = "root-sync-fault")]
     next_root_sync_failure: Option<std::io::Error>,
     external_mutation_deadline: Option<ExternalMutationDeadline>,
@@ -811,6 +839,8 @@ impl PoolRuntime {
             root,
             pending_metadata: None,
             publication_requires_reopen: false,
+            #[cfg(target_os = "linux")]
+            posted_filesystem_checkpoint: None,
             #[cfg(feature = "root-sync-fault")]
             next_root_sync_failure: None,
             external_mutation_deadline: None,
@@ -1004,6 +1034,10 @@ impl PoolRuntime {
     /// barrier leaves persistence uncertain for every carrier of this owner.
     /// Keep the member error; subsequent edits and flushes require reopen.
     pub fn finish_local_carrier_sync(&mut self) -> tidefs_local_object_store::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.posted_filesystem_checkpoint.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "canonical Pool publication still in flight" });
+        }
         self.pool.sync_all().inspect_err(|_| {
             self.publication_requires_reopen = true;
         })
@@ -1443,7 +1477,10 @@ impl PoolRuntime {
 
     /// Consume the semantic owner after all front ends are closed.
     #[must_use]
-    pub fn into_pool(self) -> Pool {
+    #[allow(unused_mut)]
+    pub fn into_pool(mut self) -> Pool {
+        #[cfg(target_os = "linux")]
+        self.abandon_posted_filesystem_checkpoint();
         self.pool
     }
 
@@ -2007,6 +2044,10 @@ impl PoolRuntime {
                 encode_pool_root(next)
             },
         );
+        self.shared_checkpoint_result(result, started)
+    }
+
+    fn shared_checkpoint_result<T>(&mut self, result: tidefs_local_object_store::Result<T>, started: bool) -> Result<T> {
         match result {
             Err(error) if started => {
                 self.publication_requires_reopen = true;
@@ -2079,12 +2120,30 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
+        match self.start_combined_filesystem_checkpoint(update, reclaim, transaction)? {
+            FilesystemCheckpointStart::Unchanged => Ok(false),
+            FilesystemCheckpointStart::Complete => Ok(true),
+            #[cfg(target_os = "linux")]
+            FilesystemCheckpointStart::Posted => self.join_posted_filesystem_checkpoint().map(|()| true),
+        }
+    }
+
+    /// Start the bounded root publication. A posted result keeps the old
+    /// catalog and semantic root visible until collection verifies the tail.
+    #[doc(hidden)]
+    pub fn start_combined_filesystem_checkpoint(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<FilesystemCheckpointStart> {
+        self.ensure_publishable()?;
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
             || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
         {
-            return Ok(false);
+            return Ok(FilesystemCheckpointStart::Unchanged);
         }
         let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
             std::slice::from_ref(update), reclaim,
@@ -2099,25 +2158,101 @@ impl PoolRuntime {
             .pool
             .can_append_combined_raw_checkpoint(&entries, len, preview)?
         {
-            return Ok(false);
+            return Ok(FilesystemCheckpointStart::Unchanged);
         }
         // The filesystem quote funds these exact dependencies and the
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
         // protected publisher, and an attempted write must never fall back.
-        if self.try_select_shared_checkpoint(
-            &mut next,
-            len,
-            &entries,
-            preview,
-            false,
-            &mut || {},
-        )? {
-            self.finish_root_publication(next, len, true)?;
-            return Ok(true);
+        #[cfg(target_os = "linux")]
+        let predecessor = self.local_file_sync_start();
+        let mut started = false;
+        let result = self.pool.start_shared_checkpoint(
+            &entries, len, preview, false, &mut started, &mut || {}, |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            },
+        );
+        match self.shared_checkpoint_result(result, started)? {
+            SharedCheckpointStart::Unchanged => {
+                self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+                Ok(FilesystemCheckpointStart::Complete)
+            }
+            SharedCheckpointStart::Complete => {
+                self.finish_root_publication(next, len, true)?;
+                Ok(FilesystemCheckpointStart::Complete)
+            }
+            #[cfg(target_os = "linux")]
+            SharedCheckpointStart::Posted => {
+                self.posted_filesystem_checkpoint = Some(PostedFilesystemCheckpoint {
+                    predecessor, next, encoded_len: len,
+                });
+                Ok(FilesystemCheckpointStart::Posted)
+            }
         }
-        self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+    }
+
+    /// Distinguish an occupied publication slot from a failed publication.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn filesystem_checkpoint_in_flight(&self) -> bool {
+        self.posted_filesystem_checkpoint.is_some()
+    }
+
+    /// Poll the exact pending publication; the descriptor remains with the owner.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn posted_filesystem_checkpoint_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, std::time::Instant)> {
+        self.posted_filesystem_checkpoint.as_ref()?;
+        self.pool.posted_shared_checkpoint_completion()
+    }
+
+    /// Consume a verified Pool completion once, then run the ordinary root tail.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_posted_filesystem_checkpoint(&mut self) -> Result<bool> {
+        let Some(posted) = &self.posted_filesystem_checkpoint else {
+            return Err(StoreError::InvalidOptions { reason: "no posted filesystem checkpoint" }.into());
+        };
+        if self.publication_requires_reopen() || self.pending_metadata.is_some()
+            || self.external_mutation_deadline.is_some()
+            || self.generation() != posted.predecessor.generation
+            || self.raw_canonical_selection != posted.predecessor.selection
+        {
+            self.abandon_posted_filesystem_checkpoint();
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        let result = self.pool.try_finish_posted_shared_checkpoint();
+        if matches!(result, Ok(false)) {
+            return Ok(false);
+        }
+        let posted = self.posted_filesystem_checkpoint.take().expect("posted filesystem checkpoint");
+        self.shared_checkpoint_result(result, true)?;
+        self.finish_root_publication(posted.next, posted.encoded_len, true)?;
         Ok(true)
+    }
+
+    /// Refuse to install a late result. Member I/O may still be in flight.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn abandon_posted_filesystem_checkpoint(&mut self) {
+        if self.posted_filesystem_checkpoint.take().is_some() {
+            self.pool.abandon_posted_shared_checkpoint();
+            self.publication_requires_reopen = true;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn join_posted_filesystem_checkpoint(&mut self) -> Result<()> {
+        loop {
+            if let Err(error) = self.pool.wait_posted_shared_checkpoint_ready() {
+                self.abandon_posted_filesystem_checkpoint();
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
+            if self.try_finish_posted_filesystem_checkpoint()? {
+                return Ok(());
+            }
+        }
     }
 
     /// If combined publication declined before staging, price the fallback
@@ -4388,6 +4523,10 @@ impl PoolRuntime {
     fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
         if self.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        #[cfg(target_os = "linux")]
+        if self.posted_filesystem_checkpoint.is_some() {
+            return Err(PoolRuntimeError::PublicationInFlight);
         }
         self.ensure_external_mutation_authority(operation)
     }
@@ -16476,6 +16615,82 @@ mod tests {
             n += 1;
         }
         assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    #[test]
+    #[ignore = "needs a disposable Linux root namespace for the private host socket"]
+    fn posted_filesystem_checkpoint_keeps_the_selected_runtime_root() {
+        use std::os::unix::fs::PermissionsExt;
+        for fault in [None, Some("runtime sync"), Some("abandon")] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut owner = runtime(dir.path());
+            owner.create_dataset_with_root(
+                "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+            ).unwrap();
+            let generation = owner.generation();
+            let selection = owner.raw_canonical_selection;
+            let view = owner.committed_dataset_catalog();
+            let catalog = view.snapshot().unwrap();
+            let claim = tempfile::tempfile_in(dir.path()).unwrap();
+            let (release, worker) = tidefs_local_object_store::held_selector_test_listener(dir.path());
+            owner.pool_mut().configure_host_selector(dir.path().into(), claim).unwrap();
+            let key = ObjectKey::from_name(b"posted runtime dependency");
+            let update = DatasetRootUpdate {
+                dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+                semantic_generation: 2, bytes: b"successor", unwritten_bytes: 0,
+            };
+            let transaction = [(key, b"sealed dependency".to_vec())];
+            assert_eq!(owner.start_combined_filesystem_checkpoint(&update, None, &transaction).unwrap(),
+                FilesystemCheckpointStart::Posted);
+            assert!(owner.posted_filesystem_checkpoint_completion().is_some());
+            assert!(!owner.try_finish_posted_filesystem_checkpoint().unwrap());
+            assert!(!owner.publication_requires_reopen());
+            assert!(matches!(owner.start_combined_filesystem_checkpoint(&update, None, &transaction),
+                Err(PoolRuntimeError::PublicationInFlight)));
+            assert!(owner.finish_local_carrier_sync().is_err());
+            let mut growth = owner.payload_claim();
+            assert!(matches!(growth.replace(&owner, 1, 1), Err(PoolRuntimeError::PublicationInFlight)));
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.raw_canonical_selection, selection);
+            assert!(Arc::ptr_eq(&view.snapshot().unwrap(), &catalog));
+            assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"predecessor");
+
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            match fault {
+                None => {
+                    assert!(owner.try_finish_posted_filesystem_checkpoint().unwrap());
+                    assert_eq!(owner.generation(), generation + 1);
+                    assert_ne!(owner.raw_canonical_selection, selection);
+                    assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"successor");
+                }
+                Some("runtime sync") => {
+                    owner.fail_next_root_sync_for_test(std::io::Error::other("runtime acknowledgement cut"));
+                    assert!(matches!(owner.try_finish_posted_filesystem_checkpoint(),
+                        Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+                            if error.to_string().contains("runtime acknowledgement cut")));
+                }
+                Some("abandon") => owner.abandon_posted_filesystem_checkpoint(),
+                _ => unreachable!(),
+            }
+            assert!(owner.try_finish_posted_filesystem_checkpoint().is_err());
+            assert!(owner.posted_filesystem_checkpoint_completion().is_none());
+            if fault.is_some() {
+                assert_eq!(owner.generation(), generation);
+                assert_eq!(owner.raw_canonical_selection, selection);
+                assert!(Arc::ptr_eq(&view.snapshot().unwrap(), &catalog));
+                assert!(owner.publication_requires_reopen());
+                assert!(matches!(owner.start_combined_filesystem_checkpoint(&update, None, &transaction),
+                    Err(PoolRuntimeError::PublicationRequiresReopen)));
+            }
+            let reopened = reopen(owner);
+            assert_eq!(reopened.generation(), generation + 1);
+            assert_eq!(reopened.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"successor");
+            assert_eq!(reopened.pool().get(DeviceIoClass::Data, key).unwrap().unwrap(), b"sealed dependency");
+        }
     }
 
     #[test]

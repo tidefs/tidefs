@@ -157,6 +157,12 @@ impl PayloadClaim {
             .ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
         let others = ledger.total() - old;
         let roots = ledger.roots - u64::from(self.rooted) + u64::from(rooted);
+        if next > old || (rooted && !self.rooted) {
+            #[cfg(target_os = "linux")]
+            if runtime.filesystem_checkpoint_in_flight() {
+                return Err(PoolRuntimeError::PublicationInFlight);
+            }
+        }
         if next > old {
             let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
             runtime.check_payload_capacity(next, protected, request)?;
