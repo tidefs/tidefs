@@ -33474,6 +33474,9 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
+**Taken — session 1550, retire inactive mmap registrations.**
+Check physical residency after a closed-file scan without changing invalidation decisions.
+
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)
 found one synchronous `OPEN` on each warm reopen, with occasional
