@@ -48878,6 +48878,14 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
+**Taken — session three, exhausted successor window before replacement.**
+Extend the existing zero-length singleton file-write preparation to selected
+raw inventories, not just the serial predecessor. Keep the existing batch,
+root verification, fresh admission, recovery reserve and selector barriers.
+This does not take the idle scheduler or manifest encoding. Compare the
+unchanged pinned Strict and Writeback copies on VM 104. Reject a first-copy
+regression or a refill that does not recover the exact synced tree.
+
 **Mounted `generic/077` — check new bytes on the second copy.**
 The pinned test output alone does not establish sustained reuse: it does
 not require both copies to succeed. A companion on `tidefs/tidefs@ef5761fd`
