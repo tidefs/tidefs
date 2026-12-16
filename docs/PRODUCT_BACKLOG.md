@@ -36998,12 +36998,13 @@ not publish a receipt; a fresh owner reuses the pending GUID. The
 must preserve reads during receipt publication and root reconciliation.
 The phase-specific baseline stalled both readers during receipt sync,
 live-root reconciliation and fallback rotation. A private development
-build now completes both readers during the held receipt sync, including
-fresh-handle close through the same local lock tracker. Both root holds
-still stall. See the [matched trace, near-full sweep and owner cuts](../validation/missing-mirror-rebuild/README.md#receipt-publication-prototype).
-The prototype has not landed; live-root and fallback publication still
-need an exact selected read view, including explicit exclusion during
-an uncertain selector. Namespace writes stay refused until writable
+build passes all three unchanged holds using the exact selected view.
+However, killing the owner before the first fallback-root selector write
+or after its first normal-selector barrier exposed two cold retry
+failures on both a clean baseline and the prototype. The cold survivor
+keeps the acknowledged bytes and replacement GUID, but the same-candidate
+retry cannot complete. Fix those cuts before landing the prototype.
+See the [matched holds and selector cuts](../validation/missing-mirror-rebuild/README.md#root-preparation-and-fallback-selector-cuts). Namespace writes stay refused until writable
 reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
 on the still-mounted live file. The joined-roster receipt check now keeps

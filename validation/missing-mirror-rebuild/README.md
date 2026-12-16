@@ -278,6 +278,41 @@ reference system.
 The manifest for `m7-b851-integrated-offline.uTP3bj/rebuild-load-acceptance`
 is `35cf4ae5373bc15729aa73cba2426e6ea690de1a8303cb8a7d6a8d7ebd5962b5`.
 
+## Root preparation and fallback selector cuts
+
+On clean base `76b782b43f296428eb08580a185a64ed9a97ad4b` plus unpublished
+patch `fbae23fb6fe8327d77d34265306d54ad17a8b615caf1df80c3d1cd33449f4d53`,
+the unchanged receipt, payload, live-root, and fallback-root holds each
+completed 125 checked direct reads on an existing handle and a fresh
+lookup, open, and read while the survivor barrier was held. Candidate
+scan, pathname substitution and copy sync-error rows also passed. All
+22 near-full rows and the blank-candidate and receipt-prefix owner cuts
+passed. This is a guest development build, not a package or power-loss
+result. The cutover model checked with `coqc` and `coqchk`; it assumes
+verified selection and does not prove that the implementation resumes.
+
+Two additional owner cuts used the fallback-root publication stack and
+raw receipt-selector offsets to stop the actual owner before its first
+selector write and after the first successful normal-selector
+`fdatasync`. After `SIGKILL`, both cold recovery-only mounts read the
+exact acknowledged live bytes, reported the pending replacement GUID,
+and refused a different blank candidate without modifying the members.
+Retrying the same candidate then failed: the before-write cut verified
+only 56 of 57 receipts, and the after-barrier cut refused heterogeneous
+placement receipt versions. Both failures also reproduced on clean
+`76b782b43`, without the prototype. The selector cuts have not qualified
+recovery or yet tested read exclusion while selection is held.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Development build manifest | `6def62b8b875388dedcc9dda7042b2cd4d79f03fff1f3b73fcfc80846d8c0ba4` |
+| Foreground holds and refusal controls | `c5f30c81e0fa6e0e64164485f506e5ffb71e22a0e21bef77d866a389e8d64289` |
+| Near-full sweep | `2ed7d8e2206dd39905f3c0f6e537b7f5901fd3eed5b10061f76ff9bf08040cc4` |
+| Blank-candidate and receipt-prefix owner cuts | `be3e8e08f4f4ed18dc981f21e3a4dd05d706bd92448db26a681bbedba3159704` |
+| Prototype before-write cut fixture log | `3ffeeb6b6ff6b18b229fe0b7e7d7176d37d9cd79e97d145c7d38526b2e701a65` |
+| Prototype after-barrier cut fixture log | `20cd017e5a63bba6b86d42fc8e3542b46299d3951cd2401dfa8a6530d592de34` |
+| Clean-baseline selector-cut checks | `05d75e4f4559e841701cf75312fe152affff5a73b31cd3713c03a3e6b8c17bae` |
+
 ## Signed FUSE repeat on 333038d3e
 
 Both owner cuts passed with the CLI from the [signed, disconnected receiver](../offline-transfer/README.md#offline-verified-333038d3e)
