@@ -63928,11 +63928,58 @@ SHA-256: `eba221dc5f32525830ef119e201de9fc4a5b52bd3d1fdf49d0c9a5e1a2527b22`,
 Mounted runner log SHA-256:
 `0299fcf89cf30a930455ff5da9dfd0fa35e138bd2e31c167a50e8ebc2c151fc2`.
 
-**Taken — session three, fresh frame workspace for clean native block reads.**
-Remove per-record allocation and initialization from the ordered read
-worker. Preserve whole-record verification and no partial reply when a
-lower read fails. Compare the fitting and overflowing working sets and
-the same-kernel zvol. No changes to mounted or writable admission.
+**M3/M7: reusable fresh-frame workspace for clean native block reads.**
+The ordered block worker allocates one frame workspace at attach, sized
+for its largest checked backing. No workspace is needed for an empty
+volume, and allocation failure keeps the per-read allocation path. The
+worker still waits for a complete fresh member read before checking
+its envelope and body, and for all intersected backings before copying
+any request bytes. The 4 MiB comparison cap is unchanged. Mounted readers
+still use their own buffers, and writable admission is unchanged.
+
+On pinned Linux 7.3.8, the live lower-I/O fault produced `EIO` without
+changing the 128 KiB caller buffer after the workspace had been warmed.
+Exact reads resumed on the same attachment after removing the fault;
+the member SHA-256 stayed unchanged. Late-body, envelope, second-record
+and fragmented cap-miss faults passed, as did native-to-ublk exact
+selection at the prepared and first-normal cuts. The mounted verifier
+passed live header, body, footer, trailer and later-batch faults.
+[The checked Rocq model](../proofs/local-root/NativeFreshFrameWorkspace.v)
+proves fresh-buffer equivalence and excludes stale bytes after short or
+failed transfers. It assumes the lower read tells the truth about the
+transfer; it does not prove Linux I/O or the Rust/C implementation.
+
+Median pinned IOPS / p95 (µs): fitting 4 KiB 22,402 / 48.76 →
+22,920 / 47.87; fitting 128 KiB 8,608 / 131.78 → 8,782 / 128.57.
+Spread exceeded 5% in both fitting cases. The three alternating pairs
+on the fragmented 24 MiB fixture gave 11,237 / 110.10 → 11,408 / 109.54;
+both metrics had less than 1.3% spread.
+
+Same-kernel Linux `7.0.0-44-generic`, OpenZFS 2.4.1 (4 KiB volblocksize),
+QD1 direct reads, 2 vCPUs and 768 MiB, three alternating pairs. Each arm
+verified every block and kept its member unchanged. The Ubuntu-carrier
+build uses the same local ABI adaptation as the preceding comparison.
+
+| Request and arm | IOPS trials | p95 trials (µs) | Median IOPS / p95 (µs) | Spread IOPS / p95 |
+| --- | --- | --- | --- | --- |
+| 4 KiB TideFS | 19984 / 19458 / 19663 | 78.33 / 80.29 / 80.56 | 19663 / 80.29 | 2.67% / 2.78% |
+| 4 KiB zvol | 22174 / 22620 / 22021 | 72.79 / 72.97 / 61.98 | 22174 / 72.79 | 2.70% / 15.10% |
+| 128 KiB TideFS | 7472 / 7557 / 7514 | 158.67 / 156.53 / 164.38 | 7514 / 158.67 | 1.13% / 4.95% |
+| 128 KiB zvol | 4380 / 4039 / 3995 | 319.58 / 321.40 / 328.15 | 4039 / 321.40 | 9.52% / 2.67% |
+
+4 KiB remains 11.3% behind on throughput and 10.3% above median p95;
+128 KiB leads both medians, but at least one zvol metric exceeds the 5%
+spread bound for each request size. Neither row qualifies the gate.
+Address whole-backing read amplification instead of increasing the cap
+or continuing to tune allocation. The workload is warm, not a proxy
+for cold media or durability performance.
+
+Pinned block log, lower fault console archive, and same-kernel archive
+SHA-256: `3378fef1381071f45d789fda0ae14cb90f205f5a709ac6db84cc9cb55d22637d`,
+`d86cc62fc40bb0c897af0be5b1ea120d1740096aacb57c43ea1e10364e574b63`,
+`4e9dc7bc28d7dcd53186814e46b5fc45104f5e76db0fd3e84bb428a9b129b256`.
+Mounted console archive SHA-256:
+`3cda4e258922d82f50782f19d4b4661cbe29a653843661413fad19af5faf744e`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
