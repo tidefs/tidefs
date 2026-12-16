@@ -1538,6 +1538,31 @@ checks across the two runs matched their expected bytes.
 This checks reads after a successful punch returns. It does not cover
 reads racing a punch, failed punches, or writeback-cache mounts.
 
+### Check a live mapping after an alias hole punch
+
+Run `python3 -B validation/owner-cache-scan/mapped_alias_punch.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload) with tracefs available.
+The fixture keeps a read-only `MAP_SHARED` mapping and both hard-link
+file descriptors open on an ordinary writable local FUSE mount. It warms
+both Linux pages and the owner cache, then punches a 4 KiB hole through the
+alias at byte 20,480. The first mapped access after the punch checks zeros
+without advising page discard, remapping, or syncing the file.
+
+Two runs on Linux `7.0.0-44-generic` used the release build from the
+activity-only status change at `tidefs/tidefs@cfaf67d613`. Before the punch,
+the mapped page load sent no FUSE `READ`. After the punch, the same
+mapping received one 4 KiB FUSE reply and read exact zeros. The next read
+of that page sent no request. The rest of the mapping matched the original
+bytes. The punch invalidated one owner copy and dropped 128 KiB of charge.
+The unrelated inode still hit its owner cache, with no capacity eviction.
+Both original names and the unrelated file matched after reimport, for
+six exact path checks across the runs.
+
+This checks coherence after the punch returns, not concurrent mapped
+writes, reads racing the punch, or writeback-cache mounts. The FUSE trace
+shows the page refill but does not attribute the invalidation to the
+kernel's fallocate path or the daemon's notification.
+
 ### Check owner cache retention after a writable close
 
 Use `writer_close.py` in the [private mount namespace](#run-the-workload)
