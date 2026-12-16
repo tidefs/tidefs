@@ -1489,3 +1489,30 @@ run:
 | `recovery` | `a03b4715b5397c061732dd3a0b4e2d5d19cda725e404334bb36b4ce330cfd951` |
 | `correspondence` | `e6e1d64100c1491c78ff329926bb5a5a1d90b3b69698091298b006685581f5f1` |
 | `mirror-rebuild` | `63ccbbdff6bc14a912f4c0f45139d649a66e1629e75824938c5f745ac14e143f` |
+
+The packaged host FUSE and ublk owner-loss checks and native block and
+VFS histories passed. The six loop device-lifecycle histories passed on
+packaged Linux 7.3.8, and all seven guest histories passed (three
+virtiofs and four vhost-user-blk). These are local/single-host results.
+
+| Directory | SHA-256 of `checks.sha256` |
+| --- | --- |
+| `host-retry` | `5ec9058273618aa4197ff4d3e4d0663c0c56ce5e5fb065fe6fed6771ed03abb2` |
+| `device-lifecycle` | `eb76f9e3478e807d48749a14b58bc415cfcbeb1f5164c3fc6de04ef2deebe45e` |
+| `m4-guests` | `a409397ea9fba4f42762a4389439f328007b987b9caadd33af77094b3490a9f4` |
+
+A finer raw-member sweep on the same installed CLI found that the
+zero-credit guard is not sufficient. For both missing slots, sizes
+17,920, 17,921, 17,922, 17,924 and 17,928 KiB returned a clean
+pre-commit refusal and cold survivor recovery retained the live bytes,
+snapshot and pending GUID. At 17,936 and 17,952 KiB, both slots instead
+reported a committed successor and writable reimport, but the first
+8 KiB transfer failed in `write(2)` before either `fsync`. Both prior
+versions remained exact on cold reopen. Matched intact mirrors at
+those two sizes accepted and recovered that write. Rebuilds at 17,984
+and 18,048 KiB accepted and recovered the write from both slots.
+
+| Directory | SHA-256 of `checks.sha256` |
+| --- | --- |
+| `loop-capacity-sweep` | `79db9a2ce508578f95e6dfe99b9e2b40be09065b4a41dfa40a1eb68730fb7922` |
+| `loop-capacity-sweep-intact` | `7dbaa82e18742ad591c43b26dc2d110e81930c6a9b348066b67d41d6704e4789` |

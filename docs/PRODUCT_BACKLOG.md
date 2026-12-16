@@ -36799,9 +36799,15 @@ returns `ENOSPC` on the reported writable successor; both acknowledged
 versions recover. The zero-credit guard now refuses an unselected raw
 successor at this boundary, and leaves the pending GUID and readable
 mount intact; the larger control still writes and recovers. Budget the
-entire root closure before receipt publication; positive raw credit
-alone does not guarantee a particular write. Raw block copy progress
-and matched-reference performance measurements remain open.
+entire root closure before receipt publication. On the exact installed
+`1fe24b6b0`, both missing slots still report a committed topology but
+refuse the first 8 KiB `write(2)` at 17,936 and 17,952 KiB. Cold recovery
+keeps the prior live and retained bytes. The matched intact mirrors at
+those sizes and both rebuilt mirrors at 17,984 KiB accept the write and
+recover it. See [the installed sweep](../validation/offline-transfer/README.md#offline-verified-1fe24b6b0).
+Trace the remaining admission cost against the ordinary writer on the
+same media; do not make those sizes a product threshold. Raw block
+copy progress and matched-reference performance remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix
