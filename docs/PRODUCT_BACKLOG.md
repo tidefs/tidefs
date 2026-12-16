@@ -37479,6 +37479,13 @@ installed FUSE/ublk crash and native handoff gates and the existing emulated
 NVMe cold-boot rehearsal. This does not claim the physical cut or change
 format, fencing, or the timed carrier workloads.
 
+The archived `fb257356c` Nix build reached the native block module but
+failed compiling its shared AVX2 verifier: the pinned Clang binary output
+cannot find `immintrin.h`. Retrying with more scratch space reproduced the
+same error. This claim also covers passing that compiler's builtin header
+path to the block package and retesting the exact installed binaries. The
+verifier and runtime CPU dispatch remain unchanged.
+
 **Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
 accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`
 bundle after rejecting the eight negative controls. The installed binaries
