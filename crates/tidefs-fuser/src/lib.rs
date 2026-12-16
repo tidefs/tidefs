@@ -436,6 +436,8 @@ pub struct CompletionSources<'a> {
     pub read: Option<std::os::fd::BorrowedFd<'a>>,
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Wake the WRITE collector by this absolute time, even without socket progress.
+    pub write_deadline: Option<std::time::Instant>,
 }
 
 /// Filesystem trait.
@@ -451,6 +453,18 @@ pub trait Filesystem {
     /// for the kernel or after the callback returns.
     fn request_demand(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
+    }
+
+    /// Register a cancellable reply for this native file sync.
+    #[cfg(target_os = "linux")]
+    fn can_park_file_sync(&self) -> bool {
+        false
+    }
+
+    /// The kernel interrupted an original request with a live abort handle.
+    #[cfg(target_os = "linux")]
+    fn interrupt_parked_file_sync(&mut self, _unique: u64) -> bool {
+        false
     }
 
     /// Return the native session's completion sources, if requests are parked.

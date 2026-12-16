@@ -2404,6 +2404,8 @@ pub struct PoolDatasetOwner {
     worker_budget: WorkerBudget,
     #[cfg(target_os = "linux")]
     posted_mounted_commit: Option<PostedMountedCommit>,
+    #[cfg(target_os = "linux")]
+    posted_inode_sync: Option<PreparedInodeSync>,
 }
 
 // Lives under the exclusive publication admission. The preparation can change live state;
@@ -2439,6 +2441,19 @@ struct PostedMountedCommit {
     selection: persistence::PendingFilesystemSelection,
     previous_accounting: SpaceAccounting,
     had_intent_log_entries: bool,
+}
+
+#[derive(Debug)]
+struct PreparedInodeSync {
+    inode: InodeId,
+    started: Instant,
+    barrier: InodeSyncBarrier,
+}
+
+#[derive(Debug)]
+enum InodeSyncBarrier {
+    Full(Option<LocalFileSyncStart>),
+    DataOnly,
 }
 
 struct PreparedMountedCommit {
@@ -3755,6 +3770,17 @@ impl SharedPoolDatasetOwner {
         preserve_view: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
+        self.scoped_file_change_locked_when(owner, inode, |_| synchronized_file, preserve_view, f)
+    }
+
+    fn scoped_file_change_locked_when<T>(
+        &self,
+        owner: PoolOwnerTurn<'_>,
+        inode: Option<InodeId>,
+        synchronized_file: impl FnOnce(&T) -> bool,
+        preserve_view: bool,
+        f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
+    ) -> Result<T> {
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
         if !self.supports_open_read() {
             self.open_file_reads.lock().unwrap().fill(None);
@@ -3774,7 +3800,7 @@ impl SharedPoolDatasetOwner {
         drop(turn);
         if result.is_err() {
             self.open_file_reads.lock().unwrap().fill(None);
-        } else if synchronized_file {
+        } else if result.as_ref().is_ok_and(synchronized_file) {
             owner.serve_raw_file_checkpoint();
         }
         result
@@ -4267,6 +4293,53 @@ impl SharedPoolDatasetOwner {
                 owner.sync_inode(inode)
             }
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_open_file_sync(&self, inode: InodeId, datasync: bool) -> Result<MountedCommitStart> {
+        let owner = self.lock_selected();
+        let preserve_view = !owner.has_buffered_file_state(inode)
+            && !owner.inode_has_pending_sync_work(inode);
+        self.scoped_file_change_locked_when(
+            owner, Some(inode), |state| *state == MountedCommitStart::Complete, preserve_view,
+            |owner| owner.start_inode_sync(inode, datasync),
+        )
+    }
+
+    /// Clone the original poll descriptor so the native receiver need not
+    /// hold the Pool owner lock (including while the kernel is idle).
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn posted_open_file_sync_completion(&self) -> std::result::Result<(std::os::fd::OwnedFd, Instant), tidefs_vfs_engine::Errno> {
+        let owner = self.lock_selected();
+        let (fd, deadline) = owner.posted_mounted_commit_completion().ok_or(tidefs_vfs_engine::Errno::EIO)?;
+        Ok((fd.try_clone_to_owned().map_err(|_| tidefs_vfs_engine::Errno::EIO)?, deadline))
+    }
+
+    /// Settle the one exact posted inode sync, including the final barrier.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_posted_open_file_sync(&self) -> std::result::Result<bool, tidefs_vfs_engine::Errno> {
+        let mut owner = SharedPoolOwnerGuard { owner: self.lock_selected(), open_reads: &self.open_file_reads };
+        match owner.try_finish_posted_inode_sync() {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                owner.serve_raw_file_checkpoint();
+                Ok(true)
+            }
+            Err(error) => {
+                self.open_file_reads.lock().unwrap().fill(None);
+                Err(vfs_engine_impl::map_errno(&error))
+            }
+        }
+    }
+
+    /// Abort a posted file sync without releasing the worker's import custody.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn abandon_posted_open_file_sync(&self) {
+        self.lock_selected().abandon_posted_mounted_commit();
+        self.open_file_reads.lock().unwrap().fill(None);
     }
 
     fn sync_open_directory(&self, inode: InodeId) -> Result<()> {
@@ -7905,6 +7978,8 @@ impl PoolDatasetOwner {
             idle_reclaim: false,
             #[cfg(target_os = "linux")]
             posted_mounted_commit: None,
+            #[cfg(target_os = "linux")]
+            posted_inode_sync: None,
         };
         fs.apply_write_worker_policy();
 
@@ -19820,6 +19895,14 @@ impl PoolDatasetOwner {
     /// content-object flush for just this inode's dirty data. If the
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        if let Some(sync) = self.prepare_inode_sync(inode_id, false)? {
+            self.do_commit()?;
+            self.finish_prepared_inode_sync(sync)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_inode_sync(&mut self, inode_id: InodeId, for_park: bool) -> Result<Option<PreparedInodeSync>> {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         // A file handle can outlive a rollback that removed its inode from
         // the selected root. Clean state is not evidence that the handle's
@@ -19830,7 +19913,13 @@ impl PoolDatasetOwner {
             });
         }
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
-        self.flush_write_buffer(inode_id)?;
+        if for_park {
+            // File sync owns the selecting commit. A separate generic FLUSH
+            // could auto-commit and synchronously join before we can park.
+            self.materialize_write_buffer(inode_id, None)?;
+        } else {
+            self.flush_write_buffer(inode_id)?;
+        }
         let started = Instant::now();
 
         // A prior committed-root barrier already covers a clean inode. Do not
@@ -19843,7 +19932,7 @@ impl PoolDatasetOwner {
                 LocalAckReceiptTarget::inode(inode_id.get()),
                 None,
             );
-            return Ok(());
+            return Ok(None);
         }
 
         // Flush pending write intents to durable storage first.
@@ -19873,21 +19962,28 @@ impl PoolDatasetOwner {
         // data survive a crash consistently.
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
-        self.do_commit()?;
-        let result = self.finish_inode_sync_barrier(prior);
-        self.filesystem
-            .fsync_stats
-            .fsync_do_commit_fallback_count
-            .fetch_add(1, Ordering::Relaxed);
-        self.record_fsync_stats(started);
-        if result.is_ok() {
-            self.record_full_local_placement_ack_receipt(
-                LocalAckOperation::Fsync,
-                LocalAckReceiptTarget::inode(inode_id.get()),
-                None,
-            );
-        }
-        result
+        Ok(Some(PreparedInodeSync { inode: inode_id, started, barrier: InodeSyncBarrier::Full(prior) }))
+    }
+
+    fn finish_prepared_inode_sync(&mut self, sync: PreparedInodeSync) -> Result<()> {
+        let PreparedInodeSync { inode, started, barrier } = sync;
+        let (op, result) = match barrier {
+            InodeSyncBarrier::Full(prior) => {
+                let result = self.finish_inode_sync_barrier(prior);
+                self.filesystem.fsync_stats.fsync_do_commit_fallback_count.fetch_add(1, Ordering::Relaxed);
+                self.record_fsync_stats(started);
+                (LocalAckOperation::Fsync, result)
+            }
+            InodeSyncBarrier::DataOnly => {
+                self.finish_mounted_sync()?;
+                self.filesystem.fsync_stats.fdatasync_count.fetch_add(1, Ordering::Relaxed);
+                self.filesystem.fsync_stats.fdatasync_total_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                (LocalAckOperation::Fdatasync, Ok(()))
+            }
+        };
+        result?;
+        self.record_full_local_placement_ack_receipt(op, LocalAckReceiptTarget::inode(inode.get()), None);
+        Ok(())
     }
 
     fn finish_inode_sync_barrier(&mut self, prior: Option<LocalFileSyncStart>) -> Result<()> {
@@ -19960,6 +20056,14 @@ impl PoolDatasetOwner {
     /// publishes the complete dirty filesystem root here.  A narrower future
     /// implementation must retain the same recovery boundary.
     pub fn fdatasync_inode(&mut self, inode_id: InodeId, datasync: bool) -> Result<()> {
+        if let Some(sync) = self.prepare_inode_datasync(inode_id, datasync, false)? {
+            self.do_commit()?;
+            self.finish_prepared_inode_sync(sync)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_inode_datasync(&mut self, inode_id: InodeId, datasync: bool, for_park: bool) -> Result<Option<PreparedInodeSync>> {
         self.ensure_mutation_allowed("synchronize mounted inode data")?;
         let started = Instant::now();
 
@@ -19967,7 +20071,11 @@ impl PoolDatasetOwner {
             .write_buffers
             .get(&inode_id)
             .is_some_and(|buffer| !buffer.is_empty());
-        self.flush_write_buffer(inode_id)?;
+        if for_park {
+            self.materialize_write_buffer(inode_id, None)?;
+        } else {
+            self.flush_write_buffer(inode_id)?;
+        }
 
         let record = self
             .state
@@ -19978,7 +20086,7 @@ impl PoolDatasetOwner {
             })?;
         if datasync && !had_dirty_buffer && !self.filesystem.state.dirty_content.contains(&inode_id)
         {
-            return Ok(());
+            return Ok(None);
         }
 
         // Validate the same Pool placement authority that recovery will use,
@@ -19986,22 +20094,38 @@ impl PoolDatasetOwner {
         // owns the clean transition and real commit-group sync gate; a
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
-        self.do_commit()?;
-        self.finish_mounted_sync()?;
-        self.record_full_local_placement_ack_receipt(
-            LocalAckOperation::Fdatasync,
-            LocalAckReceiptTarget::inode(inode_id.get()),
-            None,
-        );
-        self.filesystem
-            .fsync_stats
-            .fdatasync_count
-            .fetch_add(1, Ordering::Relaxed);
-        self.filesystem
-            .fsync_stats
-            .fdatasync_total_ns
-            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        Ok(())
+        Ok(Some(PreparedInodeSync { inode: inode_id, started, barrier: InodeSyncBarrier::DataOnly }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_inode_sync(&mut self, inode: InodeId, datasync: bool) -> Result<MountedCommitStart> {
+        let prepared = if datasync {
+            self.prepare_inode_datasync(inode, true, true)?
+        } else {
+            self.prepare_inode_sync(inode, true)?
+        };
+        let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
+        let state = self.start_mounted_commit()?;
+        match state {
+            MountedCommitStart::Complete => self.finish_prepared_inode_sync(prepared)?,
+            MountedCommitStart::Posted => self.posted_inode_sync = Some(prepared),
+        }
+        Ok(state)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_finish_posted_inode_sync(&mut self) -> Result<bool> {
+        if self.posted_inode_sync.is_none() {
+            return Err(FileSystemError::CorruptState { reason: "no posted inode sync" });
+        }
+        match self.try_finish_posted_mounted_commit() {
+            Ok(false) => Ok(false),
+            terminal => {
+                let sync = self.posted_inode_sync.take().expect("posted inode sync");
+                terminal?;
+                self.finish_prepared_inode_sync(sync).map(|()| true)
+            }
+        }
     }
 
     pub fn has_dirty_metadata(&self) -> bool {
@@ -20202,6 +20326,7 @@ impl PoolDatasetOwner {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn abandon_posted_mounted_commit(&mut self) {
+        self.posted_inode_sync = None;
         self.store.abandon_posted_filesystem_checkpoint();
         if self.posted_mounted_commit.is_some() {
             let _ = self.fail_posted_mounted_commit(FileSystemError::MutationRequiresReopen {

@@ -35,3 +35,24 @@ Proof. destruct prefer; cbn; auto. Qed.
 Print Assumptions readable_stop_preempts_a_completion.
 Print Assumptions a_lone_completion_needs_no_kernel_request.
 Print Assumptions simultaneous_ready_sources_alternate.
+
+(* Expiry supplies a collection turn, never evidence of a selected write. *)
+Definition choose_with_expiry stop disconnected kernel socket expired prefer :=
+  choose stop disconnected kernel (socket || expired) prefer.
+
+Theorem write_expiry_needs_no_socket_or_kernel_request prefer :
+  choose_with_expiry false false false false true prefer = Completion.
+Proof. reflexivity. Qed.
+
+Definition may_reply_success settled final_barrier dirty_retired cancelled :=
+  settled && final_barrier && dirty_retired && negb cancelled.
+
+Theorem file_sync_success_requires_finished_barrier settled barrier retired cancelled :
+  may_reply_success settled barrier retired cancelled = true ->
+  settled = true /\ barrier = true /\ retired = true /\ cancelled = false.
+Proof.
+  destruct settled, barrier, retired, cancelled; simpl; intuition discriminate.
+Qed.
+
+Print Assumptions write_expiry_needs_no_socket_or_kernel_request.
+Print Assumptions file_sync_success_requires_finished_barrier.

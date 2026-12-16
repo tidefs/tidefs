@@ -51,6 +51,7 @@ impl Filesystem for MountedReplyFixture {
         CompletionSources {
             read: None,
             write: self.pending.as_ref().map(|_| self.wake.as_fd()),
+            write_deadline: None,
         }
     }
 

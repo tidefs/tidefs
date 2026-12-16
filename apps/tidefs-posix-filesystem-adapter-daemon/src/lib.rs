@@ -1801,6 +1801,8 @@ fn prepare_mount(
     {
         allocator_policy = tidefs_local_filesystem::LocalStorageAllocatorPolicy::pool_backed();
     }
+    #[cfg(target_os = "linux")]
+    let mut park_native_selector = false;
     let (base_engine, writeback_tracker, dataset_id) = if let Some(ref snapshot_name) =
         config.snapshot_name
     {
@@ -2022,6 +2024,8 @@ fn prepare_mount(
                     .map_err(|error| error.to_string())?.pool_mut()
                     .configure_host_selector(directory.into(), import)
                     .map_err(|error| error.to_string())?;
+                park_native_selector = !config.mount_authority.is_cluster_authorized()
+                    && std::env::var_os("TIDEFS_EXPERIMENT_PARK_SELECTOR").is_some();
             }
         }
 
@@ -2195,6 +2199,10 @@ fn prepare_mount(
         .with_coherency_profile(config.coherency_profile);
     if !config.mount_authority.is_cluster_authorized() {
         adapter = adapter.with_local_linux_request_flags();
+    }
+    #[cfg(target_os = "linux")]
+    if park_native_selector {
+        adapter = adapter.with_native_selector_park(shared_pool_owner.clone());
     }
 
     if !effective_mode.read_only {

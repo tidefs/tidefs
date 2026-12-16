@@ -80,8 +80,14 @@ impl Channel {
             sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         loop {
+            // Round up milliseconds; interrupted waits recompute from the
+            // original deadline rather than extending it.
+            let timeout = sources.write_deadline.map_or(-1, |deadline| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                left.as_nanos().div_ceil(1_000_000).min(c_int::MAX as u128) as c_int
+            });
             // SAFETY: the live descriptors are borrowed and poll writes only within fds.
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -102,10 +108,11 @@ impl Channel {
             if (read | write) & libc::POLLNVAL != 0 {
                 return Err(io::Error::other("FUSE completion descriptor is invalid"));
             }
-            if (read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+            let expired = sources.write_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            if (expired || read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
                 return Ok(SessionEvent::Completion(CompletionReady {
                     read: read != 0,
-                    write: write != 0,
+                    write: expired || write != 0,
                 }));
             }
             if kernel != 0 {
@@ -187,7 +194,7 @@ mod tests {
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()) };
+        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), write_deadline: None };
         let ready = SessionEvent::Completion(CompletionReady { read: true, write: true });
 
         read_worker.write_all(b"completion").unwrap();

@@ -9039,6 +9039,26 @@ impl VfsLocalFileSystem {
 // ── VfsEngineStatFs ───────────────────────────────────────────────────────
 
 impl VfsEngineStatFs for VfsLocalFileSystem {
+    #[cfg(target_os = "linux")]
+    fn start_native_file_sync(
+        &self, file: &EngineFileHandle, datasync: bool, _: &RequestCtx,
+    ) -> std::result::Result<tidefs_vfs_engine::NativeFileSyncStart, Errno> {
+        use tidefs_vfs_engine::NativeFileSyncStart;
+        if self.sync_guarantee != SyncGuarantee::Local {
+            return Ok(NativeFileSyncStart::Unsupported);
+        }
+        self.ensure_session_unfenced("synchronize mounted file handle")?;
+        self.validate_file_handle(file)?;
+        if self.read_only {
+            return Ok(NativeFileSyncStart::Complete);
+        }
+        let state = self.fs.start_open_file_sync(file.inode_id, datasync).map_err(|error| map_errno(&error))?;
+        Ok(match state {
+            crate::MountedCommitStart::Complete => NativeFileSyncStart::Complete,
+            crate::MountedCommitStart::Posted => NativeFileSyncStart::Posted,
+        })
+    }
+
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {
         self.fs.borrow_mut().status_statfs()
     }

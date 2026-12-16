@@ -2752,6 +2752,25 @@ struct FileSyncDirtyBoundary {
     dirty_state: DirtyRanges,
 }
 
+#[cfg(target_os = "linux")]
+struct ParkedFileSync {
+    unique: u64,
+    dirty: FileSyncDirtyBoundary,
+    datasync: bool,
+    started: std::time::Instant,
+    abort: AbortHandle,
+    fd: std::os::fd::OwnedFd,
+    deadline: std::time::Instant,
+    reply: ReplyEmpty,
+}
+
+#[cfg(target_os = "linux")]
+enum ParkedCleanup {
+    Flush { ctx: RequestCtx, ino: u64, fh: u64, lock_owner: u64, reply: ReplyEmpty },
+    Release { ino: u64, fh: u64, flags: u32, lock_owner: Option<u64>, flush: bool, reply: ReplyEmpty },
+    ReleaseDir { fh: u64, reply: ReplyEmpty },
+}
+
 impl DirtyRanges {
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
@@ -3275,6 +3294,12 @@ pub struct FuseVfsAdapter {
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
     fixed_read_completion: Mutex<[Option<FixedReadCompletion>; FIXED_READ_SLOTS]>,
+    #[cfg(target_os = "linux")]
+    park_sync_owner: Option<tidefs_local_filesystem::SharedPoolDatasetOwner>,
+    #[cfg(target_os = "linux")]
+    parked_file_sync: Option<ParkedFileSync>,
+    #[cfg(target_os = "linux")]
+    parked_cleanup: Vec<ParkedCleanup>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3418,6 +3443,12 @@ impl FuseVfsAdapter {
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
             fixed_read_completion: Mutex::new([None, None]),
+            #[cfg(target_os = "linux")]
+            park_sync_owner: None,
+            #[cfg(target_os = "linux")]
+            parked_file_sync: None,
+            #[cfg(target_os = "linux")]
+            parked_cleanup: Vec::new(),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3660,6 +3691,12 @@ impl FuseVfsAdapter {
     fn admit_fuse_request(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
         use crate::observability::FuseAdmissionReason;
 
+        #[cfg(target_os = "linux")]
+        if self.parked_file_sync.is_some() && !matches!(op, FuseAdmissionOp::Forget | FuseAdmissionOp::BatchForget) {
+            // No fallback read or mutator runs against the prepared commit.
+            // Cleanup callbacks retain their original requests below.
+            return Err(Errno::EBUSY);
+        }
         if self.read_only && op.requires_writable_mount() {
             return Err(Errno::EROFS);
         }
@@ -7935,6 +7972,147 @@ impl FuseVfsAdapter {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_native_selector_park(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner) -> Self {
+        self.park_sync_owner = Some(owner);
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_native_file_sync(
+        &mut self, req: &Request<'_>, ctx: &RequestCtx, ino: u64, fh: u64, datasync: bool,
+        started: std::time::Instant, reply: ReplyEmpty,
+    ) {
+        use tidefs_vfs_engine::NativeFileSyncStart;
+        let owner = self.park_sync_owner.as_ref().expect("native selector owner").clone();
+        let mut reply = Some(reply);
+        let result = (|| {
+            if self.read_only { return Err(Errno::EROFS); }
+            let abort = req.abort_handle().ok_or(Errno::EIO)?;
+            let file = self.resolve_file_handle(ino, fh, 0)?;
+            let gate = Arc::clone(&self.write_cache_reconciliation);
+            let _guard = gate.lock(ino);
+            let dirty = self.capture_file_sync_dirty(file.inode_id);
+            // The local engine materializes accepted file bytes itself; an
+            // adapter FLUSH can synchronously publish before this call.
+            let result = if self.block_volume.lock().map_err(|_| Errno::EINTR)?.is_none() {
+                self.engine.lock().map_err(|_| Errno::EINTR)?.start_native_file_sync(&file, datasync, ctx)
+            } else {
+                Ok(NativeFileSyncStart::Unsupported)
+            };
+            match result {
+                Ok(NativeFileSyncStart::Posted) => match owner.posted_open_file_sync_completion() {
+                    Ok((fd, deadline)) => {
+                        self.parked_file_sync = Some(ParkedFileSync {
+                            unique: req.unique(), dirty, datasync, started, abort, fd, deadline,
+                            reply: reply.take().expect("one original file-sync reply"),
+                        });
+                        Ok(())
+                    }
+                    Err(error) => {
+                        owner.abandon_posted_open_file_sync();
+                        self.finish_file_sync_dirty(dirty, datasync, Err(error))
+                    }
+                },
+                result => {
+                    let result = result.and_then(|state| match state {
+                        NativeFileSyncStart::Complete => Ok(()),
+                        NativeFileSyncStart::Unsupported => {
+                            self.prepare_file_sync_barrier(ctx, &file, &dirty)?;
+                            self.engine.lock().map_err(|_| Errno::EINTR)?.fsync(&file, datasync, ctx)
+                        }
+                        NativeFileSyncStart::Posted => unreachable!(),
+                    });
+                    self.finish_file_sync_dirty(dirty, datasync, result)
+                }
+            }
+        })();
+        if let Some(reply) = reply {
+            Self::reply_native_sync(ino, datasync, started, reply, result);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reply_native_sync(ino: u64, datasync: bool, started: std::time::Instant, reply: ReplyEmpty, result: Result<(), Errno>) {
+        let (op, hist) = if datasync {
+            ("fdatasync", &crate::observability::HIST_FDATASYNC)
+        } else {
+            ("fsync", &crate::observability::HIST_FSYNC)
+        };
+        hist.record(started.elapsed());
+        if let Err(errno) = result {
+            crate::observability::FuseErrorCode::from_errno(errno, op, ino).emit();
+        }
+        reply_empty_ok_or_errno(reply, result);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settle_parked_file_sync(&mut self, forced: Option<Errno>) {
+        let Some(pending) = &self.parked_file_sync else { return; };
+        let owner = self.park_sync_owner.as_ref().expect("native selector owner");
+        let abort = forced.or_else(|| pending.abort.is_aborted().then_some(Errno::EINTR));
+        let result = match abort {
+            Some(error) => {
+                owner.abandon_posted_open_file_sync();
+                Err(error)
+            }
+            None => match owner.try_finish_posted_open_file_sync() {
+                Ok(false) => return,
+                Ok(true) => Ok(()),
+                Err(error) => Err(error),
+            },
+        };
+        let ParkedFileSync { dirty, datasync, started, reply, .. } = self.parked_file_sync.take().unwrap();
+        let ino = dirty.inode.get();
+        let gate = Arc::clone(&self.write_cache_reconciliation);
+        let result = {
+            let _guard = gate.lock(ino);
+            self.finish_file_sync_dirty(dirty, datasync, result)
+        };
+        Self::reply_native_sync(ino, datasync, started, reply, result);
+        for entry in std::mem::take(&mut self.parked_cleanup) {
+            self.run_parked_cleanup(entry);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn park_cleanup(&mut self, entry: ParkedCleanup) {
+        const MAX_CLEANUP: usize = 8;
+        if self.parked_cleanup.len() == MAX_CLEANUP {
+            // A request which cannot be retried (RELEASE) must not be lost.
+            // Fence publication before running the existing cleanup path.
+            self.settle_parked_file_sync(Some(Errno::EIO));
+            self.run_parked_cleanup(entry);
+        } else {
+            self.parked_cleanup.push(entry);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_parked_cleanup(&mut self, entry: ParkedCleanup) {
+        match entry {
+            ParkedCleanup::Flush { ctx, ino, fh, lock_owner, reply } => {
+                reply_empty_ok_or_errno(reply, self.dispatch_flush(&ctx, ino, fh, lock_owner));
+            }
+            ParkedCleanup::Release { ino, fh, flags, lock_owner, flush, reply } => {
+                self.finish_kernel_release(ino, fh, flags, lock_owner, flush, reply);
+            }
+            ParkedCleanup::ReleaseDir { fh, reply } => {
+                reply_empty_ok_or_errno(reply, self.dispatch_releasedir(fh));
+            }
+        }
+    }
+
+    fn finish_kernel_release(&mut self, ino: u64, fh: u64, flags: u32, lock_owner: Option<u64>, flush: bool, reply: ReplyEmpty) {
+        let completion = self.fixed_read_completion.get_mut().unwrap();
+        for slot in completion.iter_mut() {
+            if slot.as_ref().is_some_and(|job| job.fh == fh) {
+                slot.take().expect("matching read completion").wait();
+            }
+        }
+        reply_empty_ok_or_errno(reply, self.dispatch_release(ino, fh, flags, lock_owner, flush));
+    }
+
     fn dispatch_fsync_file_handle(
         &self,
         ctx: &RequestCtx,
@@ -10225,6 +10403,40 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 }
 
 impl Filesystem for FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    fn can_park_file_sync(&self) -> bool {
+        self.park_sync_owner.is_some() && !self.guest_transport
+    }
+
+    #[cfg(target_os = "linux")]
+    fn completion_sources(&self) -> fuser::CompletionSources<'_> {
+        use std::os::fd::AsFd;
+        self.parked_file_sync.as_ref().map_or_else(fuser::CompletionSources::default, |sync| {
+            fuser::CompletionSources {
+                read: None,
+                write: Some(sync.fd.as_fd()),
+                write_deadline: Some(sync.deadline),
+            }
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        if ready.write {
+            self.settle_parked_file_sync(None);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_parked_file_sync(&mut self, unique: u64) -> bool {
+        if !self.parked_file_sync.as_ref().is_some_and(|sync| sync.unique == unique) {
+            return false;
+        }
+        self.settle_parked_file_sync(Some(Errno::EINTR));
+        true
+    }
+
     fn request_demand(&self) -> Option<Arc<AtomicBool>> {
         self.request_demand.clone()
     }
@@ -10328,6 +10540,8 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        #[cfg(target_os = "linux")]
+        self.settle_parked_file_sync(Some(Errno::EINTR));
         #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);
         // The FUSE loop will admit no more jobs. Let the captured member
@@ -10875,6 +11089,10 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn flush(&mut self, req: &Request<'_>, ino: u64, fh: u64, lock_owner: u64, reply: ReplyEmpty) {
+        #[cfg(target_os = "linux")]
+        if self.parked_file_sync.is_some() {
+            return self.park_cleanup(ParkedCleanup::Flush { ctx: Self::ctx_from_req(req), ino, fh, lock_owner, reply });
+        }
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Flush) {
             reply.reply_errno(errno);
             return;
@@ -10906,20 +11124,17 @@ impl Filesystem for FuseVfsAdapter {
         flush: bool,
         reply: ReplyEmpty,
     ) {
+        #[cfg(target_os = "linux")]
+        if self.parked_file_sync.is_some() {
+            return self.park_cleanup(ParkedCleanup::Release { ino, fh, flags: flags as u32, lock_owner, flush, reply });
+        }
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Release) {
             reply.reply_errno(errno);
             return;
         }
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
-        let completion = self.fixed_read_completion.get_mut().unwrap();
-        for slot in completion.iter_mut() {
-            if slot.as_ref().is_some_and(|job| job.fh == fh) {
-                slot.take().expect("matching read completion").wait();
-            }
-        }
-        let result = self.dispatch_release(ino, fh, flags as u32, lock_owner, flush);
-        reply_empty_ok_or_errno(reply, result);
+        self.finish_kernel_release(ino, fh, flags as u32, lock_owner, flush, reply);
     }
 
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
@@ -10949,6 +11164,10 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if self.can_park_file_sync() && req.abort_handle().is_some() {
+            return self.start_native_file_sync(req, &ctx, ino, fh, datasync, _start, reply);
+        }
         let (op, hist): (&'static str, &crate::observability::LatencyHistogram) = if datasync {
             ("fdatasync", &crate::observability::HIST_FDATASYNC)
         } else {
@@ -11078,6 +11297,10 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn releasedir(&mut self, req: &Request<'_>, ino: u64, fh: u64, _flags: i32, reply: ReplyEmpty) {
+        #[cfg(target_os = "linux")]
+        if self.parked_file_sync.is_some() {
+            return self.park_cleanup(ParkedCleanup::ReleaseDir { fh, reply });
+        }
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Releasedir) {
             reply.reply_errno(errno);
             return;
