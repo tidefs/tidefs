@@ -17,7 +17,7 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss')
+assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss', 'manifest-warm', 'manifest-control', 'manifest-replace-damage', 'manifest-grain-4k', 'manifest-grain-16k', 'manifest-grain-32k')
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 cli = bin_dir / 'tidefsctl'
@@ -63,6 +63,12 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
     endpoint.mkdir(mode=0o700)
     held, release, trace = (root / x for x in ('held', 'release', 'trace'))
     clean = hashlib.shake_256(b'committed').digest(256 << 10)
+    manifest = mode.startswith('manifest-')
+    retain = manifest and mode != 'manifest-control'
+    replace_and_damage = mode == 'manifest-replace-damage'
+    grain = {'manifest-grain-4k': 4096, 'manifest-grain-16k': 16384, 'manifest-grain-32k': 32768}.get(mode)
+    if grain:
+        os.environ['TIDEFS_CONTENT_CHUNK_SIZE'] = str(grain)
     owner_loss = mode == 'ordinary-owner-loss'
     injected = mode in ('ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss')
     name = root.name
@@ -104,13 +110,15 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
         env = os.environ.copy()
         if not read_only and mode != 'ordinary-control':
             env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
+            if retain:
+                env['TIDEFS_EXPERIMENT_HOST_READ_MANIFEST'] = '1'
         with (root / ('cold.log' if read_only else 'live.log')).open('xb') as log:
             owner = sp.Popen(import_args(read_only), env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         until(lambda: owner.poll() is not None or mounted())
         assert owner.poll() is None
         return owner
 
-    def probe_read(fd, interrupt=False):
+    def probe_read(fd, interrupt=False, offset=8192):
         source, sink = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -125,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
             page = ctypes.c_void_p()
             if libc.posix_memalign(ctypes.byref(page), 4096, 4096) != 0:
                 os._exit(201)
-            n = libc.pread(fd, page, 4096, 8192)
+            n = libc.pread(fd, page, 4096, offset)
             result = ctypes.string_at(page, n) if n >= 0 else str(ctypes.get_errno()).encode()
             os.write(sink, result)
             os._exit(0)
@@ -135,6 +143,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
     def receive(source):
         assert select.select([source], [], [], 4)[0], 'FUSE READ did not reply'
         return os.read(source, 8192)
+
+    def page_now(fd, offset):
+        import mmap
+        with mmap.mmap(-1, 4096) as page:
+            try:
+                n = os.preadv(fd, (page,), offset)
+            except OSError as error:
+                assert error.errno == errno.EIO, error
+                return None
+            return page[:n]
 
     def rows():
         return trace.read_text().splitlines() if trace.exists() else []
@@ -217,6 +235,67 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
                     assert len(calls) == 4 and all(r.split()[1] == r.split()[2] for r in calls)
                     assert choices() == before
                     print('READ enabled without WRITE service: exact direct page from four host member preads', flush=True)
+                    if manifest:
+                        first_bytes = sum(int(row.split()[2]) for row in calls)
+                        prior_calls = len(calls)
+                        assert page_now(reader, 131072) == clean[131072:135168]
+                        repeat = rows()[prior_calls:]
+                        assert len(repeat) == (2 if retain else 4), repeat
+                        assert all(r.split()[1] == r.split()[2] for r in repeat), repeat
+                        repeat_bytes = sum(int(row.split()[2]) for row in repeat)
+                        print(f'cold: 4 preads, {first_bytes} bytes; next chunk: {len(repeat)} preads, {repeat_bytes} bytes', flush=True)
+                        assert int(calls[2].split()[1]) == (grain or 128 * 1024) + 268
+                        if grain:
+                            # Disjoint, independently framed objects in the
+                            # existing format are the cost/control, not a
+                            # proposed change to the allocation grain.
+                            data_frame = int(calls[2].split()[0])
+                            with disk.open('r+b', buffering=0) as raw:
+                                offset = data_frame + grain // 2
+                                original = os.pread(raw.fileno(), 1, offset)
+                                assert len(original) == 1
+                                try:
+                                    assert os.pwrite(raw.fileno(), bytes([original[0] ^ 128]), offset) == 1
+                                    os.fsync(raw.fileno())
+                                    assert page_now(reader, 131072) == clean[131072:135168]
+                                    assert page_now(reader, 8192) is None
+                                    print('damaged object rejected; disjoint object verified while the damage remained', flush=True)
+                                finally:
+                                    assert os.pwrite(raw.fileno(), original, offset) == 1
+                                    os.fsync(raw.fileno())
+                            assert page_now(reader, 8192) == clean[8192:12288]
+                        if replace_and_damage:
+                            successor = hashlib.shake_256(b'replacement').digest(len(clean))
+                            with (mountpoint / 'replacement').open('xb', buffering=0) as writer:
+                                assert writer.write(successor) == len(successor)
+                                os.fsync(writer.fileno())
+                            os.replace(mountpoint / 'replacement', mountpoint / 'committed')
+                            os.close(reader)
+                            reader = os.open(mountpoint / 'committed', os.O_RDONLY | os.O_DIRECT)
+                            prior_calls = len(rows())
+                            assert page_now(reader, 8192) == successor[8192:12288]
+                            calls = rows()[prior_calls:]
+                            assert len(calls) == 4, calls
+                            clean = successor
+                            print('new open after replacing the name verifies the successor manifest and bytes', flush=True)
+                            # Alter one byte in the selected plain payload, outside the
+                            # requested page. Restore it before the clean cold reopen.
+                            data_frame = int(calls[2].split()[0])
+                            with disk.open('r+b', buffering=0) as raw:
+                                offset = data_frame + (32 << 10)
+                                original = os.pread(raw.fileno(), 1, offset)
+                                assert len(original) == 1
+                                try:
+                                    assert os.pwrite(raw.fileno(), bytes([original[0] ^ 128]), offset) == 1
+                                    os.fsync(raw.fileno())
+                                    prior_calls = len(rows())
+                                    assert page_now(reader, 8192) is None
+                                    assert len(rows()[prior_calls:]) == 2, rows()[prior_calls:]
+                                    print('retained manifest did not serve unverified payload: out-of-page damage returned EIO', flush=True)
+                                finally:
+                                    assert os.pwrite(raw.fileno(), original, offset) == 1
+                                    os.fsync(raw.fileno())
+                            assert page_now(reader, 8192) == clean[8192:12288]
         finally:
             release.touch(exist_ok=True)
             os.close(source)
