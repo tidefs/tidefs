@@ -2242,13 +2242,21 @@ impl PoolRuntime {
         }
     }
 
+    /// Compatibility wait used by callers which still join the filesystem sync.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn wait_posted_filesystem_checkpoint_ready(&mut self) -> Result<()> {
+        if let Err(error) = self.pool.wait_posted_shared_checkpoint_ready() {
+            self.abandon_posted_filesystem_checkpoint();
+            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     fn join_posted_filesystem_checkpoint(&mut self) -> Result<()> {
         loop {
-            if let Err(error) = self.pool.wait_posted_shared_checkpoint_ready() {
-                self.abandon_posted_filesystem_checkpoint();
-                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
-            }
+            self.wait_posted_filesystem_checkpoint_ready()?;
             if self.try_finish_posted_filesystem_checkpoint()? {
                 return Ok(());
             }
