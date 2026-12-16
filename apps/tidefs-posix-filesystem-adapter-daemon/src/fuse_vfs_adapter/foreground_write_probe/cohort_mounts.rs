@@ -75,6 +75,7 @@ enum Tail {
     Group,
     GroupDamage,
     GroupCut,
+    LoneSeal,
 }
 
 #[test]
@@ -94,9 +95,13 @@ fn cohort_mount() {
         Ok("group") => Tail::Group,
         Ok("group-damage") => Tail::GroupDamage,
         Ok("group-cut") => Tail::GroupCut,
+        Ok("lone-seal") => Tail::LoneSeal,
         _ => panic!("unknown cohort tail case"),
     };
-    let grouped = matches!(tail, Tail::Group | Tail::GroupDamage | Tail::GroupCut);
+    let grouped = matches!(
+        tail,
+        Tail::Group | Tail::GroupDamage | Tail::GroupCut | Tail::LoneSeal
+    );
     let member = root.join("member.img");
     File::create_new(&member)
         .unwrap()
@@ -149,7 +154,7 @@ fn cohort_mount() {
         events,
         grouped,
         timed: false,
-        seal_pair: false,
+        seal_pair: tail == Tail::LoneSeal,
         predecessor: None,
         tail_cut: if tail == Tail::GroupCut {
             MaterializationCut::After
@@ -207,6 +212,28 @@ fn cohort_mount() {
     let (first_writer, first_reply) = spawn_write(&files[first], NEW[first]);
     assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Submitted(index, _) if index == first));
     await_marker(&root.join(format!("hold-{first}"))).unwrap();
+    if tail == Tail::LoneSeal {
+        File::create_new(root.join(format!("release-{first}"))).unwrap();
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == first));
+        assert_eq!(
+            first_reply
+                .recv_timeout(WAIT)
+                .expect("a prepared lone WRITE must not wait for a peer")
+                .unwrap(),
+            WRITE_BYTES
+        );
+        assert!(!root.join(format!("hold-{second}")).exists());
+        assert_eq!(check(OLD, RecoveryPolicy::ReadOnly), initial);
+        files[first].sync_all().unwrap();
+        let mut expected = OLD;
+        expected[first] = NEW[first];
+        let selected = check(expected, RecoveryPolicy::ReadOnly);
+        assert_ne!(selected, initial);
+        drop((files, peer, first_writer.join().unwrap()));
+        session.join().unwrap();
+        assert_eq!(check(expected, RecoveryPolicy::RepairWriteback), selected);
+        return;
+    }
     let (second_writer, second_reply) = spawn_write(&files[second], NEW[second]);
     let Event::Submitted(index, abort) = rx.recv_timeout(WAIT).unwrap() else {
         panic!("second request must be submitted")
@@ -373,7 +400,9 @@ fn cohort_mount() {
             peer.read_exact_at(&mut bytes, 0).unwrap();
             assert_eq!(bytes, [0x59; 4096]);
         }
-        Tail::Group | Tail::GroupDamage | Tail::GroupCut => unreachable!("handled above"),
+        Tail::Group | Tail::GroupDamage | Tail::GroupCut | Tail::LoneSeal => {
+            unreachable!("handled above")
+        }
     }
     check(expected, RecoveryPolicy::ReadOnly);
     drop((
