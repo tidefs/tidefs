@@ -1820,7 +1820,19 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         if needs_reopen {
             return Err(recover(owner, created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
-        finish_offline_dataset_edit(|_| "dataset creation committed".into(), created, owner.export_offline())
+        finish_offline_dataset_edit(
+            |(id, geometry)| {
+                let mut receipt = format!("{} '{}/{full_path}' ({id})", object_type.label(), target.pool);
+                if let Some(geometry) = geometry {
+                    use std::fmt::Write;
+                    let _ = write!(receipt, ": size_bytes={} block_size_bytes={}",
+                        geometry.capacity_bytes, geometry.block_size_bytes);
+                }
+                format!("{receipt}; dataset creation committed")
+            },
+            created,
+            owner.export_offline(),
+        )
     })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     let created = format!("{} '{full_path}' created in pool '{}'", object_type.label(), target.pool);
