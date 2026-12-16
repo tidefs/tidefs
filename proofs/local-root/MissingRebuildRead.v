@@ -397,3 +397,27 @@ Proof.
   injection same as equal. subst. exfalso. apply H. reflexivity.
 Qed.
 End DetachedBlankInspection.
+
+(* An already durable private payload may replace the same payload's
+   durability barrier, not the receipt readback or the roster seal. *)
+Module CandidatePayloadFrontier.
+Definition reuse (same_job same_medium exact_readback : bool) (birth sealed : nat) :=
+  same_job && same_medium && exact_readback && (birth <? sealed).
+
+Theorem reuse_requires_a_closed_birth job medium bytes birth seal :
+  reuse job medium bytes birth seal = true ->
+  job = true /\ medium = true /\ bytes = true /\ birth < seal.
+Proof.
+  unfold reuse. intros H.
+  apply andb_true_iff in H as [H Hbirth].
+  apply andb_true_iff in H as [H Hbytes].
+  apply andb_true_iff in H as [Hjob Hmedium].
+  apply Nat.ltb_lt in Hbirth. auto.
+Qed.
+
+Theorem append_after_seal_needs_its_own_barrier birth seal :
+  seal <= birth -> reuse true true true birth seal = false.
+Proof.
+  intro H. simpl. now apply Nat.ltb_ge.
+Qed.
+End CandidatePayloadFrontier.

@@ -43,6 +43,10 @@ int fsync(int fd) {
         || atomic_fetch_add(&candidate_syncs, 1) != 15) return result;
 
     hold_caller(gate);
+    if (getenv("TIDEFS_TEST_CANDIDATE_SYNC_ERROR")) {
+        errno = EIO;
+        return -1;
+    }
     return result;
 }
 

@@ -7022,6 +7022,12 @@ impl LocalObjectStore {
         }
     }
 
+    pub(crate) fn indexed_key_page(&self, after: Option<ObjectKey>, max: usize) -> Vec<ObjectKey> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let lower = after.map_or(Unbounded, Excluded);
+        self.index.read().unwrap().range((lower, Unbounded)).take(max).map(|(&key, _)| key).collect()
+    }
+
     #[must_use]
     pub fn list_keys_including_internal(&self) -> Vec<ObjectKey> {
         let mut keys: BTreeSet<ObjectKey> = self.index.read().unwrap().keys().copied().collect();

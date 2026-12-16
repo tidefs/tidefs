@@ -36672,10 +36672,13 @@ The installed `220dd99e4` bundle reproduces a copy-long read stall. The
 rejects that baseline while verifying the cold successor and retained
 snapshot. Fresh regular-file admission now serves the survivor during the
 blank scan and refuses a substituted candidate before writing either member.
-The [remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
-must preserve reads during candidate copy, receipt publication and root
-reconciliation. Namespace writes stay refused until writable reimport.
-Near-full and matched-reference measurements remain open.
+The private payload append and sync now serve the selected survivor for
+fresh plain regular-file candidates. A swapped name or sync error does
+not publish a receipt; a fresh owner reuses the pending GUID. The
+[remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
+must preserve reads during receipt publication and root reconciliation.
+Namespace writes stay refused until writable reimport. Raw block copy,
+near-full and matched-reference measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

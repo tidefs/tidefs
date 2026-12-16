@@ -515,6 +515,119 @@ impl MissingMemberInspection {
     }
 }
 
+/// Exact private candidate reservation, after the pending lifecycle is durable.
+pub struct MissingMemberCopy {
+    custody: Arc<()>,
+    evidence: DeviceReplacementEvidenceMarker,
+    config: DeviceConfig,
+    options: StoreOptions,
+    file: fs::File,
+    capacity: u64,
+    inspection: Option<BlockStoreBootstrapInspection>,
+    successor_topology_loaded: bool,
+    generation_floor: u64,
+}
+
+/// Private until `join_missing_member_copy`. It cannot publish a receipt.
+pub struct MissingMemberCopyDevice {
+    custody: Arc<()>,
+    evidence: DeviceReplacementEvidenceMarker,
+    config: DeviceConfig,
+    device: Device,
+    capacity: u64,
+    resuming: bool,
+    successor_topology_loaded: bool,
+    generation_floor: u64,
+    sealed_before: Option<u64>,
+    stamp: fs::Metadata,
+    stage_failed: bool,
+}
+
+/// One exact predecessor subject. Only the matching private candidate can write it.
+pub struct MissingMemberCopyPayload {
+    custody: std::sync::Weak<()>,
+    key: ObjectKey,
+    bytes: Vec<u8>,
+}
+
+impl MissingMemberCopy {
+    pub fn open(self) -> Result<MissingMemberCopyDevice> {
+        let Self { custody, evidence, config, options, file, capacity, inspection,
+            successor_topology_loaded, generation_floor } = self;
+        let identity = BlockStoreIdentity { pool_guid: evidence.pool_guid, device_guid: evidence.new_device_guid };
+        let resuming = inspection.is_none();
+        let mut device = match inspection {
+            Some(inspection) => open_preflighted_block_candidate(&config, &options, identity, file, &inspection)?,
+            None => open_replacement_resume_candidate(&config, &options, identity, file, capacity)?,
+        };
+        if !resuming || read_receipt_generation_high_water(&device)?.is_none() {
+            if resuming && device.has_any_physical_key() {
+                return Err(StoreError::InvalidOptions {
+                    reason: "missing-member rebuild candidate has payload without generation authority",
+                });
+            }
+            seed_receipt_generation_high_water_on_candidate(&mut device, evidence.pool_guid, generation_floor)?;
+        }
+        let stamp = missing_copy_stamp(&device)?;
+        Ok(MissingMemberCopyDevice { custody, evidence, config, device, resuming, capacity,
+            successor_topology_loaded, generation_floor, sealed_before: None, stamp, stage_failed: false })
+    }
+}
+
+impl MissingMemberCopyDevice {
+    pub fn can_prepare_payloads(&self) -> bool {
+        !self.resuming && self.config.backing == DeviceBacking::RegularFileDev
+            && matches!(self.device, Device::Single(_)) && self.device.has_single_raw_receipt_slot()
+    }
+
+    pub fn stage(&mut self, payload: MissingMemberCopyPayload) -> Result<()> {
+        if self.stage_failed || !self.can_prepare_payloads()
+            || !Arc::downgrade(&self.custody).ptr_eq(&payload.custody)
+        {
+            return Err(StoreError::InvalidOptions { reason: "private payload does not bind to the exact candidate" });
+        }
+        if self.device.store().location_of(payload.key).is_some() {
+            return Err(StoreError::InvalidOptions { reason: "private candidate received a duplicate subject" });
+        }
+        if !same_missing_copy_stamp(&self.checked_named_stamp()?, &self.stamp) {
+            self.stage_failed = true;
+            return Err(StoreError::InvalidOptions { reason: "private candidate changed between writes" });
+        }
+        self.stage_failed = true;
+        self.device.put(payload.key, &payload.bytes)?;
+        self.device.sync_strict_pool_authority()?;
+        self.stamp = self.checked_named_stamp()?;
+        self.sealed_before = self.device.store().raw_member_next_record();
+        self.stage_failed = false;
+        Ok(())
+    }
+
+    fn checked_named_stamp(&self) -> Result<fs::Metadata> {
+        let retained = missing_copy_stamp(&self.device)?;
+        let named = fs::metadata(&self.config.path).map_err(|source| StoreError::LifecycleMediaAdmission {
+            path: self.config.path.clone(), source,
+        })?;
+        if !same_missing_copy_stamp(&retained, &named) {
+            return Err(StoreError::InvalidOptions { reason: "private candidate no longer names the retained medium" });
+        }
+        Ok(retained)
+    }
+}
+
+fn missing_copy_stamp(device: &Device) -> Result<fs::Metadata> {
+    retained_byte_member(device)?.0.metadata().map_err(|source| StoreError::LifecycleMediaAdmission {
+        path: device.root().to_path_buf(), source,
+    })
+}
+
+fn same_missing_copy_stamp(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    let stamp = |meta: &fs::Metadata| {
+        (meta.dev(), meta.ino(), meta.rdev(), meta.len(),
+         meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+    };
+    stamp(a) == stamp(b)
+}
+
 /// Receipt-backed result of replacing one present, readable Pool member.
 ///
 /// `complete` becomes true only after the replacement receipts, mounted
@@ -3281,6 +3394,7 @@ pub struct Pool {
     missing_member_rebuild_only: bool,
     /// Scoped mutation capability held only by the live rebuild command.
     missing_member_rebuild_active: bool,
+    missing_member_copy_custody: std::sync::Weak<()>,
     classes: Vec<DeviceClass>,
     devices: Vec<Device>,
     class_map: ClassMap,
@@ -5406,6 +5520,7 @@ impl Pool {
             ingest_startup_inspection: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
+            missing_member_copy_custody: std::sync::Weak::new(),
             classes,
             devices,
             class_map,
@@ -6394,6 +6509,7 @@ impl Pool {
             ingest_startup_inspection: mode == PoolOpenMode::IngestStartupInspection,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
+            missing_member_copy_custody: std::sync::Weak::new(),
             classes,
             devices,
             class_map,
@@ -16954,6 +17070,7 @@ impl Pool {
         replacement: usize,
         authority: &[usize],
         restore_source: Option<usize>,
+        sealed_before: Option<u64>,
     ) -> Result<PlacementReceipt> {
         let key = predecessor.object_key;
         self.ensure_receipt_replay_authority(predecessor)?;
@@ -16965,18 +17082,27 @@ impl Pool {
             target.stored_digest = receipt.payload_digest;
         }
         self.persist_active_labels_if_needed()?;
-        match self.devices[replacement].get(key)? {
-            None => { self.devices[replacement].put(key, payload)?; }
-            Some(bytes) if bytes == payload => {} // Retry after prepare, before selection.
-            Some(_) => return Err(StoreError::InvalidOptions {
+        let candidate = &mut self.devices[replacement];
+        let already_sealed = sealed_before.is_some_and(|seal| {
+            candidate.store().location_of(key).is_some_and(|birth| birth.sequence < seal)
+        });
+        // On this path the candidate has never been installed at the time of
+        // the earlier barrier. Still read the exact payload from this member;
+        // the frontier is not proof of byte identity or receipt authority.
+        match candidate.get(key)? {
+            None if !already_sealed => { candidate.put(key, payload)?; }
+            Some(bytes) if bytes == payload => {}
+            _ => return Err(StoreError::InvalidOptions {
                 reason: "missing-member rebuild found conflicting candidate payload",
             }),
         }
-        self.devices[replacement].sync_strict_pool_authority()?;
-        if self.devices[replacement].get(key)?.as_deref() != Some(payload) {
-            return Err(StoreError::InvalidOptions {
-                reason: "missing-member rebuild candidate does not match the survivor",
-            });
+        if !already_sealed {
+            candidate.sync_strict_pool_authority()?;
+            if candidate.get(key)?.as_deref() != Some(payload) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "missing-member rebuild candidate does not match the survivor",
+                });
+            }
         }
         if let Some(source) = restore_source {
             self.devices[source].put_prepublication(key, payload)?;
@@ -17033,6 +17159,7 @@ impl Pool {
         &mut self,
         mut evidence: DeviceReplacementEvidenceMarker,
         survivor_runtime_index: usize,
+        sealed_before: Option<u64>,
     ) -> Result<DeviceReplacementResult> {
         if evidence.old_member_present
             || self.devices.len() != 2
@@ -17313,7 +17440,7 @@ impl Pool {
                 }
             };
             let replacement_receipt = match self.copy_missing_replica(
-                &predecessor, &payload, evidence.device_index, &authority_indices, restore_source,
+                &predecessor, &payload, evidence.device_index, &authority_indices, restore_source, sealed_before,
             ) {
                 Ok(receipt) => receipt,
                 // A failed attempt may have started restoring the source.
@@ -17597,14 +17724,29 @@ impl Pool {
         options: &StoreOptions,
         inspected: Option<InspectedMissingMember>,
     ) -> Result<DeviceReplacementResult> {
+        let candidate = self.prepare_missing_member_copy(missing_device_guid, new_config, options, inspected)?.open()?;
+        self.join_missing_member_copy(candidate)
+    }
+
+    /// Persist the exact lifecycle before giving out private candidate custody.
+    pub fn prepare_missing_member_copy(
+        &mut self,
+        missing_device_guid: [u8; 16],
+        new_config: DeviceConfig,
+        options: &StoreOptions,
+        inspected: Option<InspectedMissingMember>,
+    ) -> Result<MissingMemberCopy> {
         self.ensure_writable("pool rebuild missing member")?;
         if !self.missing_member_rebuild_only || !self.missing_member_rebuild_active {
             return Err(StoreError::InvalidOptions {
                 reason: "missing-member rebuild requires an active recovery-only mutation scope",
             });
         }
+        if self.missing_member_copy_custody.upgrade().is_some() {
+            return Err(StoreError::InvalidOptions { reason: "a private rebuild candidate is already reserved" });
+        }
         let replayed = self.replacement_evidence.as_ref().cloned();
-        let (mut evidence, resuming) = if let Some(mut evidence) = replayed {
+        let (evidence, resuming) = if let Some(mut evidence) = replayed {
             if evidence.old_member_present
                 || evidence.old_device_guid != missing_device_guid
                 || evidence.new_path != new_config.path
@@ -17701,11 +17843,7 @@ impl Pool {
                     "missing-member rebuild candidate no longer matches the survivor configuration",
             });
         }
-        let replacement_identity = BlockStoreIdentity {
-            pool_guid: self.pool_guid,
-            device_guid: evidence.new_device_guid,
-        };
-        let mut new_device = if resuming {
+        let (file, capacity, inspection) = if resuming {
             if inspected.is_some() {
                 return Err(StoreError::InvalidOptions {
                     reason: "fresh candidate inspection cannot be used for a resumed rebuild",
@@ -17714,7 +17852,7 @@ impl Pool {
             let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
             let (file, capacity) = self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
                 .ok_or(StoreError::InvalidOptions { reason: "missing-member rebuild requires a byte-addressable candidate" })?;
-            open_replacement_resume_candidate(&new_config, options, replacement_identity, file, capacity)?
+            (file, capacity, None)
         } else {
             let (file, inspection) = if let Some(inspected) = inspected {
                 self.rejoin_missing_member_inspection(inspected, &evidence, &new_config)?
@@ -17725,19 +17863,105 @@ impl Pool {
                 let inspection = inspect_blank_block_candidate(&mut file, &new_config.path, capacity)?;
                 (file, inspection)
             };
+            let capacity = (&file).seek(SeekFrom::End(0)).map_err(|source| StoreError::LifecycleMediaAdmission {
+                path: new_config.path.clone(), source,
+            })?;
             self.persist_replacement_evidence_in_labels(&evidence)?;
             self.replacement_evidence = Some(evidence.clone());
-            self.set_receipt_generation_authority_state(
-                ReceiptGenerationAuthorityState::ReplacementResumeRequired,
-            );
-            open_preflighted_block_candidate(
-                &new_config,
-                options,
-                replacement_identity,
-                file,
-                &inspection,
-            )?
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::ReplacementResumeRequired);
+            (file, capacity, Some(inspection))
         };
+        let custody = Arc::new(());
+        self.missing_member_copy_custody = Arc::downgrade(&custody);
+        Ok(MissingMemberCopy { custody, evidence,
+            config: new_config, options: options.clone(), file, capacity, inspection,
+            successor_topology_loaded, generation_floor: self.reserved_placement_receipt_generation_through })
+    }
+
+    fn require_missing_member_copy_binding(&self, candidate: &MissingMemberCopyDevice) -> Result<()> {
+        let evidence = &candidate.evidence;
+        let refuse = || StoreError::InvalidOptions { reason: "private candidate lost its exact recovery binding" };
+        let [survivor_index] = self.device_label_indices.as_slice() else { return Err(refuse()); };
+        if self.devices.len() != 1 || self.durable_device_guids.len() != 2
+            || !self.read_only || !self.missing_member_rebuild_only
+            || self.durable_device_guids.get(*survivor_index as usize) != self.device_guids.first()
+            || *survivor_index as usize == evidence.device_index
+            || self.pool_guid != evidence.pool_guid
+            || candidate.stage_failed
+            || !self.missing_member_copy_custody.ptr_eq(&Arc::downgrade(&candidate.custody))
+            || self.reserved_placement_receipt_generation_through != candidate.generation_floor
+            || self.replacement_evidence.as_ref().is_none_or(|current| {
+                let mut pending = current.clone();
+                pending.state = ReplacementRebuildStatusState::Pending;
+                pending.subjects_failed = 0;
+                pending != *evidence
+            })
+            || if candidate.successor_topology_loaded {
+                self.placement_epoch != evidence.topology_epoch
+                    || self.durable_device_guids.get(evidence.device_index) != Some(&evidence.new_device_guid)
+            } else {
+                checked_successor_topology_generation(self.placement_epoch) != Some(evidence.topology_epoch)
+                    || self.durable_device_guids.get(evidence.device_index) != Some(&evidence.old_device_guid)
+            }
+        {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
+    /// Capture one authenticated noncanonical payload from the serving survivor.
+    /// A sparse page returns progress without requiring a second inventory.
+    pub fn next_missing_member_copy_payload(
+        &self,
+        candidate: &MissingMemberCopyDevice,
+        after: &mut Option<ObjectKey>,
+    ) -> Result<(bool, Option<MissingMemberCopyPayload>)> {
+        self.require_missing_member_copy_binding(candidate)?;
+        if self.missing_member_rebuild_active || !candidate.can_prepare_payloads() {
+            return Err(StoreError::InvalidOptions { reason: "private candidate needs a read-only predecessor scope" });
+        }
+        let keys = self.devices[0].store().indexed_key_page(*after, 32);
+        for &receipt_key in &keys {
+            *after = Some(receipt_key);
+            if !crate::is_pool_placement_receipt_key(receipt_key) || receipt_key == canonical_root_receipt_key() {
+                continue;
+            }
+            let Some(wire) = self.devices[0].get(receipt_key)? else { continue; };
+            let Some(receipt) = PlacementReceipt::decode(&wire) else { continue; };
+            if placement_receipt_object_key(receipt.object_key) != receipt_key
+                || !receipt.targets.iter().any(|target| target.device_guid == candidate.evidence.old_device_guid)
+                || receipt.payload_len > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
+            {
+                continue;
+            }
+            let Some((bytes, current)) = self.get_with_current_receipt(IoClass::Data, receipt.object_key)? else { continue; };
+            if current == receipt {
+                return Ok((false, Some(MissingMemberCopyPayload { custody: Arc::downgrade(&candidate.custody),
+                    key: receipt.object_key, bytes })));
+            }
+        }
+        Ok((keys.len() < 32, None))
+    }
+
+    pub fn join_missing_member_copy(&mut self, candidate: MissingMemberCopyDevice) -> Result<DeviceReplacementResult> {
+        self.ensure_writable("join private candidate")?;
+        if !self.missing_member_rebuild_active {
+            return Err(StoreError::InvalidOptions { reason: "joining a private candidate requires the scoped rebuild owner" });
+        }
+        self.require_missing_member_copy_binding(&candidate)?;
+        let (file, capacity) = retained_byte_member(&candidate.device)?;
+        let io = |source| StoreError::LifecycleMediaAdmission { path: candidate.config.path.clone(), source };
+        let retained = file.metadata().map_err(io)?;
+        let named = fs::metadata(&candidate.config.path).map_err(io)?;
+        if !same_missing_copy_stamp(&retained, &named) || !same_missing_copy_stamp(&retained, &candidate.stamp)
+            || capacity != candidate.capacity
+        {
+            return Err(StoreError::InvalidOptions { reason: "private candidate name changed before rejoin" });
+        }
+        #[cfg(target_os = "linux")]
+        self.require_disjoint_lifecycle_candidate(&candidate.config.path, file, capacity, None)?;
+        let MissingMemberCopyDevice { mut evidence, config: new_config, device: mut new_device,
+            resuming, successor_topology_loaded, sealed_before, .. } = candidate;
         new_device.install_pool_raw_mutation_guard(Arc::clone(&self.raw_store_mutation_allowed));
         if new_device.store().capacity_bytes() < self.devices[0].store().capacity_bytes() {
             return Err(StoreError::InvalidOptions {
@@ -17745,25 +17969,8 @@ impl Pool {
             });
         }
         if resuming {
-            if read_receipt_generation_high_water(&new_device)?.is_none() {
-                if new_device.has_any_physical_key() {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "missing-member rebuild candidate has payload without generation authority",
-                    });
-                }
-                seed_receipt_generation_high_water_on_candidate(
-                    &mut new_device,
-                    self.pool_guid,
-                    self.reserved_placement_receipt_generation_through,
-                )?;
-            }
             self.reconcile_receipt_generation_high_water_with_replacement(&mut new_device)?;
         } else {
-            seed_receipt_generation_high_water_on_candidate(
-                &mut new_device,
-                self.pool_guid,
-                self.reserved_placement_receipt_generation_through,
-            )?;
             self.set_receipt_generation_authority_state(
                 ReceiptGenerationAuthorityState::RecoveryRequired,
             );
@@ -17777,7 +17984,7 @@ impl Pool {
             self.replacement_evidence = Some(evidence.clone());
             return Ok(evidence.result(false));
         }
-        self.rebuild_missing_member_receipts(evidence, survivor_runtime_index)
+        self.rebuild_missing_member_receipts(evidence, survivor_runtime_index, sealed_before)
     }
 
     /// Publish the successor topology after mounted roots use rebuilt receipts.

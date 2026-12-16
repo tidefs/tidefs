@@ -71,6 +71,29 @@ writable reimport remained 1.847–1.853 s across both builds. These
 measurements isolate blank-scan contention; they do not establish progress
 while candidate sync or root publication is held.
 
+For the private candidate path, `--hold --require-progress` requires an
+exact fresh open and checked reads while the candidate payload barrier is
+held. Add `--private-copy-refusal swap` to replace the candidate's name,
+or `--private-copy-refusal sync-error` to return `EIO` after the selected
+sync. Each refuses before any successor receipt, checks the survivor and
+candidate images, and resumes on a fresh owner with the same candidate
+GUID. The cold writable successor must recover the live file, the retained
+snapshot and the first synced update. The sync-error row is not a power cut.
+
+On VM102, the unchanged `3cfef02d9` development build completed zero reads
+in the held window. The change completed 125 exact reads in 252 ms. The
+longest loaded read in three no-hold repeats fell from 0.961–0.974 s to
+0.720–0.738 s; time to a durable write rose from 1.797–1.849 s to
+1.897–1.898 s in that batch. The three raw loop rebuild overlap and resume
+rows, the two owner cuts, and the two private-copy refusals passed. The
+held progress and fault rows were repeated after the merge onto `d55eb404d`.
+The development evidence manifest `frontier-integrated.checks.sha256` in
+`rebuild-development.T0RES6` has SHA-256
+`88ad293e8f64e0994ecea2d90dde19c1cb75912240a0a62bb076e28a181b7b2a`.
+These are not packaged performance results. Receipt publication and root
+reconciliation still stall reads; the held payload row does not qualify
+those phases or the near-full gate.
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single

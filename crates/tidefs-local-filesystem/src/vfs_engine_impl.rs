@@ -4797,17 +4797,58 @@ impl SharedPoolDatasetOwner {
         }
 
         let result = (|| {
-            let inspection = {
+            let (config, inspection) = {
                 let fs = self.borrow();
                 fs.ensure_mounted_fence("inspect missing-member candidate")?;
                 let config = fs.missing_member_candidate_config(&new_device_path)?;
-                fs.store.pool().open_missing_member_inspection(missing_device_guid, &config)?
+                let inspection = fs.store.pool().open_missing_member_inspection(missing_device_guid, &config)?;
+                (config, inspection)
             };
-            // No Pool authority is writable here. A fresh open or an existing
-            // FUSE handle can still read the selected survivor during the scan.
-            let inspected = inspection.map(|inspection| inspection.inspect()).transpose()?;
+            let options = tidefs_local_object_store::StoreOptions::default();
+            let Some(inspection) = inspection else {
+                // Raw devices and replay retain the full serialized path.
+                let mut fs = self.borrow_mut();
+                fs.ensure_mounted_fence("rebuild missing mounted Pool member")?;
+                let roots = fs.ensure_device_lifecycle_root_authority("rebuild missing mounted Pool member")?;
+                return fs.complete_mounted_missing_member_rebuild(missing_device_guid, roots, |pool| {
+                    pool.rebuild_missing_member(missing_device_guid, config, &options)
+                });
+            };
+            let inspected = inspection.inspect()?;
+            let (root_authority, candidate) = {
+                let mut fs = self.borrow_mut();
+                fs.ensure_mounted_fence("reserve missing-member candidate")?;
+                let root_authority = fs.ensure_device_lifecycle_root_authority("rebuild missing mounted Pool member")?;
+                let pool = fs.store.pool_mut();
+                pool.begin_missing_member_rebuild_mutation()?;
+                let candidate = pool.prepare_missing_member_copy(
+                    missing_device_guid, config, &options, Some(inspected),
+                );
+                pool.end_missing_member_rebuild_mutation();
+                (root_authority, candidate?)
+            };
+            // Until join, the selected mount sees only the read-only survivor.
+            // The retained descriptor and bounded payload are the only media
+            // authority outside the mounted owner.
+            let mut candidate = candidate.open()?;
+            if candidate.can_prepare_payloads() {
+                let mut cursor = None;
+                loop {
+                    let (done, payload) = {
+                        let fs = self.borrow();
+                        fs.ensure_mounted_fence("capture missing-member payload")?;
+                        fs.store.pool().next_missing_member_copy_payload(&candidate, &mut cursor)?
+                    };
+                    if let Some(payload) = payload {
+                        candidate.stage(payload)?;
+                    }
+                    if done {
+                        break;
+                    }
+                }
+            }
             self.borrow_mut().complete_mounted_missing_member_rebuild(
-                missing_device_guid, &new_device_path, inspected,
+                missing_device_guid, root_authority, |pool| pool.join_missing_member_copy(candidate),
             )
         })();
         let result = match result {
@@ -5215,35 +5256,17 @@ impl PoolDatasetOwner {
     /// capability is armed. The capability remains scoped to this call and is
     /// dropped on every returned success or error; the mounted namespace and
     /// all ordinary recovery mutation remain read-only throughout.
-    pub(crate) fn complete_mounted_missing_member_rebuild(
+    fn complete_mounted_missing_member_rebuild(
         &mut self,
         missing_device_guid: [u8; 16],
-        new_device_path: &std::path::Path,
-        inspected: Option<tidefs_local_object_store::pool::InspectedMissingMember>,
+        mut root_authority: DeviceLifecycleRootAuthority,
+        prepare_receipts: impl FnOnce(&mut tidefs_local_object_store::Pool)
+            -> tidefs_local_object_store::Result<tidefs_local_object_store::pool::DeviceReplacementResult>,
     ) -> crate::Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
-        if !self.filesystem.recovery_policy.allows_device_rebuild()
-            || !self.store.pool().is_read_only()
-        {
-            return Err(FileSystemError::Unsupported {
-                operation: "rebuild missing mounted Pool member",
-                reason: "missing-member rebuild requires an explicit recovery-only owner",
-            });
-        }
         self.ensure_mounted_fence("rebuild missing mounted Pool member")?;
-        let mut root_authority =
-            self.ensure_device_lifecycle_root_authority("rebuild missing mounted Pool member")?;
-        let replacement_config = self.missing_member_candidate_config(new_device_path)?;
-
-        self.store
-            .pool_mut()
-            .begin_missing_member_rebuild_mutation()?;
+        self.store.pool_mut().begin_missing_member_rebuild_mutation()?;
         let outcome = (|| {
-            let preparation = self.store.pool_mut().rebuild_missing_member_with_inspection(
-                missing_device_guid,
-                replacement_config,
-                &tidefs_local_object_store::StoreOptions::default(),
-                inspected,
-            );
+            let preparation = prepare_receipts(self.store.pool_mut());
 
             // Evidence is deliberately durable before candidate mutation. If
             // candidate admission failed, no successor receipt exists and the

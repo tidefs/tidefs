@@ -22,6 +22,8 @@ p.add_argument('log', type=Path)
 p.add_argument('--hold', action='store_true', help="hold one rebuild thread after the 16th candidate fsync")
 p.add_argument('--hold-scan', action='store_true', help="hold the complete blank candidate admission scan")
 p.add_argument('--swap-candidate', action='store_true', help="substitute a different file while its candidate scan is held")
+p.add_argument('--private-copy-refusal', choices=('swap', 'sync-error'),
+               help='refuse and resume a held private payload copy')
 p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
 a = p.parse_args()
 if a.hold_scan and a.hold:
@@ -30,6 +32,8 @@ if a.swap_candidate and not a.hold_scan:
     p.error('--swap-candidate requires --hold-scan')
 if a.require_progress and not (a.hold or a.hold_scan):
     p.error('--require-progress requires a held phase')
+if a.private_copy_refusal and not a.hold:
+    p.error('--private-copy-refusal requires --hold')
 a.hold = a.hold or a.hold_scan
 if not __debug__:
     p.error('run without -O: assertions perform and verify real I/O')
@@ -65,6 +69,7 @@ def measure(idx, loaded):
         owner = None
         worker = None
         rebuild = None
+        retrying = False
         gate = row / 'release.fifo'
         if a.hold:
             os.mkfifo(gate, 0o600)
@@ -92,11 +97,13 @@ def measure(idx, loaded):
             assert owner is None and not mounted()
             with owner_log.open('a') as out:
                 env = ENV
-                if a.hold and '--rebuild-only' in flags:
+                if a.hold and not retrying and '--rebuild-only' in flags:
                     env = dict(ENV, LD_PRELOAD=str(shim), TIDEFS_TEST_HOLD_FIFO=str(gate),
                                TIDEFS_TEST_HOLD_CANDIDATE=str(replacement))
                     if a.hold_scan:
                         env['TIDEFS_TEST_HOLD_SCAN'] = '1'
+                    if a.private_copy_refusal == 'sync-error':
+                        env['TIDEFS_TEST_CANDIDATE_SYNC_ERROR'] = '1'
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
                                   *flags, '--devices', *members], env=env, stdin=sp.DEVNULL,
                                  stdout=out, stderr=sp.STDOUT)
@@ -142,9 +149,8 @@ def measure(idx, loaded):
                         entered = now()
                         if entered_gate:
                             entered_gate.set()
-                            if a.hold_scan:
-                                with (mnt / 'payload').open('rb', buffering=0) as opened:
-                                    assert opened.read(16384) == DATA[:16384]
+                            with (mnt / 'payload').open('rb', buffering=0) as opened:
+                                assert opened.read(16384) == DATA[:16384]
                         actual = os.pread(fd, 16384, offset)
                         returned = now()
                         assert actual == DATA[offset:offset+16384], offset
@@ -219,7 +225,17 @@ def measure(idx, loaded):
                     try:
                         assert entered.wait(5) and not failure, failure
                         time.sleep(.25)
-                        if a.swap_candidate:
+                        if a.private_copy_refusal:
+                            # This observation itself needs the mounted owner.
+                            # Timeout is a fixture failure, not permission to publish.
+                            during = json.loads(ctl('device', 'status', pool, '--json'))
+                            pending = during['replacement']
+                            assert pending['state'] == 'pending' and not pending['complete'], pending
+                            assert pending['objects_rebuilt'] == 0, pending
+                            predecessor_image = media_digest(survivor)
+                            candidate_image = media_digest(replacement)
+                        if a.swap_candidate or a.private_copy_refusal == 'swap':
+                            displaced = row / 'displaced'
                             replacement.rename(displaced)
                             with replacement.open('xb') as f:
                                 f.truncate(128 * 2**20)
@@ -244,7 +260,35 @@ def measure(idx, loaded):
                 print('swapped candidate refused unchanged; no lifecycle selection', flush=True)
                 export()
                 return
-            assert rebuild.returncode == 0, (stdout, stderr)
+            if a.private_copy_refusal:
+                expected = ('private candidate' if a.private_copy_refusal == 'swap'
+                            else 'Input/output error')
+                assert rebuild.returncode != 0 and expected in stdout + stderr, (stdout, stderr)
+                worker.join(20)
+                assert not worker.is_alive() and not failure, failure
+                assert any(hold_begin <= t < hold_released for _, _, t in reads)
+                after = json.loads(ctl('device', 'status', pool, '--json'))
+                assert after['replacement'] == pending, (after, pending)
+                assert media_digest(survivor) == predecessor_image
+                assert (mnt/'payload').read_bytes() == DATA
+                if a.private_copy_refusal == 'swap':
+                    with replacement.open('rb') as f:
+                        blank = hashlib.file_digest(f, 'sha256').digest()
+                    assert blank == hashlib.sha256(bytes(128 * 2**20)).digest()
+                    assert media_digest(displaced) == candidate_image
+                    displaced.replace(replacement)
+                else:
+                    assert media_digest(replacement) == candidate_image
+                export()
+                retrying = True
+                mount((survivor,), '--read-only', '--rebuild-only')
+                assert (mnt/'payload').read_bytes() == DATA
+                stdout = ctl('device', 'rebuild', pool, known[original], replacement, '--json')
+                assert json.loads(stdout)['new_device_guid'] == pending['new_device_guid']
+                rebuilt = now()
+                print(f'{a.private_copy_refusal}: refused before successor receipt; cold resume kept GUID', flush=True)
+            else:
+                assert rebuild.returncode == 0, (stdout, stderr)
             outcome = json.loads(stdout)
             if worker:
                 worker.join(20)

@@ -91,6 +91,39 @@ read view from candidate preparation and reserve bounded work for each:
    from the previous process's completion queue. Use the existing publisher
    direction rather than add another selection mechanism.
 
+Fresh single-Store regular-file candidates are prepared in a private
+Store; no mounted Store leaves the owner. The owner persists the pending
+lifecycle first. Only the matching reservation can stage one bounded
+noncanonical payload captured by the strict read path on the selected
+survivor. The existing topology guard excludes detach and export through
+the handoff. The mount remains read-only and concurrent readers keep
+using the existing survivor path. Before and after each append and sync,
+the candidate checks that its name still denotes the retained descriptor.
+The owner rejoins only the exact live reservation, same roster and epoch,
+matching media stamp, capacity and nonoverlap. These checks assume
+cooperating custody; a file lock is not protection against arbitrary raw
+writes during a barrier.
+
+The sealed frontier avoids a second payload barrier only for a strictly
+earlier birth on this Store. The owner still rereads and compares its
+bytes before using the existing receipt publisher. A failed stage cannot
+join; cold retry trusts the durable pending evidence, not the volatile
+frontier. Canonical roots, raw-device candidates, interrupted rebuilds and
+unsupported transforms do not take the detached payload path. Current
+payload tenure is at most one 2 MiB object; the scan pages through the
+existing index 32 keys at a time. Receipt discovery and final publication
+still run under the owner.
+
+This targets the payload barrier specifically. At `c1ec42301`, the counted
+candidate-sync hold resolves to `copy_missing_replica`'s strict candidate
+sync, not the subsequent placement receipt or final roots. Earlier double-copy
+experiments served this window but lengthened the later serialized turn. Do
+not accept that result: measure the longest paced read and total time to the
+first durable write against the same-build baseline as well as both held
+windows. If receipt and root publication still consume an unbounded interval,
+keep that gate failed; an unchanged stored read path may not see a mixture
+of the predecessor root and unrelated new placement generations.
+
 The copy-phase implementation must pass the candidate-sync hold with exact
 FUSE read progress, both existing blank/prefix cut rows, wrong-target refusal
 without extra media changes, and exact snapshot/live/first durable-write
