@@ -11510,9 +11510,14 @@ impl Pool {
             before_unscoped,
         } = shared;
         if let [(0, birth)] = prepared.as_slice() {
-            let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
-            self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
-            result?;
+            use crate::qa_checkpoint_timing::Phase;
+            {
+                let _activate = Phase::start("selector_activate");
+                let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
+                self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
+                result?;
+            }
+            let _barrier = Phase::start("shared_final_barrier");
             return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
         }
         self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, true)?;

@@ -86,6 +86,9 @@ impl WrittenWitness {
             self.verify_witness(file, path)?;
             Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
             Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
+            let _sync = crate::qa_checkpoint_timing::Phase::start("normal_selector_sync");
+            crate::qa_checkpoint_timing::before_normal_selector_sync()
+                .map_err(|source| io_error("hold before experimental selector sync", path, source))?;
             RawPositionedIo::SingleAttempt.sync_data(file)
                 .map_err(|source| io_error("publish raw receipt selector", path, source))?;
         } else {

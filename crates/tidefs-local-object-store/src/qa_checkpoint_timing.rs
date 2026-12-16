@@ -71,3 +71,25 @@ impl Drop for Phase {
         }
     }
 }
+
+/// Private mounted control: hold after both normal writes and before the
+/// shared barrier. Arm only inside the timed FUSE callback.
+pub(crate) fn before_normal_selector_sync() -> std::io::Result<()> {
+    if !SAMPLES.with(|samples| samples.borrow().is_some()) {
+        return Ok(());
+    }
+    let Some(area) = std::env::var_os("TIDEFS_QA_OVERLAY_HOLD") else { return Ok(()); };
+    let area = std::path::Path::new(&area);
+    if !area.join("arm").is_file() {
+        return Ok(());
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(area.join("reached"))?;
+    let start = Instant::now();
+    while !area.join("release").is_file() {
+        if start.elapsed() >= std::time::Duration::from_secs(15) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(())
+}

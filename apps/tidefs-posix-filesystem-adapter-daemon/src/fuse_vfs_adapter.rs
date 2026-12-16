@@ -7759,7 +7759,10 @@ impl FuseVfsAdapter {
         fh: u64,
         datasync: bool,
     ) -> Result<(), Errno> {
-        let efh = self.resolve_file_handle(ino, fh, 0)?;
+        let efh = {
+            let _phase = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("resolve_handle");
+            self.resolve_file_handle(ino, fh, 0)?
+        };
         self.dispatch_fsync_file_handle(ctx, ino, &efh, datasync)
     }
 
@@ -7862,7 +7865,10 @@ impl FuseVfsAdapter {
         // Move the selected bytes toward the engine without allowing this
         // weaker flush stage to clean any adapter mirror.
         {
+            let lock = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("flush_engine_lock");
             let engine = self.engine.lock().unwrap();
+            drop(lock);
+            let _flush = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("adapter_handle_flush");
             crate::fuse_flush_fsync::flush_file_handle(&**engine, efh, ctx)?;
         }
 
@@ -7915,16 +7921,26 @@ impl FuseVfsAdapter {
         }
         // Serialize the selected dirty boundary and its final cleanup with the
         // same-inode write path that publishes every adapter projection.
+        use tidefs_local_object_store::qa_checkpoint_timing::Phase;
+        let lock = Phase::start("adapter_inode_lock");
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
-        let dirty = self.capture_file_sync_dirty(efh.inode_id);
+        drop(lock);
+        let dirty = {
+            let _capture = Phase::start("capture_dirty");
+            self.capture_file_sync_dirty(efh.inode_id)
+        };
         let sync_result = (|| {
-            self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
+            {
+                let _barrier = Phase::start("adapter_barrier");
+                self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
+            }
 
             // The engine fsync/fdatasync is the final caller-visible durability
             // boundary. Its exact errno decides whether the snapshots below
             // may be retired.
             const MAX_RETRIES: u32 = 10;
             const RETRY_SLEEP_US: u64 = 10_000;
+            let lock = Phase::start("sync_engine_lock");
             let mut engine_guard = None;
             for _attempt in 0..MAX_RETRIES {
                 match self.engine.try_lock() {
@@ -7941,11 +7957,13 @@ impl FuseVfsAdapter {
                 }
             }
             let e = engine_guard.ok_or(Errno::EINTR)?;
+            drop(lock);
             let _storage_timer =
                 crate::observability::LatencyTimer::new(&crate::observability::HIST_FSYNC_STORAGE);
             e.fsync(efh, datasync, ctx)
         })();
 
+        let _settle = Phase::start("settle_dirty");
         self.finish_file_sync_dirty(dirty, datasync, sync_result)
     }
 

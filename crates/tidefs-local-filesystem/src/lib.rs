@@ -20190,7 +20190,10 @@ impl PoolDatasetOwner {
         // against the current commit cycle.
         self.filesystem.write_admission.advance_tick();
         let write_buffers_before = self.filesystem.write_buffers.len();
-        self.flush_all_write_buffers()?;
+        {
+            let _drain = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("commit_buffer_drain");
+            self.flush_all_write_buffers()?;
+        }
         let flushed_write_buffers = self.filesystem.write_buffers.len() < write_buffers_before;
         // Per #863: clearing the intent log without a state commit is
         // silent data loss — acknowledged intents are dropped without
