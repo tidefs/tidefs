@@ -4,7 +4,7 @@ use super::{
     blake3, dirty, placement, pool_keys_wire,
     raw_inventory_wire::Row,
     raw_receipt_wire::IntentBound,
-    receipt::{corrupt, read_checked_envelope, read_plain, RecordEnvelope},
+    receipt::{corrupt, read_checked_envelope, read_plain, PlainFrame, RecordEnvelope},
     record_wire::{self, CheckedRecordRange, Header, RecordKind, RECORD_HEADER_LEN},
     unsupported, Member,
 };
@@ -238,8 +238,8 @@ pub(crate) struct Object {
 /// A read-only object whose exact body and record envelope passed admission.
 /// The member stays held by the immutable view that owns this evidence.
 pub(crate) struct SelectedObject {
-    range: CheckedRecordRange,
-    len: usize,
+    at: u64,
+    frame: PlainFrame,
     digest: [u8; 32],
     envelope: RecordEnvelope,
     reference: Option<KVVec<u8>>,
@@ -275,18 +275,29 @@ impl SelectedObject {
         self.reference = None;
     }
 
+    pub(crate) fn frame_len(&self) -> usize {
+        self.frame.len()
+    }
+
     #[inline(never)]
     pub(crate) fn with_body<T>(
-        &self, member: &Member, with: impl FnOnce(&[u8]) -> Result<T>,
+        &self, member: &Member, workspace: Option<&mut [u8]>, with: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T> {
-        let (frame, body) = self.envelope.selected_frame(member, self.range, self.len)?;
-        let body = &frame[body];
+        let mut temporary;
+        let workspace = match workspace {
+            Some(held) => held,
+            None => {
+                temporary = KVVec::from_elem(0u8, self.frame_len(), GFP_KERNEL)?;
+                &mut temporary
+            }
+        };
+        let body = self.envelope.selected_body(member, self.frame, workspace)?;
         let exact = match &self.reference {
             Some(reference) => body == reference.as_slice(),
             None => *blake3::hash_with_leaf_batches(body, read_leaves).as_bytes() == self.digest,
         };
         if !exact {
-            return Err(corrupt(self.range.payload_offset, "selected object body changed"));
+            return Err(corrupt(self.at, "selected object body changed"));
         }
         with(body)
     }
@@ -337,7 +348,11 @@ impl Object {
         let (body, envelope) = read_checked_envelope(member, self.record, self.range, max)?;
         self.verify_body(&body)?;
         let checked = KBox::new(SelectedObject {
-            range: self.range, len: body.len(), digest: self.digest, envelope, reference: None,
+            at: self.range.payload_offset,
+            frame: PlainFrame::new(self.range, body.len())?,
+            digest: self.digest,
+            envelope,
+            reference: None,
         }, GFP_KERNEL)?;
         Ok(AdmittedObject { body, checked })
     }

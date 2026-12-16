@@ -59,7 +59,7 @@ struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity);
 struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write, bool clean_read_only);
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw);
 int tidefs_ordinary_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
-int tidefs_ordinary_stage_read(const void *state, u64 offset, u8 *bytes, size_t count);
+int tidefs_ordinary_stage_read(void *state, u64 offset, u8 *bytes, size_t count);
 int tidefs_rw_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
 
 bool tidefs_rw_requested(void)

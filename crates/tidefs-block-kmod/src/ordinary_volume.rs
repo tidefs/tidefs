@@ -36,14 +36,16 @@ enum Backing {
 }
 
 impl Backing {
-    fn copy(&self, member: &Member, from: usize, out: &mut [u8]) -> Result<()> {
+    fn copy(
+        &self, member: &Member, workspace: Option<&mut [u8]>, from: usize, out: &mut [u8],
+    ) -> Result<()> {
         let end = from.checked_add(out.len()).ok_or(code::EIO)?;
         let mut copy = |body: &[u8]| {
             out.copy_from_slice(body.get(from..end).ok_or(code::EIO)?);
             Ok(())
         };
         match self {
-            Self::Selected(object) => object.with_body(member, copy),
+            Self::Selected(object) => object.with_body(member, workspace, copy),
             Self::Full(object) => copy(&object.read(member, CHUNK)?),
         }
     }
@@ -228,9 +230,21 @@ pub(super) struct Verified {
 }
 
 impl Verified {
+    fn frame_workspace(&self) -> Option<KVVec<u8>> {
+        let len = self.backings.iter().filter_map(|backing| match backing {
+            Backing::Selected(object) => Some(object.frame_len()),
+            Backing::Full(_) => None,
+        }).max()?;
+        // Keep attach usable under pressure; a read can still use its
+        // previous per-frame allocation if this optional workspace fails.
+        KVVec::from_elem(0u8, len, GFP_KERNEL).ok()
+    }
+
     // This output is private scratch. Only the block worker can publish
     // it, after every intersected extent (and the request layout) succeeds.
-    fn stage_read(&self, member: &Member, byte: u64, out: &mut [u8]) -> Result<()> {
+    fn stage_read(
+        &self, member: &Member, mut workspace: Option<&mut [u8]>, byte: u64, out: &mut [u8],
+    ) -> Result<()> {
         let stop = byte.checked_add(out.len() as u64)
             .filter(|&end| end <= self.volume.capacity)
             .ok_or(code::EINVAL)?;
@@ -247,7 +261,7 @@ impl Verified {
             let end = stop.min(extent.end);
             out[(next - byte) as usize..(start - byte) as usize].fill(0);
             let from = extent.offset + (start - extent.start) as usize;
-            self.backings[extent.backing].copy(member, from,
+            self.backings[extent.backing].copy(member, workspace.as_deref_mut(), from,
                 &mut out[(start - byte) as usize..(end - byte) as usize])?;
             next = end;
             if next == stop {
@@ -262,6 +276,7 @@ impl Verified {
 struct State {
     member: Member,
     graph: Verified,
+    frame_workspace: Option<KVVec<u8>>,
     writer: Option<Writer>,
 }
 
@@ -353,7 +368,7 @@ impl State {
                 return Ok(());
             }
         }
-        self.graph.stage_read(&self.member, byte, out)
+        self.graph.stage_read(&self.member, None, byte, out)
     }
 }
 
@@ -407,10 +422,12 @@ impl Disk {
         };
         let (bytes, physical) = (graph.volume.capacity, graph.volume.physical);
         let clean_read_only = graph.clean_read_only;
+        let frame_workspace = if clean_read_only { graph.frame_workspace() } else { None };
         let mut state = KBox::new(
             State {
                 member,
                 graph,
+                frame_workspace,
                 writer,
             },
             GFP_KERNEL,
@@ -453,17 +470,18 @@ unsafe extern "C" fn tidefs_ordinary_operate(
 
 #[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_stage_read(
-    state: *const c_void,
+    state: *mut c_void,
     byte: u64,
     buf: *mut u8,
     len: usize,
 ) -> i32 {
-    // SAFETY: the ordered worker lends a live registration and `len`
-    // initialized bytes of disjoint private scratch, within its read limit.
-    let (state, out) = unsafe { (&*state.cast::<State>(), core::slice::from_raw_parts_mut(buf, len)) };
+    // SAFETY: the ordered worker uniquely lends the registration and `len`
+    // initialized bytes of disjoint private output scratch. Its frame
+    // workspace is owned by the registration and is disjoint from `out`.
+    let (state, out) = unsafe { (&mut *state.cast::<State>(), core::slice::from_raw_parts_mut(buf, len)) };
     if !state.graph.clean_read_only || state.writer.is_some() {
         return unsupported().to_errno();
     }
-    state.graph.stage_read(&state.member, byte, out)
+    state.graph.stage_read(&state.member, state.frame_workspace.as_deref_mut(), byte, out)
         .map_or_else(|e| e.to_errno(), |()| 0)
 }

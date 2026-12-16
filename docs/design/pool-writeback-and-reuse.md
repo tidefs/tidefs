@@ -1537,6 +1537,40 @@ and cost of acquiring a fresh backing record. A read of independently
 verified smaller units is not equivalent to this particular full-record
 corruption contract without an explicit redesign.
 
+#### Reuse the clean block worker's fresh frame workspace
+
+At `fe46edf96f`, the same-kernel 4 KiB read still trails the zvol by
+17.3% in throughput even when equality replaces repeated hashing. Each
+selected extent allocates, zeros, fills and frees a whole frame. The
+128 KiB path does that once per selected backing, while the filesystem
+can have several readers and cannot share its temporary buffer this way.
+
+Compute checked frame geometry once per admitted backing. At clean
+block attach, try allocating one workspace sized for the largest
+admitted frame, at most a 1 MiB body plus its envelope. Borrow it only
+from the ordered worker until that request completes. If allocation
+fails, use the existing temporary-buffer read path; a hole-only volume
+needs no frame workspace. Writable and unsettled graph reads and
+mounted reads keep their current workspace ownership. This trades a
+bounded per-export allocation for avoiding allocation and initialization
+on every read. It does not reduce bytes read or create a cache. No
+workspace is a reply source until the held provider has overwritten the
+whole selected frame and envelope and body checks pass. An error after
+a prefix discards the entire observation. The separate request output
+staging remains private until every intersected extent passes.
+
+Using the frame already in the workspace on a failure would bypass
+corruption detection. Reading directly to the request would expose
+bytes before authentication. Skip both. Recheck the mounted regression
+because it shares the verifier. On pinned block, compare to the prior
+module with both the fitting and fragmented working sets; inject a
+lower read error after warm verification, clear it and verify again
+on the same registration. Keep the existing late-body and envelope faults.
+Repeat both request sizes against the zvol; if the residual small-read
+gap is still outside its measured noise, review the whole backing read
+unit or provider path rather than increasing the reference or workspace
+budget. This does not qualify reads from a working set larger than RAM.
+
 #### Keep destroyed filesystem data owned until reclaim finishes
 
 Linux FUSE reproduced the gap using `1f1fca2a3` plus the detached-root

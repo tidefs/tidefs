@@ -103,7 +103,7 @@ impl Extent {
     ) -> Result<R> {
         match &self.data {
             Backing::Resident { bytes, .. } => Ok(with(self.slice(bytes, offset, len)?)),
-            Backing::Selected(object) => object.with_body(member, |bytes| {
+            Backing::Selected(object) => object.with_body(member, None, |bytes| {
                 Ok(with(self.slice(bytes, offset, len)?))
             }),
         }

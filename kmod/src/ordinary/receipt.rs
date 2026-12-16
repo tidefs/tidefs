@@ -911,19 +911,20 @@ impl RecordEnvelope {
         member.read_exact(range.footer_offset, &mut self.footer)
     }
 
-    pub(crate) fn selected_frame(
-        &self, member: &Member, range: CheckedRecordRange, len: usize,
-    ) -> Result<(KVVec<u8>, core::ops::Range<usize>)> {
-        let layout = PlainFrame::new(range, len)?;
-        let mut frame = KVVec::from_elem(0u8, layout.total, GFP_KERNEL)?;
-        member.read_exact(layout.at, &mut frame)?;
+    pub(crate) fn selected_body<'a>(
+        &self, member: &Member, layout: PlainFrame, workspace: &'a mut [u8],
+    ) -> Result<&'a [u8]> {
+        let frame = workspace.get_mut(..layout.total).ok_or(code::EIO)?;
+        // A short transfer can leave an old suffix in the workspace.
+        // Inspect no bytes unless the entire exact interval was filled.
+        member.read_exact(layout.at, frame)?;
         if frame[..RECORD_HEADER_LEN] != self.header
             || frame[layout.end..layout.trailer] != self.footer
             || frame[layout.trailer..] != self.trailer
         {
-            return Err(corrupt(range.payload_offset, "selected record envelope changed"));
+            return Err(corrupt(layout.at + RECORD_HEADER_LEN_U64, "selected record envelope changed"));
         }
-        Ok((frame, RECORD_HEADER_LEN..layout.end))
+        Ok(&frame[RECORD_HEADER_LEN..layout.end])
     }
 }
 
@@ -952,7 +953,8 @@ pub(crate) fn read_checked_envelope(
     Ok((payload, envelope))
 }
 
-struct PlainFrame {
+#[derive(Clone, Copy)]
+pub(crate) struct PlainFrame {
     at: u64,
     end: usize,
     trailer: usize,
@@ -960,7 +962,11 @@ struct PlainFrame {
 }
 
 impl PlainFrame {
-    fn new(range: CheckedRecordRange, len: usize) -> Result<Self> {
+    pub(crate) fn len(self) -> usize {
+        self.total
+    }
+
+    pub(crate) fn new(range: CheckedRecordRange, len: usize) -> Result<Self> {
         let at = range.payload_offset.checked_sub(RECORD_HEADER_LEN_U64).ok_or(dirty())?;
         let end = RECORD_HEADER_LEN.checked_add(len).ok_or(dirty())?;
         let trailer = end.checked_add(RECORD_FOOTER_LEN).ok_or(dirty())?;
