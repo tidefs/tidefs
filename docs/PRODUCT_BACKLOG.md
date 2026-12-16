@@ -36669,6 +36669,12 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
+**Taken — session b851, real-loop device lifecycle on the CI producer's package.**
+Boot packaged Linux from `1e5f9d063` after a disconnected install and run
+the supervised replacement and rebuild matrix with mounted FUSE and ublk.
+Check image equality on refusal and exact data after cold import. This does
+not cover physical power loss or replacement throughput.
+
 **Ordinary named host handoffs passed on the same installed M2 package.**
 Reimported the signed `tidefs/tidefs@67e854024` transfer into an empty
 store and matched the CLI, Linux 7.3.8 kernel and both module hashes.
