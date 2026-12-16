@@ -1991,7 +1991,8 @@ fn offline_volume_resize_export_label_failure_releases_the_claim_after_commit() 
     let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["command"], "volume resize", "{report}");
-    assert!(report["error"].as_str().unwrap().contains("resize committed but Pool export failed"), "{report}");
+    let diagnostic = report["error"].as_str().unwrap();
+    assert!(diagnostic.contains("resize committed but Pool export failed"), "{report}");
     assert!(String::from_utf8_lossy(&failure.stderr).contains("injected mirrored export label EIO"), "{failure:?}");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
@@ -2006,6 +2007,11 @@ fn offline_volume_resize_export_label_failure_releases_the_claim_after_commit() 
     assert_eq!(reopened.dataset_catalog().lookup("data").unwrap(), id);
     let volume = reopened.open_volume("data").unwrap();
     assert_eq!(volume.geometry().capacity_bytes, 8 << 20);
+    let generation = reopened.dataset_root(id).unwrap().semantic_generation;
+    assert!(diagnostic.contains(&format!(
+        "volume '{target}' ({id}): size_bytes={} block_size_bytes={} generation={generation} resize_generation=2",
+        volume.geometry().capacity_bytes, volume.geometry().block_size_bytes,
+    )), "{report}");
     assert_eq!(volume.read_blocks(&reopened, 0, 1).unwrap(), witness);
     assert_eq!(volume.read_blocks(&reopened, 1024, 1).unwrap(), [0; 4096]);
 }

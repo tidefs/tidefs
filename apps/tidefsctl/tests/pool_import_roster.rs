@@ -3010,6 +3010,10 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("resize committed") && error.contains("Pool labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+    let id = volume["value"].as_str().unwrap();
+    assert!(error.contains(&format!(
+        "volume '{source}' ({id}): size_bytes=2097152 block_size_bytes=4096 generation=2 resize_generation=2",
+    )), "{error}");
     assert_eq!(capacity()["value"], 2 << 20);
 
     let stamp = || (digest(&member), fs::metadata(&member).unwrap().modified().unwrap());
@@ -3036,7 +3040,7 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     assert_eq!(refusal["ok"], false, "{refusal}");
     let error = refusal["error"].as_str().unwrap();
     assert!(error.contains("already matches committed capacity") && error.contains("release refused import claim"), "{error}");
-    assert!(!error.contains("resize committed") && !error.contains("Pool export"), "{error}");
+    assert!(!error.contains("resize committed") && !error.contains("Pool export") && !error.contains("resize_generation="), "{error}");
     assert_eq!(stamp(), before);
 
     let output = fail_release(&["volume", "rename", &source, &renamed]);
