@@ -64227,14 +64227,27 @@ Another warm byte cache does not address the remaining carrier gap.
 | Matched Linux 7.0.0-44 console | `9f7cf9b5dc9e0cd0821e7ee099fb409dbb89b721b633c5e5a7669dc9398ea356` |
 | Matched run timings | `f2aa5ebc6529f32b0aef6f3d26465417806536ea237dc4486e611d51f2345244` |
 
-**Taken — session three, wide ublk write handoff to native read-only.**
-After 256 synced 128 KiB overwrites and a QEMU cut, ordinary ublk
-recovered the exact 8 MiB logical volume. The existing native read-only
-module refused the same fresh, exported member with `EOPNOTSUPP`.
-Compare a clean close, a cold cut and an ordinary userspace reopen;
-locate the exact refusal. Fix a valid in-budget handoff through the
-existing native reader, or verify and expose the existing bound. This
-does not take native write publication, serial span handoff, or mirrors.
+**Verified — the wide ublk overwrite workload exceeds native serial replay.**
+After 256 synced 128 KiB overwrites of an 8 MiB volume, the 64 MiB
+member selects serial generation 5. The next physical offset is
+34,172,928; the native limit is 17,072,128 (16 MiB after the record-area
+start). It is the same after a clean detach and after cold userspace
+recovery from a QEMU cut. The native reader reports this limit and
+refuses both without creating a disk or changing a byte of the member.
+Ordinary ublk verified all 2,048 blocks after the cut. In-budget native
+reads, live corruption, and an injected lower read failure also passed
+on the pinned Linux 7.3.8 test stack. No physical cut was tested.
+Guest manifests (SHA-256): wide
+`a0c21ef707eaf876e136dd68f53ad09cd4507e641dc7321479cc74cb47683396`,
+in-budget `ab965fa9c63dac7342925fa4147a8e1ad0df9a0694f21cf2f36705ef182a49b3`,
+read error `033a9129e43f2fead3209e343ef25d7d36864dadcd3a9466b905ea39e4e8122a`.
+
+**Taken — session three, bounded native read-only after wide ublk recovery.**
+Test whether a quiesced ordinary singleton owner can select an existing
+verified inventory without changing the selected receipt, root, volume
+bytes, or next birth. Use the same failed carrier fixture. Do not expand
+the native scan, compact on every detach, or grant native write custody.
+This does not take native serial-write activation or mirror retirement.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire

@@ -554,7 +554,8 @@ static unsigned range_value(unsigned block)
 static int ordinary_range(const char *mode, const char *path)
 {
     enum { SAMPLES = 2048 };
-    const int seed = !strcmp(mode, "ordinary-range-seed");
+    const int wide = !strcmp(mode, "ordinary-range-wide-seed");
+    const int seed = wide || !strcmp(mode, "ordinary-range-seed");
     const int damage = !strcmp(mode, "ordinary-range-damaged");
     int fd = open(path, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
     uint64_t bytes;
@@ -563,16 +564,22 @@ static int ordinary_range(const char *mode, const char *path)
     static unsigned char payload[RANGE_PAGES * BLOCK] __attribute__((aligned(BLOCK)));
     static unsigned char result[sizeof(payload)] __attribute__((aligned(BLOCK)));
     if (seed) {
-        for (unsigned group = 0; group < RANGE_GROUPS; group++) {
-            for (unsigned i = 0; i < RANGE_PAGES; i++)
-                memset(payload + i * BLOCK, range_value(group * RANGE_STRIDE + i), BLOCK);
-            for (unsigned i = 0; i < RANGE_PAGES; i += 16) {
-                off_t at = (off_t)(group * RANGE_STRIDE + i) * BLOCK;
-                if (pwrite(fd, payload + i * BLOCK, 16 * BLOCK, at) != 16 * BLOCK)
-                    fail("ordinary range seed write");
+        unsigned width = wide ? RANGE_PAGES : 16;
+        unsigned passes = wide ? 8 : 1;
+        for (unsigned pass = 0; pass < passes; pass++) {
+            for (unsigned group = 0; group < RANGE_GROUPS; group++) {
+                for (unsigned i = 0; i < RANGE_PAGES; i++)
+                    memset(payload + i * BLOCK,
+                           range_value(group * RANGE_STRIDE + i) ^ (passes - 1 - pass), BLOCK);
+                for (unsigned i = 0; i < RANGE_PAGES; i += width) {
+                    off_t at = (off_t)(group * RANGE_STRIDE + i) * BLOCK;
+                    if (pwrite(fd, payload + i * BLOCK, width * BLOCK, at) != (ssize_t)(width * BLOCK))
+                        fail("ordinary range seed write");
+                    if (wide && fdatasync(fd)) fail("ordinary wide range sync");
+                }
             }
         }
-        if (fdatasync(fd)) fail("ordinary range sync");
+        if (!wide && fdatasync(fd)) fail("ordinary range sync");
     } else if (damage) {
         memset(payload, 0x5e, sizeof(payload));
         memset(result, 0x5e, sizeof(result));
@@ -681,7 +688,8 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-scatter-verify") ||
                       !strcmp(argv[1], "ordinary-scatter-damaged")))
         return ordinary_scatter(argv[1], argv[2]);
-    if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-cost") ||
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-wide-seed") ||
+                      !strcmp(argv[1], "ordinary-range-cost") ||
                       !strcmp(argv[1], "ordinary-range-verify") || !strcmp(argv[1], "ordinary-range-damaged")))
         return ordinary_range(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-split-seed") || !strcmp(argv[1], "ordinary-split-verify") ||

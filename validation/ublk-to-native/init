@@ -149,7 +149,7 @@ steady-zvol-cut|steady-zvol-recovery|ordinary-zvol-range-seed|ordinary-zvol-rang
     while :; do $bb sleep 60; done;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-ublk-scatter-*|ordinary-native-range-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-ublk-scatter-*|ordinary-native-range-*|ordinary-native-serial-over-budget-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -185,6 +185,10 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
                 *) indexed-cost "$command" /dev/ublkb0;;
             esac
         done
+        if [ "$mode" = ordinary-native-serial-over-budget-cut ]; then
+            echo M3B:ordinary-wide-flush-acked
+            while :; do $bb sleep 60; done
+        fi
         if [ "$mode" = ordinary-ublk-scatter-damage ]; then
             # Media rejection may already have stopped the owner.
             kill -TERM "$owner" 2>/dev/null || :
@@ -305,6 +309,31 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         exit 0;;
     ordinary-ublk-scatter-damage)
         ublk_check scatter_live_damage
+        exit 0;;
+    ordinary-native-serial-over-budget-seed|ordinary-native-serial-over-budget-cut)
+        tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+        tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
+        [ "$($bb cat /sys/class/block/vda/size)" -eq 131072 ]
+        ublk_check ordinary-range-wide-seed ordinary-range-verify
+        exit 0;;
+    ordinary-native-serial-over-budget-ublk)
+        ublk_check ordinary-range-verify
+        exit 0;;
+    ordinary-native-serial-over-budget-check)
+        status_exported
+        before=$($bb sha256sum /dev/vda)
+        $bb dmesg -n 1
+        exec 9</dev/vda
+        if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" >/admit 2>&1; then
+            echo M3B:unexpected-native-attachment
+            exit 1
+        fi
+        exec 9<&-
+        $bb grep -F 'Operation not supported' /admit
+        $bb dmesg | $bb grep -F 'selected serial span exceeds native replay budget'
+        [ ! -e /sys/class/block/tidefs ]
+        [ "$before" = "$($bb sha256sum /dev/vda)" ]
+        echo M3B:ordinary-serial-refused-member-unchanged
         exit 0;;
     ordinary-native-range-seed)
         tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
