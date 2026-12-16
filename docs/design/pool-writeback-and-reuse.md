@@ -2001,6 +2001,14 @@ do not make discovery depend on selecting the attempted filesystem root.
 For existing untagged media, keep this debt unresolved unless a separate
 path supplies exact birth and exclusion evidence.
 
+Do not use the historical root's current receipt generation as that
+evidence. The inode can have a higher generation than the root, and
+same-byte rewrites of both can reverse the order without changing their
+signed bytes or the selected queue. A check at handoff can detect a change
+since observation, but it cannot tell which birth the historical selection
+covered. Establish that binding independently of those mutable receipts
+before starting a legacy handoff.
+
 The private trial now routes leaf-only batches through the same admission
 and receipt construction as its other owned payload writes. That closes
 one entry point without a new record or barrier. The wire is still not a

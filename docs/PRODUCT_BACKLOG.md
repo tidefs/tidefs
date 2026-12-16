@@ -7304,6 +7304,15 @@ remained separate. Private commits `5653ed3f7a` and `51cf3d9546` only
 classify one older transaction on a closed member. The lookup does not
 cover unqueued legacy births or authorize retirement.
 
+**Receipt generation order does not identify a legacy queue birth.**
+On a disposable copy of the Linux destroy image, the signed inode's
+receipt was generation 8 and its historical root's was 7. Rewriting the
+same inode and root bytes produced generations 12,294 and 12,295. Both
+replacement receipts survived a read-only reopen, with the detached root,
+queue index, and classification of all nine rows unchanged. Private probe
+`6d3222ef5b` rules out using the latest historical root receipt as a birth
+cutoff. No legacy retirement was enabled.
+
 **An unselected write can leave live untagged receipts outside the queue.**
 The read-only Linux probe joined the exact keys, generations, and digests
 recorded before destroy to the selected queue, detached root, and both
