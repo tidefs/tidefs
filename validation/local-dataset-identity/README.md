@@ -601,6 +601,15 @@ retirement tests and nine queue persistence tests passed with the trial
 disabled. The trial does not qualify the new index format for older
 writers or measure mounted refill.
 
+At private revision `a12112acc8`, two queue-only publications removed and
+then re-added the same extent decrement without changing the filesystem
+root. The re-added row did not recover its old certificate. After destroy
+and cold reopen, the worker retired only the continuously certified,
+unchanged pair. The re-added row and its exact pair survived, as did the
+byte-identical newer receipt. In a separate run, renewing a selected
+queue page after discovery prevented plan selection; cold reopen
+preserved all three pairs.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
