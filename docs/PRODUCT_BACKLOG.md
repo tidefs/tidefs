@@ -49220,6 +49220,17 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
+**Taken — session three, retire verified raw singleton queue pages without consuming incomplete ancestry.**
+On a complete ordinary singleton scan, a pinned or otherwise ineligible
+historical object can block the whole batch. If the batch is incomplete,
+keep its canonical root births and every historical reclaim index; the
+index still nominates its pages on retry. Try dropping only the exact
+verified immutable reclaim pages already outside the selected/held graph,
+alongside the existing independent file candidates. Keep the mirror,
+format, reserve, admission and signed filesystem manifest unchanged.
+Require Linux loop selection and cold retry from the preserved indexes,
+then the unchanged pinned mixed Strict and Writeback capacity and recovery.
+
 **Not shipped — search interior raw successor windows.**
 The private Store fallback tried interior windows between nonmovable records
 when the existing scattered search could not fund the append. Retirement,

@@ -1843,6 +1843,29 @@ replayable replies disabled until the whole cycle works on a real carrier.
 
 ## Mounted truncate and refill
 
+### Keep nomination indexes until the full batch can retire
+
+For an ordinary singleton, a full semantic scan can authorize retiring
+an obsolete immutable reclaim page without removing the canonical roots
+or old index that led to it. Recovery reads only the selected index. A
+later completeness scan can still nominate any remaining page from its
+historical index; an already absent pair is an idempotent omission.
+Removing an index in the partial selection would lose that information.
+Keep every historical index and all its root births whenever any named
+nomination cannot retire. Drop only typed pages excluded by the current
+and held graph and verified by Pool, plus the independently verified file
+subset. Mirrors and any pending handoffs keep their current rules.
+
+This reduces physical records, not the reserve or the cost of an unchanged
+checkpoint search. It adds at most one existing bounded projection on a
+failed full scan. A clean no-fit keeps all remaining nominations; an
+uncertain install retains the existing reopen fence. Verify both a pinned
+page and an unrelated current page on the Linux loop, remove the pin after
+reopen and require the old retained index to nominate the remaining page.
+Reject the trial as a mixed refund if it does not restore the pinned first
+floor and exact replacement without a weaker cold outcome.
+
+
 Keep ordinary FUSE writes on the existing authenticated Pool root selector.
 The protected-ingest fixtures above do not give mounted admission a range
 or enable early replies. In the pinned 256 MiB mixed-tree run on
