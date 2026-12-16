@@ -51936,6 +51936,12 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
+**Taken — foreground redesign, mounted pre-volume reclaim pressure validation.**
+Observe the existing pre-volume nomination at its real mounted caller and
+compare the bounded candidate on a disposable mixed mirror. This claim
+covers instrumentation and QA only, not the mapped queue page layout or
+checkpoint policy.
+
 **Not shipped — bound the reclaim scan before a mounted volume write.**
 The [prototype](../validation/mounted-volume-preparation/RECLAIM-NOMINATION.md)
 caps visited rows, not just returned candidates. A raw mirror test crossed
