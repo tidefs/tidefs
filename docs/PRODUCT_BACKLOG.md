@@ -63721,6 +63721,12 @@ Matched stock module, fixed module, same CLI, and complete log SHA-256:
 `d1282e83752f76705d22a750845e4707e8f5fc2643577fa8973c01bf542617d0`,
 `54b6d3ed44ac9310cf943b0062ab4566df99bbdf528cacad8557d6bf22731a4e`.
 
+**Taken — session three, clean native block against a same-kernel zvol.**
+Compare the ordinary read-only block device with a 4 KiB zvol on the same
+kernel and warmed sparse 8 MiB data set at 4 KiB and 128 KiB QD1. Verify
+both carriers' data in every sample, alternate order and apply the noise
+bound. Own the native read gap, not the native write or mounted gates.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
