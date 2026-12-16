@@ -237,6 +237,64 @@ labels already selected it: finish that pending lifecycle record instead.
 A positive balance is not a guarantee of any particular write size, nor is
 this final check a substitute for funding the whole closure before it starts.
 
+#### Fund the cold successor, not only the rebuild owner
+
+The [installed raw-loop sweep](../../validation/offline-transfer/README.md#offline-verified-1fe24b6b0)
+is red at 17,936 and 17,952 KiB for either missing member. Both intact
+controls accept the 8 KiB durable write; the rebuilt successors refuse
+it in `write(2)` after a successful writable import. Both acknowledged
+versions recover. In a separate software trace at 17,952 KiB, one run
+had 98,433 logical append bytes after receipts, 80,999 after snapshot
+reconciliation, 54,065 after the live root, and 16,373 before and after
+label selection. The cold writer observed 7,798 bytes against an ordinary
+11,281-byte buffered claim. The other missing slot observed 18,638 at
+selection and 10,063 on the cold writer. This trace counts the current
+allocator's permitted append budget, not physical bytes written during
+open. A cold writable Pool starts above the durable receipt generation
+ceiling and prices a new marker and its seal; the rebuild can still be
+using its reserved generations. Other mandatory recovery work, such as a
+selected volume reclaim cursor, must be charged separately if present.
+Private diagnostic manifest `loop-capacity-positive-credit/checks.sha256`:
+`2e9a42aed6bc9a53e57a4a81f454feec5ecf73519816c1b77c0e64b34331a27e`.
+
+The next implementation experiment should quote the actual successor
+closure under the existing exclusive rebuild permit. Inspect the selected
+live and retained roots, immutable metadata batches, reusable exact
+receipts, and all four fallback slots. Charge the real record and barrier
+cost on each member in publication order, including the cold receipt
+marker and any obligatory open-time work. Use the ordinary write planner
+to check that a cold successor has a funded data and metadata turn at the
+same replica width, without counting recovery reserve as data space. A
+quote is not a second selector or permission to write through the
+recovery mount. It becomes invalid if the admitted identities, selected
+root, append heads, or receipt reservation change outside the plan. Use a
+bounded walk with the existing inventories, not a second inventory or a
+cache of file bodies. Keep refusal before the first successor label and
+retain the exact pending binding. Already-selected labels always take the
+existing finish-forward path, even if a fresh operation would now refuse.
+
+Do not raise the current guard to a tuned byte constant. That would hide
+this workload while leaving different roots, receipt geometry and cold work
+unpriced. Likewise, do not skip fallback slots or reclaim old generations
+based only on the prepared successor: a cut can still require the
+predecessor. A checked relocation or reuse pass can reduce the cost only
+if it keeps every selected and pinned lifetime and pays its own writes.
+The first experiment should leave the layout and publication order intact
+and expose which existing planner operations need a nonmutating quote.
+No on-media change or new write-size guarantee is proposed here.
+
+Reject the experiment if the smaller already-readable refusal loses either
+acknowledged version or changes the pending GUID, if an admitted successor
+at either measured failing geometry still refuses the durable write, or if
+the larger rebuilt control unnecessarily refuses. Repeat both missing slots,
+the matched intact control, and the blank/prefix/selected-successor cuts.
+For a refusal, check the still-mounted direct read, write refusal, and
+cold survivor. For success, check a cold writable reimport, the transfer,
+file and directory barriers, then exact cold reads and scrub. Measure
+additional walk cost and memory against the same-build path: small hosts
+must not hold a second index, and large mirrors must not pay a full-graph
+scan per batch or hold foreground read admission across an unbounded walk.
+
 ## Stop, cancellation, and ownership return
 
 - **Mounted export.** `request_shutdown` holds the unmount/secondary inventory
