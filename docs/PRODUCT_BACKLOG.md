@@ -63582,6 +63582,18 @@ The older receipt runner separately stopped at its stale selector case;
 that case was not used to qualify this change. VM run SHA-256:
 `e116288642dad301dc41477a30fa2217d70536be62ea454f343b24a65de6fae8`.
 
+**Taken — session three, clean native block recovery of split allocations.**
+Authenticate and budget a shared immutable data allocation once per leaf
+when opening an ordinary read-only block volume. Keep every extent's own
+geometry checks and recheck the full record on each demand read. The
+current walker counts and verifies the whole backing allocation for each
+split range, which can exhaust its 64 MiB walk allowance without reading
+64 MiB of distinct bodies. Prove exact key, digest and length agreement
+before reusing admission evidence and keep the existing geometry limits.
+Compare the same ordinary fragmented ublk member on `/dev/tidefs` with
+and without the fix, including cold corruption refusal and exact sparse
+bytes. This does not change writable graph accounting or the prefix fold.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
