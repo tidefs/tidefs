@@ -327,3 +327,25 @@ The grouped-page writer stays disabled.
 | Focused Linux tests | `d8178a857b698d7445b8306ed93ee3efe7b78db261b397ed30aa77a18f050ae4` |
 | Rocq check | `7b444a22aafb6a03c88f9ec521a56c4a0c798c48fd7a7059b13d36d7426d22a0` |
 | Linux test binary | `4491646ac7161e9810d4eef8a30b504859bc6007ab2f4d3a80f3553f8d673f66` |
+
+
+### Include the shared parser in native build inputs
+
+The POSIX module imports the grouped-map parser from the filesystem
+crate. The Nix source filter omitted that file. The prototype now
+includes it in the module input and tracks parser and ordinary mount
+changes in the QEMU smoke trigger. The static check found all nine
+explicit module-entrypoint imports in the filtered source.
+
+The disposable Ubuntu guest stopped before compilation: it had no
+prepared Rust kernel build tree. That failure is separate from the
+source omission. Build the unchanged module first against a prepared
+copy of the pinned Linux 7.3.8 kernel, then build the prototype and
+exercise it on a disposable mount. No native module or mounted result
+is established by this check.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Native build input fix | `c9557efca0ee5eaafd8fd5056ccbcbb32e8d6dea` |
+| Static source closure check | `c6238660ad52eec830844d1778b82b5d1b7750fea1b58a1e0a7941af786da154` |
+| Guest build refusal | `9fd81a93c2c0a6d4346e8ca31513e88065e188219c40f8a62555954b066d9d98` |
