@@ -6876,12 +6876,18 @@ advancing the write cursor or changing either filesystem root. Writable
 reopen replayed the exact overwrite, and the next destroy removed only
 the victim. This changes neither intent selection nor reclaim capacity.
 
+**Filesystem destroy checks the target's feature flags.** The Linux CLI
+previously removed a named filesystem with an unknown incompatible flag,
+both on exported media and through the mounted FUSE owner. Both paths now
+refuse unknown incompatible and read-only-compatible target flags, with or
+without `--force`, without writing the member. An unknown compatible flag
+does not block destroy. The retained roots and flag pointers survived reopen,
+and the mounted root's file stayed readable. Space reclamation is unchanged.
+
 **Taken — snajpagent a013, recover space after destroying a named filesystem.**
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
-Also check that mounted and exported destroy refuse target filesystem feature
-flags that the running build cannot write, without removing the target.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the

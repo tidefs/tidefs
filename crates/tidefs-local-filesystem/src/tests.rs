@@ -18136,13 +18136,11 @@ fn feature_flag_mount_gate_unknown_incompat_refuses_open() {
     let err = LocalFileSystem::open_with_options(&root, options())
         .expect_err("re-open with unknown incompat should fail");
     match err {
-        FileSystemError::CorruptState { reason } => {
-            assert!(
-                reason.contains("dataset feature flags refused mount"),
-                "expected feature-flags refusal reason, got: {reason}"
-            );
-        }
-        other => panic!("expected CorruptState, got {other:?}"),
+        FileSystemError::Unsupported {
+            operation: "mount filesystem",
+            reason: "dataset feature flags contain unknown incompat features",
+        } => {}
+        other => panic!("expected unsupported dataset features, got {other:?}"),
     }
     cleanup(&root);
 }

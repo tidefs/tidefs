@@ -39,6 +39,26 @@ Theorem retained_authenticated_snapshot_refuses_destroy snapshots clones :
   admits_authenticated_snapshot_state snapshots clones = false.
 Proof. destruct snapshots, clones; simpl; intuition discriminate. Qed.
 
+(* The observations describe the target dataset, not the mounted root's
+   access. None represents unreadable flags; Some false is not writable. *)
+Definition admits_destroy_feature_access (access : option bool) :=
+  match access with Some true => true | _ => false end.
+
+Definition select_destroy_with_feature_access claimed auth quiet leaf admitted recovered
+    inspected writer :=
+  select_destroy claimed auth quiet leaf admitted recovered &&
+  (admits_destroy_feature_access inspected && admits_destroy_feature_access writer).
+
+Theorem offline_destroy_requires_writable_features_in_both_views
+    claimed auth quiet leaf admitted recovered inspected writer :
+  select_destroy_with_feature_access claimed auth quiet leaf admitted recovered inspected writer = true ->
+  inspected = Some true /\ writer = Some true.
+Proof.
+  unfold select_destroy_with_feature_access, admits_destroy_feature_access.
+  destruct inspected as [[]|], writer as [[]|]; rewrite !andb_true_iff;
+    intuition discriminate.
+Qed.
+
 (* A mounted owner supplies the exclusive claim, not authentication for a
    different detached filesystem selected through the shared catalog. *)
 Theorem live_owner_still_requires_detached_authentication quiet leaf admitted recovered :

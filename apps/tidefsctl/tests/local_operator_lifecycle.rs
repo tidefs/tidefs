@@ -3879,7 +3879,7 @@ fn mount_feature_compatibility_is_resolved_before_writer_activation() {
         assert_eq!(stamp(), before);
     };
     put_feature(Some(("com.example:future_feature", FeatureClass::Incompat)));
-    assert_refused("dataset feature flags refused mount: unknown incompat features");
+    assert_refused("dataset feature flags contain unknown incompat features");
 
     #[cfg(not(feature = "data-policy"))]
     {
@@ -7832,6 +7832,136 @@ fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
         assert!(stderr.contains("logically destroyed") && stderr.contains("Pool exported"), "{stderr}");
         assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
     }
+}
+
+#[test]
+fn offline_filesystem_destroy_checks_target_feature_access() {
+    check_filesystem_destroy_target_feature_access(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_destroy_checks_target_feature_access() {
+    check_filesystem_destroy_target_feature_access(true);
+}
+
+fn check_filesystem_destroy_target_feature_access(live: bool) {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_dataset_feature_flags::FeatureFlags;
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{PoolRuntime, filesystem_object_key};
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureFlagValueV1, FeatureName};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "destroy-feature-access");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let name = pool.name.clone();
+    let member = pool.member.clone();
+    let target = |leaf: &str| format!("{name}/{leaf}");
+    let cases = [
+        ("incompat", FeatureClass::Incompat, "unknown incompat features"),
+        ("ro-compat", FeatureClass::RoCompat, "dataset features require read-only access"),
+        ("compat", FeatureClass::Compat, ""),
+    ];
+    for path in std::iter::once(name.clone()).chain(cases.iter().map(|(leaf, _, _)| target(leaf))) {
+        json(ctl().args(["filesystem", "create", &path, "--devices"]).arg(&member));
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let open = || PoolRuntime::open_block_devices(&metadata, members, &name, policy, &options).unwrap();
+    let inspect = || PoolRuntime::open_block_devices_read_only(&metadata, members, &name, policy, &options).unwrap();
+    let feature_key = |id| filesystem_object_key(id, tidefs_local_filesystem::feature_flags_roots_object_key());
+    let retained = {
+        let mut runtime = open();
+        cases.map(|(leaf, class, _)| {
+            let id = runtime.dataset_catalog().lookup(leaf).unwrap();
+            let root = *runtime.dataset_root(id).unwrap();
+            let pool = runtime.pool_mut();
+            let mut flags = FeatureFlags::new();
+            flags.insert_unchecked_for_test(
+                FeatureName::from_str("com.example:future_dataset_feature").unwrap(),
+                class,
+                FeatureFlagValueV1::Enabled,
+            );
+            let bytes = flags.stage_next_for_dataset(pool, *id.as_bytes(), &Default::default())
+                .unwrap().encode();
+            pool.sync_all().unwrap();
+            pool.put(DeviceIoClass::Data, feature_key(id), &bytes).unwrap();
+            pool.sync_all().unwrap();
+            (root, bytes)
+        })
+    };
+    let destroy = |leaf: &str, live: bool, force: bool| {
+        let mut command = ctl();
+        command.args(["filesystem", "destroy", &target(leaf)]);
+        if !live {
+            command.arg("--devices").arg(&member);
+        }
+        if force {
+            command.arg("--force");
+        }
+        command
+    };
+    if live {
+        pool.mount_again(&[]);
+        let witness = pool.mount.join("witness");
+        fs::write(&witness, b"unrelated mounted root").unwrap();
+        File::open(&witness).unwrap().sync_all().unwrap();
+    }
+
+    for (leaf, _, reason) in &cases[..2] {
+        for force in [true, false] {
+            let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+            inotify::add_watch(&watch, &member, WatchFlags::MODIFY).unwrap();
+            let output = destroy(leaf, live, force).arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{leaf}: {output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+            let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+            assert!(matches!(inotify::Reader::new(&watch, &mut buffer).next(), Err(rustix::io::Errno::WOULDBLOCK)));
+            assert_eq!(claim.exists(), live);
+        }
+    }
+
+    let receipt = json(&mut destroy("compat", live, true));
+    assert_eq!(receipt["id"], retained[2].0.dataset_id.to_string());
+    if live {
+        assert_eq!(fs::read(pool.mount.join("witness")).unwrap(), b"unrelated mounted root");
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+    }
+    let root = {
+        let runtime = inspect();
+        assert!(!runtime.dataset_catalog().contains("compat"));
+        for (reference, bytes) in &retained[..2] {
+            let id = reference.dataset_id;
+            assert_eq!(runtime.dataset_root(id), Some(reference));
+            assert_eq!(runtime.pool().get(DeviceIoClass::Data, feature_key(id)).unwrap().as_deref(), Some(bytes.as_slice()));
+        }
+        *runtime.dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID).unwrap()
+    };
+    {
+        let mut runtime = open();
+        for (reference, _) in &retained[..2] {
+            let pool = runtime.pool_mut();
+            assert!(pool.delete(DeviceIoClass::Data, feature_key(reference.dataset_id)).unwrap());
+            pool.sync_all().unwrap();
+        }
+    }
+    for ((leaf, _, _), (reference, _)) in cases.iter().zip(&retained).take(2) {
+        assert_eq!(json(&mut destroy(leaf, false, false))["id"], reference.dataset_id.to_string());
+    }
+    let runtime = inspect();
+    assert!(retained.iter().all(|(reference, _)| runtime.dataset_root(reference.dataset_id).is_none()));
+    assert_eq!(runtime.dataset_root(root.dataset_id), Some(&root));
+    assert!(!claim.exists());
 }
 
 #[test]
