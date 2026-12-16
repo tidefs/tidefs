@@ -501,6 +501,44 @@ cross-Pool capacity, or matched OpenZFS performance.
 | Kernel interrupt | `cb7afd9c3beb747215ce83b7129f80088bbba1854e51b8258ab89b7950b5d521` |
 | Rocq compile and kernel check | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |
 
+#### A clean direct read completes before selector release
+
+A real `O_DIRECT` read returned the exact 4 KiB page from a disjoint,
+committed file while `fsync()` waited on the same mount. The WRITE worker
+had written both normal selector copies and had not started the final
+barrier. The separate host READ process issued four member `pread64`
+calls: one manifest frame and its receipt, then one payload frame and
+its receipt. The Pool owner checked both pairs before replying. With
+parking disabled in the same binary, the read did not return and the
+READ worker recorded no member I/O during the hold.
+
+The READ worker received a read-only member descriptor and the existing
+import claim. The owner retained the exact open handle and physical pin.
+Corrupting the returned payload frame or killing the READ worker during
+that frame produced `EIO` without returning bytes or acknowledging the
+original write. Both cases then released the WRITE worker and recovered
+the exact files on cold reopen. The two WRITE worker cuts, owner loss,
+selector deadline and kernel interrupt also passed on this build. Those
+five regression arms did not arm a concurrent data read.
+
+This path admits one aligned 4 KiB direct read from a clean, already open
+file on an opt-in writable raw singleton. On this run it transferred
+132,682 member bytes for the 4 KiB reply. There is no throughput win or
+matched OpenZFS result here. Buffered reads, normal foreground routing,
+cross-Pool capacity, and production admission remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `12df982e997a27c3418886c9c40ceef6bc72dab6` |
+| Mounted fixture | `e3480aeb58ecbe1dc924366c60db9b89f246d8e2` |
+| Linux CLI | `cf8b8c3c8a6fd8e28ccd5d5de6c869657f0a151ebee1486bfc20908ab3626947` |
+| Linux READ and WRITE binary | `c3ceaa2efa78c4ea8c3798646d03902f035ea91efc630b7386380d591c9e2317` |
+| Paired direct read | `f8bddde6dde30505bfd4fa99cd3ea51c304fedf1128cb07db85e7212affadab1` |
+| Same-binary synchronous control | `0abcdd6aa4ebbbb8852f47595c918d0eea4321dbb2253e7d6d7be8df8fa4c3cd` |
+| Corrupt READ result | `47cc42a570692bd6405d6dfcf1a2871d346c69e004b17c09980631a7330db903` |
+| READ worker loss | `ee8fb808e201d05ee6cdb390a3ebaecf3f39ab6e82d90fda3ae7273ad19ae222` |
+| Rocq compile and kernel check | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

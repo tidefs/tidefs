@@ -21971,9 +21971,11 @@ returned exact bytes on the same mount during a held selector sync.
 The [current native receiver trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
 parks file sync without replacing the Pool publisher. It proves receiver
 progress, deadline and interrupt handling, and exact process-cut recovery.
-Next, return exact same-mount data through the distinct host READ pool
-before releasing the WRITE worker. General mutation scheduling and
-matched performance qualification remain open.
+The [paired direct read](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#a-clean-direct-read-completes-before-selector-release)
+returned exact same-mount bytes through the distinct host READ pool
+before releasing the WRITE worker. Next, demonstrate capacity shared
+across Pool processes and route ordinary foreground reads through that
+service. General mutation scheduling and matched performance remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
