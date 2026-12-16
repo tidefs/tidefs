@@ -86,6 +86,16 @@ change local filesystem capacity reporting or edit admission.
 
 ### Return a filesystem grant during an election
 
+Namespace removal and writer return have separate owners. Ordinary
+operator `umount` removes the mount. When the request loop stops, close
+its exact FUSE device without issuing a pathname-based unmount or arming
+helper auto-unmount. The mount may remain attached but disconnected.
+A mount ID sampled before `umount` is not authority for the later lookup:
+a cover can arrive after the check. Holding an exact mount descriptor
+throughout service can break ordinary `umount`. Do not rely on either
+approach. A stopped carrier may still have an unresolved edit; it may
+return only under the same queue and quorum rules as ordinary unmount.
+
 On a native FUSE mount, a stop signal interrupts the quorum wait for a
 range read, directory capture or listing, pathname lookup, attribute
 query, or ordinary file open. The interrupted request returns `EINTR`

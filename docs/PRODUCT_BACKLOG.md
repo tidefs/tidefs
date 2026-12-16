@@ -59605,6 +59605,15 @@ confirmed the original release after leader loss, both with the holder
 still running and by replaying its saved checkpoint after it was killed.
 Neither run duplicated the release, and both successors read exact bytes.
 
+**Taken — session three, stop clustered FUSE without detaching an unrelated mount.**
+Give namespace removal to the operator; let the signalled holder stop
+serving its exact FUSE channel without resolving any unmount pathname.
+Ordinary `umount` must still work while the holder is live. Check an
+idle moved mount with a replacement and a moved mount with an unresolved
+write on three Linux voters: preserve the replacement in both, confirm
+one exact idle return, and keep the unresolved grant pinned after restart.
+This does not claim automatic removal of a disconnected mount.
+
 **Open — clustered FUSE stop after a parent directory moves.** The
 [Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
 left the intended mount attached and detached a replacement at the old
