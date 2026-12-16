@@ -7260,6 +7260,16 @@ that test report zero instead of one. Private commits `31b571e412` and
 change or legacy owned cleanup. This is not a mounted coverage or
 latency result. No retirement or reuse rules changed.
 
+**Ordinary singleton FUSE writes kept the live attempt count available.**
+On both saved cut images, the instrumented private mount reported four
+tagged receipts at the start and end of the census, while the two runs
+observed 48 and 52 unrelated selections during 120 paced syncs each. The
+extra-birth control reported five and the full census still classified
+the fifth as unresolved. No raw-access or legacy-cleanup discard was
+observed. All synced data and the same-named replacement reopened exact.
+Private trace `a3a45bf989` did not test pressure relocation, an intent
+replay, or the cost of replacing the census. No deletion was authorized.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.

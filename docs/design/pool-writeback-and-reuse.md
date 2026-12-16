@@ -1944,10 +1944,15 @@ The strict singleton Pool trial passed these count checks without adding
 an on-disk record or barrier. It maintains only the total while writable;
 the covered/pending split is an observation at read-only import. Raw
 mutation, inventory change, and general owned cleanup make the trial
-summary unavailable. Trace which ordinary mounted operations cross those
-boundaries before using these counts in a mounted experiment. Even a
-current total must be reconciled with exact authenticated roles before
-it can say which receipts still depend on a historical envelope.
+summary unavailable. Ordinary singleton FUSE create and sync used the
+full-root fallback in the paced fixtures and did not hit those boundaries.
+Do not extend this result to replay or near-full relocation. For the next
+comparison, read the bounded historical and selected evidence off-owner,
+then match exact current receipts to those roles and compare the number
+of distinct matches with the total for that attempt. A mismatch or an
+unavailable summary must leave the envelope in place. Keep the queue,
+untagged debt and pending handoff checks separate: a matching tagged
+count cannot settle any of them.
 
 #### Measure detached reclaim before moving it into writer admission
 
