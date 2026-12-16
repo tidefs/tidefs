@@ -1474,3 +1474,18 @@ receiver `checks.sha256`
 `39878bb967df7a2967657d52fd92165622c87362b0c41cb3645c0e25fe213d9f`,
 and `loop-capacity-fixture/checks.sha256`
 `4ce92f66b7dd28e2db05e4a596d10a952f9b57d1b7832e6da15034465fecfd7d`.
+
+The same package passed the two-cut emulated NVMe rehearsal (guest
+process killed after the durable acknowledgement and again during
+recovery), plus both mirror owner-cut histories (blank replacement and
+partial receipt prefix). The exact-source Rocq/Coq and Verus checks,
+scheduled Kôika replay and HDL simulations passed. Neither QEMU cut
+evidence nor gateware simulation qualifies physical NVMe power loss or
+an FPGA board. Verified SHA-256 evidence manifests in the same private
+run:
+
+| Directory | SHA-256 of `checks.sha256` |
+| --- | --- |
+| `recovery` | `a03b4715b5397c061732dd3a0b4e2d5d19cda725e404334bb36b4ce330cfd951` |
+| `correspondence` | `e6e1d64100c1491c78ff329926bb5a5a1d90b3b69698091298b006685581f5f1` |
+| `mirror-rebuild` | `63ccbbdff6bc14a912f4c0f45139d649a66e1629e75824938c5f745ac14e143f` |
