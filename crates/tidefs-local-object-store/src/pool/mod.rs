@@ -487,6 +487,34 @@ pub struct OpenReplacementCandidate {
     capacity: u64,
 }
 
+/// Read-only inspection custody for a fresh missing-member candidate. No
+/// raw mutation scope or selected survivor state leaves the Pool owner.
+pub struct MissingMemberInspection {
+    owner: std::sync::Weak<RawMutationGate>,
+    pool_guid: [u8; 16],
+    survivor_guid: [u8; 16],
+    missing_guid: [u8; 16],
+    epoch: u64,
+    opened: fs::Metadata,
+    candidate: OpenReplacementCandidate,
+}
+
+/// The exact retained media that completed the ordinary blank scan.
+pub struct InspectedMissingMember {
+    job: MissingMemberInspection,
+    inspection: BlockStoreBootstrapInspection,
+}
+
+impl MissingMemberInspection {
+    pub fn inspect(mut self) -> Result<InspectedMissingMember> {
+        let file = &mut self.candidate.file;
+        let path = &self.candidate.path;
+        let capacity = self.candidate.capacity;
+        let inspection = inspect_blank_block_candidate(file, path, capacity)?;
+        Ok(InspectedMissingMember { job: self, inspection })
+    }
+}
+
 /// Receipt-backed result of replacing one present, readable Pool member.
 ///
 /// `complete` becomes true only after the replacement receipts, mounted
@@ -17457,12 +17485,117 @@ impl Pool {
         Ok(Some((file, capacity)))
     }
 
+    /// Open the fresh candidate once, before the potentially capacity-sized
+    /// read-only scan. Retry must still follow its durable lifecycle evidence.
+    pub fn open_missing_member_inspection(
+        &self,
+        missing_guid: [u8; 16],
+        config: &DeviceConfig,
+    ) -> Result<Option<MissingMemberInspection>> {
+        // A regular file has one inode to lock and restat. Leave raw
+        // devices and interrupted rebuilds on the existing admission path.
+        if config.backing != DeviceBacking::RegularFileDev || self.replacement_evidence.is_some() {
+            return Ok(None);
+        }
+        if !self.missing_member_rebuild_only || !self.read_only
+            || self.missing_member_rebuild_active || self.locked
+            || self.devices.len() != 1 || self.device_guids.len() != 1
+            || self.device_label_indices.len() != 1 || self.durable_device_guids.len() != 2
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "candidate inspection requires one recovery-only survivor",
+            });
+        }
+        let survivor = self.device_label_indices[0] as usize;
+        if self.durable_device_guids.get(survivor) != self.device_guids.first()
+            || self.durable_device_guids.get(survivor ^ 1) != Some(&missing_guid)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "candidate inspection does not match the durable missing member",
+            });
+        }
+        let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
+        let (file, capacity) = self.open_lifecycle_candidate(config, minimum_raw_capacity)?
+            .ok_or(StoreError::InvalidOptions { reason: "missing-member rebuild requires a byte-addressable candidate" })?;
+        // A cooperating creator must not reuse this medium while it is
+        // being inspected. This is custody of the retained descriptor,
+        // not an exclusive kernel claim over arbitrary block aliases.
+        #[cfg(target_os = "linux")]
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|source| StoreError::LifecycleMediaAdmission {
+                path: config.path.clone(), source: source.into(),
+            })?;
+        let opened = file.metadata().map_err(|source| StoreError::LifecycleMediaAdmission {
+            path: config.path.clone(), source,
+        })?;
+        if !opened.is_file() {
+            return Err(StoreError::InvalidOptions {
+                reason: "fresh file-backed candidate changed backing during open",
+            });
+        }
+        Ok(Some(MissingMemberInspection {
+            opened,
+            owner: Arc::downgrade(&self.raw_store_mutation_allowed),
+            pool_guid: self.pool_guid,
+            survivor_guid: self.device_guids[0],
+            missing_guid,
+            epoch: self.placement_epoch,
+            candidate: OpenReplacementCandidate { path: config.path.clone(), file, capacity },
+        }))
+    }
+
+    fn rejoin_missing_member_inspection(
+        &self,
+        inspected: InspectedMissingMember,
+        evidence: &DeviceReplacementEvidenceMarker,
+        config: &DeviceConfig,
+    ) -> Result<(fs::File, BlockStoreBootstrapInspection)> {
+        let InspectedMissingMember { job, inspection } = inspected;
+        let OpenReplacementCandidate { path, mut file, capacity } = job.candidate;
+        let reject = || StoreError::InvalidOptions { reason: "missing-member candidate inspection lost its exact recovery binding" };
+        if self.replacement_evidence.is_some() || self.devices.len() != 1
+            || self.durable_device_guids.get(evidence.device_index) != Some(&job.missing_guid)
+            || !job.owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &self.raw_store_mutation_allowed))
+            || self.device_guids.as_slice() != [job.survivor_guid]
+            || self.pool_guid != job.pool_guid || self.placement_epoch != job.epoch
+            || evidence.old_device_guid != job.missing_guid || config.path != path
+        {
+            return Err(reject());
+        }
+        let io = |source| StoreError::LifecycleMediaAdmission { path: path.clone(), source };
+        let retained = file.metadata().map_err(io)?;
+        let named = fs::metadata(&path).map_err(io)?;
+        let stamp = |meta: &fs::Metadata| {
+            (meta.dev(), meta.ino(), meta.rdev(), meta.len(),
+             meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+        };
+        if stamp(&retained) != stamp(&named) || stamp(&retained) != stamp(&job.opened)
+            || file.seek(SeekFrom::End(0)).map_err(io)? != capacity
+            || capacity < retained_byte_member(&self.devices[0])?.1
+        {
+            return Err(reject());
+        }
+        #[cfg(target_os = "linux")]
+        self.require_disjoint_lifecycle_candidate(&path, &file, capacity, None)?;
+        Ok((file, inspection))
+    }
+
     /// Rebuild one absent member from the exact authenticated survivor.
     pub fn rebuild_missing_member(
         &mut self,
         missing_device_guid: [u8; 16],
         new_config: DeviceConfig,
         options: &StoreOptions,
+    ) -> Result<DeviceReplacementResult> {
+        self.rebuild_missing_member_with_inspection(missing_device_guid, new_config, options, None)
+    }
+
+    pub fn rebuild_missing_member_with_inspection(
+        &mut self,
+        missing_device_guid: [u8; 16],
+        new_config: DeviceConfig,
+        options: &StoreOptions,
+        inspected: Option<InspectedMissingMember>,
     ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("pool rebuild missing member")?;
         if !self.missing_member_rebuild_only || !self.missing_member_rebuild_active {
@@ -17572,22 +17705,26 @@ impl Pool {
             pool_guid: self.pool_guid,
             device_guid: evidence.new_device_guid,
         };
-        let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
-        let (mut file, capacity) = self
-            .open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
-            .ok_or(StoreError::InvalidOptions {
-                reason: "missing-member rebuild requires a byte-addressable candidate",
-            })?;
         let mut new_device = if resuming {
-            open_replacement_resume_candidate(
-                &new_config,
-                options,
-                replacement_identity,
-                file,
-                capacity,
-            )?
+            if inspected.is_some() {
+                return Err(StoreError::InvalidOptions {
+                    reason: "fresh candidate inspection cannot be used for a resumed rebuild",
+                });
+            }
+            let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
+            let (file, capacity) = self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
+                .ok_or(StoreError::InvalidOptions { reason: "missing-member rebuild requires a byte-addressable candidate" })?;
+            open_replacement_resume_candidate(&new_config, options, replacement_identity, file, capacity)?
         } else {
-            let inspection = inspect_blank_block_candidate(&mut file, &new_config, capacity)?;
+            let (file, inspection) = if let Some(inspected) = inspected {
+                self.rejoin_missing_member_inspection(inspected, &evidence, &new_config)?
+            } else {
+                let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
+                let (mut file, capacity) = self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
+                    .ok_or(StoreError::InvalidOptions { reason: "missing-member rebuild requires a byte-addressable candidate" })?;
+                let inspection = inspect_blank_block_candidate(&mut file, &new_config.path, capacity)?;
+                (file, inspection)
+            };
             self.persist_replacement_evidence_in_labels(&evidence)?;
             self.replacement_evidence = Some(evidence.clone());
             self.set_receipt_generation_authority_state(
@@ -18027,7 +18164,7 @@ impl Pool {
                 capacity,
             )?,
             Some((mut file, capacity)) => {
-                let inspection = inspect_blank_block_candidate(&mut file, &new_config, capacity)?;
+                let inspection = inspect_blank_block_candidate(&mut file, &new_config.path, capacity)?;
                 self.persist_replacement_evidence_in_labels(&replacement_evidence)?;
                 self.replacement_evidence = Some(replacement_evidence.clone());
                 self.set_receipt_generation_authority_state(
@@ -21971,11 +22108,10 @@ fn retained_byte_member(device: &Device) -> Result<(&fs::File, u64)> {
 
 fn inspect_blank_block_candidate(
     file: &mut fs::File,
-    config: &DeviceConfig,
+    path: &Path,
     capacity: u64,
 ) -> Result<crate::store::BlockStoreBootstrapInspection> {
-    let inspection =
-        LocalObjectStore::inspect_open_block_device_bootstrap(file, &config.path, capacity)?;
+    let inspection = LocalObjectStore::inspect_open_block_device_bootstrap(file, path, capacity)?;
     if inspection.identity.is_some() || inspection.record.is_some() {
         return Err(StoreError::InvalidOptions {
             reason: "replacement candidate is not blank",
@@ -22046,7 +22182,7 @@ fn open_replacement_resume_candidate(
     ) {
         Ok(device) => device,
         Err(existing_error) => {
-            let Ok(inspection) = inspect_blank_block_candidate(&mut file, config, capacity) else {
+            let Ok(inspection) = inspect_blank_block_candidate(&mut file, &config.path, capacity) else {
                 return Err(existing_error);
             };
             return open_preflighted_block_candidate(config, options, identity, file, &inspection);
@@ -24548,7 +24684,7 @@ mod tests {
             .open_lifecycle_candidate(&replacement_config, minimum_raw_capacity)
             .expect("open repaired candidate on separate media")
             .expect("byte-addressable candidate");
-        inspect_blank_block_candidate(&mut file, &replacement_config, capacity)
+        inspect_blank_block_candidate(&mut file, &replacement_config.path, capacity)
             .expect("preflight repaired blank candidate");
         drop(file);
         let candidate_before_evidence =

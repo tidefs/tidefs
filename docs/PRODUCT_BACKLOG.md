@@ -36613,9 +36613,11 @@ checks correspondence, not electrical loss or execution on an FPGA.
 The installed `220dd99e4` bundle reproduces a copy-long read stall. The
 [foreground fixture](../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
 rejects that baseline while verifying the cold successor and retained
-snapshot. The next slice is the [owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
-for the exact two-member, recovery-only FUSE carrier. Keep namespace writes
-refused until the verified successor is durably published and reimported.
+snapshot. Fresh regular-file admission now serves the survivor during the
+blank scan and refuses a substituted candidate before writing either member.
+The [remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
+must preserve reads during candidate copy, receipt publication and root
+reconciliation. Namespace writes stay refused until writable reimport.
 Near-full and matched-reference measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's

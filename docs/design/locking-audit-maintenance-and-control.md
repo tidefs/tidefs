@@ -47,7 +47,21 @@ not help. The [foreground fixture](../../validation/missing-mirror-rebuild/READM
 shows that holding just the rebuild caller after a candidate sync blocks an
 already-open FUSE read on an otherwise idle memory-backed lab.
 
-Keep one fenced lifecycle permit for the operation. Separate the selected
+The fresh regular-file candidate's blank scan is a distinct, read-only
+phase. The topology guard still excludes another mounted topology change,
+but the scan retains only the opened candidate descriptor; the selected
+survivor and the mutation capability stay with the owner. The file lock
+excludes a cooperating creator. At rejoin, verify the live fence, owner
+instance, predecessor roster and epoch, the named inode and retained file
+stamp, capacity and nonoverlap. Then run the existing root authentication,
+pending-label publication and recovery protocol before writing the candidate.
+This assumes managed, cooperating file custody; neither an advisory lock nor
+an inode stamp protects against arbitrary writes to the underlying device.
+Raw block candidates and interrupted replacements are not detached by this
+step.
+
+For the remaining copy and cutover, keep one fenced lifecycle permit.
+Separate the selected
 read view from candidate preparation and reserve bounded work for each:
 
 1. Under the owner, bind the job to the Pool, original roster and canonical
@@ -77,7 +91,7 @@ read view from candidate preparation and reserve bounded work for each:
    from the previous process's completion queue. Use the existing publisher
    direction rather than add another selection mechanism.
 
-The first implementation slice must pass the candidate-sync hold with exact
+The copy-phase implementation must pass the candidate-sync hold with exact
 FUSE read progress, both existing blank/prefix cut rows, wrong-target refusal
 without extra media changes, and exact snapshot/live/first durable-write
 readback after cold reopen. Extend the hold to a fresh open and a read through

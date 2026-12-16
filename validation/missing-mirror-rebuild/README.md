@@ -55,6 +55,22 @@ I/O. A pre-opened foreground read enters during the hold. `--require-progress`
 rejects a run with no exact read returned before release, even if all later
 recovery checks pass. The 250 ms hold is a diagnostic window, not an SLO.
 
+Use `--hold-scan --require-progress` instead of `--hold` to pause the
+full blank-file inspection before the rebuild makes any media changes.
+This arm also opens the mounted file during the hold and checks bytes.
+Repeat with `--swap-candidate` and a fresh log directory: it substitutes
+an equally sized blank file, requires refusal before lifecycle selection,
+and checks the complete survivor, original candidate and substitute images.
+
+At the same unoptimized build profile on VM102, the unchanged `f3601c48c`
+completed zero reads during a 252 ms blank-scan hold. The change completed
+125 exact reads in that window. Both owner cuts and the swap refusal passed.
+With no artificial hold, the longest read in each of three loaded rebuilds
+fell from 1.518–1.530 s to 0.961–0.968 s. Time to a durable write after
+writable reimport remained 1.847–1.853 s across both builds. These
+measurements isolate blank-scan contention; they do not establish progress
+while candidate sync or root publication is held.
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single

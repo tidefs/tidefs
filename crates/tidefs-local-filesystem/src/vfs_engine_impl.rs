@@ -4796,13 +4796,24 @@ impl SharedPoolDatasetOwner {
             }
         }
 
-        let mut fs = self.borrow_mut();
-        let result = match fs
-            .complete_mounted_missing_member_rebuild(missing_device_guid, &new_device_path)
-        {
+        let result = (|| {
+            let inspection = {
+                let fs = self.borrow();
+                fs.ensure_mounted_fence("inspect missing-member candidate")?;
+                let config = fs.missing_member_candidate_config(&new_device_path)?;
+                fs.store.pool().open_missing_member_inspection(missing_device_guid, &config)?
+            };
+            // No Pool authority is writable here. A fresh open or an existing
+            // FUSE handle can still read the selected survivor during the scan.
+            let inspected = inspection.map(|inspection| inspection.inspect()).transpose()?;
+            self.borrow_mut().complete_mounted_missing_member_rebuild(
+                missing_device_guid, &new_device_path, inspected,
+            )
+        })();
+        let result = match result {
             Ok(result) => result,
             Err(err) => {
-                let evidence = fs.store.pool().device_replacement_result();
+                let evidence = self.borrow().store.pool().device_replacement_result();
                 return refusal(
                     1,
                     format!(
@@ -5208,6 +5219,7 @@ impl PoolDatasetOwner {
         &mut self,
         missing_device_guid: [u8; 16],
         new_device_path: &std::path::Path,
+        inspected: Option<tidefs_local_object_store::pool::InspectedMissingMember>,
     ) -> crate::Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
         if !self.filesystem.recovery_policy.allows_device_rebuild()
             || !self.store.pool().is_read_only()
@@ -5217,45 +5229,20 @@ impl PoolDatasetOwner {
                 reason: "missing-member rebuild requires an explicit recovery-only owner",
             });
         }
+        self.ensure_mounted_fence("rebuild missing mounted Pool member")?;
         let mut root_authority =
             self.ensure_device_lifecycle_root_authority("rebuild missing mounted Pool member")?;
-        let survivor_config = self.store.pool().config().devices.first().cloned().ok_or(
-            FileSystemError::Unsupported {
-                operation: "rebuild missing mounted Pool member",
-                reason: "recovery-only Pool has no surviving member configuration",
-            },
-        )?;
-        if !matches!(
-            survivor_config.kind,
-            tidefs_local_object_store::DeviceKind::Block { .. }
-        ) {
-            return Err(FileSystemError::Unsupported {
-                operation: "rebuild missing mounted Pool member",
-                reason: "missing-member rebuild supports only byte-addressable Pool members",
-            });
-        }
-        let replacement_backing = Self::byte_addressable_device_backing(new_device_path)?;
-        if replacement_backing != survivor_config.backing {
-            return Err(FileSystemError::Unsupported {
-                operation: "rebuild missing mounted Pool member",
-                reason: "missing-member rebuild candidate backing does not match the survivor",
-            });
-        }
-        let mut replacement_config = survivor_config;
-        replacement_config.path = new_device_path.to_path_buf();
-        replacement_config.backing = replacement_backing;
-        replacement_config.kind = tidefs_local_object_store::DeviceKind::Block {
-            path: new_device_path.to_path_buf(),
-        };
+        let replacement_config = self.missing_member_candidate_config(new_device_path)?;
 
         self.store
             .pool_mut()
             .begin_missing_member_rebuild_mutation()?;
         let outcome = (|| {
-            let preparation = self.store.pool_mut().rebuild_missing_member(
+            let preparation = self.store.pool_mut().rebuild_missing_member_with_inspection(
                 missing_device_guid,
                 replacement_config,
                 &tidefs_local_object_store::StoreOptions::default(),
+                inspected,
             );
 
             // Evidence is deliberately durable before candidate mutation. If
@@ -5296,6 +5283,41 @@ impl PoolDatasetOwner {
         })();
         self.store.pool_mut().end_missing_member_rebuild_mutation();
         outcome
+    }
+
+    fn missing_member_candidate_config(
+        &self,
+        new_device_path: &std::path::Path,
+    ) -> crate::Result<tidefs_local_object_store::DeviceConfig> {
+        let survivor_config = self.store.pool().config().devices.first().cloned().ok_or(
+            FileSystemError::Unsupported {
+                operation: "rebuild missing mounted Pool member",
+                reason: "recovery-only Pool has no surviving member configuration",
+            },
+        )?;
+        if !matches!(
+            survivor_config.kind,
+            tidefs_local_object_store::DeviceKind::Block { .. }
+        ) {
+            return Err(FileSystemError::Unsupported {
+                operation: "rebuild missing mounted Pool member",
+                reason: "missing-member rebuild supports only byte-addressable Pool members",
+            });
+        }
+        let replacement_backing = Self::byte_addressable_device_backing(new_device_path)?;
+        if replacement_backing != survivor_config.backing {
+            return Err(FileSystemError::Unsupported {
+                operation: "rebuild missing mounted Pool member",
+                reason: "missing-member rebuild candidate backing does not match the survivor",
+            });
+        }
+        let mut replacement_config = survivor_config;
+        replacement_config.path = new_device_path.to_path_buf();
+        replacement_config.backing = replacement_backing;
+        replacement_config.kind = tidefs_local_object_store::DeviceKind::Block {
+            path: new_device_path.to_path_buf(),
+        };
+        Ok(replacement_config)
     }
 
     fn ensure_device_lifecycle_root_authority(

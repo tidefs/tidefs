@@ -11,6 +11,26 @@
 #include <string.h>
 #include <unistd.h>
 
+static void hold_caller(const char *gate) {
+    /* The FIFO handshake proves the caller reached the hold. Only this
+       thread waits for one byte; release neither fsyncs nor writes a member. */
+    int handoff = open(gate, O_RDONLY | O_CLOEXEC);
+    if (handoff < 0) _exit(192);
+    char byte;
+    ssize_t n;
+    do { n = read(handoff, &byte, 1); } while (n < 0 && errno == EINTR);
+    if (n != 1 || byte != 'R' || close(handoff)) _exit(193);
+}
+
+static int is_candidate(int fd, const char *path) {
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, actual, sizeof actual - 1);
+    if (n < 0) return 0;
+    actual[n] = '\0';
+    return strcmp(path, actual) == 0;
+}
+
 int fsync(int fd) {
     static _Atomic unsigned int candidate_syncs;
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
@@ -19,21 +39,25 @@ int fsync(int fd) {
     if (result) return result;
     const char *path = getenv("TIDEFS_TEST_HOLD_CANDIDATE");
     const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
-    if (!path || !gate) return result;
-    char link[64], actual[PATH_MAX];
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    ssize_t n = readlink(link, actual, sizeof actual - 1);
-    if (n < 0) return result;
-    actual[n] = '\0';
-    if (strcmp(path, actual) || atomic_fetch_add(&candidate_syncs, 1) != 15)
-        return result;
+    if (!path || !gate || getenv("TIDEFS_TEST_HOLD_SCAN") || !is_candidate(fd, path)
+        || atomic_fetch_add(&candidate_syncs, 1) != 15) return result;
 
-    /* The FIFO handshake proves the caller reached the hold. Only this
-       thread waits for one byte; release neither fsyncs nor writes a member. */
-    int handoff = open(gate, O_RDONLY | O_CLOEXEC);
-    if (handoff < 0) _exit(192);
-    char byte;
-    do { n = read(handoff, &byte, 1); } while (n < 0 && errno == EINTR);
-    if (n != 1 || byte != 'R' || close(handoff)) _exit(193);
+    hold_caller(gate);
+    return result;
+}
+
+/* The complete blank scan uses 64 KiB reads. Past 16 MiB this cannot be
+   format-header I/O; no bootstrap or label publication has happened yet. */
+ssize_t read(int fd, void *buf, size_t count) {
+    static _Atomic unsigned int scan_held;
+    ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
+    if (!real_read) _exit(191);
+    ssize_t result = real_read(fd, buf, count);
+    if (result != 65536 || count != 65536 || !getenv("TIDEFS_TEST_HOLD_SCAN")) return result;
+    const char *path = getenv("TIDEFS_TEST_HOLD_CANDIDATE");
+    const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
+    if (path && gate && is_candidate(fd, path) && lseek(fd, 0, SEEK_CUR) >= 16 * 1024 * 1024
+        && !atomic_exchange(&scan_held, 1))
+        hold_caller(gate);
     return result;
 }

@@ -346,3 +346,54 @@ Print Assumptions held_predecessor_cannot_be_retired.
 Print Assumptions publication_preserves_an_admitted_source.
 Print Assumptions reset_cannot_join_a_volatile_completion.
 End DetachedCandidateBatch.
+
+(* Fresh file-backed inspection alone writes no authority. The opaque
+   inspected descriptor is joined by owner, roster and file identity; the
+   exact file stamp abstracts freshness under cooperative file custody. *)
+Module DetachedBlankInspection.
+Record Binding := binding {
+  owner_instance : nat;
+  predecessor_roster : nat;
+  retained_inode : nat;
+  inode_stamp : nat
+}.
+Definition binding_eq (a b : Binding) : bool :=
+  (owner_instance a =? owner_instance b) &&
+  (predecessor_roster a =? predecessor_roster b) &&
+  (retained_inode a =? retained_inode b) &&
+  (inode_stamp a =? inode_stamp b).
+
+Definition scan_result (b : Binding) (blank : bool) :=
+  if blank then Some b else None.
+Definition admit (expected : Binding) (scanned : option Binding)
+    (mounted_fence_open fresh : bool) :=
+  match scanned with
+  | Some b => binding_eq b expected && mounted_fence_open && fresh
+  | None => false
+  end.
+
+Theorem admitted_inspection_has_exact_binding expected scanned open fresh :
+  admit expected scanned open fresh = true ->
+  scanned = Some expected /\ open = true /\ fresh = true.
+Proof.
+  unfold admit.
+  destruct scanned as [actual|]; try discriminate.
+  intros H. apply andb_true_iff in H as [H Hfresh].
+  apply andb_true_iff in H as [H Hopen].
+  destruct actual as [o r i s], expected as [O R I S].
+  unfold binding_eq in H. simpl in H.
+  apply andb_true_iff in H as [H Hs].
+  apply andb_true_iff in H as [H Hi].
+  apply andb_true_iff in H as [Ho Hr].
+  apply Nat.eqb_eq in Ho, Hr, Hi, Hs. subst. auto.
+Qed.
+
+Corollary swapped_inode_cannot_admit expected inspected open fresh :
+  retained_inode expected <> retained_inode inspected ->
+  admit expected (Some inspected) open fresh = false.
+Proof.
+  intro H. destruct (admit expected (Some inspected) open fresh) eqn:E; auto.
+  apply admitted_inspection_has_exact_binding in E as [same _].
+  injection same as equal. subst. exfalso. apply H. reflexivity.
+Qed.
+End DetachedBlankInspection.

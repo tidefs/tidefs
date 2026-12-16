@@ -20,10 +20,17 @@ p.add_argument('cli', type=Path)
 p.add_argument('scratch', type=Path)
 p.add_argument('log', type=Path)
 p.add_argument('--hold', action='store_true', help="hold one rebuild thread after the 16th candidate fsync")
+p.add_argument('--hold-scan', action='store_true', help="hold the complete blank candidate admission scan")
+p.add_argument('--swap-candidate', action='store_true', help="substitute a different file while its candidate scan is held")
 p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
 a = p.parse_args()
-if a.require_progress and not a.hold:
-    p.error('--require-progress needs --hold')
+if a.hold_scan and a.hold:
+    p.error('choose exactly one held phase')
+if a.swap_candidate and not a.hold_scan:
+    p.error('--swap-candidate requires --hold-scan')
+if a.require_progress and not (a.hold or a.hold_scan):
+    p.error('--require-progress requires a held phase')
+a.hold = a.hold or a.hold_scan
 if not __debug__:
     p.error('run without -O: assertions perform and verify real I/O')
 cli = a.cli.resolve(strict=True)
@@ -88,6 +95,8 @@ def measure(idx, loaded):
                 if a.hold and '--rebuild-only' in flags:
                     env = dict(ENV, LD_PRELOAD=str(shim), TIDEFS_TEST_HOLD_FIFO=str(gate),
                                TIDEFS_TEST_HOLD_CANDIDATE=str(replacement))
+                    if a.hold_scan:
+                        env['TIDEFS_TEST_HOLD_SCAN'] = '1'
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
                                   *flags, '--devices', *members], env=env, stdin=sp.DEVNULL,
                                  stdout=out, stderr=sp.STDOUT)
@@ -121,7 +130,7 @@ def measure(idx, loaded):
                 fd = os.open(mnt / 'payload', os.O_RDONLY)
                 try:
                     ready.set()
-                    assert start_reads.wait(30), 'rebuild never reached the candidate sync'
+                    assert start_reads.wait(30), 'rebuild never reached the held candidate operation'
                     if stop.is_set():
                         return
                     scheduled = scheduled_start
@@ -133,6 +142,9 @@ def measure(idx, loaded):
                         entered = now()
                         if entered_gate:
                             entered_gate.set()
+                            if a.hold_scan:
+                                with (mnt / 'payload').open('rb', buffering=0) as opened:
+                                    assert opened.read(16384) == DATA[:16384]
                         actual = os.pread(fd, 16384, offset)
                         returned = now()
                         assert actual == DATA[offset:offset+16384], offset
@@ -178,11 +190,18 @@ def measure(idx, loaded):
             if loaded and not a.hold:
                 scheduled_start = now() + PERIOD
                 start_reads.set()
+            def media_digest(path):
+                with path.open('rb') as f:
+                    return hashlib.file_digest(f, 'sha256').digest()
+
+            if a.swap_candidate:
+                before = [media_digest(survivor), media_digest(replacement)]
+                displaced = row / 'displaced'
             begin = now()
             hold_begin = hold_released = None
             rebuild = sp.Popen(request, env=ENV, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
             if a.hold:
-                # Nonblocking FIFO open succeeds only after the actual fsync caller
+                # Nonblocking FIFO open succeeds only after the actual candidate caller
                 # enters the handoff. No process-wide stop or artificial read delay.
                 deadline = time.monotonic() + 10
                 while True:
@@ -200,6 +219,10 @@ def measure(idx, loaded):
                     try:
                         assert entered.wait(5) and not failure, failure
                         time.sleep(.25)
+                        if a.swap_candidate:
+                            replacement.rename(displaced)
+                            with replacement.open('xb') as f:
+                                f.truncate(128 * 2**20)
                     finally:
                         hold_released = now()
                         assert release_file.write(b'R') == 1
@@ -208,6 +231,19 @@ def measure(idx, loaded):
             stop.set()
             with run_log.open('a') as f:
                 print(request[1:], rebuild.returncode, stdout, stderr, sep='\n', file=f)
+            if a.swap_candidate:
+                assert rebuild.returncode != 0 and 'lost its exact recovery binding' in stdout + stderr, (stdout, stderr)
+                worker.join(20)
+                assert not worker.is_alive() and not failure, failure
+                assert any(hold_begin <= t < hold_released for _, _, t in reads)
+                status = json.loads(ctl('device', 'status', pool, '--json'))
+                assert status.get('replacement') is None, status
+                assert before == [media_digest(survivor), media_digest(replacement)]
+                assert media_digest(displaced) == before[1]
+                assert (mnt/'payload').read_bytes() == DATA
+                print('swapped candidate refused unchanged; no lifecycle selection', flush=True)
+                export()
+                return
             assert rebuild.returncode == 0, (stdout, stderr)
             outcome = json.loads(stdout)
             if worker:

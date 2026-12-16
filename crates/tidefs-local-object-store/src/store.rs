@@ -13893,7 +13893,7 @@ impl LocalObjectStore {
         let plan = RawCheckpointPlan {
             transition, projected, index, retained_retirements, mirror_omissions,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
-            copies: vec![(from, to)], online: true, replay_unselected_tail: false,
+            copies: vec![(from, to)], verify_live_predecessor: true, replay_unselected_tail: false,
             epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         };
