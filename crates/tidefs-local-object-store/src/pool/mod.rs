@@ -5317,7 +5317,7 @@ pub enum RawNamedHistoryPressure {
     Bytes,
     MountedMirror,
     CompleteRoster,
-    SingletonPublishedRelease,
+    SingletonIdleNamedVolume,
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
@@ -19492,6 +19492,12 @@ impl Pool {
         self.raw_checkpoint_roster_ready() && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
+    /// Writable startup can schedule an idle history check from the
+    /// selected geometry. This does not grant checkpoint or reuse authority.
+    pub fn has_fragmented_raw_idle_window(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.devices[0].store().raw_idle_window_is_fragmented()
+    }
+
     pub fn raw_idle_consolidation_due(&self) -> bool {
         self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
             && self.pending_deletions.is_empty() && self.devices[0].store().raw_idle_consolidation_due()
@@ -19522,13 +19528,13 @@ impl Pool {
         self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::CompleteRoster).is_some()
     }
 
-    pub fn has_raw_published_release_checkpoint_work(&self, limit: usize) -> bool {
-        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::SingletonPublishedRelease).is_some()
+    pub fn has_raw_idle_named_volume_checkpoint_work(&self, limit: usize) -> bool {
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::SingletonIdleNamedVolume).is_some()
     }
 
     fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
         let members = match pressure {
-            RawNamedHistoryPressure::CompleteRoster | RawNamedHistoryPressure::SingletonPublishedRelease
+            RawNamedHistoryPressure::CompleteRoster | RawNamedHistoryPressure::SingletonIdleNamedVolume
                 if self.has_single_raw_checkpoint_inventory() => 1,
             RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::CompleteRoster
                 if self.has_complete_raw_protection_mirror() => 2,
@@ -19549,7 +19555,7 @@ impl Pool {
         let inventory = (self.placement_epoch, epochs);
         let attempt = RawBirthCheckpointAttempt { inventory, births };
         let due = match pressure {
-            RawNamedHistoryPressure::SingletonPublishedRelease => (2..=limit).contains(&births)
+            RawNamedHistoryPressure::SingletonIdleNamedVolume => (2..=limit).contains(&births)
                 && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
                     last.inventory != attempt.inventory || last.births < births
                 }),

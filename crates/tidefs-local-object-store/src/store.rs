@@ -11007,15 +11007,21 @@ impl LocalObjectStore {
             && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
     }
 
-    /// A fragmented checkpoint can strand large released ranges even at
-    /// idle. This constant-work hint deliberately ignores internal rows;
-    /// the planner bounds the exact framed set before moving any of them.
-    pub(crate) fn raw_idle_consolidation_due(&self) -> bool {
+    /// The selected window leaves room outside it for an idle repack.
+    /// This is a geometry hint; the planner must still prove an exact fit.
+    pub(crate) fn raw_idle_window_is_fragmented(&self) -> bool {
         self.raw_span.is_some_and(|span| {
             span.epoch() != 0 && span.held_workspace().is_none()
                 && self.capacity_bytes().saturating_sub(span.end - span.start)
                     >= 4 * raw_span::TARGET
-        }) && self.stats_live_bytes <= raw_span::TARGET
+        })
+    }
+
+    /// A fragmented checkpoint can strand large released ranges even at
+    /// idle. This constant-work hint deliberately ignores internal rows;
+    /// the planner bounds the exact framed set before moving any of them.
+    pub(crate) fn raw_idle_consolidation_due(&self) -> bool {
+        self.raw_idle_window_is_fragmented() && self.stats_live_bytes <= raw_span::TARGET
             && !self.raw_read_pins_active()
             && self.raw_checkpoint_authority_ready()
             && self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent)

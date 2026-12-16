@@ -728,7 +728,7 @@ pub struct PoolRuntime {
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
     ingest_startup_root: Option<IngestStartupRootIdentity>,
-    published_volume_discard: bool,
+    named_volume_retirement_pending: bool,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
@@ -803,6 +803,15 @@ impl PoolRuntime {
         }
         let canonical_root_len = encode_pool_root(&root).len() as u64;
         let root_price = pool.data_object_append_cost(canonical_root_len)?;
+        // A crash can lose the owner's discard hint after a successful
+        // sync. Try the same authenticated retirement on the recovered
+        // history if a bounded window can still strand named payloads.
+        let named_volume_retirement_pending = !pool.is_read_only() && !pool.is_offline_rebake()
+            && ingest_startup_root.is_none()
+            && root.replicated_volume.is_none()
+            && root.file_reservations.total == 0
+            && root.dataset_roots.values().any(|reference| reference.kind == DatasetRootKind::Volume)
+            && pool.has_fragmented_raw_idle_window();
         let mut runtime = Self {
             committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
@@ -819,7 +828,7 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::new(PendingPayload::new(root_price)),
-            published_volume_discard: false,
+            named_volume_retirement_pending,
             standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
@@ -3673,21 +3682,21 @@ impl PoolRuntime {
             && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due()
     }
 
-    pub fn has_published_volume_discard_work(&self) -> bool {
-        self.published_volume_discard && self.has_quiescent_raw_singleton_without_file_grants()
-            && self.pool.has_raw_published_release_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
+    pub fn has_idle_named_volume_retirement_work(&self) -> bool {
+        self.named_volume_retirement_pending && self.has_quiescent_raw_singleton_without_file_grants()
+            && self.pool.has_raw_idle_named_volume_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
     }
 
-    /// The hint comes only from a successfully published discard. It does
-    /// not nominate any key; the same authenticated retirement walk must
-    /// protect current roots, held readers and snapshots before selection.
-    pub fn checkpoint_published_volume_discards(&mut self) -> Result<u64> {
-        if !self.has_published_volume_discard_work() { return Ok(0); }
+    /// A successful discard or a recovered fragmented window can schedule
+    /// the same check. Neither nominates a key; authenticated history must
+    /// still protect current roots, held readers and snapshots.
+    pub fn checkpoint_idle_named_volume_retirement(&mut self) -> Result<u64> {
+        if !self.has_idle_named_volume_retirement_work() { return Ok(0); }
         let (bytes, _) = self.checkpoint_raw_retirement(
-            None, &[], |_, _| false, volume_retirement::CheckpointCaller::PublishedDiscard,
+            None, &[], |_, _| false, volume_retirement::CheckpointCaller::IdleNamedVolume,
         )?;
         if bytes != 0 {
-            self.published_volume_discard = false;
+            self.named_volume_retirement_pending = false;
         }
         Ok(bytes)
     }
@@ -3856,7 +3865,7 @@ impl PoolRuntime {
         if self.standalone_turn.closed() {
             return Ok(());
         }
-        if self.checkpoint_published_volume_discards()? == 0 {
+        if self.checkpoint_idle_named_volume_retirement()? == 0 {
             self.checkpoint_standalone_raw_retirement()?;
             self.consolidate_raw_idle_window()?;
         }
@@ -8052,7 +8061,7 @@ impl PoolVolume {
     }
 
     fn accept_dirty_successor(&mut self, runtime: &mut PoolRuntime, root: VolumeRoot, reference: DatasetRootRef) {
-        runtime.published_volume_discard |= std::mem::take(&mut self.staged_discard);
+        runtime.named_volume_retirement_pending |= std::mem::take(&mut self.staged_discard);
         self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);
