@@ -1763,6 +1763,16 @@ per row within its existing 1 MiB budget. A reissued receipt still does
 not inherit that authority. This does not discover untagged abandoned
 writes and leaves Zstd and dedup redirects outside the trial.
 
+A 257-chunk file showed that the original 256-row cutoff could reject a
+valid inline envelope before checking any birth. The private follow-up
+admits up to 512 rows, with separate encoded-size limits for the manifest
+and descriptor. It keeps the 1 MiB wave budget and the same exact receipt
+and owner-side witness checks. The larger fixture selected 256 subjects
+and preserved the one renewed receipt. It also spent about 205 ms in a
+single owner-held plan publication. Do not treat a larger cap as the path
+to paged manifests: compare smaller independently funded publications
+before retaining a much larger witness set.
+
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
 two for the envelope. Before selecting a plan, the worker compares the

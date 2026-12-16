@@ -481,6 +481,15 @@ descriptor and unrelated control. The plain-chunk and stale-descriptor
 tests also passed. This did not measure mounted refill or establish
 ownership of writes outside the signed descriptor.
 
+The private inline-size trial (`7c5d50d589`, `ea240b69d4`) used a 257-chunk
+file on a 128 MiB regular member. The original worker selected no plan;
+the candidate retired the 256 unchanged pairs, preserving the
+byte-identical replacement receipt, retired root, descriptor and control
+after cold reopen. All four focused worker tests passed. The larger
+fixture's plan turn took 205 ms. This is one file-backed timing, not
+mounted foreground p95 or evidence of reusable bytes. Paged manifests
+remain outside the trial.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
