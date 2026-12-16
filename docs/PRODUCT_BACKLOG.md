@@ -56434,6 +56434,18 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
+**Taken — session three, fund metadata-only discard on the full raw singleton.**
+On VM 104, ordinary named ublk filled 252,968,960 bytes on a 256 MiB
+member. Standalone and FUSE-owned ublk synced fourteen 256 KiB discards,
+then refused the next at offset 3,932,160. Check the exact remaining leaf
+rows and the Pool credit for publishing them. Keep the existing recovery
+reserve and do not count old payload bytes before verified retirement.
+The same descriptor must complete discard and refill without losing the
+mapped guard. Kill the owner and verify every block through a fresh
+attachment. A narrower quote that still leaves a repeat refusal does
+not close this gate. This is ordinary raw discard (not zeroout with
+mappings retained, mirror retirement, or pack discard).
+
 **Standalone ublk zeroout and discard can verify committed leaves outside the Pool lock up to 1 MiB.**
 On Linux, a sibling write synced during the held leaf read for each single
 1 MiB request; the baseline waited. A damaged leaf returned `EIO` without
