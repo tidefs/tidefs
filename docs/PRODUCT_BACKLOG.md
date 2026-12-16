@@ -36913,6 +36913,27 @@ The private QA archive `cold-mirror-open-reclaim-d5bace9c507a0a7764fc6f0351c99c6
 contains the probe and log (`baseline.sha256` SHA-256
 `b4afb9dbf031024c5cf962a3a89a1dcfddf5405c0523538810febe6adedfdcb6`).
 
+Writable reopen on a complete mirror now takes the bounded mounted
+release route when a file grant is selected. Unfunded work and incomplete
+protection scans leave the cursor selected; they do not retry an unpriced
+serial deletion. The tight-tail regression kept both frontiers and the
+credit unchanged. The room-rich control retired all four objects while
+preserving the grant floor. Mounted FUSE/ublk release and a VM cut after
+the first member's retirement sync both passed exact cold readback.
+The QA archive's `candidate/verified-reclaim.sha256` SHA-256 is
+`a1cfbbe567137b5881a849214b32a1d621a894e11c2d0e2b47dac8fe52834927`.
+
+The separate `--mirror-grant-cut --mirror-grant-rebuild` gate remains
+open. Exact installed `8152fcb64` reproduced a refusal after copying and
+verifying all 1,732 objects on the 96 MiB replacement. The successor was
+not committed. A development run that did select the successor later
+missed the second file-sync marker; the intact development control
+recovered and spent both grants. Reproduce the rebuilt case with console
+capture and account for what each member can still publish after copy;
+keep the refusal and the post-selection cases distinct. The exact
+baseline evidence is in `grant-comparison/exact-baseline.sha256`
+(SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
+
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix
 cut. It refused the wrong target, resumed the same replacement and

@@ -4012,7 +4012,9 @@ impl PoolRuntime {
         if self.root.volume_reclaim_cursors.is_empty() || self.pending_payload.total() != 0 {
             return outcome;
         }
-        if self.pool.has_single_raw_checkpoint_inventory() {
+        if self.pool.has_single_raw_checkpoint_inventory()
+            || (self.root.file_reservations.total != 0 && self.pool.has_complete_raw_protection_mirror())
+        {
             // Share the mounted batch, including its cursor and grant quote.
             // Once it has a bounded protection graph, refusal leaves the
             // plan pending. Do not retry with an unpriced serial deletion.
@@ -12147,6 +12149,91 @@ mod tests {
             assert!(owner.pool.get(DeviceIoClass::Data, key).unwrap().is_none());
         }
         println!("cold Data credit {credit} versus held floor {floor}; reclaim waited for release");
+    }
+
+    #[test]
+    fn mirror_open_preserves_selected_file_grant_during_volume_reclaim() {
+        for (extra, funded) in [(1024, false), (24_576, false), (512 << 10, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+            for image in &images {
+                OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                    .set_len(16 << 20).unwrap();
+            }
+            let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+            let opts = StoreOptions::default();
+            let mut owner = PoolRuntime::open_block_devices(dir.path(), &images, "tank", policy, &opts).unwrap();
+            assert!(owner.pool.has_complete_raw_protection_mirror());
+            const GRANT: u64 = 4 << 20;
+            owner.create_dataset_with_root(
+                "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+            ).unwrap();
+            owner.publish_metadata_with_roots(&[DatasetRootUpdate {
+                dataset_id: ROOT_DATASET_ID,
+                kind: DatasetRootKind::Filesystem,
+                semantic_generation: 2,
+                bytes: b"grant",
+                unwritten_bytes: GRANT,
+            }]).unwrap();
+            for (name, value) in [("released", 43), ("retained", 44)] {
+                create_volume(&mut owner, name, value);
+                let mut vol = owner.open_volume(name).unwrap();
+                vol.write_blocks(&owner, 0, &[value; 4096]).unwrap();
+                vol.flush(&mut owner).unwrap();
+            }
+            let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+            let floor = owner.held_administrative_payload_bytes().unwrap();
+            assert!(floor > GRANT && !candidates.is_empty());
+            // Adjust both append tails without altering the selected grant or cursor.
+            let filler = vec![0x5a; 512 << 10];
+            for n in 0..96_u64 {
+                let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
+                if credit <= floor + extra + 2048 {
+                    break;
+                }
+                let len = (credit - floor - extra - 768).min(filler.len() as u64) as usize;
+                let key = ObjectKey::from_name(&n.to_le_bytes());
+                owner.pool.put(DeviceIoClass::Data, key, &filler[..len]).unwrap();
+            }
+            let config = owner.pool.config().clone();
+            let generation = owner.generation();
+            let frontier = owner.pool.raw_member_next_records();
+            drop(owner);
+            let ro = PoolRuntime::open_block_devices_read_only(dir.path(), &images, "tank", policy, &opts).unwrap();
+            assert_eq!(ro.pending_volume_reclaim_objects(), candidates.len() as u64);
+            assert_eq!(ro.generation(), generation);
+            assert_eq!(ro.pool.raw_member_next_records(), frontier);
+            drop(ro);
+            let pool = Pool::open(config, PoolProperties::default(), &opts).unwrap();
+            assert!(pool.has_complete_raw_protection_mirror());
+            let before = pool.raw_data_append_credit().unwrap().unwrap();
+            let owner = PoolRuntime::open(pool).unwrap();
+            let after = owner.pool.raw_data_append_credit().unwrap().unwrap();
+            let outcome = owner.last_volume_reclaim_outcome();
+            assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), GRANT);
+            assert!(owner.open_volume("released").is_err());
+            let vol = owner.open_volume("retained").unwrap();
+            assert_eq!(vol.read_blocks(&owner, 0, 1).unwrap(), [44; 4096]);
+            println!("target={extra} floor={floor} credit={before}->{after} frontier_changed={} reopen_required={} outcome={outcome:?}",
+                owner.pool.raw_member_next_records() != frontier, owner.publication_requires_reopen());
+            assert!(before >= floor && before - floor <= extra + 2048);
+            assert!(after >= floor);
+            assert!(!owner.publication_requires_reopen());
+            assert!(outcome.handoff_error.is_none());
+            if funded {
+                assert!(owner.generation() > generation);
+                assert_eq!(outcome.handed_off_objects, candidates.len() as u64);
+                assert_eq!(outcome.pending_plans, 0);
+            } else {
+                assert_eq!(owner.generation(), generation);
+                assert_eq!(owner.pool.raw_member_next_records(), frontier);
+                assert_eq!(after, before);
+                assert_eq!(outcome.handed_off_objects, 0);
+                assert_eq!(outcome.pending_objects, candidates.len() as u64);
+                assert_eq!(outcome.pending_plans, 1);
+            }
+        }
     }
 
     #[test]

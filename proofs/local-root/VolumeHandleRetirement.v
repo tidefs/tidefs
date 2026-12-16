@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool Arith.PeanoNat NArith.
+From Stdlib Require Import List Bool Arith.PeanoNat NArith micromega.Lia.
 Import ListNotations.
 
 Section Retirement.
@@ -73,6 +73,31 @@ Theorem idle_after_claim_settles catalog key :
   idle_step true false true catalog [] key = Park /\
   idle_step true true true catalog [] key = Delete.
 Proof. intro C. split; [reflexivity | now apply last_pin_closed_allows_retry]. Qed.
+
+(* On the complete raw mirror, writable open and attached idle work
+   share the funded route while a file grant is selected. An incomplete
+   protection graph cannot authorize the unpriced legacy deletion. The cost is the Pool's per-copy quote for all
+   retirement and cursor records, not the size of the released objects. *)
+Definition cold_mirror_release protected cost left right complete catalog pins key :=
+  idle_step true (Nat.leb (protected + cost) left && Nat.leb (protected + cost) right)
+    complete catalog pins key.
+
+Theorem cold_mirror_release_keeps_grant protected cost left right complete catalog pins key :
+  cold_mirror_release protected cost left right complete catalog pins key = Delete ->
+  complete = true /\ protected <= left - cost /\ protected <= right - cost.
+Proof.
+  unfold cold_mirror_release. intros H.
+  apply idle_delete_needs_clean_exact_authority in H as [_ [F [C _]]].
+  apply andb_true_iff in F as [L R]. apply Nat.leb_le in L, R.
+  repeat split; [exact C|lia|lia].
+Qed.
+
+Theorem cold_mirror_release_incomplete_parks protected cost left right catalog pins key :
+  cold_mirror_release protected cost left right false catalog pins key = Park.
+Proof. unfold cold_mirror_release, idle_step; now rewrite andb_false_r. Qed.
+
+Print Assumptions cold_mirror_release_keeps_grant.
+Print Assumptions cold_mirror_release_incomplete_parks.
 
 (* The handle's own pin switches only if publication returned success. The
    caller holds exclusive authority during publication and pin advancement. *)
