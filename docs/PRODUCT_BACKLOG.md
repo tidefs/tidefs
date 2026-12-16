@@ -33540,8 +33540,12 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
-**Taken — session 1550, define the fixed reopen authority gate.**
-Check permission and eviction behavior on FUSE before comparing the native owner.
+**Keep fixed FUSE reopen checks while comparing the native owner.**
+The [mounted authority check](../validation/owner-cache-scan/README.md#check-fixed-reopen-authority)
+verified exact warm reads for the named ACL user, refusal for another
+user, and cold refill after a managed remount. Keep the existing FUSE
+opens. The [native comparison gate](cache-authority-model.md#keep-fixed-reopen-authority-when-comparing-carriers)
+names the custody, permission, and cold-read checks needed before timing.
 
 **Compare fixed-root warm reopens against CephFS and OpenZFS.**
 The [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-fixed-warm-reopens-against-openzfs-and-cephfs)

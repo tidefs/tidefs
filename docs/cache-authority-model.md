@@ -568,6 +568,67 @@ reads. Check the changed bytes after a fresh read-only import. Count
 removed requests separately from throughput; this repair does not
 qualify the broader performance path.
 
+### Keep fixed reopen authority when comparing carriers
+
+The [four-carrier comparison][fixed warm comparison] found that a warm
+fixed root already avoids daemon payload reads but still sends `OPEN`
+and `RELEASE`. In the host adapter, `dispatch_open_entry` validates
+flags, checks inode mode and ACL, opens the engine inode, and registers
+its handle and inode reference. A cold `READ` resolves that handle
+before it can probe the cache or refill. `RELEASE` retires the handle
+and handles last-close cleanup. Read-only import fixes the data view,
+not the caller's authority or the lifetime of the kernel's pages.
+
+Keep explicit FUSE opens. [Linux 7.0 no-open mode][linux no-open] is a
+connection-wide transition after an `ENOSYS` reply. Subsequent regular
+opens use handle zero and `FOPEN_KEEP_CACHE` instead of per-open reply
+flags, and the kernel suppresses `RELEASE`. This is not a switch for
+individual warm buffered opens. TideFS would lose its handle on a cold
+refill, and could no longer choose its existing direct-I/O or `NOFLUSH`
+flags per open. Do not synthesize a handle for zero or treat a cached
+page as permission. A backing file for [FUSE passthrough][linux passthrough] would still
+require an `OPEN` reply and a separate verified source of the bytes.
+
+Evaluate the existing local native kernel owner instead. Its VFS open,
+ACL check, file lifetime, and buffered read use kernel paths rather than
+FUSE transport. It still has engine open/close work and dentry and
+page-cache checks. Do not assume native timings from that placement.
+Limit the first comparison to an exclusively held read-only singleton
+block device. Do not change the default carrier, expand the supported
+topologies, or share a live writable member between owners.
+
+Use a matching kernel/module and release CLI in the same disposable
+Linux guest for both carriers. Start each from the same exported image
+contents, preserving exact custody, bytes, ACLs, and visible file
+identity. Run the FUSE [authority check][fixed authority check] and the
+[native admission and damage checks][ordinary native validation]. For
+native parity, verify that a named reader succeeds and an excluded
+caller gets `EACCES` with warm pages, that a writer gets `EROFS`, and
+that the mount refuses a second owner. Check exact EOF on cold and warm
+reads after remount. Test a read after page eviction and keep the
+selected-record integrity failure test. Keep writable unlink and
+name-reuse checks on the existing carrier; this read-only comparison
+does not qualify native writable inode lifetime.
+
+Before timing, record carrier identity and verify that neither fell back
+to the other. Compare the same 32-file warm reopen workload and the
+first cold pass, rotating carrier order. Count application time and
+owner activity separately. Record cache residency where the carrier
+exposes it, guest steal, mount cost, and cold verification cost. Report
+cold results separately instead of hiding cost in import or warmup.
+On a small host, a warm result must not depend on retaining the entire
+namespace or pinning arbitrary file payloads. At higher concurrency,
+check whether dentry validation and engine opens serialize progress.
+Reject the change in carrier if correctness differs or the warm result
+cannot improve repeatably without worsening cold progress. Qualify
+against the native references before claiming parity.
+
+[fixed warm comparison]: ../validation/owner-cache-scan/README.md#compare-fixed-warm-reopens-against-openzfs-and-cephfs
+[fixed authority check]: ../validation/owner-cache-scan/README.md#check-fixed-reopen-authority
+[linux no-open]: https://github.com/torvalds/linux/blob/v7.0/fs/fuse/file.c
+[linux passthrough]: https://docs.kernel.org/6.18/filesystems/fuse/fuse-passthrough.html
+[ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
+
 ### Reopen on an offline Linux snapshot export
 
 The export holds the exclusive read-only Pool claim through unmount and

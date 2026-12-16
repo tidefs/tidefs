@@ -1003,6 +1003,22 @@ validation on the current FUSE path. Evaluate a design that avoids the
 per-open userspace round trip only if it preserves authorization and
 inode lifetime guarantees under remount, unlink, and concurrent access.
 
+### Check fixed reopen authority
+
+Run `python3 -B validation/owner-cache-scan/fixed_open_authority.py TIDEFSCTL SCRATCH`
+as root in the [private mount namespace](#run-the-workload). The fixture
+creates a 128 KiB regular file with a POSIX ACL, exports it, and imports
+it read-only with `allow_other`. A named unprivileged user can reopen
+and read the exact bytes and EOF. A different unprivileged user with no
+supplementary groups gets `EACCES`. Once the file is warm, neither
+check increments the payload counters. A write-only open gets `EROFS`.
+
+The fixture checks the managed root replacement as root because that
+mount uses its own options. The first read after replacement misses and
+fills once. Four warm reopens then report no payload hits, misses, or
+fills. A fresh read-only import returns the exact contents and ACL. This
+is the FUSE correctness reference, not a native carrier or timing test.
+
 ### Check open references across unlink and name reuse
 
 Run `python3 -B validation/owner-cache-scan/open_ref_unlink.py TIDEFSCTL SCRATCH`
