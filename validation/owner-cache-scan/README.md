@@ -228,6 +228,45 @@ assign that time to particular tasks, and a quieter host would be
 needed to isolate the filesystem cost. OpenZFS led both arms; neither
 arm qualifies the performance target.
 
+### Compare a complete-file hit branch
+
+At `tidefs/tidefs@b9d979d2bd`, the shared range path checks packed-window
+layouts even for complete copies. The trial selected `(0, bytes, 0, true)`
+for a complete entry immediately after the generation check. It kept the
+same slice bounds, EOF clamp, copy, accounting, and second-chance rule.
+All 138 read-cache tests passed. The trial did not change the runtime.
+
+The component test compiled both revisions of `read_cache.rs` together
+with Rust 1.88 at optimization level 3. It called `ReadCache::probe`
+through the same mutex on each side and copied into preallocated reply
+storage. Each pair reused the same inode order and hash seed. Each batch
+ran 65,536 hits. The test alternated which build ran first per workload,
+rotated the workloads, and ran all 48 pairs on each of two pinned guest
+vCPUs. The test used thread CPU time, checked hit counts and byte counts,
+and verified the last copy in each batch. It did not issue mounted reads,
+read the dispatch clock per hit, or test contention.
+
+The table gives the median of paired CPU-time changes. Negative values
+favor the trial. A longer pilot used a different arm order and does not
+contribute to these results.
+
+| Guest vCPU | Resident files | Read size | Median paired CPU change | Trial faster |
+| --- | ---: | ---: | ---: | ---: |
+| 4 | 32 | 4 KiB | +1.88% | 5 / 12 |
+| 4 | 32 | 8 KiB | −1.60% | 8 / 12 |
+| 4 | 1,024 | 4 KiB | +29.41% | 5 / 12 |
+| 4 | 1,024 | 8 KiB | −15.01% | 8 / 12 |
+| 6 | 32 | 4 KiB | −0.77% | 6 / 12 |
+| 6 | 32 | 8 KiB | −0.46% | 7 / 12 |
+| 6 | 1,024 | 4 KiB | −8.36% | 6 / 12 |
+| 6 | 1,024 | 8 KiB | +10.82% | 6 / 12 |
+
+The trial won 51 of 96 pairs, but all four workloads had wide spreads.
+Three medians changed sign across vCPUs, and the one that did not showed
+less than 2% improvement. The result does not establish a repeatable CPU
+benefit or a regression. Keep the existing branch and the mounted
+carrier as the performance gate for future changes.
+
 ### Measure task CPU on warm cache hits
 
 Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of

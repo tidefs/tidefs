@@ -33337,10 +33337,10 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
-**Taken — session 1550, compare a complete-file cache hit branch.**
-Use the zero base of a complete copy before checking packed-window layouts.
-Keep byte ranges, hit accounting, and mutation fences unchanged. Measure
-the actual cache function before building a mounted candidate.
+**Keep the shared range path for complete-file hits.**
+The [complete-file probe trial](../validation/owner-cache-scan/README.md#compare-a-complete-file-hit-branch)
+did not find a repeatable CPU gain. The prototype passed the read-cache
+suite, but did not justify building a mounted candidate.
 
 **Measure warm read waits across live status snapshots.**
 The [mounted overlap diagnostic](../validation/owner-cache-scan/README.md#measure-warm-read-waits-during-cache-status-sampling)
