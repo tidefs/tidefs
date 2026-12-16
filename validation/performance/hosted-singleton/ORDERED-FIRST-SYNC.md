@@ -436,6 +436,53 @@ native prepared witness, or simulate a power cut.
 | Linux test binary | `356dc39749b0c16e1f1ad647c053715df7675eee670413a35107457eb987c59a` |
 
 
+### Unlink from grouped pages on the native Linux mount
+
+The grouped-page prototype passed four native unlink cases on Linux
+7.3.8 inside nested KVM. Both exported single-member fixtures mounted
+through the kernel owner. Removing one file from a two-map page reused
+its sibling's exact historical standalone object and receipt. Removing
+one file from a three-map page selected a new page with both surviving
+maps. The runner compared the exact survivor bytes, logical births,
+object frames, and adjacent receipts after cold reopen.
+
+For each layout, one run cut the guest after Linux acknowledged unlink.
+The other injected an I/O error on the first normal selector write.
+`unlinkat()` and directory `fsync()` returned `EIO` on the fenced mount.
+The two normal selectors still named the predecessor and the witness
+named the successor. A read-only reopen recovered the old view without
+writing. A writable repair of the intact copy selected the exact
+successor. On a separate copy with one altered byte in the prepared map,
+the kernel reported a checksum mismatch at that map's payload offset and
+refused the mount without changing any bytes. Both seeds stayed unchanged.
+
+The unchanged kernel module passed all four ordinary alias-unlink and
+two last-link controls on repeat. The first control run stopped when a
+FUSE recovery mount could not find the live owner interface. Nine fresh
+copies passed that phase; the cause remains unconfirmed. The first
+candidate run refused the internally seeded Pool labels at import.
+Creating the seeds through the ordinary Pool creator fixed the label
+geometry without changing native admission. One further test stopped
+because it expected the wrong errno for selector I/O failure. The
+passing test checks the actual `EIO` and independently checks the live
+fence; the media and recovery assertions stayed in place.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Kernel image | `d6f231090263764d820d5564fadf773760132d3809f1b9f2fdd667b99329a38d` |
+| Baseline source | `1c35e167a5b1f5c2e40f9c0d5d6aa677041f02d7` |
+| Baseline module | `2f60212eb2d2acc0f7c7670a49c257eedacd75ef5c4c512c2483673d80bd4dac` |
+| Candidate module source | `ab70d99320114bc5112f1c604041d547d441f4b9` |
+| Candidate module | `0c706be4358004915413c1660f00c5c7b4645aa32fb2e26489f14dee7d756f0d` |
+| Exported seed and fault fixture revision | `06f7a3be05382099cc8fbb27bc03bf19ad2b90d4` |
+| First control log | `4d7f1ab2997c41f1b6100a463817dc5862d7834a24db628cbadc10f6eaf66d7f` |
+| Control repeat and first candidate import log | `3bfb8dc57d358d14c4e23458c4bb125c3e3077558e8bac37acc3229cfb48aace` |
+| Final grouped run log, 16 boots | `df462d512a4243881f2560e6db7f727cb36e6eb2334ab574e488407fc9f74410` |
+
+This qualifies last-link unlink for two seeded shapes on the pinned
+prototype. It does not qualify replacement rename, grouped map creation
+by the ordinary writer, power loss, or performance against OpenZFS.
+
 ### Read grouped pages through an ordinary FUSE mount
 
 The grouped-page reader mounted two exported singleton fixtures through

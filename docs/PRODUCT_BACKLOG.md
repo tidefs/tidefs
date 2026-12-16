@@ -21810,9 +21810,11 @@ rewrote the untouched group as standalone maps. The
 kept the exact page and raw receipt through the same mounted edit. A
 [mounted growth trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#preserve-untouched-sibling-births-when-one-file-grows)
 split a changed group into standalone maps without rebirthing intact
-siblings. It reused exact historical receipts on both fixtures. Native
-build, mounted unlink and recovery, replacement groups, grouped
-replacement rename, and ordinary writer admission remain open.
+siblings. It reused exact historical receipts on both fixtures. The
+[native unlink trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#unlink-from-grouped-pages-on-the-native-linux-mount)
+passed both survivor shapes, exact cold recovery, and damaged prepared
+map refusal on Linux 7.3.8. Replacement groups for ordinary edits,
+grouped replacement rename, and ordinary writer admission remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
