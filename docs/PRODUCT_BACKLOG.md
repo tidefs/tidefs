@@ -7146,6 +7146,11 @@ The resumed scan drained other supported records; restoring the old rule
 failed the same regression. Private commits `352c0e3250` and `10913c71eb`
 do not change production behavior or enable completion.
 
+**Taken — snajpagent a013, verify one historical inode through the pinned member reader.**
+Exercise the private singleton's exact receipt, typed root, and signed
+inline manifest under an explicit per-read bound and without the Pool
+owner. Verify nomination only; do not authorize retirement or completion.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
