@@ -1940,6 +1940,15 @@ barriers. A handoff whose receipt is already absent on replay must not
 subtract a second time. Compare both routes with the same closed receipt
 inventory, including reuse of the same key with identical bytes.
 
+The strict singleton Pool trial passed these count checks without adding
+an on-disk record or barrier. It maintains only the total while writable;
+the covered/pending split is an observation at read-only import. Raw
+mutation, inventory change, and general owned cleanup make the trial
+summary unavailable. Trace which ordinary mounted operations cross those
+boundaries before using these counts in a mounted experiment. Even a
+current total must be reconciled with exact authenticated roles before
+it can say which receipts still depend on a historical envelope.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

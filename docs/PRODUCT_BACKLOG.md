@@ -7248,6 +7248,18 @@ normal recovery. Private commits `898a5e6ee5` and `e304d2b258` are evidence
 for replay and lookup only; they do not track live mutations, classify
 untagged debt, or release an envelope.
 
+**The strict singleton path keeps live tagged receipt totals.** Nine Linux
+Pool tests passed on the private trial. A verified birth increments once;
+an exact retry does not. Verified retirement decrements once; a stale
+nomination cannot debit a newer receipt with the same key and payload.
+Prepared and Committed cuts recovered the expected totals. When replay
+found a committed handoff after its receipt was already gone, it preserved
+the other receipt from the same attempt. An unconditional debit made
+that test report zero instead of one. Private commits `31b571e412` and
+`312a7761d0` leave the summary unavailable after raw bypass, inventory
+change or legacy owned cleanup. This is not a mounted coverage or
+latency result. No retirement or reuse rules changed.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
