@@ -48956,6 +48956,19 @@ first-copy capacity and sustained refill stay open. Strict and Writeback log
 SHA-256: `bd533235e71b71ce66f3470506f5a9e89a563b478bad3a8230f38947d75c361c`
 and `45f274d694a139077d46fa733f9f08d9565ed053c358fae9d2a102c7c319a476`.
 
+**Taken — session three, reuse stable manifest ranges on the near-full
+mounted singleton.** The 256 MiB mixed-tree run repeatedly appends entire
+`VLFSPLAN` objects below the mandatory paging threshold. Keep the signed
+logical transcript unchanged. Test grouping these rows into stable ranges
+so a replacement can retain exact predecessor ranges instead of rewriting
+an otherwise unchanged frame. Share the storage envelope with native
+readers, keep old inline roots readable, and preserve the ordinary selector,
+raw recovery reserve and first-copy prefix. Reject missing or damaged
+reused ranges on cold import. This covers physical placement for the pinned
+refill gate; session eight retains manifest construction and indexing, and
+session five retains the mounted claim and retry. A smaller frame without
+sustained usable capacity is not success.
+
 **Measured — reclaim can finish without funding the next mounted write.**
 On VM 104, the instrumented runtime from `6aa95ad31e` reproduced the
 first-copy shortfall in Strict and Writeback. The first refusal asked for
