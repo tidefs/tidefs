@@ -21884,9 +21884,11 @@ under the wider QA-only queue allowance. With the stock 64 KiB guard,
 all packed waves still took the separate publication path. The
 [reclaim overlay](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#stage-reclaim-changes-within-64-kib)
 then combined both packed widths under the unchanged budget and kept
-fresh selected-page verification. Replacement groups for single-file
-edits, grouped replacement rename, and mounted cut recovery of the
-combined writer remain open.
+fresh selected-page verification. The [mounted cut trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#recover-the-mounted-root-and-reclaim-queue-together)
+recovered the exact old or new queue with the corresponding file
+contents, and refused damage in an untouched selected page. Replacement
+groups for single-file edits, grouped replacement rename, and cuts
+within selector activation remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

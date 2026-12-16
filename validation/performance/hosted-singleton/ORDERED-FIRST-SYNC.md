@@ -736,6 +736,38 @@ allowed the exact queue update to select.
 | Mounted CLI | `73ca71ac3fd205aa784168ab0250d0958ae1c4476e613640b1f2a0f7c492b8e4` |
 | Paired mounted log | `00aa020cb2976aaf4005f60d5b68f9f94718ddf0f16a9eb1b3c9cad0eead2713` |
 
-The prototype stays off `master`. The next qualification must exercise
-a process cut before and after the combined selection on a mounted
-writer, and compare the exact recovered queue as well as file bytes.
+### Recover the mounted root and reclaim queue together
+
+On Linux 7.0.0-44, the mounted runner copied one exported singleton
+member to three disposable loops. The seed had 384 precreated files,
+32 with data, and 2,755 selected reclaim rows. Each copy attempted the
+same 48-file wave at the stock staging budget. The inspector opened the
+member read-only, authenticated the selected filesystem root and read
+the entire selected queue. A fresh read-only FUSE mount checked all 384
+file bodies or empty lengths for each outcome.
+
+| Cut or fault | Selected queue | File contents on reopen |
+| --- | --- | --- |
+| Kill the owner after the first `fsync()` returns success through the combined path | Exact successor: 2,806 rows, matching the predecessor merged with 51 logged edits, and the planned index digest | The original 32 and all 48 newly written bodies |
+| Exit after the prepare barrier and readback, before writing either normal selector | Exact predecessor: 2,755 rows. The prepared witness changed; both normal copies stayed byte-identical to the seed. `fsync()` did not acknowledge. | The original 32 bodies; all other files still empty |
+| Flip one byte in a selected page outside the wave's edited prefixes, through the admitted loop device | `fsync()` returned `EIO`. The three selector copies stayed unchanged. After restoring the byte, the exact 2,755-row predecessor reopened. | The original 32 bodies; all other files still empty |
+
+The acknowledged case retained the predecessor extent-map receipt
+identities and all 32 existing files' birth transactions. It also kept
+the inspected untouched reclaim page at the same physical receipt.
+The inspector and read-only mounts left each member image byte-identical
+to the image after the cut or restoration.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Instrumented CLI and inspector source | `d41735771a8758cfa65172d9c29555be56f1d489` |
+| Experimental runner revision | `e5729128b8fb3cfad79acb7888ada720363d919c` |
+| Mounted CLI | `a66b4854c84daecd7227999238310ccb37632930b2e1b72d83dc962eeb1e6590` |
+| Read-only inspector | `c2ba786de0b18c1716141ab80e7667b95d739064633823f68c58445a45339a9b` |
+| Runner | `4f791429993cc9deaf5cf968f48965c4c969199d2e5e59b5bb160b1c89dd5742` |
+| Mounted log | `2f97bdc7f195d33a9bf345764900019222cad95c6dba877dab67e0836ee8436d` |
+
+This test covers process cuts on the ordinary singleton path. It does
+not cover power loss between selector writes, mirrors, replacement of
+a member in an existing group, or matched OpenZFS performance. The
+prototype stays off `master`.

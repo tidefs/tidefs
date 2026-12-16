@@ -4137,7 +4137,11 @@ workload still passed through the separate publication path. The
 [reclaim overlay trial](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#stage-reclaim-changes-within-64-kib)
 priced additions, the index and rewritten pages within that stock budget.
 Both packed widths combined in all eight waves. The trial kept fresh
-predecessor verification and still traverses the full queue.
+predecessor verification and still traverses the full queue. The
+[mounted cut trial](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#recover-the-mounted-root-and-reclaim-queue-together)
+recovered the exact old root and queue after the prepare barrier, and
+the exact successor after acknowledgement. Damage to an untouched
+selected page still made `fsync()` return `EIO`.
 
 Reject the design if mounted files that pass the existing funding checks
 still exceed the Pool's object limit, or if page rewrites shift the cost
