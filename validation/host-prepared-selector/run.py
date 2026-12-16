@@ -24,7 +24,10 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-quote-below': 'release', 'park-quote-above': 'release',
                'park-claim-short': 'release', 'park-claim-equal': 'release',
                'park-claim-flat': 'release', 'park-claim-witness': 'early-loss',
-               'park-claim-reuse': 'release', 'park-claim-late': 'loss'}
+               'park-claim-reuse': 'release', 'park-claim-late': 'loss',
+               'park-small-map-release': 'release', 'park-small-map-witness': 'early-loss',
+               'park-small-map-late': 'loss', 'park-small-map-owner-loss': 'owner-loss'}
+small_map_case = mode.startswith('park-small-map-')
 claim_case = mode.startswith('park-claim-')
 claim_reuse = mode == 'park-claim-reuse'
 claim_short = mode == 'park-claim-short' or claim_reuse
@@ -102,6 +105,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     def mount(read_only=False, recovery=False):
         env = os.environ.copy()
         if not read_only and not recovery:
+            if small_map_case:
+                env['TIDEFS_EXPERIMENT_SMALL_MAP'] = '1'
             if claim_case:
                 env['TIDEFS_EXPERIMENT_MAPPING_ADMISSION'] = f'{"flat" if claim_flat else "fixed"}:{claim_ceiling}'
             if quote:
@@ -276,6 +281,10 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if sync_pid == 0:
             child_sync(accepted_fd if claim_short else fds[0])
         until(reached.is_file)
+        if small_map_case:
+            evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_SMALL_MAP ')]
+            assert len(evidence) == 2 and evidence[0].startswith('TIDEFS_SMALL_MAP funded=') and evidence[1].startswith('TIDEFS_SMALL_MAP sealed leaf='), evidence
+            print('\n'.join(evidence), flush=True)
         if claim_case:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_ADMISSION ')]
             shape = 'flat' if claim_flat else 'fixed'
@@ -497,6 +506,14 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         command(cli, 'pool', 'export', name)
         assert owner.wait(timeout=12) == 0
         print(f'{mode}: original terminal result and byte-exact cold reopen', flush=True)
+        if small_map_case and case == 'release':
+            selected = choices()
+            previous = bin_dir / 'tidefsctl-previous'
+            args = import_args(True)
+            refused = sp.run([previous, *args[1:]], capture_output=True, text=True, timeout=8)
+            assert refused.returncode != 0 and not mounted() and choices() == selected, refused
+            assert 'format version incompatible' in refused.stderr, refused.stderr
+            print('previous format reader refused the selected Pool without changing selectors', flush=True)
         if range_edit:
             if case != 'release':
                 # Read-only inspection leaves an ACTIVE label unchanged.

@@ -13,7 +13,7 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert arm in ('inline', 'shared', 'zfs') and 1 <= count <= 16
+assert arm in ('inline', 'shared', 'stable', 'zfs') and 1 <= count <= 16
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not any(k.startswith(('TIDEFS_TEST_', 'TIDEFS_QA_', 'TIDEFS_EXPERIMENT_')) for k in os.environ)
@@ -73,6 +73,9 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
     stat = Path('/sys/class/block') / disk.name / 'stat'
     mountpoint = root / 'mnt'
     mountpoint.mkdir()
+    def mounted():
+        return any(row.split()[4] == str(mountpoint) for row in Path('/proc/self/mountinfo').read_text().splitlines())
+
     endpoint = root / 'service'
     endpoint.mkdir(mode=0o700)
     owner = worker = None
@@ -118,15 +121,17 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                 '--mountpoint', mountpoint, '-o', 'noatime']
         if read_only:
             argv += ['--read-only']
-        if hosted and arm == 'shared':
+        if hosted and arm in ('shared', 'stable'):
             child_env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint), TIDEFS_EXPERIMENT_PARK_SELECTOR='1')
+            if arm == 'stable':
+                child_env['TIDEFS_EXPERIMENT_SMALL_MAP'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
             deadline = time.monotonic() + 16
             while time.monotonic() < deadline:
                 assert child.poll() is None, log.read_text()
-                if mountpoint.is_mount():
+                if mounted():
                     status = sp.run([cli, 'pool', 'status', name], capture_output=True, timeout=5)
                     if status.returncode == 0:
                         return child
@@ -144,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         else:
             command(cli, 'pool', 'export', name)
             assert owner.wait(timeout=18) == 0, log.read_text()
-        assert not mountpoint.is_mount()
+        assert not mounted()
 
     def remount(read_only=False, hosted=False):
         global owner, imported
@@ -155,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert command('zpool', 'get', '-H', '-o', 'value', 'readonly', name) == ('on' if read_only else 'off')
         else:
             owner = mount_tide(read_only, hosted)
-        assert mountpoint.is_mount()
+        assert mounted()
 
     def payload(index, version):
         return hashlib.shake_256(f'grain:{index}:{version}'.encode()).digest(size)
@@ -186,7 +191,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     break
                 assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
                 time.sleep(.15)
-            if arm == 'shared':
+            if arm in ('shared', 'stable'):
                 worker = start_worker()
             owner = mount_tide()
         assert command('findmnt', '-nr', '-M', mountpoint, '-o', 'FSTYPE') == ('zfs' if zfs else 'fuse')
@@ -223,6 +228,10 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         drain = start_phase()
         export()
         drained, total = phase(drain), phase(begin)
+        if not zfs:
+            evidence = log.read_text()
+            assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm == 'stable' else 0)
+            assert evidence.count('TIDEFS_SMALL_MAP sealed leaf=') == (count if arm == 'stable' else 0)
         remount(read_only=True)
         assert_exact(second)
         if zfs:
@@ -249,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                 owner = sp.Popen([cli, 'snapshot', 'export', f'{name}@before', mountpoint, '--devices', disk],
                                  stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
             deadline = time.monotonic() + 15
-            while not mountpoint.is_mount():
+            while not mounted():
                 assert owner.poll() is None and time.monotonic() < deadline, log.read_text()
                 time.sleep(.02)
             assert os.statvfs(mountpoint).f_flag & os.ST_RDONLY
@@ -269,7 +278,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         if imported:
             command('zpool', 'export', name)
         stop(owner)
-        if mountpoint.is_mount():
+        if mounted():
             command('umount', '--lazy', '--no-canonicalize', mountpoint)
         assert disk.stat().st_rdev == disk_id
         assert command('losetup', '-n', '-O', 'BACK-FILE', disk) == str(member)
