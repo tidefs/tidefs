@@ -18,8 +18,9 @@ import time
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
 assert mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
-                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages') and os.geteuid() == 0
-case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release', 'park-read-pages': 'release'}.get(mode, mode.removeprefix('park-'))
+                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages', 'park-read-buffered', 'park-read-buffered-control') and os.geteuid() == 0
+buffered = mode in ('park-read-buffered', 'park-read-buffered-control')
+case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release', 'park-read-pages': 'release', 'park-read-buffered': 'release', 'park-read-buffered-control': 'release'}.get(mode, mode.removeprefix('park-'))
 park = mode.startswith('park-')
 check_read = mode.startswith('park-read') or mode == 'read-join'
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -88,8 +89,10 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env['TIDEFS_EXPERIMENT_PARK_SELECTOR'] = '1'
             if check_read:
                 env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
-                if mode == 'park-read-pages':
+                if mode == 'park-read-pages' or buffered:
                     env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
+                if mode == 'park-read-buffered':
+                    env['TIDEFS_EXPERIMENT_HOST_BUFFERED_READ'] = '1'
         with (root / 'cold.log' if read_only else owner_log).open('xb') as log:
             owner = sp.Popen(import_args(read_only),
                              env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
@@ -166,6 +169,20 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             with (mnt / 'committed').open('xb', buffering=0) as seed:
                 assert seed.write(read_bytes) == len(read_bytes)
                 os.fsync(seed.fileno())
+        if buffered:
+            # A hole and a short final page still take the normal path.
+            sparse = bytearray((256 << 10) + 71)
+            sparse[-71:] = read_bytes[:71]
+            with (mnt / 'sparse').open('xb', buffering=0) as f:
+                f.seek(256 << 10)
+                assert f.write(sparse[-71:]) == 71
+                os.fsync(f.fileno())
+            with (mnt / 'sparse').open('rb', buffering=0) as f:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                assert os.pread(f.fileno(), 4096, 0) == bytes(4096)
+                assert os.pread(f.fileno(), 4096, 256 << 10) == sparse[-71:]
+            assert not read_trace.exists()
+            print('buffered sparse hole and short tail returned exact without READ worker calls', flush=True)
         dirfd = os.open(mnt, os.O_DIRECTORY | os.O_RDONLY)
         os.fsync(dirfd)
         os.close(dirfd)
@@ -173,9 +190,18 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             fd = os.open(mnt / n, os.O_RDWR)
             fds.append(fd)
             assert os.write(fd, payloads[n]) == len(payloads[n])
-        read_fd = os.open(mnt / 'committed', os.O_RDONLY | os.O_DIRECT) if check_read else None
+        read_fd = os.open(mnt / 'committed', os.O_RDONLY | (0 if buffered else os.O_DIRECT)) if check_read else None
         if read_fd is not None:
             fds.append(read_fd)
+        if buffered:
+            assert not fcntl.fcntl(read_fd, fcntl.F_GETFL) & os.O_DIRECT
+            os.posix_fadvise(read_fd, 0, 0, os.POSIX_FADV_RANDOM)
+            assert os.pread(read_fd, 4096, 4096) == read_bytes[4096:8192]
+            if mode == 'park-read-buffered':
+                assert len(read_trace.read_text().splitlines()) == 2
+                read_trace.unlink()
+            else:
+                assert not read_trace.exists()
         if mode == 'park-read-pages':
             import mmap
             with mmap.mmap(-1, 4096) as page:
@@ -197,6 +223,10 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         else:
             assert candidate[0] == candidate[1] == candidate[2] != prior[0]
             print('shared WRITE worker holds both new normal copies before barrier; original fsync pending', flush=True)
+        if buffered:
+            assert os.pread(read_fd, 4096, 4096) == read_bytes[4096:8192]
+            assert not read_trace.exists()
+            print('buffered kernel cache hit while WRITE held: exact, no worker reads', flush=True)
         if check_read:
             probe_r, probe_w = os.pipe()
             probe = os.fork()
@@ -218,12 +248,15 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 if park:
                     assert select.select([probe_r], [], [], 3)[0], 'no direct READ reply'
                     result = os.read(probe_r, 8192)
-                    rows = read_trace.read_text().splitlines()
+                    rows = read_trace.read_text().splitlines() if read_trace.exists() else []
                     assert choices() == candidate and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
-                    if mode == 'park-read-pages':
+                    if mode == 'park-read-buffered-control':
+                        assert result in {str(e).encode() for e in (errno.EBUSY, errno.EIO)} and not rows, (result, rows)
+                        print(f'buffered kernel cache miss without opt-in: {errno.errorcode[int(result)]}, no worker reads', flush=True)
+                    elif mode == 'park-read-pages' or buffered:
                         assert result == read_bytes[8192:12288], (len(result), result[:16])
                         assert [tuple(map(int, row.split()[1:])) for row in rows] == [(96, 96), (4096, 4096)], rows
-                        print('warm FUSE page used two READ ranges / 4192 bytes while disjoint fsync remained parked', flush=True)
+                        print(f'warm FUSE page used two READ ranges / 4192 bytes while disjoint fsync remained parked; buffered={buffered}', flush=True)
                     elif mode == 'park-read':
                         assert result == read_bytes[8192:12288], (len(result), result[:16])
                         assert len(rows) == 4 and all(int(row.split()[2]) == int(row.split()[1]) for row in rows), rows
@@ -350,7 +383,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             if case in ('timeout', 'interrupt'):
                 wait_worker_detaches_claim()
         owner = mount(read_only=True)
-        assert sorted(f.name for f in mnt.iterdir()) == sorted(names + (['committed'] if check_read else []))
+        assert sorted(f.name for f in mnt.iterdir()) == sorted(names + (['committed'] if check_read else []) + (['sparse'] if buffered else []))
+        if buffered:
+            assert (mnt / 'sparse').read_bytes() == sparse
         if check_read:
             assert (mnt / 'committed').read_bytes() == read_bytes
         seen = {n: (mnt / n).read_bytes() for n in names}
