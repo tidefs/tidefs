@@ -621,6 +621,23 @@ assign the foreground p95 difference to those boundaries: p95 also rose
 in the arm that did not publish a plan or cursor.
 CLI SHA-256: `e50cc5bec0f8888f575984ddc58857e61feac08cd96181b97e9950cd743248f1`.
 
+The private split-pair test at `d14db1c25a` wrote and verified a real raw
+retirement record for one slot, without a Prepared or Committed handoff.
+It reopened with the payload missing, the receipt missing, or the payload
+missing and its surviving receipt reissued with identical bytes. In all
+three cases the strict read refused the incomplete pair, and exact
+retirement refused without advancing the member frontier. The surviving
+slot and unrelated sibling remained exact. This models durable split
+prefixes; it is not a torn-write test.
+
+At `cbeedcb2fd`, a separate fault failed Runtime completion after the
+cursor selector I/O. The old owner reported an uncertain outcome and
+could not append again. Cold reopen found the advanced cursor, the
+subject absent, and the retired root and sibling exact. The existing
+delete-before-selection test verified the opposite boundary: reopen
+found the old cursor and advanced it once. Neither test removes any
+handoff barrier.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

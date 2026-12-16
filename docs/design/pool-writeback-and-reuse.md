@@ -1877,6 +1877,17 @@ Before removing a barrier, show that partial deletion, a reissued receipt,
 and a failed cursor publication cannot lose a live object or advance the
 cursor. Keep multi-member handoff and foreground admission outside that trial.
 
+The [cold split-pair check](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+rules out removing Prepared/Committed markers while keeping the current
+retry rule: either split leaves the cursor unable to proceed, even if the
+surviving frame is the original. A successor design needs proof that the
+missing slot's exact birth was retired and that the survivor still has
+the physical sequence selected by the plan. A byte-identical receipt is
+not enough. If an inventory can prune the missing birth's evidence before
+the cursor selects, preserve that proof across the inventory switch or
+make the pair indivisible on replay. Keep the existing barriers until one
+of those designs passes the cuts.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
