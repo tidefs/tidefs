@@ -747,6 +747,22 @@ the Pool was exported, the query refused to return cache stats. Each
 run compared three files byte for byte after read-only reimport.
 
 
+### Retire a buffered manifest when the root carrier joins
+
+Run `python3 -B validation/owner-cache-scan/manifest_detach.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The fixture reads a
+slice of a chunked file on a read-only import, then checks the manifest
+charge in both full and cache-only status. Closing a child carrier does
+not release the root's charge. A lazy root unmount with an open handle
+keeps the charge and still serves exact bytes through that handle. The
+charge must clear after the root joins while the Pool remains imported.
+The fixture then exports and checks both files on read-only reimport.
+
+On Linux `7.0.0-44-generic`, the build tested for `tidefs/tidefs@d55eb404df`
+reported 624 bytes even after root join. With the fix, the charge stayed
+at 624 bytes until join and fell to zero after it. Both files matched
+after reimport. This is a cache-lifecycle check, not a read benchmark.
+
 ### Check a detached cache with an open reader
 
 Add `--detached-drain` to the lifecycle check on a disposable Pool.

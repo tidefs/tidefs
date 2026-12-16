@@ -33215,8 +33215,10 @@ checked 12,288 exact owner-cache hits. The hot Pool returned 13 busy
 replies with full status and none with cache-only status. Guest CPU
 steal and throughput variation prevent a read-speed conclusion.
 
-**Taken — session 1550, check buffered manifest credit after child carrier close.**
-Check the Pool-owned read-only manifest slot after a child carrier joins.
+**Retire buffered manifest credit after the managed root joins.**
+The child carrier does not admit to this slot. The mounted comparison
+found 624 bytes retained after the root joined. Keep the charge while
+the root drains, then release it at close without affecting other data.
 
 **Show buffered manifest bytes in cache-only status.**
 Both status paths read the manifest breakdown and dataset charge from

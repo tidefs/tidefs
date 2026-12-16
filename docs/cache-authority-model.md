@@ -1681,6 +1681,22 @@ test and check that cache-only sampling does not wait. Reject separate
 locking or any additional read-hit work. This changes neither the
 manifest admission policy nor data-path performance qualification.
 
+### Retire the root manifest after carrier join
+
+Only the original managed root on a qualifying read-only import admits
+into this buffered manifest slot. Keep its charge while a detached path
+still has a draining root carrier: existing handles can still read.
+When the root carrier joins, release its manifest alongside its inode
+cache, under the Pool data-owner lock. The reservation returns the
+charge only after dropping the decoded table. Closing a child leaves
+the root reservation intact. Do not clear the slot on path detach or
+when polling status; the Pool may stay imported after carrier close.
+
+The mounted check must see equal narrow and full charges before close,
+through a refused drain with an exact read on the old handle, and after
+a completed close. After the root joins, require zero manifest charge
+and no root charge row. Export and reimport to check exact file bytes.
+
 ### Copy charges without computing eviction pressure
 
 Mounted cache status needs each dataset key and its positive charge.

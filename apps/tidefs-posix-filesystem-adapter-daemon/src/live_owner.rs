@@ -941,7 +941,7 @@ impl SecondaryFilesystemMount {
         } else {
             root.drain_joined_root_carrier().map_err(|error| error.to_string())
         };
-        root.release_joined_root_inode_cache();
+        root.release_joined_root_caches();
         drop(root);
         dataset_replacement.release_joined_read_caches();
         drained

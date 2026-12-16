@@ -1111,6 +1111,12 @@ struct RetainedBufferedManifest {
 impl BufferedReadManifest {
     const MAX_ENTRY_BYTES: usize = 32 * 1024;
 
+    pub(crate) fn release_dataset(&mut self, dataset: DatasetId) {
+        if self.entry.as_ref().is_some_and(|entry| entry.key.dataset.dataset_id() == dataset) {
+            self.entry = None;
+        }
+    }
+
     pub(crate) fn read_range(
         &mut self,
         reader: &MountedContentReadAuthority<'_>,

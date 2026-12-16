@@ -182,3 +182,24 @@ Proof. intro different; unfold manifest_charge; apply Nat.eqb_neq in different; 
 Print Assumptions manifest_is_part_of_each_dataset_total.
 Print Assumptions release_manifest_keeps_payload_charge.
 Print Assumptions manifest_charge_belongs_to_one_dataset.
+
+(* A detached path is not a joined carrier. Release only the reservation
+   belonging to the joined dataset, from the same ledger as its total. *)
+Definition retire_manifest (joined : bool) (dataset : nat) (slot : option row) :=
+  match joined, slot with
+  | true, Some (owner, _) => if owner =? dataset then None else slot
+  | _, _ => slot
+  end.
+
+Theorem unjoined_manifest_stays_charged dataset slot :
+  retire_manifest false dataset slot = slot.
+Proof. reflexivity. Qed.
+
+Theorem joined_manifest_releases_its_charge rows dataset bytes :
+  manifest_view rows (retire_manifest true dataset (Some (dataset, bytes))) dataset =
+  (used (owned dataset rows), 0).
+Proof. unfold retire_manifest. rewrite Nat.eqb_refl. apply release_manifest_keeps_payload_charge. Qed.
+
+Theorem joining_sibling_preserves_manifest dataset owner bytes :
+  owner <> dataset -> retire_manifest true dataset (Some (owner, bytes)) = Some (owner, bytes).
+Proof. intro different; unfold retire_manifest; apply Nat.eqb_neq in different; now rewrite different. Qed.

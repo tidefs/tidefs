@@ -11550,10 +11550,12 @@ impl PoolDatasetOwner {
         self.finish_mounted_sync()
     }
 
-    /// Return the retired root carrier's derived inode ARC credit.
+    /// Return the joined root carrier's inode ARC and buffered manifest credit.
     /// Call only after joining that carrier and finishing its final drain.
-    pub fn release_joined_root_inode_cache(&self) {
+    pub fn release_joined_root_caches(&self) {
+        debug_assert_eq!(self.mounted_dataset_id(), ROOT_DATASET_ID);
         self.filesystem.inode_cache.borrow_mut().clear();
+        self.buffered_read_manifest.borrow_mut().release_dataset(DatasetId::from_bytes(ROOT_DATASET_ID));
     }
 
     /// Drain the joined root carrier without closing its shared Pool owner.
