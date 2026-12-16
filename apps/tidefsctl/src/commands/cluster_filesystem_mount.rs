@@ -173,7 +173,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let control = native::open()?;
-            return with_writer(args.cluster, start, |c, h, rt, slot, grant| {
+            return with_writer(args.cluster, start, None, |c, h, rt, slot, grant| {
                 native::serve(control, &path, &target, &signals, c, h, rt, slot, grant)
             });
         }
@@ -184,19 +184,9 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     with_writer(
         args.cluster,
         start,
+        Some(seed),
         |c, h, rt, slot, grant| {
             let serial = grant.serial;
-            let _arm = match h.arm_fuse_writer(grant, seed) {
-                Ok(arm) => arm,
-                Err(error) => {
-                    let outcome = rt.block_on(return_grant(c, h, grant, slot));
-                    let result = match outcome {
-                        Ok(index) => format!("unused grant {serial} returned at committed index {index}"),
-                        Err(e) => format!("unused grant {serial} return unconfirmed: {e}"),
-                    };
-                    return Err(io::Error::new(error.kind(), format!("cannot arm Linux FUSE writer: {error}; {result}")));
-                }
-            };
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
             let mut report = tidefs_posix_filesystem_adapter_daemon::QuorumMountReport::default();
             let served = (|| {
@@ -428,6 +418,17 @@ fn recover_stopped_fuse(cfg: ClusterFilesystem, grant: Nz) -> io::Result<bool> {
         permit
     } else {
         let recall = rt.block_on(route(&client, 1, async |id| {
+            let view = client.filesystem_reservations(id, scope).await?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+            if !view.blockers.iter().any(|row| row.holder == scope.holder
+                && row.incarnation == scope.incarnation && row.serial == grant
+                && row.mode == Access::Write)
+            {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "no exact committed Linux FUSE writer grant"));
+            }
+            // The voter checks the full enrolled leaf again on recall. The
+            // diagnostic view is not an offer or a usable fence by itself.
             client.recall_stopped_fuse(id, &stopped).await
         }));
         let (_, recall) = match recall {
@@ -451,11 +452,14 @@ pub(super) enum WriterStart<'a> {
 pub(super) fn with_writer<T>(
     cfg: ClusterFilesystem,
     start: WriterStart<'_>,
+    fuse_seed: Option<[u8; 32]>,
     serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
 ) -> io::Result<T> {
     check_state_dir(&cfg.state_dir)?;
     let FilesystemClient { client: c, scope, roots, chain, key } = load_client(cfg.service)?;
     let h = Holder::start(&cfg.state_dir, scope, roots, chain, key)?;
+    // Keep exclusive custody through acquisition, attachment and handback.
+    let _fuse_arm = fuse_seed.map(|seed| h.arm_fuse_writer(seed)).transpose()?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

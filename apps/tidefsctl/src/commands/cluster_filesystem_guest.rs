@@ -283,7 +283,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     } else {
         GuestOpenAbi::Strict
     };
-    with_writer(args.cluster, WriterStart::Direct, |c, h, rt, slot, grant| {
+    with_writer(args.cluster, WriterStart::Direct, None, |c, h, rt, slot, grant| {
         let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
         let view = Namespace {
             queue: &mut queue,

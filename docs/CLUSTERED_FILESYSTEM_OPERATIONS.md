@@ -86,10 +86,15 @@ acquire a grant, or mount. See the
 ## Recover a stopped Linux FUSE writer without a drain checkpoint
 
 On the original Linux node, with the original private holder state and
-credentials, add `--stopped-fuse` to the exact-grant command above. Only
-Linux FUSE writers that saved their recovery binding before attachment
-can use this path. It refuses a live holder, an invalid binding, or a
-binding for another grant or filesystem. Do not copy, replace, or roll
+credentials, add `--stopped-fuse` to the exact-grant command above. Linux
+FUSE saves its recovery record before asking for a writer grant, so this
+also works if the process died without receiving the grant reply. Get the
+grant serial from `filesystem-status`; match both the holder and incarnation.
+An absent row or a timed-out status request does not prove that a request
+failed or that a grant returned. A queued ticket is not a grant. Recovery
+refuses a live holder, an invalid record, or a grant for another holder or
+filesystem. Older Linux FUSE writers recorded custody only after receiving
+a grant; their existing records still work. Do not copy, replace, or roll
 back the holder directory, or reuse the credentials and incarnation on
 another node. Do not use shared or replicated storage for this directory.
 There is no equivalent recovery from a local process lock for a guest,

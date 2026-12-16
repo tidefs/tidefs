@@ -6,12 +6,11 @@ use std::io::Read;
 
 const SUFFIX: &str = "linux-fuse-writer";
 
-fn binding(scope: Scope, seed: [u8; 32], grant: NonZeroU64) -> Vec<u8> {
+fn binding(scope: Scope, seed: [u8; 32]) -> Vec<u8> {
     // The full scoped name separates this record from other authenticated
     // outbox records and binds every field of the burned incarnation.
     let mut bytes = outbox::name(scope, SUFFIX).into_bytes();
     bytes.extend(seed);
-    bytes.extend(grant.get().to_le_bytes());
     bytes
 }
 
@@ -24,16 +23,13 @@ pub struct FuseWriterArm<'a> {
 }
 
 impl Holder {
-    /// Before attaching FUSE, durably bind its exact writer grant on the
-    /// original node. Publish the inode only after taking its exclusive lock.
-    pub fn arm_fuse_writer(&self, offer: GrantOffer, seed: [u8; 32]) -> io::Result<FuseWriterArm<'_>> {
-        if seed == [0; 32]
-            || offer.mode != Access::Write
-            || self.lock().map_err(|_| io::ErrorKind::PermissionDenied)?.active != Some(offer)
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    /// Before requesting a grant, durably bind the single-use Linux FUSE
+    /// incarnation on its original node. It may never receive an offer.
+    pub fn arm_fuse_writer(&self, seed: [u8; 32]) -> io::Result<FuseWriterArm<'_>> {
+        if seed == [0; 32] {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        let bytes = binding(self.scope, seed, offer.serial);
+        let bytes = binding(self.scope, seed);
         let mut file = tempfile::NamedTempFile::new_in(&self.outbox.dir)?;
         flock(file.as_file(), FlockOperation::NonBlockingLockExclusive)?;
         file.write_all(&bytes)?;
@@ -78,9 +74,13 @@ impl StoppedFuseWriter {
             OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
         )?);
-        let expected = binding(scope, seed, grant);
+        let mut expected = binding(scope, seed);
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Linux FUSE writer binding");
         let meta = file.metadata()?;
+        // Old arms were written after acquisition and included the serial.
+        if meta.len() == (expected.len() + 8 + 32) as u64 {
+            expected.extend(grant.get().to_le_bytes());
+        }
         if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
             return Err(invalid());
         }

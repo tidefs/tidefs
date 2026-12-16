@@ -615,6 +615,39 @@ Theorem live_fuse_cannot_prepare_crash_return arm carrier :
   stopped_fuse_may_prepare arm false carrier = false.
 Proof. unfold stopped_fuse_may_prepare. now rewrite andb_false_r. Qed.
 
+(* A burned FUSE incarnation publishes its local custody before sending
+   either acquisition request. The operator supplies a candidate serial,
+   but only the exact, authenticated reservation may yield a recall. The
+   arm does not prove acquisition or even that a request was sent. *)
+Inductive fuse_start := Unarmed | Armed | Requested | Serving | Stopped.
+Inductive fuse_step : fuse_start -> fuse_start -> Prop :=
+| arm_start : fuse_step Unarmed Armed
+| start_request : fuse_step Armed Requested
+| receive_grant : fuse_step Requested Serving
+| stop_armed : fuse_step Armed Stopped
+| stop_requested : fuse_step Requested Stopped
+| stop_serving : fuse_step Serving Stopped.
+
+Theorem request_requires_published_arm before :
+  fuse_step before Requested -> before = Armed.
+Proof. intro H. now inversion H. Qed.
+
+Theorem stopped_incarnation_cannot_reattach after : ~ fuse_step Stopped after.
+Proof. intro H. inversion H. Qed.
+
+Definition pick_crash_grant (book : Reservations.book) who requested :=
+  existsb (fun row => exact who requested row &&
+    match right (issued row) with Write => true | Read => false end) (rows book).
+
+Theorem recovery_does_not_infer_a_grant_from_an_arm book who requested :
+  pick_crash_grant book who requested = true ->
+  exists row, In row (rows book) /\ exact who requested row = true /\ right (issued row) = Write.
+Proof.
+  unfold pick_crash_grant. rewrite existsb_exists.
+  intros (row & InRow & H). apply andb_true_iff in H as [E W].
+  exists row. destruct (right (issued row)); simpl in W; auto; discriminate.
+Qed.
+
 (* Raft assigns the recalled reservation and filesystem edit commands a
    single application order. The root at recall already includes every
    earlier successful edit. Even a command admitted before recall but
