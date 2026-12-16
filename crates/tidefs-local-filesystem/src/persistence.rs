@@ -1921,38 +1921,40 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
     } else {
         let extent_maps = state.extent_maps.lock().unwrap();
-        let mut retained_members = BTreeSet::new();
+        let mut matching_group_members = BTreeMap::new();
         if let Some(prior) = prior_manifest {
             for group in state.selected_extent_groups.iter() {
                 // A stale hint must not reopen an object outside this predecessor.
                 if prior.entry(group.edge.object_key) != Some(&group.edge) {
                     continue;
                 }
-                let mut exact = true;
+                let mut matches = 0;
                 for &(id, key) in &group.members {
                     let Some((map, &birth)) = extent_maps.get(&id)
                         .zip(state.last_extent_map_write_tx.get(&id))
                         .filter(|_| state.inodes.get(&id).is_some_and(InodeRecord::is_file_like))
                     else {
-                        exact = false;
-                        break;
+                        continue;
                     };
                     let encoded = crate::transaction_extent_map::encode_storage(id, birth, map)?;
-                    if !encoded.pages.is_empty()
-                        || crate::transaction_extent_map::object_key(keyspace, &encoded.root) != key
+                    if encoded.pages.is_empty()
+                        && crate::transaction_extent_map::object_key(keyspace, &encoded.root) == key
                     {
-                        exact = false;
-                        break;
+                        matching_group_members.insert(id, false);
+                        matches += 1;
                     }
                 }
-                if exact {
+                if matches == group.members.len() {
                     manifest_entries.push(group.edge.clone());
-                    retained_members.extend(group.members.iter().map(|(id, _)| *id));
+                    for &(id, _) in &group.members {
+                        matching_group_members.insert(id, true);
+                    }
                 }
             }
         }
         for (&inode_id, extent_map) in extent_maps.iter() {
-            if retained_members.contains(&inode_id) {
+            let group_member = matching_group_members.get(&inode_id).copied();
+            if group_member == Some(true) {
                 continue;
             }
             let Some(inode) = state.inodes.get(&inode_id) else {
@@ -1971,7 +1973,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
             let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
             let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
-            if !retained {
+            // Splitting the page changes placement, not the identity of an
+            // exact unchanged member. Include its standalone body in the
+            // batch so the Pool verifies any existing receipt before reuse.
+            if !retained && group_member != Some(false) {
                 crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id);
                 if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
             }
@@ -1982,7 +1987,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                     if *entry != row {
                         return Err(FileSystemError::CorruptState {reason: "immutable extent object does not match authenticated predecessor"});
                     }
-                } else if is_page {
+                } else if is_page || group_member == Some(false) {
                     store.put_extent_page(key, bytes)?;
                 } else {
                     store.put_transaction_metadata(key, bytes)?;
