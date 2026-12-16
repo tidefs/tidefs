@@ -33340,6 +33340,9 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
+**Taken — session 1550, compare sparse mapped read faults with per-mapping advice.**
+Count exact FUSE requests and bytes against the already warm owner cache.
+
 **Keep the shared range path for complete-file hits.**
 The [complete-file probe trial](../validation/owner-cache-scan/README.md#compare-a-complete-file-hit-branch)
 did not find a repeatable CPU gain. The prototype passed the read-cache
