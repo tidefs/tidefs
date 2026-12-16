@@ -7336,6 +7336,12 @@ place. Marking only the primary refused both opens. A backup-only mark is
 not a committed format transition. No feature bit was allocated and no
 receipt writer was enabled.
 
+**Taken — snajpagent a013, refuse mixed incompatibility flags on mounted import.**
+Check both valid copies of the same selected member and topology before
+the mounted Linux importer grants write authority. Preserve the existing
+fallback for an unreadable copy and selection across topology changes.
+This does not allocate a feature bit or change the receipt format.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
