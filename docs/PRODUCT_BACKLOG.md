@@ -63622,17 +63622,43 @@ The older receipt runner separately stopped at its stale selector case;
 that case was not used to qualify this change. VM run SHA-256:
 `e116288642dad301dc41477a30fa2217d70536be62ea454f343b24a65de6fae8`.
 
-**Taken — session three, clean native block recovery of split allocations.**
-Authenticate and budget a shared immutable data allocation once per leaf
-when opening an ordinary read-only block volume. Keep every extent's own
-geometry checks and recheck the full record on each demand read. The
-current walker counts and verifies the whole backing allocation for each
-split range, which can exhaust its 64 MiB walk allowance without reading
-64 MiB of distinct bodies. Prove exact key, digest and length agreement
-before reusing admission evidence and keep the existing geometry limits.
-Compare the same ordinary fragmented ublk member on `/dev/tidefs` with
-and without the fix, including cold corruption refusal and exact sparse
-bytes. This does not change writable graph accounting or the prefix fold.
+**Clean native block recovery of split allocations.** The immutable,
+no-intent read-only path verifies and budgets each exact data allocation
+once per leaf. A repeat must agree on key, digest and full payload length;
+all ranges still pass their own geometry checks, and demand reads verify
+fresh full-body and envelope bytes before copying the slice. Writable and
+unsettled paths keep the old per-extent accounting; format, replay,
+geometry and visit limits are unchanged.
+
+On VM104 with pinned Linux 7.3.8, real ublk wrote 160 64 KiB runs and
+synced, overwrote alternating pages and synced again. Its complete
+24 MiB direct readback passed in both arms. Without the change, the raw
+member refused read-only native attachment with `EOPNOTSUPP`; the fixed
+module read all 6,144 blocks, including every hole. Corruption in an
+unreferenced page of the last retained 64 KiB record at payload offset
+6,010,486 refused cold native admission with `EUCLEAN` and exposed no
+disk. After repair by the fixture, another cold boot read the whole
+volume exactly. Each successful and corrupted native boot left the
+member unchanged. The fixed module also passed live trailer/body damage
+with unchanged failed-read buffers, and native write/whole-guest cut
+followed by cold ublk recovery of the exact selected state, including
+the prepared and first-normal selector variants. An earlier per-write
+`O_DSYNC` seed exceeded the separate 16 MiB serial replay horizon in
+both arms; neither that horizon nor the OpenZFS performance target is
+resolved by this change.
+
+Rocq 9.3.0 and `rocqchk` checked `NativeSharedVolumeAllocation.v` before
+implementation (SHA-256
+`7bfdea5bab577f66e75682b3b677b0d25467d9a74b520e067829f0bad3ac36e1`).
+The model checks identity, first/repeat charging and fresh-read failure
+propagation. It assumes authenticated admission and an exact fresh-read
+boundary; it does not prove Rust, the hash, or Linux I/O. Fixture:
+`validation/ublk-to-native --profile ordinary-native-split`. Matched
+stock module, fixed module, same CLI, and complete VM log SHA-256:
+`6a425bb7c4af32d0528f8d4989a9b34aa629cbf8e84600c8347c76d947dadb80`,
+`f95c48f504fad12af5a9ec4e2da429dcbc4a304714d5ad024d50b77726422edc`,
+`c6092c9ef65fadd0fbe4e018b6cedbf8ee539fa0a50102b97f85a2110afa821d`,
+`524926e4240d92b1d849df535b9188e252754bfe9f10f581146bca8a1908a724`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
