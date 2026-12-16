@@ -51936,12 +51936,14 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
-**Taken — foreground redesign, bound mounted reclaim nomination scans.**
-Bound visited queue rows for rotating handoffs in the current mounted owner,
-including metadata rows that only the checkpoint can retire. Preserve
-cursor progress, checked retirement of candidates, and durable queue
-handoff. This does not claim mapped index/page turnover or change the
-checkpoint, allocation, or receipt layout.
+**Not shipped — bound the reclaim scan before a mounted volume write.**
+The [prototype](../validation/mounted-volume-preparation/RECLAIM-NOMINATION.md)
+caps visited rows, not just returned candidates. A raw mirror test crossed
+metadata-only rows over successive turns and preserved exact recovery and
+the queue-damage fence. The mounted FUSE/ublk smoke recovered exact bytes
+but did not establish that it hit the cap under pressure. Keep the runtime
+off `master`; measure mixed writes through export and verify durable queue
+progress before promoting it.
 
 **Measured — queue preparation inside the mirrored reclaim drain.** The
 [matched signed pair](../validation/sustained-mirror-zvol/README.md#queue-preparation-inside-the-mirrored-file-reclaim-drain)
