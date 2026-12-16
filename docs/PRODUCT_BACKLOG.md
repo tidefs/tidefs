@@ -64096,6 +64096,14 @@ the exact-observation assumption; it did not verify Rust or Linux I/O.
 | Existing-range comparison | `5decf66a3c2072708d21ad622ccb2c3bac8ce7b7f24f904326c1780944f3d8d5` |
 | Native lower-I/O failure | `80a2fb7e077aeb0be2ac435fcad7c2381357f959f4414c8af2cdfa14eaa8055d` |
 
+**Taken — session three, fresh authenticated frame comparison on standalone ublk.**
+Cut warm 4 KiB hashing cost under real `block attach` without changing the
+writer or what the device reads and checks. Test a bounded byte comparison
+against a previously authenticated raw allocation; a different or incomplete
+fresh observation must not return cached data. Require exact range reads,
+late-body and envelope refusal, and a matched OpenZFS comparison. This does
+not cover mounted ublk, cache-only reads, new records, or recovery changes.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
