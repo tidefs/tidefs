@@ -63470,6 +63470,25 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
+**Two-cut VM recovery and software/circuit replay passed on `220dd99e4`.**
+After a disconnected install, the emulated NVMe fixture refused the wrong
+scratch media. On the packaged kernel it cut the VM after the acknowledged
+FUSE rename and ublk flush, then cut again during a torn recovery write.
+Cold reopen found the expected name and volume bytes. Corrupt file and
+volume reads returned `EIO`; attempted writer admission was refused.
+The two retained media images were verified after compression.
+
+From the same locked source, Coq checked rotation and the producer/receipt
+models, Verus rejected both guard mutations, and the Kôika/Rust and RTL
+replay checked valid and rejected frame/receipt histories including
+file-backed publication. These are software and simulation results, not
+physical NVMe power-loss, on-board FPGA, or a full release proof.
+
+| Evidence under `m7-b851-integrated-offline.uTP3bj` | SHA-256 |
+| --- | --- |
+| `recovery/checks.sha256` | `06f706e4c956c7e16be5ba7a303932e5a0d0a6c45c99ecbebd309a1b6329c637` |
+| `correspondence/checks.sha256` | `e7f5c98ff0f2c8ab4d2288a4cca99c0f0bd6b43172be0ee14d2e1d6c1d6fab9a` |
+
 **Two-cut recovery and software/circuit replay on `1e5f9d063`.** The
 retained QA-signed package from the release-candidate producer installed
 into an empty, disconnected Nix store. On packaged Linux 7.3.8, the
