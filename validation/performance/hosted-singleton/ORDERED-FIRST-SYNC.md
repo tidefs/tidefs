@@ -475,3 +475,36 @@ admission, or performance. The writer remains disabled.
 | Damage locator | `42c1b7e3571e1882a52e611dfbdd06ffa606108e2de16bfe7852b88520ff1280` |
 | Mounted damage probe | `e14b812648716c41b394cea03fbc052e4b09bf7d4a3d61747125766fae48ee03` |
 | Mounted damage output | `41c38134591ca084d56802f3077fe50f9a86991cb7da0d6791300872a74815ac` |
+
+
+### A directory-only edit rewrites untouched grouped maps
+
+The candidate FUSE owner mounted writable copies of the same two exported
+fixtures. The test read all files, created a sibling directory, called
+`fsync()` on its parent, then unmounted and exported. It did not write,
+truncate, rename, or unlink any regular file. A fresh read-only mount
+found the directory and returned every original file byte.
+
+The selected manifest replaced the grouped extent-map edge with new
+standalone maps. Each untouched file received a new logical map birth.
+The ordinary publisher checks the standalone key against the predecessor
+manifest, so it misses a clean member held inside a grouped edge. These
+counts describe the final selection after export; they do not time the
+edit or attribute the full receipt advance to extent maps.
+
+| Files | Selected map edges before → after | Logical map birth before → after | Selected Pool receipt before → after |
+| ---: | --- | --- | --- |
+| 2 | 1 group → 2 standalone | 6 → 8 | 79 → 114 |
+| 3 | 1 group → 3 standalone | 10 → 12 | 87 → 124 |
+
+Before enabling the writer, repeat this edit and require the selected
+manifest to keep the exact group object and placement receipt without
+staging new maps for untouched files. The read-only reopen left each
+edited copy unchanged. Both seed images stayed unchanged throughout.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Grouped reader and ordinary publisher | `6f38ab8df5e2f5f1928adf6d2ff2a45cc52e0c26` |
+| Selected manifest inspector | `1b6402e6236c37c084845c47a17d6d5f964616f6a6648e36422f614a59f05db6` |
+| Mounted directory edit probe | `98c5da3b79ae9e0ba7cded8e7b14b28356fe09026dc63ef91a2d1ea4af3824c4` |
+| Mounted directory edit output | `8fcaa312d4fd1495bcb7c6edecec14a3bbf555ab2b782b0fb430f778aab81b96` |

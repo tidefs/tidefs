@@ -21749,9 +21749,11 @@ verified both survivor forms at cold open and refused damaged selected
 bytes. The [mounted read trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#read-grouped-pages-through-an-ordinary-fuse-mount)
 read both grouped fixtures through the candidate FUSE owner. The
 unchanged owner refused them. The candidate refused damaged grouped
-pages without fallback and kept the Pool root readable. The mounted
-checks left the media unchanged. Native build, mounted unlink and
-recovery, growth, and grouped replacement rename remain open. No grouped-page writer is enabled.
+pages without fallback and kept the Pool root readable. The mounted read
+checks left the media unchanged. A [directory-only edit](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#a-directory-only-edit-rewrites-untouched-grouped-maps)
+rewrote the untouched group as standalone maps; qualify exact reuse before
+enabling the writer. Native build, mounted unlink and recovery, growth,
+and grouped replacement rename remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

@@ -4098,6 +4098,16 @@ page and its exact placement alive while a snapshot, older selected view,
 or admitted reader still needs it. Splitting a large file's map out of the
 page must change both references in the same selection.
 
+A [mounted directory edit](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#a-directory-only-edit-rewrites-untouched-grouped-maps)
+replaced an untouched group with two or three new standalone maps. The
+ordinary publisher only looks for each standalone key in the predecessor
+manifest. Plan from the authenticated grouped edge before asking the Pool
+for credit. When all members are unchanged, carry the exact object and
+placement receipt and quote no new maps for that page. If a member changes,
+quote the replacement page and any standalone output in the same selection.
+Reopen the selected root and check both logical births and the physical
+receipt; a byte-correct file read alone cannot detect this rewrite.
+
 Update every reader of the changed layout together, including native
 lookup and edit, import, send/receive, and bounded rebake. The current
 native editor expects a single manifest row for a file map. It must use
