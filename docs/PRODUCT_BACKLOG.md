@@ -36648,6 +36648,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, clustered FUSE lost reply and guest handback on the new host package.**
+After the local guest gates, run the signed `d265928c6` bundle through
+voter loss and minority refusal over the mounted FUSE path, clustered
+virtiofs retry and recall after owner loss, and clustered vhost-user-blk
+receipt replay and minority refusal. This slice does not own the clustered
+native lanes, standalone ublk cold-read work, or comparative timings.
+
 On the exact default package from `tidefs/tidefs@f6cee443`, both raw
 clustered ublk rows generated their public deployment with `cluster
 volume-create-deployment`. Three Linux voter VMs enrolled their copied
