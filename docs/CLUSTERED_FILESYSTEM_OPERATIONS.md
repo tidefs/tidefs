@@ -21,15 +21,13 @@ carrier.
    committed index. If return is unconfirmed, preserve the original
    holder's state and credentials.
 
-`SIGTERM` and `SIGINT` can stop an attached writer, but are not a safe
-substitute for ordinary unmount when the mount path has moved or been
-reused. The holder's cleanup can detach a different mount at the old
-pathname. Lazy unmount can leave the old connection active, and a failed
-forced unmount can disconnect it while leaving the mount attached. If the
-path has already moved or been reused, inspect the mount table in the
-holder's mount namespace. Do not unmount the old pathname on the
-assumption that it still names the clustered mount. See the
-[Linux teardown tests](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping).
+`SIGTERM` and `SIGINT` stop the writer and close its FUSE channel. They
+do not unmount by pathname. The original mount can remain attached but
+disconnected, including at a moved location. Inspect the mount table in
+the holder's mount namespace, identify the disconnected mount, and use
+ordinary `umount` on its verified location. Do not assume the original
+pathname still names that mount. An unresolved edit can still prevent
+return of the writer grant.
 
 If the mount helper reports a missing device descriptor, check the mount
 table in the same namespace before retrying or reusing the path. In the

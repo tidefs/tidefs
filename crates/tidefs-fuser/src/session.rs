@@ -250,6 +250,31 @@ impl<FS: Filesystem> Session<FS> {
             Mount::new(mountpoint, options)?
         };
 
+        Ok(Self::with_channel(filesystem, mountpoint, options, file, Some(mount)))
+    }
+
+    /// Attach a blocking Linux session and serve until its stop descriptor
+    /// is readable or the kernel disconnects. Only the operator can unmount
+    /// this session; stopping or dropping it just closes the FUSE channel.
+    #[cfg(target_os = "linux")]
+    pub fn serve_with_operator_unmount(
+        filesystem: FS,
+        mountpoint: &Path,
+        options: &[MountOption],
+        stop: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        info!("Mounting {}", mountpoint.display());
+        let file = crate::mnt::mount_for_operator(mountpoint, options)?;
+        Self::with_channel(filesystem, mountpoint, options, file, None).run_inner(Some(stop))
+    }
+
+    fn with_channel(
+        filesystem: FS,
+        mountpoint: &Path,
+        options: &[MountOption],
+        file: Arc<std::fs::File>,
+        mount: Option<Mount>,
+    ) -> Self {
         let ch = Channel::new(file);
         let allowed = if options.contains(&MountOption::AllowRoot) {
             SessionACL::RootAndOwner
@@ -263,7 +288,7 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(not(feature = "abi-7-23"))]
         let wants_writeback_cache = false; // suppress unused warning
 
-        Ok(Session {
+        Session {
             dispatch: DispatchState::new(
                 filesystem,
                 allowed,
@@ -272,9 +297,9 @@ impl<FS: Filesystem> Session<FS> {
                 None,
             ),
             ch,
-            mount: Arc::new(Mutex::new(Some(mount))),
+            mount: Arc::new(Mutex::new(mount)),
             mountpoint: mountpoint.to_owned(),
-        })
+        }
     }
 
     /// Return path of the mounted filesystem
@@ -288,13 +313,6 @@ impl<FS: Filesystem> Session<FS> {
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
         self.run_inner(None)
-    }
-
-    /// Finish the session loop when `stop` is readable. Finish any request
-    /// already dispatched, but do not receive another once stop is observed.
-    /// Drop the session on return; its device will not serve a later loop.
-    pub fn run_until_readable(mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
-        self.run_inner(Some(stop))
     }
 
     fn run_inner(&mut self, stop: Option<BorrowedFd<'_>>) -> io::Result<()> {

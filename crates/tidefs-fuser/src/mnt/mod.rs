@@ -11,8 +11,10 @@ mod fuse3;
 #[cfg(fuser_libfuse3)]
 mod fuse3_sys;
 
-#[cfg(not(feature = "libfuse"))]
+#[cfg(target_os = "linux")]
 mod fuse_pure;
+#[cfg(target_os = "linux")]
+pub(crate) use fuse_pure::mount_for_operator;
 pub mod mount_options;
 
 #[cfg(any(feature = "libfuse", test))]

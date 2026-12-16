@@ -6,6 +6,7 @@
 #![warn(missing_debug_implementations)]
 #![allow(missing_docs)]
 
+#[cfg(not(feature = "libfuse"))]
 use super::is_mounted;
 use super::mount_options::{
     atime_remount_flags, is_fusermount_mount_option, option_group, option_to_flag,
@@ -30,12 +31,14 @@ const FUSERMOUNT_BIN: &str = "fusermount";
 const FUSERMOUNT3_BIN: &str = "fusermount3";
 const FUSERMOUNT_COMM_ENV: &str = "_FUSE_COMMFD";
 
+#[cfg(not(feature = "libfuse"))]
 #[derive(Debug)]
 pub struct Mount {
     mountpoint: CString,
     auto_unmount_socket: Option<UnixStream>,
     fuse_device: Arc<File>,
 }
+#[cfg(not(feature = "libfuse"))]
 impl Mount {
     pub fn new(mountpoint: &Path, options: &[MountOption]) -> io::Result<(Arc<File>, Mount)> {
         let mountpoint = mountpoint.canonicalize()?;
@@ -52,6 +55,7 @@ impl Mount {
     }
 }
 
+#[cfg(not(feature = "libfuse"))]
 impl Drop for Mount {
     fn drop(&mut self) {
         use std::io::ErrorKind::PermissionDenied;
@@ -79,6 +83,28 @@ impl Drop for Mount {
             }
         }
     }
+}
+
+/// Attach without creating a pathname unmount owner, even when the ordinary
+/// session uses libfuse. Both the direct mount and helper receive the same
+/// options; neither may arm auto-unmount or require pathname rollback.
+pub(crate) fn mount_for_operator(path: &Path, options: &[MountOption]) -> io::Result<Arc<File>> {
+    // The helper parses a comma-separated option list. Do not allow raw
+    // options or names that can introduce an option of their own.
+    let explicit_only = options.iter().all(|option| match option {
+        MountOption::AutoUnmount | MountOption::CUSTOM(_) => false,
+        MountOption::FSName(name) | MountOption::Subtype(name) => !name.contains([',', '\\']),
+        _ => true,
+    });
+    if !explicit_only || atime_remount_flags(options).is_some() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "operator-owned FUSE mount requires options that take effect at attachment",
+        ));
+    }
+    let (file, socket) = fuse_mount_pure(path.canonicalize()?.as_os_str(), options)?;
+    debug_assert!(socket.is_none());
+    Ok(Arc::new(file))
 }
 
 fn fuse_mount_pure(

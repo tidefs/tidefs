@@ -901,8 +901,8 @@ fn check_fuse_target_identity(path: &Path, original: &fs::File) -> io::Result<()
     Ok(())
 }
 
-/// The blocking FUSE session returns only after the mount has stopped.
-/// Caller retains the queue and can then perform an authenticated return.
+/// Return after the request loop stops and its FUSE channel closes.
+/// Namespace removal is independent of the caller's authenticated return.
 pub fn run_quorum_mount(
     path: &Path,
     original: &fs::File,
@@ -957,7 +957,7 @@ pub fn run_quorum_mount(
         ),
         Some(&stop),
     );
-    let session = fuser::Session::new(
+    fuser::Session::serve_with_operator_unmount(
         adapter,
         path,
         &[
@@ -969,8 +969,8 @@ pub fn run_quorum_mount(
             MountOption::DefaultPermissions,
             MountOption::FSName("tidefs-cluster".into()),
         ],
-    )?;
-    session.run_until_readable(signals.fd().as_fd())
+        signals.fd().as_fd(),
+    )
 }
 
 /// Dispatch the same canonical filesystem operations over guest FUSE frames.

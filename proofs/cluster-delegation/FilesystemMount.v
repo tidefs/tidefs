@@ -194,6 +194,25 @@ Theorem fusermount_receive_sets_close_on_exec_at_install incoming :
   channel_after_exec (receive_fusermount_channel incoming false) = incoming.
 Proof. destruct incoming; repeat split. Qed.
 
+(* Stopping the holder closes its connection, not a pathname. Model a
+   namespace that can change independently and never give session stop
+   a transition on it. Kernel disconnection on last close is a premise. *)
+Definition stop_fuse_channel (namespace : nat -> option nat) (s : state) :=
+  (namespace, false, may_return s true).
+
+Theorem native_channel_stop_preserves_namespace namespace s :
+  fst (fst (stop_fuse_channel namespace s)) = namespace.
+Proof. reflexivity. Qed.
+
+Theorem native_channel_stop_preserves_return_gate namespace s :
+  snd (fst (stop_fuse_channel namespace s)) = false /\
+  snd (stop_fuse_channel namespace s) = may_return s true.
+Proof. split; reflexivity. Qed.
+
+Theorem pending_channel_stop_cannot_return namespace :
+  snd (stop_fuse_channel namespace Pending) = false.
+Proof. reflexivity. Qed.
+
 (* The helper receives the original Unix pathname bytes. This preserves
    the lookup key, but does not constrain changes to the mount table. *)
 Definition fusermount_unmount_arg (path : list nat) := path.
