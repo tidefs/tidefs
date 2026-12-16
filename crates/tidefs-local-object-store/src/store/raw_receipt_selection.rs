@@ -35,6 +35,15 @@ struct WrittenNormals {
     bytes: [u8; LEN],
 }
 
+/// Immutable inputs for the bounded normal-selector I/O. This is not a
+/// live Store or authorization to install the new choice.
+#[derive(Debug)]
+pub(super) struct PreparedSelectorIo {
+    pub(super) id: BlockStoreIdentity,
+    pub(super) predecessor: Choice,
+    pub(super) next: Choice,
+}
+
 /// Constructed only after verifying all three durable copies of the choice.
 struct VerifiedActivation {
     predecessor: Selection,
@@ -94,36 +103,72 @@ impl WrittenWitness {
     }
 
     fn verify_all(self, file: &File, path: &Path, bytes: &[u8; LEN]) -> Result<VerifiedActivation> {
-        for slot in 0..OFFSETS.len() {
-            Selection::verify_written_copy(file, path, slot, bytes)?;
-        }
+        verify_all_slots(file, path, bytes)?;
         Ok(VerifiedActivation { predecessor: self.predecessor, next: self.next })
     }
 }
 
 impl PreparedActivation {
-    fn write_normals(self, live: &Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<WrittenNormals> {
-        let Self(witness) = self;
-        if *live != witness.predecessor || witness.next.receipt != receipt {
+    fn check_live(&self, live: &Selection, receipt: Option<ReceiptBirth>) -> Result<()> {
+        if *live != self.0.predecessor || self.0.next.receipt != receipt {
             return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
         }
+        Ok(())
+    }
+
+    fn write_normals(self, live: &Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<WrittenNormals> {
+        self.check_live(live, receipt)?;
+        let bytes = self.io().write_normals(file, path)?;
+        Ok(WrittenNormals { witness: self.0, bytes })
+    }
+
+    fn io(&self) -> PreparedSelectorIo {
+        PreparedSelectorIo {
+            id: self.0.predecessor.id,
+            predecessor: self.0.predecessor.choice,
+            next: self.0.next,
+        }
+    }
+}
+
+impl PreparedSelectorIo {
+    fn write_normals(&self, file: &File, path: &Path) -> Result<[u8; LEN]> {
         // Recheck the two live choices and witness before changing either
         // normal. Only serial recovery can use a lone witness.
+        let live = Selection { id: self.id, choice: self.predecessor, repair_mask: 0, intent_repair: None };
         live.verify_predecessor(file, path, 1 << WITNESS)?;
-        let bytes = witness.next.encode(live.id);
+        let bytes = self.next.encode(self.id);
         Selection::verify_written_copy(file, path, WITNESS, &bytes)?;
-        let first = witness.next.first_normal();
+        let first = self.next.first_normal();
         Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
         Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
-        Ok(WrittenNormals { witness, bytes })
+        Ok(bytes)
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn write_and_seal(&self, file: &File, path: &Path) -> Result<()> {
+        let bytes = self.write_normals(file, path)?;
+        seal_normal_writes(file, path, &bytes)
+    }
+}
+
+fn verify_all_slots(file: &File, path: &Path, bytes: &[u8; LEN]) -> Result<()> {
+    for slot in 0..OFFSETS.len() {
+        Selection::verify_written_copy(file, path, slot, bytes)?;
+    }
+    Ok(())
+}
+
+fn seal_normal_writes(file: &File, path: &Path, bytes: &[u8; LEN]) -> Result<()> {
+    RawPositionedIo::SingleAttempt.sync_data(file)
+        .map_err(|source| io_error("publish raw receipt selector", path, source))?;
+    verify_all_slots(file, path, bytes)
 }
 
 impl WrittenNormals {
     fn seal(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
-        RawPositionedIo::SingleAttempt.sync_data(file)
-            .map_err(|source| io_error("publish raw receipt selector", path, source))?;
-        self.witness.verify_all(file, path, &self.bytes)
+        seal_normal_writes(file, path, &self.bytes)?;
+        Ok(VerifiedActivation { predecessor: self.witness.predecessor, next: self.witness.next })
     }
 }
 
@@ -323,6 +368,17 @@ impl Selection {
     ) -> Result<()> {
         let written = activation.write_normals(self, file, path, receipt)?;
         self.accept(written.seal(file, path)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn activate_prepared_host(
+        &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
+        host: &super::host_selector::HostSelector,
+    ) -> Result<()> {
+        activation.check_live(self, receipt)?;
+        host.seal(file, &activation.io())
+            .map_err(|source| io_error("receive hosted prepared selector seal", path, source))?;
+        self.accept(VerifiedActivation { predecessor: activation.0.predecessor, next: activation.0.next })
     }
 
     fn accept(&mut self, verified: VerifiedActivation) -> Result<()> {
