@@ -19,8 +19,13 @@ equal_workers = arm in ('pair-pooled', 'pair-protected')
 reserved = arm == 'pair-reserved' or equal_workers
 if reserved:
     arm = 'pair'
-assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
-two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
+byte_ledger = sys.argv[6:] == ['two-ready-ledger']
+assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'], ['two-ready-ledger'])
+two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'], ['two-ready-ledger'])
+if byte_ledger:
+    assert arm == 'pair'
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from paired_byte_ledger import inspect, summarize
 trace_pair = sys.argv[6:] == ['two-ready-phases']
 assert arm != 'pair' or (two_ready and count % 2 == 0)
 assert not two_ready or (arm in ('posted', 'pair', 'zfs') and count % 2 == 0)
@@ -243,6 +248,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         export()
         remount(hosted=True)
         assert_exact(initial)
+        if byte_ledger:
+            before = inspect(disk)
         second = {}
         writes, syncs = [], []
         steal = guest_steal_ticks()
@@ -274,6 +281,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         trace_end = worker_log.stat().st_size if trace_pair and worker is not None else 0
         cpu_used = {key: t - cpu[key] for key, t in user_cpu().items()}
         steal = guest_steal_ticks() - steal
+        if byte_ledger:
+            after = inspect(disk, before[1])
         drain = start_phase()
         export()
         drained, total = phase(drain), phase(begin)
@@ -381,12 +390,16 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
+        ledger = {}
+        if byte_ledger:
+            ledger['byte_ledger'] = summarize(before, after, fused_appends, count,
+                                              active['written_bytes'])
         print(json.dumps(dict(arm=schedule_arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
                               write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs), sync_by_position_ns=sync_by_position,
-                              phase_samples_ns=phase_samples)), flush=True)
+                              phase_samples_ns=phase_samples, **ledger)), flush=True)
     except BaseException:
         if log.exists():
             print(log.read_text(), file=sys.stderr)
