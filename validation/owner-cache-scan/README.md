@@ -1390,6 +1390,29 @@ the governor test, not a 128-mount run. It does not measure CLI latency
 or foreground read throughput.
 
 
+### Check owner cache invalidation through a hard link
+
+Run `python3 -B validation/owner-cache-scan/alias_punch.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The fixture uses an
+ordinary writable local FUSE mount with `noatime`. It warms two 128 KiB
+files in the owner cache, hard-links one, and reads it through the alias.
+It then punches a 4 KiB hole starting at 20 KiB through the alias while
+keeping the original read descriptor open. It drops Linux pages before
+each measured read and checks exact bytes and EOF through both names.
+
+Two runs on Linux `7.0.0-44-generic` used the release runtime from
+`tidefs/tidefs@29868f8430`. In both runs the alias hit the original copy
+without adding a second charge. The hole punch invalidated one copy and
+released 128 KiB of owner charge. The unrelated file still hit. The
+original descriptor got the zeroed range and the unchanged surrounding
+bytes on one miss and refill. The alias then hit the updated copy.
+The cache recorded no capacity evictions. Both names still had the same
+inode and link count of two. After read-only reimport, all six path
+checks across the two runs matched their expected bytes.
+
+This checks reads after a successful punch returns. It does not cover
+reads racing a punch, failed punches, or writeback-cache mounts.
+
 ### Check owner cache retention after a writable close
 
 Use `writer_close.py` in the [private mount namespace](#run-the-workload)

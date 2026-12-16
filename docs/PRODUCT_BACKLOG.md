@@ -33354,8 +33354,12 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
-**Taken — session 1550, check warmed owner data after a hole punch through a hard link.**
-Check inode identity, exact bytes and miss/refill accounting across both names.
+**Check owner cache invalidation through a hard link.**
+The [mounted hole-punch check](../validation/owner-cache-scan/README.md#check-owner-cache-invalidation-through-a-hard-link)
+confirmed that both names share one owner copy. A punch through the
+alias invalidated that copy without evicting an unrelated file. The
+held original descriptor refilled the changed bytes and the alias hit
+the replacement. Both names returned exact data after reimport.
 
 **Compare mapping advice on fixed reads.**
 The [mounted mapping comparison](../validation/owner-cache-scan/README.md#compare-mapping-advice-on-fixed-reads)
