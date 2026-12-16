@@ -554,7 +554,10 @@ static unsigned range_value(unsigned block)
 static int ordinary_range(const char *mode, const char *path)
 {
     enum { SAMPLES = 2048 };
-    const int wide = !strcmp(mode, "ordinary-range-wide-seed");
+    const int updated = !strcmp(mode, "ordinary-range-wide-update") ||
+                        !strcmp(mode, "ordinary-range-verify-updated");
+    const int wide = !strcmp(mode, "ordinary-range-wide-seed") ||
+                     !strcmp(mode, "ordinary-range-wide-update");
     const int seed = wide || !strcmp(mode, "ordinary-range-seed");
     const int damage = !strcmp(mode, "ordinary-range-damaged");
     int fd = open(path, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
@@ -570,7 +573,8 @@ static int ordinary_range(const char *mode, const char *path)
             for (unsigned group = 0; group < RANGE_GROUPS; group++) {
                 for (unsigned i = 0; i < RANGE_PAGES; i++)
                     memset(payload + i * BLOCK,
-                           range_value(group * RANGE_STRIDE + i) ^ (passes - 1 - pass), BLOCK);
+                           range_value(group * RANGE_STRIDE + i) ^ (passes - 1 - pass) ^
+                           (updated ? 0x80 : 0), BLOCK);
                 for (unsigned i = 0; i < RANGE_PAGES; i += width) {
                     off_t at = (off_t)(group * RANGE_STRIDE + i) * BLOCK;
                     if (pwrite(fd, payload + i * BLOCK, width * BLOCK, at) != (ssize_t)(width * BLOCK))
@@ -589,11 +593,12 @@ static int ordinary_range(const char *mode, const char *path)
         puts("M3B:ordinary-range-damaged-no-bytes");
     } else {
         for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
-            memset(expected, range_value(b), BLOCK);
+            memset(expected, range_value(b) ^ (updated && b % RANGE_STRIDE < RANGE_PAGES ? 0x80 : 0), BLOCK);
             if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK || memcmp(expected, actual, BLOCK))
                 fail("ordinary range all blocks");
         }
-        puts("M3B:ordinary-range-exact blocks=2048");
+        puts(updated ? "M3B:ordinary-range-updated-exact blocks=2048" :
+                       "M3B:ordinary-range-exact blocks=2048");
         if (!strcmp(mode, "ordinary-range-cost")) {
             static uint64_t latency[SAMPLES];
             for (unsigned pages = 1; pages <= RANGE_PAGES; pages *= RANGE_PAGES) {
@@ -689,6 +694,7 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-scatter-damaged")))
         return ordinary_scatter(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-wide-seed") ||
+                      !strcmp(argv[1], "ordinary-range-wide-update") || !strcmp(argv[1], "ordinary-range-verify-updated") ||
                       !strcmp(argv[1], "ordinary-range-cost") ||
                       !strcmp(argv[1], "ordinary-range-verify") || !strcmp(argv[1], "ordinary-range-damaged")))
         return ordinary_range(argv[1], argv[2]);

@@ -330,6 +330,12 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
     ordinary-native-serial-over-budget-ublk)
         ublk_check ordinary-range-verify
         exit 0;;
+    ordinary-native-serial-over-budget-update)
+        ublk_check ordinary-range-verify ordinary-range-wide-update ordinary-range-verify-updated
+        exit 0;;
+    ordinary-native-serial-over-budget-ublk-updated)
+        ublk_check ordinary-range-verify-updated
+        exit 0;;
     ordinary-native-serial-over-budget-prepare)
         status_exported
         tidefsctl block prepare-native-readonly "$target" --devices /dev/vda
@@ -351,20 +357,24 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         $bb grep -F 'pool_state=ACTIVE' /status
         echo M3B:ordinary-handoff-selector-error-withheld-export
         exit 0;;
-    ordinary-native-serial-over-budget-native)
+    ordinary-native-serial-over-budget-native|ordinary-native-serial-over-budget-native-updated)
         status_exported
         before=$($bb sha256sum /dev/vda)
         exec 9</dev/vda
         $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target"
         exec 9<&-
         [ "$($bb cat /sys/class/block/tidefs/ro)" -eq 1 ]
-        indexed-cost ordinary-range-verify /dev/tidefs
+        if [ "$mode" = ordinary-native-serial-over-budget-native-updated ]; then
+            indexed-cost ordinary-range-verify-updated /dev/tidefs
+        else
+            indexed-cost ordinary-range-verify /dev/tidefs
+        fi
         $bb rmmod tidefs_block_kmod
         [ ! -e /sys/class/block/tidefs ]
         [ "$before" = "$($bb sha256sum /dev/vda)" ]
         echo M3B:ordinary-handoff-native-exact-member-unchanged
         exit 0;;
-    ordinary-native-serial-over-budget-check)
+    ordinary-native-serial-over-budget-check|ordinary-native-serial-over-budget-check-inventory)
         status_exported
         before=$($bb sha256sum /dev/vda)
         $bb dmesg -n 1
@@ -375,7 +385,9 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         fi
         exec 9<&-
         $bb grep -F 'Operation not supported' /admit
-        $bb dmesg | $bb grep -F 'selected serial span exceeds native replay budget'
+        if [ "$mode" = ordinary-native-serial-over-budget-check ]; then
+            $bb dmesg | $bb grep -F 'selected serial span exceeds native replay budget'
+        fi
         [ ! -e /sys/class/block/tidefs ]
         [ "$before" = "$($bb sha256sum /dev/vda)" ]
         echo M3B:ordinary-serial-refused-member-unchanged

@@ -133,7 +133,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-ublk-scatter', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-serial-over-budget', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-ublk-scatter', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-serial-over-budget', 'ordinary-native-repeat-readonly-handoff', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -576,7 +576,7 @@ def ordinary_rollover_fault(opts, dst, disk, variant):
             (dst / f'{profile}.{suffix}').rename(dst / f'ordinary-rollover-selector-{i}-reopen.{suffix}')
 
 
-def ordinary_serial_handoff(opts, dst, disk, profile):
+def ordinary_readonly_handoff(opts, dst, disk, profile, *, repeat=False):
     span = (274432, 278528)
     receipts = (282624, 286720, 290816)
 
@@ -587,9 +587,16 @@ def ordinary_serial_handoff(opts, dst, disk, profile):
     predecessor = read_at(disk, span, 88)
     choice = read_at(disk, receipts, RAW_CHOICE_BYTES)
     generation, descriptor = struct.unpack_from('<QQ', predecessor[0], 8)
-    if (predecessor[0] != predecessor[1] or descriptor == 0
-            or struct.unpack_from('<Q', read_at(disk, (descriptor,), 80)[0], 72)[0] != 0):
-        raise SystemExit('handoff fixture needs a settled serial descriptor')
+    if predecessor[0] != predecessor[1] or descriptor == 0:
+        raise SystemExit('handoff fixture needs a settled descriptor')
+    header = read_at(disk, (descriptor,), 80)[0]
+    inventory_len = struct.unpack_from('<Q', header, 72)[0]
+    if bool(inventory_len) != repeat:
+        raise SystemExit('handoff fixture has the wrong predecessor kind')
+    if repeat:
+        check, native, ublk = '-check-inventory', '-native-updated', '-ublk-updated'
+    else:
+        check, native, ublk = '-check', '-native', '-ublk'
     successor = generation + 1
     publication_order = (successor % 2, generation % 2)
     for number, slot in enumerate(publication_order, 1):
@@ -607,8 +614,14 @@ def ordinary_serial_handoff(opts, dst, disk, profile):
             raise SystemExit(f'failed selector did not leave the expected old/split choice: {label}')
         if read_at(arm, receipts, RAW_CHOICE_BYTES) != choice:
             raise SystemExit(f'handoff attempted to replace the Pool receipt: {label}')
-        boot(opts, dst, arm, profile + '-ublk', log_name=label + '-recover')
-        boot(opts, dst, arm, profile + ('-check' if number == 1 else '-native'),
+        if repeat:
+            # Keep the predecessor metadata itself intact when staging a
+            # successor, including on the split where either copy is useful.
+            length = 4096 + inventory_len
+            if read_at(arm, (descriptor,), length) != read_at(disk, (descriptor,), length):
+                raise SystemExit(f'handoff overwrote predecessor inventory: {label}')
+        boot(opts, dst, arm, profile + ublk, log_name=label + '-recover')
+        boot(opts, dst, arm, profile + (check if number == 1 else native),
              log_name=label + '-check')
         arm.unlink()
     boot(opts, dst, disk, profile + '-prepare')
@@ -618,8 +631,8 @@ def ordinary_serial_handoff(opts, dst, disk, profile):
         raise SystemExit('handoff did not leave both selected inventory copies')
     if read_at(disk, receipts, RAW_CHOICE_BYTES) != choice:
         raise SystemExit('settled handoff did not preserve the exact selected receipt')
-    boot(opts, dst, disk, profile + '-native')
-    boot(opts, dst, disk, profile + '-ublk', log_name=profile + '-handback')
+    boot(opts, dst, disk, profile + native)
+    boot(opts, dst, disk, profile + ublk, log_name=profile + '-handback')
 
 def exercise(opts, dst, profile):
     prefixes = profile == 'ordinary-native-write-prefix'
@@ -697,7 +710,22 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, profile + '-cut')
         boot(opts, dst, disk, profile + '-ublk')
         boot(opts, dst, disk, profile + '-check', log_name=profile + '-recovered')
-        ordinary_serial_handoff(opts, dst, disk, profile)
+        ordinary_readonly_handoff(opts, dst, disk, profile)
+        return
+    if profile == 'ordinary-native-repeat-readonly-handoff':
+        boot(opts, dst, disk, 'ordinary-native-range-seed')
+        handoff = 'ordinary-native-serial-over-budget'
+        boot(opts, dst, disk, handoff + '-prepare', log_name=profile + '-first-prepare')
+        boot(opts, dst, disk, handoff + '-native', log_name=profile + '-first-native')
+        boot(opts, dst, disk, handoff + '-update')
+        boot(opts, dst, disk, handoff + '-check-inventory')
+        # Fail on the clean command first if the regression is present.
+        clean = dst / 'repeat-clean.raw'
+        shutil.copyfile(disk, clean)
+        boot(opts, dst, clean, handoff + '-prepare', log_name=profile + '-clean-prepare')
+        boot(opts, dst, clean, handoff + '-native-updated', log_name=profile + '-clean-native')
+        clean.unlink()
+        ordinary_readonly_handoff(opts, dst, disk, handoff, repeat=True)
         return
     if profile == 'ordinary-native-range-io-error':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
@@ -943,7 +971,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         if sum(re.fullmatch(timing, line) is not None for line in lines) != 1:
             raise SystemExit(f'incomplete split timings; see {console}')
     if profile.startswith('ordinary-native-serial-over-budget-'):
-        if profile.endswith('-check'):
+        if profile.endswith(('-check', '-check-inventory')):
             markers = ['M3B:ordinary-serial-refused-member-unchanged', 'M3B:exit=0']
         elif profile.endswith('-prepare'):
             markers = ['M3B:ordinary-handoff-inventory-exported', 'M3B:exit=0']
@@ -954,6 +982,11 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         elif profile.endswith('-native'):
             markers = ['M3B:ordinary-range-exact blocks=2048',
                        'M3B:ordinary-handoff-native-exact-member-unchanged', 'M3B:exit=0']
+        elif profile.endswith('-native-updated'):
+            markers = ['M3B:ordinary-range-updated-exact blocks=2048',
+                       'M3B:ordinary-handoff-native-exact-member-unchanged', 'M3B:exit=0']
+        elif profile.endswith(('-update', '-ublk-updated')):
+            markers = ['M3B:ordinary-range-updated-exact blocks=2048', 'M3B:exit=0']
         elif profile.endswith('-cut'):
             markers = ['M3B:ordinary-range-exact blocks=2048', 'M3B:ordinary-wide-flush-acked',
                        'M3B-host: SIGKILL QEMU after block flush']

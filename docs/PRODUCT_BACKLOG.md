@@ -64405,13 +64405,31 @@ or physical power-loss qualification is implied.
 | In-budget lower read error control | `5d3a5e7b5ad699a4369b3b35d2182f2b0c4d63a72efa23ae34bac8873cba314a` |
 | Rocq handoff model check | `1eaf0ff6e98711af794f80e4f3095934128161c8f86b118dbc0ae46a3812ad20` |
 
-**Taken — session three, repeat the ordinary ublk-to-native read-only handoff.**
-After the first retaining inventory, ordinary ublk can append more than
-native cold replay allows. Exercise a handback followed by more synced
-writes and a second offline preparation. Keep the same receipt and current
-locations, protect the predecessor's descriptor, inventory and active
-prefix through both selector writes, and check cold exact reads and a
-split selection. No native-write or automatic-detach changes.
+**Landed — repeat the ordinary ublk-to-native read-only handoff.**
+After the first inventory and native read-only detach, ordinary ublk
+completed 256 more synced 128 KiB overwrites with different bytes. Native
+refused the oversized append suffix without changing the member. Stock
+`bf01759528` then refused the same preparation command because the
+predecessor already had an inventory. The fix reuses the direct retaining
+checkpoint for that suffix. On Linux 7.3.8 KVM it produced a 184,127-byte
+inventory; native read-only and the next ublk owner both returned all
+2,048 updated blocks, including holes. Neither native read-only attach
+changed the member image.
+
+The two lower selector write failures withheld clean export. The fixture
+verified the predecessor inventory and receipt copies stayed exact, the
+first failure kept the old selection, and the second left a split. Cold
+ublk recovered the updated image in both cases; native read-only worked
+after ublk settled the split. The original serial over-budget profile
+also passed. Rocq checked disjoint staging under the supplied geometry;
+these are VM checks, not physical power-loss or performance qualification.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock repeat refusal | `25d5adacfae55d36493bd8bfdd3daf162630cf814c6d3f31b04b986b75527301` |
+| Repeat handoff and selector failures | `5da2e689a8b3877cb945774768c0405e42e91a9ff496390691249f38885048cb` |
+| Original serial regression | `651e182dce0208a155dadd897cce1609d9451acb4b60409a7dca1c44b7581bf9` |
+| Rocq handoff model check | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
