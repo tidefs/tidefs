@@ -33291,6 +33291,9 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
+**Taken — session 1550, measure the mounted read-cache table walk under the cache lock.**
+Separate the snapshot interval from CLI time at sparse and full occupancy.
+
 **Compare cache-only polling at full owner-cache occupancy.**
 The [mounted polling comparison](../validation/owner-cache-scan/README.md#compare-cache-only-polling-at-full-owner-cache-occupancy)
 verified 24,576 owner-cache hits at two table sizes. At 1,024 resident
