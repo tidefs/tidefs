@@ -427,6 +427,11 @@ last explicit sync and drain. Compare the ready-prefix route with both
 ordinary FUSE and matched OpenZFS; a lower seal count alone does not
 qualify it.
 
+The [mounted ready-prefix trial](../../validation/mounted-successor-ingress/README.md#let-a-prepared-write-run-without-a-peer)
+verified the lone writer, held worker, reverse preparation order, and
+corrupt tail in the private two-slot adapter. Keep production routing and
+matched performance open.
+
 ### Share a content seal across ready FUSE closes
 
 Start with consecutive, already-ready `FLUSH` requests on one local

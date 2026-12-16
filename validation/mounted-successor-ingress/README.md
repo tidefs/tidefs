@@ -1318,6 +1318,49 @@ production progress for a lone writer or a canceling or lost peer.
 | Three mounted failure cuts and exact imports | `95439eea0129424462b5d254f9fc448387b246513fca256bf9b0a02e01a9d88e` |
 | Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `ec76f457d68625a248564fd78769c7caebac7a33491eb7561387ee04d2f8d666` |
 
+## Let a prepared write run without a peer
+
+The forced-pair probe left a lone FUSE write pending after the receiver
+collected its preparation from the shared worker. The untimed experiment
+uses the existing single-body path when only the head can run. When the
+first two pending requests are ready, the owner verifies both before
+attempting a multi-parent seal. The timing control still forces a pair.
+
+Fourteen mounted cases passed on Linux 7.0.0-44, with each inode taking
+its turn as the first writer. The successful cases checked the selected
+root before and after `fsync()`, exact file bytes and stored codec bodies,
+and a cold repair-enabled reopen.
+
+| Mounted case | Result in both orders of inode submission |
+| --- | --- |
+| No second request | The first write replied and synced on its own. |
+| Second worker held | The first sync selected only the head. The tail selected under a separate sync after release. |
+| Tail prepared first | It stayed pending until the head was ready. The owner sealed both in one batch and selected them on one sync. |
+| Tail returned a corrupt body | The tail returned `EIO` before dirty admission. The head replied and synced without it. |
+| Existing ordered, grouped, and damaged-tail controls | Exact recovery behavior was unchanged. |
+
+The first adaptive run passed the lone and held-peer cases, then the pair
+refused the fixture's allocator policy. The complete rerun used the same
+Pool-backed allocator policy as the original pair test. It did not
+relax seal admission. Three existing forced-pair fault controls also
+passed with the same executable. An injected member barrier failure,
+strict readback failure, or partial owner installation returned `EIO`
+and left the exact old selected root and both old files.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment | `0a9b40813f682b5ddcbff30af85aa7e5bbfd6974` |
+| Linux executable | `187f2e1c16c0532e25618a882e5a8c1799024a78368035e755a4cefa8fa2ded2` |
+| Lone-writer negative control | `03ea01834e42e93d45e26419b998a82b6138006e49be5655c30c37b2d5e9c899` |
+| First adaptive run | `dc2b3eaf4fe1186447247dfe88cb76107a4ab55f32edfeb5bd62d23d30c3b50d` |
+| Complete mounted matrix | `ed76ac76a87172d5ea3cd559432a08bbade52638d6aa7ebb5cb5d550702e8cfb` |
+| Three forced-pair fault controls | `96bc6301daa60b37d7b77541f3d3e7623b58b702fa964365c7e56d246d30079b` |
+
+The checked scheduling model covers the choice between waiting and
+running one or two ready bodies. It does not model member durability.
+The fixture does not qualify provider loss, cross-Pool capacity, ordinary
+foreground routing, power loss, or performance against OpenZFS.
+
 ## Measure reclaim verification during root publication
 
 During root publication, reading and verifying the previously selected
