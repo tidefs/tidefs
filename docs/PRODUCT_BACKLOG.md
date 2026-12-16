@@ -66093,11 +66093,27 @@ Coq checked eight properties in `VolumeRanges` and `NativeGraphAdmission`.
 The focused run passed 127 catalog and 105 Pool runtime tests. Guest evidence
 manifest SHA-256: `b61ab3c7b14150c0827e4a4b082d1aa5e00fcdaa4a5b1a39df138bcb6c6cd278`.
 
-**Taken — session three, drain selected volume release on standalone ublk.**
-After a bounded destroy handoff, the standalone idle worker only services
-raw inventory and consolidation. Test the outstanding cursor on the same
-live Linux attachment. Reuse the bounded Pool release path under the same
-owner, with no change to file admission, format, or sync acknowledgment.
-Require exact surviving bytes on cold reopen and an allocation made from
-released space. This is separate from mounted filesystem destroy queues
-and first-write pricing.
+**Delivered — standalone ublk drains a selected volume release.**
+The existing idle worker now gives an already selected release cursor one
+bounded Pool turn on a raw singleton. The same held-claim and reachability
+checks apply as on the mounted path. It does not change write acknowledgment,
+physical format, or mirror scheduling.
+
+On VM 104, Linux `7.0.0-44-generic`, a 28 MiB loop member with the 15 MiB
+victim retained refused new direct writes after 10,027,008 bytes had synced.
+On the matched destroy control all 257 objects remained pending after the
+primary writer synced and the worker had 30 seconds to drain. The fixed
+writer left the same objects pending while the claim was held, drained all
+of them after the sync, and reached 16,777,216 bytes on the original Linux
+attachment. Retained and release arms each verified the complete surviving
+volume after closing and reopening. The [carrier regression](../validation/standalone-zvol-read/README.md#reuse-released-space-on-the-same-standalone-attachment)
+does not simulate power loss or qualify mixed filesystem refill or OpenZFS
+parity. Rocq checked the shared cursor model; the Runtime and carrier
+regressions exercise its caller, not a formal refinement of Rust or I/O.
+
+| VM evidence | SHA-256 |
+| --- | --- |
+| Stock and candidate CLI | `267a8d2613316615a9a13f9558b3ba52b701bb802c105ab6a51140d60da782c5` / `e1fc7224255e38f72b016d2efe4c8c1da1a0962d8bb10994524324cb7271d58c` |
+| Retained and released runs | `b723dac4f87c268def510d72838a1e2e92881f49ccd3d277840f2c919201e9ac` / `e553ce2ad68cad7adf634d063a344541fdbfb04f83dc8f0c96a3b857c6aa5f6c` |
+| Stock destroy control | `96d44ac9633a2894d4fca675c205fbc1740b5f316123771a64f7ea6cb8164cf6` |
+| Focused Runtime tests | `cb9789b82314f56411111cf39f9c241898a29b75ecb27e4fd822278a59c1fc32` |

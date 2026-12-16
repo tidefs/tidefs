@@ -758,3 +758,16 @@ write throughput or crash recovery.
 | Stock CLI | `a7f90279456baa1c6459b0e1b2d9a339172195d94e318ec512859e35eef70cb0` |
 | Wake CLI | `3fd548f4c4ab1558a533bb7d206ec68f1d3f5a55f89623623f71eeb6ad7e77d8` |
 | Paired log | `70d55ffbfb4038ecb741914d887dbb5a414c00b085ba4b597122fa150ac17448` |
+
+## Reuse released space on the same standalone attachment
+
+Run `release.py CLI NEW_SCRATCH_DIRECTORY` as root on a disposable Linux
+QA host with loop and ublk support. The test makes a fresh 28 MiB member
+and takes an ordinary standalone ublk attachment. It destroys a different
+volume while a direct write still holds capacity, checks that the destroy
+leaves a selected reclaim plan, then syncs the writer and waits for both
+pending counts to reach zero. The same Linux descriptor and disk sequence
+must then sync the full 16 MiB volume. A fresh standalone attachment
+compares the entire volume. `--retain` keeps the victim selected and
+requires `ENOSPC` on the same fill; only the acknowledged prefix and holes
+may be recovered. Neither arm simulates power loss.
