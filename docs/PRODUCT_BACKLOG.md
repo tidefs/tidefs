@@ -33173,6 +33173,9 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
+**Taken — session 1550, show buffered manifest bytes in cache-only status.**
+Use the Pool ledger to report the existing charge without the data-owner lock.
+
 **Read mounted cache status without a Pool data turn.**
 Use `pool status POOL --cache-only --json` for read activity and charges.
 In the [mounted comparison](../validation/owner-cache-scan/README.md#compare-cache-only-and-full-pool-status),
