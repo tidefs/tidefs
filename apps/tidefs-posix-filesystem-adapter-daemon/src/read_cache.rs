@@ -293,6 +293,7 @@ enum ScanMode {
     Idle,
     Mixed(usize),
     MixedBytes { remaining: usize, width: usize },
+    SmallerTail { bytes_left: usize, width: usize },
     Full,
 }
 
@@ -337,6 +338,18 @@ impl HotScan {
                 }
                 *remaining -= 1;
                 self.last = Some(key);
+                true
+            }
+            ScanMode::SmallerTail { bytes_left, width } => {
+                if len == 0 || len != *width || len > *bytes_left {
+                    return false;
+                }
+                let left = *bytes_left - len;
+                let width = *width;
+                if !self.bypass_full(ino, generation, len) {
+                    return false;
+                }
+                self.mode = ScanMode::SmallerTail { bytes_left: left, width };
                 true
             }
             ScanMode::Full => self.bypass_full(ino, generation, len),
@@ -2532,17 +2545,34 @@ impl ReadCache {
         let cold = self.order.iter().skip(hot).take(hot)
             .take_while(|id| self.data[*id].chances == 0).count();
         let remaining = if cold == 0 { 0 } else { hot - cold };
-        if self.order.len() >= self.bound || remaining == 0 {
+        if self.order.len() >= self.bound {
             return ScanMode::Mixed(remaining);
         }
-        // Slot counts are meaningful for byte pressure only when one
-        // equal-weight victim can replace one whole file. Check the
-        // resident layouts once, when starting the allowance.
-        match byte_width {
-            Some(width) if self.data.values().all(|entry| {
-                entry.layout == CopyLayout::Complete && entry.bytes.len() == width
-            }) => ScanMode::MixedBytes { remaining, width },
-            _ => ScanMode::Mixed(0),
+        let Some(width) = byte_width else { return ScanMode::Mixed(0); };
+        let is_complete_width = |entry: &ReadCacheEntry| {
+            entry.layout == CopyLayout::Complete && entry.bytes.len() == width
+        };
+        if width.checked_mul(self.data.len()) == Some(self.current_bytes) {
+            // Preserve the single-victim rule for equal complete copies.
+            if remaining != 0 && self.data.values().all(is_complete_width) {
+                return ScanMode::MixedBytes { remaining, width };
+            }
+            return ScanMode::Mixed(0);
+        }
+        // A smaller cold tail may need several victims per fill. Price
+        // the bypass in bytes without changing the order of those victims.
+        let mut entries = self.order.iter().map(|id| &self.data[id]);
+        let Some(head_bytes) = hot.checked_mul(width) else { return ScanMode::Mixed(0); };
+        if head_bytes < self.current_bytes
+            && head_bytes > self.current_bytes - head_bytes
+            && entries.by_ref().take(hot).all(is_complete_width)
+            && entries.all(|entry| {
+                entry.chances == 0 && entry.layout == CopyLayout::Complete && entry.bytes.len() < width
+            })
+        {
+            ScanMode::SmallerTail { bytes_left: self.current_bytes, width }
+        } else {
+            ScanMode::Mixed(0)
         }
     }
 
@@ -2559,7 +2589,7 @@ impl ReadCache {
             }
             self.hot_scan.mode = mode;
         }
-        if let ScanMode::MixedBytes { width, .. } = self.hot_scan.mode {
+        if let ScanMode::MixedBytes { width, .. } | ScanMode::SmallerTail { width, .. } = self.hot_scan.mode {
             // Membership changes end the allowance, and only the same
             // payload width can spend it. Keep larger refills and table
             // growth on the existing replacement path.
@@ -2666,16 +2696,13 @@ impl ReadCache {
         let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
         let remaining = self.max_bytes.checked_sub(table_bytes + entry_len)?;
         let old_tables = tables.as_ref().map_or(0, |_| self.table_bytes());
-        // A byte-limited mount can need victims before running out of
-        // entry slots. A mixed byte allowance requires stable table
-        // charge as well as payload pressure. Reject unequal average
-        // weight before examining the resident layouts.
+        // A mixed byte allowance requires stable table charge as well
+        // as payload pressure below the entry limit.
         let byte_pressure = matches!(shape, FillShape::Complete)
             && self.data.len() < limit
             && self.current_bytes > remaining
             && table_bytes == old_tables
-            && self.current_bytes <= self.max_bytes - table_bytes
-            && entry_len.checked_mul(self.data.len()) == Some(self.current_bytes);
+            && self.current_bytes <= self.max_bytes - table_bytes;
         if window.is_none()
             && (self.data.len() >= limit || self.current_bytes > remaining)
             && self.bypass_cold_file(ino, generation, entry_len, byte_pressure)
@@ -5903,6 +5930,52 @@ mod tests {
         }
         assert_eq!(cache.stats.scan_bypasses, 4);
         assert!((7..=12).all(|ino| cache.get(ino).is_some()));
+        assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn smaller_tail_scan_spends_bytes_and_admits_remembered_repeats() {
+        let mut scan = HotScan { mode: ScanMode::SmallerTail { bytes_left: 9, width: 3 },
+            ..HotScan::default() };
+        assert!(scan.bypass(1, 7, 3));
+        assert!(scan.bypass(2, 7, 3));
+        assert!(!scan.bypass(1, 7, 3));
+        assert!(!scan.bypass(3, 7, 2));
+        assert!(scan.bypass(3, 7, 3));
+        assert!(!scan.bypass(4, 7, 3));
+        assert_eq!(scan.mode, ScanMode::SmallerTail { bytes_left: 0, width: 3 });
+    }
+
+    #[test]
+    fn smaller_tail_scan_leaves_hot_entries_and_allows_larger_fills() {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::new(16);
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for ino in 1..=4 {
+            cache.insert(ino, b"hot!", 7);
+            for _ in 0..2 {
+                assert!(cache.get(ino).is_some());
+            }
+        }
+        for ino in 5..=6 {
+            cache.insert(ino, b"ab", 7);
+        }
+        assert_eq!(cache.prepare_tables(7).unwrap().bytes, cache.table_bytes());
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        let charge = governor.total_used();
+        assert_eq!(cache.scan_mode(Some(4)), ScanMode::SmallerTail { bytes_left: 20, width: 4 });
+        assert_eq!(cache.scan_mode(Some(8)), ScanMode::Mixed(0));
+        cache.data.get_mut(&5).unwrap().layout = CopyLayout::Window;
+        assert_eq!(cache.scan_mode(Some(4)), ScanMode::Mixed(0));
+        cache.data.get_mut(&5).unwrap().layout = CopyLayout::Complete;
+        for ino in 7..=11 {
+            cache.insert(ino, b"new!", 7);
+        }
+        assert_eq!(cache.stats.scan_bypasses, 5);
+        assert_eq!(cache.stats.evictions, 0);
+        assert!((1..=4).all(|ino| cache.get(ino).is_some()));
+        cache.insert(12, b"new!", 7);
+        assert_eq!(cache.stats.evictions, 2);
         assert_eq!(governor.total_used(), charge);
     }
 

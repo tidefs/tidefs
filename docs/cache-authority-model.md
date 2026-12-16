@@ -1439,6 +1439,32 @@ leaves victim selection, governor accounting, window trims, and sibling
 funding unchanged. It does not protect an arbitrary mix of file sizes
 or incomplete layouts.
 
+### Bound scan bypasses for a smaller cold tail
+
+Below the entry limit, the ordinary clock can evict several small files
+to fund one larger fill. A count of cold entries is not a byte budget.
+Keep the existing policy for equal-sized files. Use a separate allowance
+when the head consists of complete, two-chance files matching the incoming
+width and the rest consists of smaller, zero-chance complete files. The
+hot head must hold more bytes than the cold tail. Require byte pressure
+and unchanged table charge.
+
+Bypass at most one resident payload's worth of bytes per allowance.
+Charge the full incoming width to that allowance, not to the cache
+budget. Reuse the fixed scan history to let a remembered repeat attempt
+admission before exhaustion. A hit does not replenish the allowance.
+A different width, table growth, or exhaustion takes the ordinary clock
+path. Bypass publishes no copy and cannot acquire sibling credit. It
+leaves durability and victim selection unchanged. An allowance adds no
+history allocation, checks the resident layout once when it starts, and
+uses only the fixed history for subsequent bypasses.
+
+Use the mounted unequal-tail comparison to reject the policy if the warm
+set still misses, the repeated scan does not take over, or the equal-size
+control changes. The model checks the byte bound and repeat transition;
+the mounted fixture checks replacement through the actual owner. Scans
+longer than the allowance and partial layouts are outside this protection.
+
 ### Remember different offsets in neighboring files
 
 At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots

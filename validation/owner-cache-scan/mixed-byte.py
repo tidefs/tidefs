@@ -86,9 +86,21 @@ def observe(pool, trial, build, mode, hot, cold, expect_uniform):
             skipped = WARM - (HOT - WARM)
             assert (scan['fills'], scan['scan_bypasses'], scan['evictions']) == (HOT - skipped, skipped, HOT - skipped), scan
             assert hot['hits'] == WARM, hot
-        read('scan-return', returning)
+        elif mode == 'unequal-tail' and build == 'candidate':
+            assert (scan['fills'], scan['scan_bypasses'], scan['evictions']) == (0, HOT, 0), scan
+            assert hot['hits'] == WARM, hot
+        returned, _ = read('scan-return', returning)
+        if mode == 'unequal-tail' and build == 'candidate':
+            assert (returned['hits'], returned['fills'], returned['scan_bypasses']) == (0, HOT, 0), returned
         reused, _ = read('scan-reuse', returning)
-        assert reused['hits'] == HOT, reused
+        if mode == 'unequal-tail' and build == 'candidate':
+            # Aging the hot head can leave early scan fills ahead of it.
+            # Require bounded refills and an all-hit pass after this one.
+            assert (reused['misses'] <= HOT - WARM
+                    and reused['fills'] == reused['misses']
+                    and reused['scan_bypasses'] == 0), reused
+        else:
+            assert reused['hits'] == HOT, reused
         steady, _ = read('scan-steady', returning)
         assert steady['hits'] == HOT, steady
 
@@ -133,10 +145,8 @@ if __name__ == '__main__':
     parser.add_argument('--rounds', type=int, choices=range(1, 5), default=4)
     parser.add_argument('--candidate', type=Path, help='require mixed byte scan protection on this build')
     parser.add_argument('--unequal-tail', action='store_true',
-                        help='compare uniform and unequal resident sizes on a build with mixed byte protection')
+                        help='compare uniform and unequal resident sizes; require protection on --candidate')
     args = parser.parse_args()
-    if args.unequal_tail and args.candidate is not None:
-        parser.error('--unequal-tail compares two layouts on one build; omit --candidate')
     assert __debug__ and sys.platform == 'linux' and os.sysconf('SC_PAGE_SIZE') == 4096
     run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds,
         args.candidate.resolve(strict=True) if args.candidate else None, args.unequal_tail)

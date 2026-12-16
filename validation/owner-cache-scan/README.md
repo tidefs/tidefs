@@ -212,3 +212,34 @@ path because its residents had unequal sizes. After the hot return, both
 cases admitted the scan set on its return and hit all 127 files on each
 of the next two passes. This comparison maps the limit of the shipped
 policy. It does not change it or rank other filesystems.
+
+
+### Check the byte-based bypass allowance
+
+Add `--candidate CANDIDATE --rounds 2` to the `--unequal-tail` command
+above. The fixture rotates the two builds and two tail layouts. It
+requires the candidate to keep the warmed files while still admitting
+the returning scan set.
+
+Two matched runs on Linux `7.0.0-44-generic` used baseline
+`tidefs/tidefs@559bd609ed`. They checked 15,656 reads and 1,136 file
+comparisons after read-only reimport. With the smaller tail, the
+candidate skipped all 127 first-pass fills and kept all 448 warm
+return reads as owner hits. The baseline evicted 142 entries per scan
+and missed all 448 returns in these runs. Both builds kept the same
+16,658,704-byte charge in this case. The equal-size control kept its
+97 bypasses and 30 replacements per trial on both builds.
+
+The candidate admitted all 127 scan files when they returned. On the
+next pass it refilled 15 of them because the clock had evicted earlier
+new fills while aging the old warm head. The following pass hit all
+127. The baseline hit all 127 on both of those passes. The candidate
+saved the warm refills at the cost of those additional scan refills;
+it did not change victim selection.
+
+Median warm return `pread` p50 values were 1.48 / 1.64 ms for the
+baseline and 0.62 / 0.61 ms for the candidate, in run order.
+The corresponding p95 values were 1.67 / 2.15 and 3.52 / 0.88 ms.
+These are medians of the two trial percentiles per run. They show lower
+median return latency in both runs, but the measured tail did not
+improve in both runs. The comparison does not rank other filesystems.

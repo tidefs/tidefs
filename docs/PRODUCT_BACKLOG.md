@@ -32719,16 +32719,12 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
-**Taken — session 1550, protect a hot head ahead of smaller cold files.**
-Bound the bypass by resident bytes. Keep exact repeat admission, the
-uniform case, the ordinary clock, and the per-Pool charge unchanged.
-
-**A one-pass scan can evict a partially warm cache with unequal file sizes.**
-The [mounted comparison](../validation/owner-cache-scan/README.md#scan-a-cold-tail-of-smaller-files)
-kept the warm files, resident payload bytes, and scan fixed. With
-30 half-sized cold files, 447 of 448 warm return reads missed. With
-15 equal-sized cold files, all 448 hit. A broader policy must account
-for incoming bytes and how many victims they require.
+**Protect a warm head ahead of smaller cold files.**
+The [matched mounted check](../validation/owner-cache-scan/README.md#check-the-byte-based-bypass-allowance)
+turned 448 warm return misses into hits at unchanged charge. The scan
+set entered on repeat and needed 15 more fills before its all-hit pass.
+The allowance is bounded by the resident payload bytes. Partial layouts
+and other mixed-size arrangements keep their existing paths.
 
 **Protect a mixed owner cache under single-victim byte pressure.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#check-protection-for-equal-sized-files)

@@ -2311,3 +2311,51 @@ Print Assumptions one_equal_victim_funds_the_byte_replacement.
 Print Assumptions mixed_byte_scan_spends_only_two_cold_turns.
 Print Assumptions mixed_byte_repeat_always_gets_an_admission_attempt.
 Print Assumptions mixed_byte_bypass_decreases_allowance.
+
+(* Weighted bypass leaves replacement untouched. A skipped fill spends
+   its entire width from a nonrenewable allowance for this epoch. *)
+Definition weighted_scan_attempt budget width repeat : bool * nat :=
+  if (negb repeat && (0 <? width) && (width <=? budget))%bool
+  then (true, budget - width) else (false, budget).
+
+Theorem weighted_scan_bypass_spends_positive_bytes budget width repeat rest :
+  weighted_scan_attempt budget width repeat = (true, rest) ->
+  repeat = false /\ 0 < width /\ rest + width = budget /\ rest < budget.
+Proof.
+  unfold weighted_scan_attempt.
+  destruct (_ && _) eqn:ok; [|discriminate].
+  apply andb_true_iff in ok as [ok Enough].
+  apply andb_true_iff in ok as [Fresh Positive].
+  apply negb_true_iff in Fresh. apply Nat.ltb_lt in Positive. apply Nat.leb_le in Enough.
+  intro Result. inversion Result; subst rest. split; [exact Fresh|lia].
+Qed.
+
+Theorem weighted_scan_remembered_repeat_or_exhaustion budget width repeat :
+  repeat = true \/ budget < width -> weighted_scan_attempt budget width repeat = (false, budget).
+Proof.
+  unfold weighted_scan_attempt. intros [-> | Exhausted]; [reflexivity|].
+  assert ((width <=? budget) = false) as No by (apply Nat.leb_gt; lia).
+  now rewrite No, andb_false_r.
+Qed.
+
+Fixpoint weighted_scan_spent budget (widths : list nat) :=
+  match widths with
+  | [] => 0
+  | width :: tail =>
+      let '(skip, rest) := weighted_scan_attempt budget width false in
+      (if skip then width else 0) + weighted_scan_spent rest tail
+  end.
+
+Theorem weighted_scan_epoch_never_spends_more_than_resident_bytes widths budget :
+  weighted_scan_spent budget widths <= budget.
+Proof.
+  revert budget. induction widths as [|width tail IH]; intro budget; simpl; [lia|].
+  destruct (weighted_scan_attempt budget width false) as [skip rest] eqn:Decision.
+  destruct skip.
+  - apply weighted_scan_bypass_spends_positive_bytes in Decision. specialize (IH rest). lia.
+  - unfold weighted_scan_attempt in Decision. destruct (_ && _); inversion Decision; subst. apply IH.
+Qed.
+
+Print Assumptions weighted_scan_bypass_spends_positive_bytes.
+Print Assumptions weighted_scan_remembered_repeat_or_exhaustion.
+Print Assumptions weighted_scan_epoch_never_spends_more_than_resident_bytes.
