@@ -87,6 +87,22 @@ synced refill bytes and all retained witnesses. A staged failure must not
 select the successor. This does not resolve a mounted write that needs its
 payload and signed root selected together.
 
+### Consolidate after a large release, not during unlink
+
+Retirement can leave nearly the entire member free but bisected by a small
+live inventory, a guard file, or the new descriptor. Waiting for the
+append tail to run out does not help a mounted user who needs to refill or
+an operator who needs to see released capacity. After verified retirement,
+if only a bounded live set remains and the next append window excludes a
+substantial free extent, offer one ordinary inventory relocation while the
+owner is idle. Copy only whole verified frames into predecessor-free space;
+the new append window stays unwritten until both selectors verify. Pins,
+prepared writes, and the reserve keep the same checks. Require the selected
+window to grow, not merely an improvement in the free-byte count. No new
+format or replay path. This is deliberately not a mechanism for a mostly
+live mixed tree: moving a large survivor set would spend both the old and
+new footprint and repeat the foreground capacity problem.
+
 ## The mounted singleton refill is not bound by ancestry count
 
 The pinned 256 MiB first-fill loss coincides with the authenticated intent

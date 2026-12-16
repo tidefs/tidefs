@@ -42209,6 +42209,23 @@ at `c6debc5`. A separate mount of the same build matched 60 successful and
 90 refused operations against the extracted model, including identities
 and contents. Native K7 and interrupted rename recovery remain unverified.
 
+**Taken — session three, consolidate the mostly empty raw singleton after a mounted unlink.**
+On VM 104, Strict FUSE synced 257,425,408 bytes on a 256 MiB member and
+then synced the file's removal. `statvfs` stayed at 187,109,376 bytes
+through the 120-second sample, versus 259,342,336 before filling. The
+selected inventory had one remaining data chunk and no selected queue
+rows. The VM killed the owner for memory pressure during the second
+write; do not treat that run as a measured refill result.
+
+Test a bounded Store repack **after** real retirement, with the existing
+verified inventory switch and unchanged reserve. Give it at most one
+attempt at an exact frontier. Do not copy a substantial live set to
+satisfy an idle threshold or use retired-but-still-selectable storage as
+staging. Require near-initial available space, at least the first synced
+prefix on the second fill, and exact cold data and guard in both profiles.
+Neither the mixed replacement gate nor the mounted caller's claim/retry
+belongs to this slice.
+
 **Open — mounted fill admission:** `generic/015` models
 prefix preservation at ENOSPC and capacity recovery separately. The pinned
 sized-scratch helper excludes `fuse` and `tidefs`, so a separate mounted
