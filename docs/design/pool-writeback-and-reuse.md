@@ -1892,6 +1892,18 @@ a bounded retained proof before adding another durable index; the test must
 cover torn records, reissued receipts and a cut before cursor selection.
 Keep the existing barriers until one design passes those cuts.
 
+Whole-pair omission through the existing singleton inventory selector
+passed a Pool-level cut test without a new raw replay record. Cold read
+selected all exact slots with the old selectors or a torn first copy,
+and neither slot of any nominated pair with the first valid newer copy.
+A reissued receipt refused selection. Next use a real pending filesystem
+cursor to verify the gap between inventory selection and cursor publication.
+Keep canonical ancestry and charge the successor cursor and held grants
+before choosing the inventory. Decline the whole batch if its exact pairs
+or protected append credit cannot be carried. The inventory path needs
+disjoint staging and adds member verification. The small fixture neither
+qualifies near-full fit nor shows a latency win over the existing handoff.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

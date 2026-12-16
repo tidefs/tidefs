@@ -647,6 +647,22 @@ delete-before-selection test verified the opposite boundary: reopen
 found the old cursor and advanced it once. Neither test removes any
 handoff barrier.
 
+At private revision `afc5a8ab70`, the existing inventory planner and
+selector omitted 16 exact 128 KiB pairs together on a file-backed 16 MiB
+singleton. The 402-byte inventory raised reported append credit from
+13,601,770 to 15,700,403 bytes without advancing the record frontier.
+With the staged successor intact and no successor appends, the test
+recreated three selector states on the same image. Both old copies or a
+torn first copy reopened with all 16 exact pairs. One valid newer copy
+reopened with both slots absent for every pair. The canonical and sibling
+pairs remained exact. A second test refused a byte-identical receipt
+reissue without moving the frontier or selectors.
+
+These are Pool-level recovery checks. They use a stand-in canonical body,
+not a selected filesystem plan, and recreate the selector bytes rather
+than injecting a live write fault. They do not measure near-full admission
+or foreground latency, and they did not change the mounted worker.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
