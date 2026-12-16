@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Compare durable mounted 4 KiB overwrites with an original snapshot."""
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -13,8 +14,13 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
-two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
+packed = arm == 'pair-packed'
+if packed:
+    arm = 'pair'
+damage = sys.argv[6:] == ['packed-page-damage']
+assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'], ['packed-page-damage'])
+assert not damage or (packed and count == 2)
+two_ready = damage or sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
 trace_pair = sys.argv[6:] == ['two-ready-phases']
 assert arm != 'pair' or (two_ready and count % 2 == 0)
 assert not two_ready or (arm in ('posted', 'pair', 'zfs') and count % 2 == 0)
@@ -148,6 +154,10 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
                 if arm == 'pair':
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
+        if packed and not read_only:
+            child_env['TIDEFS_EXPERIMENT_RECLAIM_PACK_32'] = '1'
+        if trace_pair and hosted and arm == 'pair':
+            child_env['TIDEFS_EXPERIMENT_RECLAIM_PACK_STATS'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -193,6 +203,65 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         for path, want in expected.items():
             assert (mountpoint / path).read_bytes() == want, path
 
+    def inspect_queue():
+        result = sp.run(
+            [bins / 'inspector', '--ignored', '--exact', 'reclaim_persistence::tests::inspect_packed_reclaim_member', '--nocapture'],
+            env=dict(env, TIDEFS_QA_PACKED_MEMBER=str(member), TIDEFS_QA_PACKED_POOL=name),
+            stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout
+        row, = (line.split(' ', 1)[1] for line in result.stdout.splitlines() if line.startswith('QA_PACKED_STATE '))
+        return json.loads(row)
+
+    def selectors():
+        # Raw receipt selector copies follow the two 4 KiB span selectors.
+        span = ((270336 + 80 + 4095) // 4096) * 4096
+        with disk.open('rb', buffering=0) as f:
+            copies = [os.pread(f.fileno(), 216, span + slot * 4096) for slot in (2, 3, 4)]
+        assert all(len(copy) == 216 and copy != bytes(216) for copy in copies)
+        return copies
+
+    def refuse_bad_page(before):
+        prior = selectors()
+        page = before['pages'][-1]
+        offset = page['offset']
+        writers = []
+        try:
+            for path in initial:
+                writers.append(os.open(mountpoint / path, os.O_RDWR))
+            for i, writer in enumerate(writers):
+                assert os.pwrite(writer, payload(i, 1)[:page_size], edit_at) == page_size
+            with disk.open('r+b', buffering=0) as f:
+                byte = os.pread(f.fileno(), 1, offset)
+                assert len(byte) == 1
+                assert os.pwrite(f.fileno(), bytes([byte[0] ^ 1]), offset) == 1
+                os.fsync(f.fileno())
+                try:
+                    try:
+                        os.fsync(writers[0])
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('paired sync accepted damage to a selected reclaim page')
+                    assert selectors() == prior
+                finally:
+                    stop(owner)
+                    assert os.pwrite(f.fileno(), byte, offset) == 1
+                    os.fsync(f.fileno())
+        finally:
+            for writer in writers:
+                try:
+                    os.close(writer)
+                except OSError as error:
+                    assert owner.poll() is not None and error.errno in (errno.ENOTCONN, errno.EIO), error
+        if mounted():
+            command('umount', '--lazy', '--no-canonicalize', mountpoint)
+        assert inspect_queue() == before
+        remount(read_only=True)
+        assert_exact(initial)
+        export()
+        print(f'packed selected page damage: EIO, all selectors unchanged, exact cold queue and files ({len(before["pages"])} pages)', flush=True)
+
     try:
         if zfs:
             assert not command('zpool', 'list', '-Ho', 'name')
@@ -227,8 +296,13 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         else:
             command(cli, 'snapshot', 'create', f'{name}@before')
         export()
+        before = inspect_queue() if damage else None
         remount(hosted=True)
         assert_exact(initial)
+        if damage:
+            assert 0 < len(before['pages']) <= 32
+            refuse_bad_page(before)
+            sys.exit(0)
         second = {}
         writes, syncs = [], []
         steal = guest_steal_ticks()
@@ -268,8 +342,30 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         fused_appends = []
         mapping_phases = {}
         phase_samples = {}
+        reclaim = []
         if not zfs:
             evidence = log.read_text()
+            reclaim_phases = ('reclaim_verify_selected_pages', 'reclaim_encode_candidate')
+            latest = {}
+            paired_reclaim_phases = {phase_name: [] for phase_name in reclaim_phases}
+            if trace_pair and arm == 'pair':
+                for line in evidence.splitlines():
+                    if line.startswith('TIDEFS_MAPPING_RECLAIM_PACK '):
+                        latest['reclaim'] = dict((k, int(v)) for k, v in (part.split('=') for part in line.split()[1:]))
+                    elif line.startswith('TIDEFS_MAPPING_PHASE '):
+                        _, phase_name, *times = line.split()
+                        if phase_name in paired_reclaim_phases:
+                            latest[phase_name] = [int(value.split('=')[1]) for value in times]
+                        elif phase_name == 'plan_reclaim_queue':
+                            reclaim.append(latest['reclaim'])
+                            for phase_name in reclaim_phases:
+                                paired_reclaim_phases[phase_name].append(latest[phase_name])
+                            latest.clear()
+                assert len(reclaim) == count // 2, reclaim
+                if packed:
+                    assert all(0 < row['selected'] <= 32 for row in reclaim), reclaim
+            else:
+                assert 'TIDEFS_MAPPING_RECLAIM_PACK ' not in evidence
             markers = [int(x.rsplit('=', 1)[1]) for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
             ordinary = [x for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL ordinary ')]
             assert len(markers) == (count if arm in ('stable', 'window') or (two_ready and arm == 'posted') else 0)
@@ -312,6 +408,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                         'worker_prefix_validate', 'worker_prefix_write', 'worker_prefix_barrier',
                         'worker_selector_write', 'worker_selector_barrier_and_readback'), commits))
                     wanted['verify_mapping_for_signer'] = count
+                    phase_samples.update(paired_reclaim_phases)
+                    wanted.update(dict.fromkeys(reclaim_phases, commits))
                 else:
                     wanted['owner_serial_mapping_seal'] = count
                 for phase_name, expected_count in wanted.items():
@@ -325,6 +423,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     'prepare_commit_accounting verify_mapping_for_signer sign_and_stage_filesystem plan_reclaim_queue '
                     'raw_checkpoint_quote append_and_prepare_barrier readback_raw_prefix raw_batch_prepare_and_readback '
                     'verify_and_post_selector posted_to_collected_selector install_selected_and_sync_tail'.split())
+                for extra in ('reclaim_verify_selected_pages', 'reclaim_encode_candidate'):
+                    mapping_phases.pop(extra, None)
                 assert set(mapping_phases) == expected_phases, mapping_phases
                 assert all(len(samples) == count for samples in mapping_phases.values()), mapping_phases
                 mapping_phases = {name: median_p95(samples) for name, samples in mapping_phases.items()}
@@ -367,12 +467,12 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
-        print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+        print(json.dumps(dict(arm='pair-packed' if packed else arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
                               write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs), sync_by_position_ns=sync_by_position,
-                              phase_samples_ns=phase_samples)), flush=True)
+                              phase_samples_ns=phase_samples, reclaim=reclaim)), flush=True)
     except BaseException:
         if log.exists():
             print(log.read_text(), file=sys.stderr)

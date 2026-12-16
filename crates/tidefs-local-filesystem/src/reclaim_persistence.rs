@@ -718,6 +718,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[ignore = "requires a disposable member supplied by the mounted runner"]
+    fn inspect_packed_reclaim_member() {
+        use tidefs_local_object_store::PoolRedundancyPolicy;
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        let member = std::path::PathBuf::from(std::env::var_os("TIDEFS_QA_PACKED_MEMBER").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::env::var("TIDEFS_QA_PACKED_POOL").unwrap();
+        let auth = RootAuthenticationKey::from_environment().unwrap();
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            dir.path(), &[member], &name, PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let id = ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let (_, root) = crate::recovery::load_canonical_committed_state(&runtime, auth).unwrap();
+        let queue = load(&runtime, keyspace).unwrap();
+        let index = runtime.filesystem_reclaim_index(id).unwrap().unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let pages: Vec<_> = index_rows(&index).unwrap().map(|(count, digest)| {
+            let key = page_key(id, digest);
+            let bytes = read_page(&runtime, keyspace, count, digest).unwrap();
+            serde_json::json!({"key": hex(key.as_bytes()),
+                "receipt": format!("{:?}", runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap()),
+                "offset": runtime.pool().raw_primary_store().location_of(key).unwrap().payload_offset,
+                "prefix": bytes[0]})
+        }).collect();
+        println!("QA_PACKED_STATE {}", serde_json::json!({
+            "pool": runtime.generation(), "tx": root.transaction_id,
+            "index": blake3::hash(&index).to_hex().as_str(),
+            "rows": queue.entries().iter().map(|(_, row)| hex(&row.encode())).collect::<Vec<_>>(),
+            "pages": pages,
+        }));
+    }
+
+    #[test]
     fn detached_reclaim_page_wave_stops_at_the_first_damaged_record() {
         use std::{fs::OpenOptions, os::unix::fs::FileExt};
 
