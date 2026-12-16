@@ -33099,6 +33099,9 @@ In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writa
 filled neither build's cache and left the original hot set intact.
 The comparison does not establish a latency or throughput gain.
 
+**Taken — session 1550, check the destination cache at FUSE range-copy publication.**
+Inject a dirty-mirror reconciliation failure after the engine reports a copy.
+
 **Fence the daemon cache at FUSE resize publication.**
 A fault-injected SETATTR shrank a four-byte file to two bytes, then
 failed applying metadata. The old daemon cache returned four bytes.
