@@ -305,6 +305,7 @@ fn retired_v0390_fixed_superblock_error() -> FileSystemError {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_latest_committed_state(
     store: &mut LocalObjectStore,
     root_authentication_key: RootAuthenticationKey,
@@ -2720,6 +2721,7 @@ pub(crate) fn roots_with_snapshot_roots(
     roots
 }
 
+#[cfg(test)]
 pub(crate) fn select_latest_committed_root(
     store: &mut LocalObjectStore,
     root_authentication_key: RootAuthenticationKey,
