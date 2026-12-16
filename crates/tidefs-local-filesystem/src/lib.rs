@@ -3018,7 +3018,8 @@ impl SharedPoolOwnerGuard<'_> {
     /// clean. Do not scan or lock every attached queue to decide whether to
     /// poll: the next turn inspects at most one attachment.
     pub fn has_pool_idle_reclaim_work(&self) -> bool {
-        self.owner.has_idle_reclaim_work() || self.poll_attached_idle_reclaim()
+        self.owner.has_reclaim_work_for(IdleReclaimTrigger::MountedScheduler)
+            || self.poll_attached_idle_reclaim()
     }
 
     fn poll_attached_idle_reclaim(&self) -> bool {
@@ -9247,6 +9248,8 @@ impl PoolDatasetOwner {
             && self.filesystem.idle_reclaim_error.is_none()
             && (self.reclaim_queue_depth() != 0
                 || self.has_raw_checkpoint_work_for(trigger)
+                || (matches!(trigger, IdleReclaimTrigger::MountedScheduler)
+                    && self.store.has_mounted_raw_idle_consolidation_work())
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -9328,6 +9331,8 @@ impl PoolDatasetOwner {
         let singleton = pool.has_single_raw_checkpoint_inventory();
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
+        let consolidate = !queue_pending && matches!(trigger, IdleReclaimTrigger::MountedScheduler)
+            && self.store.has_mounted_raw_idle_consolidation_work();
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
         let checkpoint_due = self.has_raw_checkpoint_work_for(trigger)
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
@@ -9338,7 +9343,7 @@ impl PoolDatasetOwner {
             .filter(|plan| plan.pool_generation == generation)
             .map(|plan| Arc::clone(&plan.keys));
         if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
-            && checkpoint_due
+            && (checkpoint_due || consolidate)
             && (authority.is_some() || !file_retirement || !queue_pending)
         {
             let keyspace = self.object_keyspace();
@@ -9378,9 +9383,10 @@ impl PoolDatasetOwner {
                 }
             }
             before_mutation();
-            match self
-                .store
-                .checkpoint_mounted_raw_retirement(
+            let checkpoint = if consolidate {
+                self.store.consolidate_mounted_raw_idle_window().map(|bytes| (bytes, Vec::new()))
+            } else {
+                self.store.checkpoint_mounted_raw_retirement(
                     Some(queue_key),
                     &candidates,
                     |key, bytes| {
@@ -9389,7 +9395,8 @@ impl PoolDatasetOwner {
                     },
                     matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite),
                 )
-            {
+            };
+            match checkpoint {
                 Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 || !retired.is_empty() => {
                     self.filesystem.checkpoint_retries = 0;
                     let drained = retired.len();

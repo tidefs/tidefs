@@ -19476,6 +19476,24 @@ impl Pool {
         self.raw_checkpoint_roster_ready() && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
+    pub fn raw_idle_consolidation_due(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
+            && self.pending_deletions.is_empty() && self.devices[0].store().raw_idle_consolidation_due()
+    }
+
+    /// Keep every selected physical lifetime. Only the Store's verified
+    /// inventory switch can make the larger append window writable.
+    pub fn consolidate_idle_raw_window(&mut self, expected_root: [u8; 32]) -> Result<u64> {
+        if !self.raw_idle_consolidation_due()
+            || self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
+                digest32(bytes) == expected_root
+            })?.is_none()
+        {
+            return Ok(0);
+        }
+        self.devices[0].store_mut().consolidate_idle_raw_window()
+    }
+
     /// A full writable mirror can attempt the existing scan before canonical
     /// history reaches the mounted cap. This hint does not authorize reuse.
     pub fn has_raw_mirror_birth_checkpoint_work(&self, limit: usize) -> bool {

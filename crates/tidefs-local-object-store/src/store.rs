@@ -10981,6 +10981,34 @@ impl LocalObjectStore {
             && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
     }
 
+    /// A fragmented checkpoint can strand large released ranges even at
+    /// idle. This constant-work hint deliberately ignores internal rows;
+    /// the planner bounds the exact framed set before moving any of them.
+    pub(crate) fn raw_idle_consolidation_due(&self) -> bool {
+        self.raw_span.is_some_and(|span| {
+            span.epoch() != 0 && span.held_workspace().is_none()
+                && self.capacity_bytes().saturating_sub(span.end - span.start)
+                    >= 4 * raw_span::TARGET
+        }) && self.stats_live_bytes <= raw_span::TARGET
+            && !self.raw_read_pins_active()
+            && self.raw_checkpoint_authority_ready()
+            && self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent)
+    }
+
+    pub(crate) fn consolidate_idle_raw_window(&mut self) -> Result<u64> {
+        if !self.raw_idle_consolidation_due() {
+            return Ok(0);
+        }
+        let Some(attempt) = self.record_raw_checkpoint_attempt(None, true) else {
+            return Ok(0);
+        };
+        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], true)? else {
+            return Ok(0);
+        };
+        self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
+    }
+
     pub(crate) fn raw_read_pins_active(&self) -> bool {
         self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK != 0
     }
@@ -11221,7 +11249,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, false)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11269,7 +11297,7 @@ impl LocalObjectStore {
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
-            verified_rebuild_receipts, grant_demand, &[])
+            verified_rebuild_receipts, grant_demand, &[], false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11285,6 +11313,7 @@ impl LocalObjectStore {
         verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
         unpublished: &[(ObjectLocation, Option<ObjectLocation>)],
+        consolidate: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -11430,6 +11459,20 @@ impl LocalObjectStore {
             limit,
             self.raw_checkpoint_locations(&self.history)?,
         )?;
+        // A repack may move a tiny survivor set, not just copy one tiny
+        // fragment of a largely live member. Include receipts and histories.
+        let consolidation_floor = if consolidate {
+            let exact = projected.values().flatten().try_fold(0_u64, |sum, record| {
+                sum.checked_add(Self::checked_record_total_len_u64(record.payload_len))
+                    .filter(|&bytes| bytes <= raw_span::TARGET)
+            });
+            if exact.is_none() {
+                return Ok(None);
+            }
+            Some((active.end - active.start).saturating_add(raw_span::TARGET))
+        } else {
+            None
+        };
         let replay_unselected_tail = !unpublished.is_empty();
         // Unlike proactive reclamation, replay can spend free window bytes to
         // clear a blocked retry, but never below that retry's funded floor.
@@ -11453,7 +11496,7 @@ impl LocalObjectStore {
         });
         let mut copies = Vec::new();
         // A direct successor that pays this write needs no live record copies.
-        if online && required.is_none_or(|width| direct < width || direct <= minimum) {
+        if online && (consolidate || required.is_none_or(|width| direct < width || direct <= minimum)) {
             let retained = projected.iter().flat_map(|(key, records)| {
                 let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
                 let exact = &exact;
@@ -11487,7 +11530,8 @@ impl LocalObjectStore {
             };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
                 raw_span::plan_relocation(
-                    limit, &staging, retained, bytes, minimum, direct, empty, pressure_floor, required.is_some(),
+                    limit, &staging, retained, bytes, minimum, direct, empty || consolidate,
+                    pressure_floor, required.is_some(),
                 )
             });
             if let Some(pack) = pack {
@@ -11526,7 +11570,9 @@ impl LocalObjectStore {
             return Ok(None);
         };
         let successor = window.end - window.start;
-        if required.is_some_and(|width| successor < width || successor <= minimum) {
+        if consolidation_floor.is_some_and(|width| successor < width)
+            || required.is_some_and(|width| successor < width || successor <= minimum)
+        {
             return Ok(None);
         }
         if online && (successor < minimum || (empty && successor == minimum)) {

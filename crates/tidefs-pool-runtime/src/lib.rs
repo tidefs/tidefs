@@ -3664,6 +3664,20 @@ impl PoolRuntime {
             || (!self.raw_mirror_checkpoint_waits_for_payload_claims() && self.mounted_mirror_near_scan_limit())
     }
 
+    pub fn has_mounted_raw_idle_consolidation_work(&self) -> bool {
+        self.may_drain_mounted_volume() && self.pending_payload.total() == 0
+            && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due()
+    }
+
+    pub fn consolidate_mounted_raw_idle_window(&mut self) -> Result<u64> {
+        if !self.has_mounted_raw_idle_consolidation_work() {
+            return Ok(0);
+        }
+        self.ensure_publishable()?;
+        let expected = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
+        Ok(self.pool.consolidate_idle_raw_window(expected)?)
+    }
+
     /// Only a new named write can offer an early mounted singleton turn.
     /// Nothing has earned the incoming claim yet; held claims or file
     /// reservations retain their existing placement and ownership.

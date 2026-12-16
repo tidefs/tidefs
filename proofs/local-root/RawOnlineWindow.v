@@ -19,3 +19,33 @@ Proof. unfold offered. destruct (enough old new); destruct p; simpl; lia || cong
 Theorem attempted_cleaning_never_reduces_credit old new :
   old <= offered Verified old new.
 Proof. unfold offered, enough. destruct (old <=? new) eqn:E; [now apply Nat.leb_le in E|apply Nat.le_refl]. Qed.
+
+(* An idle repack is offered only for a material improvement and keeps the
+   exact existing reserve. Placement and pinned lifetimes are discharged by
+   RawCheckpointWindow and RawRelocationStaging, not by this byte test. *)
+Definition consolidate (p : publication) (hold old new gain reserve : nat) :=
+  if (hold =? 0) && (0 <? gain) && (old + gain <=? new)
+  then selectable_credit p (old - reserve) (new - reserve)
+  else old - reserve.
+
+Theorem idle_repack_does_not_spend_held_credit p hold old new gain reserve :
+  hold <> 0 -> consolidate p hold old new gain reserve = old - reserve.
+Proof. intro H. unfold consolidate. apply Nat.eqb_neq in H. now rewrite H. Qed.
+
+Theorem idle_repack_cannot_grant_before_verified_selection p hold old new gain reserve :
+  p <> Verified -> consolidate p hold old new gain reserve <= old - reserve.
+Proof.
+  intro H. unfold consolidate. destruct (_ && _ && _); destruct p; simpl; lia || congruence.
+Qed.
+
+Theorem idle_repack_keeps_reserve_and_gains old new gain reserve :
+  reserve <= old -> 0 < gain -> old + gain <= new ->
+  old - reserve + gain <= consolidate Verified 0 old new gain reserve.
+Proof.
+  intros R G N. unfold consolidate. simpl Nat.eqb.
+  rewrite andb_true_l, (proj2 (Nat.ltb_lt _ _) G), (proj2 (Nat.leb_le _ _) N).
+  simpl. lia.
+Qed.
+Print Assumptions idle_repack_does_not_spend_held_credit.
+Print Assumptions idle_repack_cannot_grant_before_verified_selection.
+Print Assumptions idle_repack_keeps_reserve_and_gains.
