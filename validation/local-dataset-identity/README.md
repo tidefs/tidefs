@@ -542,6 +542,16 @@ not a lack of worker turns. This does not show that a different layout can
 preserve the current tail. The trace is not a latency measurement. The
 private cut and probes are test carriers, not production behavior.
 
+The probe at private commit `a893adca24` counted covered and pending
+receipts on read-only reopen. Both arms started with nine covered receipts.
+After the cut, the tagged arm had three pending receipts and the untagged
+arm had none. After the same 20-second worker window, both had eight
+covered receipts and no pending receipts, with the old root and reclaim
+index still selected as detached custody. The tagged births were gone and
+the untagged births, root control, and replacement remained exact. This
+run did not refill the member. It shows that the frontier still suppresses
+live receipts after this worker pass; it does not identify those records.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux

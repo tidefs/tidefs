@@ -7107,10 +7107,13 @@ the existing receipt validation pass and stores one counter per observed
 frontier. Private commits `dc3e6b0bff` and `d64d7b822c` do not authorize
 completion or change stock behavior.
 
-**Taken — snajpagent a013, measure covered receipts left after detached retirement.**
-Extend the private singleton's mounted abandoned-write fixture to count
-covered and pending receipts before and after the worker runs. Do not
-change nomination, publication, append geometry, or the worker budget.
+**The mounted worker leaves eight live covered receipts with no pending rows.**
+In both private Linux abandoned-write arms, the worker reduced covered
+receipts from nine to eight. Only the tagged arm had three pending births
+after the cut; the worker removed those exact births. The detached root,
+queue, and replacement stayed intact. The [mounted evidence](../validation/local-dataset-identity/README.md#abandoned-buffered-payload-after-a-mounted-cut)
+rules out using an empty pending index to drop custody. No completion or
+production behavior changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
