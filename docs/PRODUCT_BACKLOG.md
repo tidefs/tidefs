@@ -36808,6 +36808,11 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, clustered native carriers on `1e5f9d063`.**
+After the userspace runs, test the exact installed kernel and its native VFS
+and block modules for lost replies, minority fences and stable handback.
+This does not claim standalone clustered ublk or physical independence.
+
 **Taken — session b851, clustered userspace carrier recovery on `1e5f9d063`.**
 Repeat the local release candidate's signed install into an empty store and
 run clustered FUSE, virtiofs and vhost-user-blk with host ublk handback.
