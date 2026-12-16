@@ -1390,6 +1390,36 @@ the governor test, not a 128-mount run. It does not measure CLI latency
 or foreground read throughput.
 
 
+### Measure the mirror walk after a large hole punch
+
+Run `python3 -B validation/owner-cache-scan/sparse_punch_walk.py CONTROL CANDIDATE SCRATCH`
+in the [private mount namespace](#run-the-workload). Each arm opens an
+8 KiB file on an ordinary writable local FUSE mount with `noatime`. It
+warms and hits the owner cache, then punches a range starting at byte
+4,096 without changing the file size. The first read after the punch
+must miss and refill with the exact bytes; the next read must hit. The
+fixture checks the owner counters and byte charge at each step. After
+export and read-only reimport, it verifies the complete files again.
+
+Two four-round runs on Linux `7.0.0-44-generic` alternated which build ran
+first, rotated the range order, and verified 48 files after reimport.
+The control was `tidefs/tidefs@3c11b1c33b`; the candidate changed only the
+adapter's mirror walk. The table shows medians per run. `Clear` is the
+existing daemon diagnostic for dirty-mirror reconciliation, rounded down
+to whole milliseconds. Wall time covers the mounted `fallocate` call.
+
+| Punch range | Control clear (ms) | Candidate clear (ms) | Control wall (ms) | Candidate wall (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB | 0 / 0 | <1 / <1 | 149 / 94 | 97 / 140 |
+| 1 GiB | 106 / 159 | <1 / <1 | 310 / 406 | 333 / 144 |
+| 32 GiB | 1,688 / 1,221 | <1 / <1 | 1,883 / 1,272 | 158 / 112 |
+
+The 32 GiB range covered 8,388,608 logical page positions but did not
+allocate a 32 GiB file. The drop in reconciliation time repeated; only
+the 32 GiB range showed a clear drop in wall time in both runs. Guest
+CPU steal was 36.8% and 37.1%. These results do not measure throughput
+or compare against OpenZFS or CephFS.
+
 ### Check owner cache invalidation through a hard link
 
 Run `python3 -B validation/owner-cache-scan/alias_punch.py TIDEFSCTL SCRATCH`

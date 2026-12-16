@@ -7380,39 +7380,52 @@ impl FuseVfsAdapter {
         offset: u64,
         length: u64,
         payload: AuthoritativeRangePayload<'_>,
+        resident_only: bool,
     ) -> Result<(), Errno> {
         if length == 0 {
             return Ok(());
         }
         let page_size = cache.page_size() as u64;
         let end = offset.saturating_add(length);
-        let mut poff = (offset / page_size) * page_size;
-        while poff < end {
+        let first = (offset / page_size) * page_size;
+        let reconcile_page = |poff: u64| -> Result<(), Errno> {
             let page_end = poff.saturating_add(page_size);
             let copy_start = offset.max(poff);
             let copy_end = end.min(page_end);
-            if copy_start < copy_end {
-                let page_present = cache.lookup(ino, poff).is_some();
-                if !page_present {
-                    poff = poff.saturating_add(page_size);
-                    continue;
-                }
-                let dst_start = (copy_start - poff) as usize;
-                let dst_end = (copy_end - poff) as usize;
-                let mut authoritative = vec![0_u8; dst_end.saturating_sub(dst_start)];
-                payload.fill(offset, copy_start, &mut authoritative)?;
-                let page_fully_replaced = copy_start == poff && copy_end == page_end;
-                let page_should_remain_dirty =
-                    !page_fully_replaced && self.dirty_trackers_overlap_range(ino, poff, page_size);
-                if let Some(mut page) = cache.lookup(ino, poff) {
-                    page.data_mut()[dst_start..dst_end].copy_from_slice(&authoritative);
-                    if page_should_remain_dirty {
-                        page.mark_dirty();
-                    } else {
-                        page.clear_dirty();
-                    }
+            if copy_start >= copy_end || cache.lookup(ino, poff).is_none() {
+                return Ok(());
+            }
+            let dst_start = (copy_start - poff) as usize;
+            let dst_end = (copy_end - poff) as usize;
+            let mut authoritative = vec![0_u8; dst_end - dst_start];
+            payload.fill(offset, copy_start, &mut authoritative)?;
+            let page_fully_replaced = copy_start == poff && copy_end == page_end;
+            let page_should_remain_dirty =
+                !page_fully_replaced && self.dirty_trackers_overlap_range(ino, poff, page_size);
+            if let Some(mut page) = cache.lookup(ino, poff) {
+                page.data_mut()[dst_start..dst_end].copy_from_slice(&authoritative);
+                if page_should_remain_dirty {
+                    page.mark_dirty();
+                } else {
+                    page.clear_dirty();
                 }
             }
+            Ok(())
+        };
+        if resident_only {
+            // The local FUSE loop is the only producer for this mirror.
+            // Cleanup can remove a captured key; still look it up before use.
+            let mut keys = cache.page_keys_for_inode(ino);
+            keys.retain(|key| key.offset >= first && key.offset < end);
+            keys.sort_unstable_by_key(|key| key.offset);
+            for key in keys {
+                reconcile_page(key.offset)?;
+            }
+            return Ok(());
+        }
+        let mut poff = first;
+        while poff < end {
+            reconcile_page(poff)?;
             poff = poff.saturating_add(page_size);
         }
         Ok(())
@@ -7431,7 +7444,7 @@ impl FuseVfsAdapter {
         self.clear_dirty_trackers_for_authoritative_range(ino, offset, length);
         if let Some(ref wb_cache) = self.writeback_page_cache {
             self.reconcile_page_cache_after_authoritative_range(
-                wb_cache, ino, offset, length, payload,
+                wb_cache, ino, offset, length, payload, false,
             )?;
             if !Arc::ptr_eq(wb_cache, &self.write_page_cache) {
                 self.reconcile_page_cache_after_authoritative_range(
@@ -7440,6 +7453,7 @@ impl FuseVfsAdapter {
                     offset,
                     length,
                     payload,
+                    false,
                 )?;
             }
         } else {
@@ -7449,6 +7463,7 @@ impl FuseVfsAdapter {
                 offset,
                 length,
                 payload,
+                false,
             )?;
         }
         self.reconcile_writeback_inode_cache_after_authoritative_range(ino);
@@ -8304,6 +8319,19 @@ impl FuseVfsAdapter {
         offset: u64,
         length: u64,
     ) -> Result<(), Errno> {
+        self.dispatch_fallocate(ctx, ino, fh, mode, offset, length, false)
+    }
+
+    fn dispatch_fallocate(
+        &self,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        mode: u32,
+        offset: u64,
+        length: u64,
+        host_callback: bool,
+    ) -> Result<(), Errno> {
         use tidefs_types_vfs_core::FallocateOperation as Op;
         let diagnostic = fuse_op_diagnostics_enabled();
         let range = tidefs_types_vfs_core::FallocateRange::new(offset, length)?;
@@ -8369,7 +8397,23 @@ impl FuseVfsAdapter {
                         ino, mode, offset, length
                     );
                 }
-                self.clear_dirty_for_deallocate_range(ino, offset, length)?;
+                if host_callback
+                    && op == Op::Punch
+                    && self.local_linux_request_flags
+                    && self.local_read_retention == LocalReadRetention::Daemon
+                    && self.dataset_id == Some(ROOT_DATASET_ID)
+                    && !self.force_direct_io
+                    && !self.guest_transport
+                    && !self.writeback_cache_enabled
+                    && self.writeback_page_cache.is_none()
+                    && length / self.write_page_cache.page_size() as u64
+                        > self.write_page_cache.capacity() as u64
+                    && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
+                {
+                    self.reconcile_sparse_punch_mirrors(ino, offset, length)?;
+                } else {
+                    self.clear_dirty_for_deallocate_range(ino, offset, length)?;
+                }
                 if diagnostic {
                     eprintln!(
                         "tidefs-diagnostic: fuse fallocate clear-dirty end ino={} mode=0x{:x} elapsed_ms={}",
@@ -8394,6 +8438,15 @@ impl FuseVfsAdapter {
             }
         }
         result
+    }
+
+    fn reconcile_sparse_punch_mirrors(&self, ino: u64, offset: u64, length: u64) -> Result<(), Errno> {
+        self.clear_dirty_trackers_for_authoritative_range(ino, offset, length);
+        self.reconcile_page_cache_after_authoritative_range(
+            &self.write_page_cache, ino, offset, length, AuthoritativeRangePayload::Zeroes, true,
+        )?;
+        self.reconcile_writeback_inode_cache_after_authoritative_range(ino);
+        Ok(())
     }
 
     /// Clear daemon-side dirty-page trackers for a deallocation range
@@ -11239,7 +11292,7 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_fallocate(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         let ctx = Self::ctx_from_req(req);
         let result =
-            self.dispatch_fallocate_file(&ctx, ino, fh, mode as u32, offset as u64, length as u64);
+            self.dispatch_fallocate(&ctx, ino, fh, mode as u32, offset as u64, length as u64, true);
         if diagnostic {
             eprintln!(
                 "tidefs-diagnostic: fuse fallocate end unique={} ino={} fh={} status={} errno={:?} elapsed_ms={}",
@@ -42821,6 +42874,43 @@ mod tests {
             Some(true),
             "unrelated dirty ranges must keep the inode reclaim cache dirty"
         );
+    }
+
+    #[test]
+    fn sparse_punch_keeps_dirty_bytes_outside_the_range() {
+        let fixture = adapter_fixture();
+        let adapter = &fixture.adapter;
+        let cache = &adapter.write_page_cache;
+        let ino = 321;
+        let end = (cache.capacity() as u64 + 64) * 4096;
+        for (inode, offset) in [(ino, 0), (ino, 4096), (ino, end), (ino + 1, 4096)] {
+            cache.insert(inode, offset).unwrap();
+            let mut page = cache.lookup(inode, offset).unwrap();
+            page.data_mut().fill(0xa5);
+            page.mark_dirty();
+        }
+        adapter.dirty_state.lock().unwrap().entry(ino).or_default().mark_dirty(0, 8192);
+        adapter.dirty_state.lock().unwrap().entry(ino).or_default().mark_dirty(end, 4096);
+        let misses = cache.miss_count();
+        adapter.reconcile_sparse_punch_mirrors(ino, 512, end - 512).unwrap();
+        assert_eq!(cache.miss_count(), misses, "never probe holes in a resident-key walk");
+        {
+            let edge = cache.lookup(ino, 0).unwrap();
+            assert_eq!(&edge.data()[..512], &[0xa5; 512]);
+            assert_eq!(&edge.data()[512..], &[0; 4096 - 512]);
+            assert!(edge.is_dirty());
+        }
+        {
+            let interior = cache.lookup(ino, 4096).unwrap();
+            assert_eq!(interior.data(), &[0; 4096]);
+            assert!(!interior.is_dirty());
+        }
+        for (inode, offset) in [(ino, end), (ino + 1, 4096)] {
+            let unaffected = cache.lookup(inode, offset).unwrap();
+            assert_eq!(unaffected.data(), &[0xa5; 4096]);
+            assert!(unaffected.is_dirty());
+        }
+        assert_eq!(adapter.dirty_state.lock().unwrap()[&ino].ranges(), &[(0, 512), (end, end + 4096)]);
     }
 
     #[test]

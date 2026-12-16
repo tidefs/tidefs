@@ -1760,6 +1760,32 @@ resident pages, or Pool memory charges. A strict Pool and a read-only
 child attached to a writable Pool do not inherit another import's
 fixed reader policy.
 
+### Bound mirror reconciliation after a sparse hole punch
+
+A successful hole punch can request a range far larger than the file.
+The local Linux FUSE adapter clears bookkeeping over the whole request,
+including allocation beyond EOF. Walking each requested page to find a
+resident mirror can take longer than the storage edit. An 8 KiB file
+and a 32 GiB punch reached 8,388,608 lookup positions in the pilot.
+
+On an ordinary buffered writable root, the host FUSE session dispatches
+one callback at a time. Only that session adds pages to its write mirror;
+rollback and cleanup can discard pages, so still recheck each key.
+For a punch bigger than the mirror's page capacity, take its resident
+keys for that inode and visit only the covered keys in offset order.
+This bounds discovery by resident table capacity and allocates no new
+index. Keep the existing walk for short ranges, writeback, guest, block
+mirrors, and other mutations. Keep the byte patch and dirty decisions,
+cache fence, kernel notification, and engine result unchanged.
+
+`SparseMirrorReconciliation.v` checks that the two walks select the same
+aligned resident pages under that admission rule and that the byte edit
+preserves bytes outside the range. It does not model locking or the
+storage transaction. Compare small and large ranges with byte-for-byte
+reimport checks, and exercise a partial page with surviving dirty data.
+Do not ship if the mounted comparison fails to reduce the large walk or
+if either side changes EOF, adjacent bytes, or the cache fence.
+
 ### Show the coverage of the Pool read-cache sample
 
 `pool status` shows how many read-cache tables responded and how many it

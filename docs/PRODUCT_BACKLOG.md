@@ -33381,8 +33381,12 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
-**Taken — session 1550, measure the sparse hole-punch cache walk.**
-Compare a large range with a small resident set on the local FUSE carrier.
+**Bound mirror reconciliation after a sparse hole punch.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#measure-the-mirror-walk-after-a-large-hole-punch)
+reduced 32 GiB reconciliation from median 1,688 and 1,221 ms to below
+1 ms in both runs. Limit the resident-key walk to the ordinary local
+FUSE root. All 48 files matched after reimport, with the same cache
+invalidation, refill, and EOF behavior.
 
 **Check owner cache invalidation through a hard link.**
 The [mounted hole-punch check](../validation/owner-cache-scan/README.md#check-owner-cache-invalidation-through-a-hard-link)
