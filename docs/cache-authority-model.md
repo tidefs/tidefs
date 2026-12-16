@@ -1554,6 +1554,12 @@ could not sample without waiting. JSON reports those counts under
 It also reports `retired_activity_complete`: whether the owner collected
 read activity from each carrier it has closed since import.
 
+Coverage follows the carriers the owner still holds, not the paths you
+can see. If an external unmount detaches a path while a descriptor still
+holds the FUSE carrier, status can still include its cache and charges.
+Once the owner closes the carrier, it releases those charges and keeps
+the final activity in the Pool totals since import.
+
 If a table is unavailable or retirement lost a sample, the Pool's read
 activity, residency, and history remain unavailable. Read-cache charges
 come from the governor and remain separate. Zero retained bytes with a

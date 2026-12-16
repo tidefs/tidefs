@@ -633,11 +633,35 @@ matched these results for the first Pool. Retained bytes include tables.
 | Both detached, Pool still imported | 0 | 4 | 3 | 0 |
 | First status after read-only reimport | 2 | 0 | 0 | 0 |
 
-At detach, the child's charged dataset row disappeared. Its counters
+After the owner closed the child carrier, its charged dataset row disappeared. Its counters
 remained in the Pool totals. On reattach, the new child mount reported
 only its own activity, and the peer Pool's totals did not change. Once
 the Pool was exported, the query refused to return cache stats. Each
 run compared three files byte for byte after read-only reimport.
+
+
+### Check a detached cache with an open reader
+
+Add `--detached-drain` to the lifecycle check on a disposable Pool.
+The fixture detaches the child path from its private mount namespace
+while keeping a reader open. It reads through that descriptor before
+and after TideFS refuses to close a carrier that is still draining.
+
+In three runs on the same TideFS build and kernel, both status views
+kept the child charged until the reader closed and TideFS retired the
+carrier. The two descriptor reads after detach counted as cache hits.
+The table shows the first Pool. Retained bytes include tables.
+
+| State | Sampled mounts | Hits since import | Retained bytes |
+| --- | ---: | ---: | ---: |
+| Child path gone, reader still open | 2 | 3 | 131,448 |
+| First descriptor read, then refused close | 2 | 4 | 131,448 |
+| Second descriptor read | 2 | 5 | 131,448 |
+| Reader closed and child retired | 1 | 5 | 65,724 |
+
+The child row disappeared after retirement, and the lifetime hit count
+stayed at five until the next read. Each run also checked a separate
+Pool and verified all three files after read-only reimport.
 
 
 ## Scan a partially warm cache at the byte limit

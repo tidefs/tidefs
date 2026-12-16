@@ -89,16 +89,39 @@ def view(pool, label, mounts, hits, fills, residents, uuid=None):
     return narrow['pool_uuid']
 
 
+def read_from(fd, body):
+    os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+    assert os.pread(fd, WIDTH, 0) == body, fd
+
+
 def read(file, body, repeats=0):
     with file.open('rb', buffering=0) as reader:
         fd = reader.fileno()
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
         for _ in range(repeats + 1):
-            os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
-            assert os.pread(fd, WIDTH, 0) == body, file
+            read_from(fd, body)
 
 
-def run(cli, scratch):
+def detach_with_reader(pool, child, target, body, dataset, uuid):
+    with (child / 'payload').open('rb', buffering=0) as reader:
+        fd = reader.fileno()
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        # Only the path is detached. Keep the existing FUSE reference open.
+        sp.run(['umount', '--lazy', '--no-canonicalize', child], check=True, timeout=15)
+        assert not (child / 'payload').exists(), child
+        assert child.stat().st_dev == pool.mnt.stat().st_dev, child
+        root = activity(1, 1)
+        view(pool, 'child path detached', 2, 3, 2, {ROOT: root, dataset: activity(2, 1)}, uuid)
+        read_from(fd, body)
+        args = [pool.cli, 'fs', 'umount', target]
+        refusal = sp.run(args, env=pool.env, text=True, capture_output=True, timeout=30)
+        assert refusal.returncode == 1 and 'was detached but its carrier is still draining;' in refusal.stderr, refusal
+        view(pool, 'child close refused', 2, 4, 2, {ROOT: root, dataset: activity(3, 1)}, uuid)
+        read_from(fd, body)
+        view(pool, 'reader still served', 2, 5, 2, {ROOT: root, dataset: activity(4, 1)}, uuid)
+
+
+def run(cli, scratch, detached_drain):
     scan.require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == 4096
     scan.configure('two')
@@ -134,18 +157,22 @@ def run(cli, scratch):
         peer_active = {ROOT: activity(3, 1)}
         view(peer, 'peer resident', 1, 3, 1, peer_active, peer_uuid)
 
+        extra_hits = 0
+        if detached_drain:
+            detach_with_reader(pool, child, target, child_body, dataset, uuid)
+            extra_hits = 2
         pool.ctl('fs', 'umount', target)
-        view(pool, 'child retired', 1, 3, 2, {ROOT: primary}, uuid)
+        view(pool, 'child retired', 1, 3 + extra_hits, 2, {ROOT: primary}, uuid)
         pool.ctl('fs', 'mount', target, child, '--read-only')
-        view(pool, 'child reattached empty', 2, 3, 2, {ROOT: primary}, uuid)
+        view(pool, 'child reattached empty', 2, 3 + extra_hits, 2, {ROOT: primary}, uuid)
         read(child / 'payload', child_body, repeats=1)
-        view(pool, 'child refilled', 2, 4, 3, {ROOT: primary, dataset: activity(1, 1)}, uuid)
+        view(pool, 'child refilled', 2, 4 + extra_hits, 3, {ROOT: primary, dataset: activity(1, 1)}, uuid)
         pool.ctl('fs', 'umount', target)
-        view(pool, 'child retired again', 1, 4, 3, {ROOT: primary}, uuid)
+        view(pool, 'child retired again', 1, 4 + extra_hits, 3, {ROOT: primary}, uuid)
         view(peer, 'peer unchanged', 1, 3, 1, peer_active, peer_uuid)
 
         pool.ctl('fs', 'umount', pool.name + '/root')
-        view(pool, 'no live mounts', 0, 4, 3, {}, uuid)
+        view(pool, 'no live mounts', 0, 4 + extra_hits, 3, {}, uuid)
         pool.export()
         status(pool, unavailable=True)
         pool.mount('fresh', '--read-only')
@@ -159,13 +186,16 @@ def run(cli, scratch):
         view(peer, 'peer fresh import', 1, 0, 0, {}, peer_uuid)
         assert peer.file.read_bytes() == peer.payload
         peer.export()
-    print(json.dumps(dict(verified_files=3, retired_mounts=3, exported_refusals=2)), flush=True)
+    print(json.dumps(dict(verified_files=3, retired_mounts=3, exported_refusals=2,
+                          refused_drains=int(detached_drain))), flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--detached-drain', action='store_true',
+                        help='hold a child reader open across external detach and refused close')
     args = parser.parse_args()
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True))
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.detached_drain)
