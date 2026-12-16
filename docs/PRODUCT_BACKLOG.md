@@ -49035,6 +49035,19 @@ Do not resize the two fixed banks again. Preserve exact durable release,
 keep body and publication funding separate, and bound the authority change
 per selected publication rather than paying for another full inventory.
 
+**Taken — session three, reuse space immediately after a synced large truncate.**
+On a 256 MiB singleton loop, `4415db2b01`-era Strict and Writeback both
+wrote and synced 257,425,408 bytes. After the same inode's truncate to
+zero was synced, immediate refill stopped at 21,102,592 bytes. Giving
+idle maintenance ten seconds restored the entire first-fill length.
+Both schedules recovered exact bytes and metadata after owner loss.
+Give the existing authenticated retirement and consolidation a bounded
+turn at the already-durable release; do not make admission depend on
+an idle delay, weaken reserves, or let a no-fit revoke the truncate.
+Require immediate full refill, preserved identity and ACL, and exact
+recovery. This single-file gate does not replace the pinned mixed
+`generic/077` gate or session five's unsynced admission work.
+
 **Taken — session three, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
