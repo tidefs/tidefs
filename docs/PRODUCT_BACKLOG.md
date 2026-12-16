@@ -36684,6 +36684,12 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
+**Taken — session b851, host owner loss and same-member handoffs on `220dd99e4`.**
+After the exact integrated bundle installs and passes the M2 replay, use its
+pinned kernel and signed modules for pending FUSE/ublk owner-loss refusal,
+native write/flush and cold ublk readback, and writable native VFS/FUSE
+handoff. This does not cover new read-only inventory work or performance.
+
 **Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty disconnected Nix store. On packaged
 Linux 7.3.8, the unchanged fixture passed all six real-loop replacement and
