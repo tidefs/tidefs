@@ -6889,6 +6889,13 @@ advancing the write cursor or changing either filesystem root. Writable
 reopen replayed the exact overwrite, and the next destroy removed only
 the victim. This changes neither intent selection nor reclaim capacity.
 
+**Filesystem reclaim nominates only decrements.** On a Linux file-backed
+singleton, serial drain, clean close, and the mounted checkpoint previously
+accepted nonnegative rows from a readable selected queue as deletion work.
+They now retain the exact positive and zero rows and their live receipts
+across read-only reopen. The negative control still retires. This changes
+neither queue format nor the destroy-to-reclaim handoff.
+
 **Filesystem destroy checks the target's feature flags.** The Linux CLI
 previously removed a named filesystem with an unknown incompatible flag,
 both on exported media and through the mounted FUSE owner. Both paths now
@@ -6901,9 +6908,6 @@ and the mounted root's file stayed readable. Space reclamation is unchanged.
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
-Also own the ordinary filesystem queue's nomination rule: preserve selected
-non-decrement rows in the local drain and checkpoint paths. This does not
-change queue page turnover, append credit, or physical placement.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the

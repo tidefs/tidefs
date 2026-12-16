@@ -23823,6 +23823,103 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn reclaim_non_decrement_survives_serial_drain() {
+        check_non_decrement_queue_retained(|fs| {
+            assert_eq!(fs.drain_local_reclaim_queue_into_store().unwrap().entries_drained, 1);
+        });
+    }
+
+    #[test]
+    fn reclaim_non_decrement_survives_clean_close() {
+        check_non_decrement_queue_retained(|fs| {
+            assert!(fs.store.can_protect_ordinary_root());
+            assert!(fs.mounted_mutation_quiescence_failure().is_none());
+            assert!(fs.pending_reclaim_queue_publication().unwrap().is_none());
+            fs.close_mounted().unwrap();
+        });
+    }
+
+    #[test]
+    fn reclaim_non_decrement_survives_mounted_checkpoint() {
+        check_non_decrement_queue_retained(|fs| {
+            // Reach ordinary checkpoint pressure without changing the queue
+            // or adding more filesystem generations.
+            let scratch = vec![0x39; 2 << 20];
+            for i in 0..31_u8 {
+                let pool = fs.store.pool_mut();
+                if pool.has_raw_online_checkpoint_work() {
+                    break;
+                }
+                let key = ObjectKey::from_name([b's', i]);
+                pool.put(DeviceIoClass::Data, key, &scratch).unwrap();
+                assert!(pool.delete_unreachable_data(key).unwrap());
+            }
+            assert!(fs.store.pool().has_raw_online_checkpoint_work());
+            prepared_idle_reclaim_keys(fs);
+            let slice = fs.idle_reclaim_slice(16, 256, Duration::MAX).unwrap();
+            assert!(slice.checkpoint_bytes > 0, "{slice:?}");
+            assert_eq!(slice.entries_drained, 1, "{slice:?}");
+        });
+    }
+
+    fn check_non_decrement_queue_retained(drain: impl FnOnce(&mut LocalFileSystem)) {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            root.path(), std::slice::from_ref(&member), "tidefs",
+            PoolRedundancyPolicy::replicated(1), StoreOptions::default(),
+            RootAuthenticationKey::demo_key(), policy,
+        ).unwrap();
+        let mut fs = open(RecoveryPolicy::default());
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/guard", 0o644).unwrap();
+        fs.write_file("/guard", 0, b"retained filesystem bytes").unwrap();
+        fs.sync_all().unwrap();
+
+        use ReclaimQueueFamily::{Extent, FilesystemMetadata};
+        let subjects = [
+            ([1; 32], 1, Extent, true),
+            ([2; 32], 0, Extent, true),
+            ([3; 32], 1, FilesystemMetadata, true),
+            ([4; 32], 0, Extent, false),
+            ([5; 32], -1, Extent, true),
+        ];
+        let keyspace = fs.object_keyspace();
+        let mut queue = BPlusTreeReclaimQueue::new();
+        let expected = subjects.map(|(bytes, delta, family, present)| {
+            let key = ObjectKey::from_bytes(bytes);
+            let entry = ReclaimQueueEntry::new(ReclaimObjectKey(bytes), delta, family);
+            let birth = present.then(|| {
+                fs.store.pool_mut().put(DeviceIoClass::Data, key, &bytes).unwrap();
+                fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap()
+            });
+            queue.insert(entry);
+            (key, entry, birth)
+        });
+        let update = reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue)
+            .unwrap().expect("select the mixed queue");
+        update.persist(&mut fs.store, keyspace).unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+        *fs.filesystem.reclaim_queue.lock().unwrap() = queue;
+        assert!(fs.store.filesystem_reclaim_index_reference(keyspace.dataset_id()).is_some());
+        drain(&mut fs);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+
+        let cold = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(cold.read_file("/guard").unwrap(), b"retained filesystem bytes");
+        let durable = reclaim_persistence::load(&cold.store, keyspace).unwrap();
+        for (key, entry, birth) in &expected[..4] {
+            assert_eq!(&cold.store.pool().get_with_current_receipt(DeviceIoClass::Data, *key).unwrap(), birth);
+            assert_eq!(durable.get(&entry.object_key), Some(*entry));
+        }
+        assert!(cold.store.pool().get_with_current_receipt(DeviceIoClass::Data, expected[4].0)
+            .unwrap().is_none(), "an ordinary decrement must still retire");
+    }
+
+    #[test]
     fn mounted_idle_reclaim_keeps_pending_obligations_durable() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
