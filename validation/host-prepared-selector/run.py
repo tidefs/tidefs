@@ -31,6 +31,8 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-small-map-prefix-append': 'release', 'park-small-map-prefix-barrier': 'release',
                'park-small-map-prefix-barrier-cut': 'release',
                'park-small-map-host-prepare': 'release',
+               'park-small-map-host-pair': 'release',
+               'park-small-map-host-pair-cut': 'release',
                'park-small-map-host-prepare-barrier': 'release',
                'park-small-map-host-prepare-bad-readback': 'release',
                'park-small-map-host-prepare-owner-loss': 'release',
@@ -39,10 +41,11 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-small-map-late': 'loss', 'park-small-map-owner-loss': 'owner-loss'}
 small_map_case = mode.startswith('park-small-map-')
 owner_read_case = mode.startswith('park-small-map-read-')
-hosted_prepare = mode.startswith('park-small-map-host-prepare')
+hosted_pair = mode.startswith('park-small-map-host-pair')
+hosted_prepare = mode.startswith('park-small-map-host-prepare') or hosted_pair
 hosted_barrier = mode == 'park-small-map-host-prepare-barrier'
 hosted_bad = mode == 'park-small-map-host-prepare-bad-readback'
-hosted_owner_loss = mode == 'park-small-map-host-prepare-owner-loss'
+hosted_owner_loss = mode in ('park-small-map-host-prepare-owner-loss', 'park-small-map-host-pair-cut')
 hosted_worker_loss = mode == 'park-small-map-host-prepare-worker-loss'
 prefix_cut = mode == 'park-small-map-prefix-barrier-cut' or hosted_owner_loss or hosted_worker_loss or hosted_bad
 prefix_stage = ('barrier' if hosted_barrier else 'append') if hosted_prepare else (mode.removeprefix('park-small-map-prefix-').removesuffix('-cut')
@@ -154,6 +157,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
                 if hosted_prepare:
                     env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
+                    if hosted_pair:
+                        env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
                     if hosted_bad:
                         env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
                                    TIDEFS_TEST_CORRUPT_PREFIX_READBACK=str(prefix_release),
@@ -322,6 +327,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             peer_fd = os.open(peer_mount / 'committed', os.O_RDONLY | os.O_DIRECT)
         owner = mount()
         names = ['edited'] if range_edit else [f'f{i:02d}' for i in range(4)]
+        if hosted_pair:
+            names.append('second')
         if claim_case:
             names.append('accepted')
         payloads = {n: hashlib.shake_256(n.encode()).digest(16384) for n in names}
@@ -386,8 +393,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                         assert os.pread(accepted_fd, 1, edit_at) == b'!'
                     payloads[n] = before_edit
                 else:
-                    assert os.pwrite(fd, replacement, edit_at) == len(replacement)
-                    payloads[n] = before_edit[:edit_at] + replacement + before_edit[edit_at + len(replacement):]
+                    edit = bytes(b ^ 0x55 for b in replacement) if n == 'second' else replacement
+                    assert os.pwrite(fd, edit, edit_at) == len(edit)
+                    payloads[n] = before_edit[:edit_at] + edit + before_edit[edit_at + len(edit):]
             else:
                 assert os.write(fd, payloads[n]) == len(payloads[n])
         read_fd = os.open(mnt / 'committed', os.O_RDONLY | (0 if buffered else os.O_DIRECT)) if check_read else None
@@ -450,6 +458,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             if prefix_stage == 'append':
                 count, where = prefix_held.read_text().strip().split()
                 assert where.startswith('tidefs-write-') == hosted_prepare, where
+                assert (int(count) > 256 * 1024) == hosted_pair
                 print(f'{where} held before {count}-byte prepared append', flush=True)
             else:
                 where = prefix_held.read_text().strip()
@@ -528,7 +537,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                             os.close(fd)
                     fds.clear()
                     owner = mount(read_only=True, recovery=True)
-                    assert (mnt / 'edited').read_bytes() == before_edit
+                    assert all((mnt / n).read_bytes() == before_edit for n in names)
                     assert (mnt / 'committed').read_bytes() == read_bytes
                     assert choices() == witness_only
                     print('prepare cut: no selector handoff; cold import returned exact predecessor', flush=True)
@@ -559,7 +568,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             lines = owner_log.read_text().splitlines()
             funded = [line for line in lines if line.startswith('TIDEFS_SMALL_MAP funded=')]
             fused = [line for line in lines if line.startswith('TIDEFS_MAPPING_FUSED funded=')]
-            assert len(funded) == 1 and len(fused) == 1, lines
+            assert len(funded) == (2 if hosted_pair else 1) and len(fused) == 1, lines
             assert not any(line.startswith('TIDEFS_SMALL_MAP sealed leaf=') for line in lines)
             print(fused[0], flush=True)
         if claim_case:
@@ -818,6 +827,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             if claim_case:
                 assert (mnt / 'accepted').read_bytes() == before_edit
             assert (mnt / 'edited').read_bytes() == before_edit
+            if hosted_pair:
+                assert (mnt / 'second').read_bytes() == before_edit
             assert (mnt / 'committed').read_bytes() == read_bytes
             command('umount', '--no-canonicalize', mnt)
             assert owner.wait(timeout=15) == 0

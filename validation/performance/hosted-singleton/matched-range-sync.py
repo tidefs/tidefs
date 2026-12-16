@@ -13,9 +13,12 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert sys.argv[6:] in ([], ['no-phases'])
+assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'])
+two_ready = sys.argv[6:] == ['two-ready']
+assert arm != 'pair' or (two_ready and count % 2 == 0)
+assert not two_ready or (arm in ('posted', 'pair', 'zfs') and count % 2 == 0)
 record_phases = len(sys.argv) == 6 and arm != 'posted'
-assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'zfs') and 1 <= count <= 16
+assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'pair', 'zfs') and 1 <= count <= 16
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not any(k.startswith(('TIDEFS_TEST_', 'TIDEFS_QA_', 'TIDEFS_EXPERIMENT_')) for k in os.environ)
@@ -125,20 +128,22 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             argv += ['--read-only']
         if hosted:
             child_env['TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL'] = '1'
-        if hosted and arm in ('shared', 'stable', 'window', 'fused', 'one-read', 'posted'):
+        if hosted and arm in ('shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'pair'):
             child_env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint), TIDEFS_EXPERIMENT_PARK_SELECTOR='1')
-            if arm in ('stable', 'window', 'fused', 'one-read', 'posted'):
+            if arm in ('stable', 'window', 'fused', 'one-read', 'posted', 'pair'):
                 child_env['TIDEFS_EXPERIMENT_SMALL_MAP'] = '1'
-                if arm in ('window', 'fused', 'one-read', 'posted'):
+                if arm in ('window', 'fused', 'one-read', 'posted', 'pair'):
                     child_env['TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW'] = '1'
-                if arm in ('fused', 'one-read', 'posted'):
+                if arm in ('fused', 'one-read', 'posted', 'pair'):
                     child_env['TIDEFS_EXPERIMENT_MAPPING_FUSED'] = '1'
                     if record_phases:
                         child_env['TIDEFS_EXPERIMENT_MAPPING_PHASES'] = '1'
-                if arm in ('one-read', 'posted'):
+                if arm in ('one-read', 'posted', 'pair'):
                     child_env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
-                if arm == 'posted':
+                if arm in ('posted', 'pair'):
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
+                if arm == 'pair':
+                    child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -205,7 +210,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     break
                 assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
                 time.sleep(.15)
-            if arm in ('shared', 'stable', 'window', 'fused', 'one-read', 'posted'):
+            if arm in ('shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'pair'):
                 worker = start_worker()
             owner = mount_tide()
         assert command('findmnt', '-nr', '-M', mountpoint, '-o', 'FSTYPE') == ('zfs' if zfs else 'fuse')
@@ -225,16 +230,23 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         steal = guest_steal_ticks()
         cpu = user_cpu()
         begin = start_phase()
-        for path, body in initial.items():
-            replacement = payload(path, 1)[:page_size]
-            with (mountpoint / path).open('r+b', buffering=0) as writer:
-                start = time.monotonic_ns()
-                assert os.pwrite(writer.fileno(), replacement, edit_at) == page_size
-                writes.append(time.monotonic_ns() - start)
-                start = time.monotonic_ns()
-                os.fsync(writer.fileno())
-                syncs.append(time.monotonic_ns() - start)
-            second[path] = body[:edit_at] + replacement + body[edit_at + page_size:]
+        items = list(initial.items())
+        width = 2 if two_ready else 1
+        for first in range(0, len(items), width):
+            with contextlib.ExitStack() as opened:
+                group = []
+                for path, body in items[first:first + width]:
+                    replacement = payload(path, 1)[:page_size]
+                    writer = opened.enter_context((mountpoint / path).open('r+b', buffering=0))
+                    start = time.monotonic_ns()
+                    assert os.pwrite(writer.fileno(), replacement, edit_at) == page_size
+                    writes.append(time.monotonic_ns() - start)
+                    group.append(writer)
+                    second[path] = body[:edit_at] + replacement + body[edit_at + page_size:]
+                for writer in group:
+                    start = time.monotonic_ns()
+                    os.fsync(writer.fileno())
+                    syncs.append(time.monotonic_ns() - start)
         sync_directory(mountpoint)
         active = phase(begin)
         cpu_used = {key: t - cpu[key] for key, t in user_cpu().items()}
@@ -250,20 +262,21 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             evidence = log.read_text()
             markers = [int(x.rsplit('=', 1)[1]) for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
             ordinary = [x for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL ordinary ')]
-            assert len(markers) == (count if arm in ('stable', 'window') else 0)
-            if arm == 'window':
+            assert len(markers) == (count if arm in ('stable', 'window') or (two_ready and arm == 'posted') else 0)
+            if arm == 'window' or (two_ready and arm == 'posted'):
                 assert not any(markers[1:]), markers
             fused_appends = [dict((key, int(value)) for key, value in (item.split('=') for item in row.split()[1:]))
                              for row in evidence.splitlines() if row.startswith('TIDEFS_MAPPING_FUSED funded=')]
-            assert len(fused_appends) == (count if arm in ('fused', 'one-read', 'posted') else 0), evidence
+            expected_fused = count // 2 if arm == 'pair' else 0 if two_ready else count if arm in ('fused', 'one-read', 'posted') else 0
+            assert len(fused_appends) == expected_fused, evidence
             assert all(row['append'] + row['marker'] <= row['funded'] for row in fused_appends)
             for line in evidence.splitlines():
                 if line.startswith('TIDEFS_MAPPING_PHASE '):
                     _, phase_name, duration = line.split()
                     mapping_phases.setdefault(phase_name, []).append(int(duration.removeprefix('ns=')))
-            if arm in ('fused', 'one-read', 'posted'):
+            if arm in ('fused', 'one-read', 'posted', 'pair'):
                 assert not any(row['marker'] for row in fused_appends[1:]), fused_appends
-            if arm in ('fused', 'one-read', 'posted') and record_phases:
+            if arm in ('fused', 'one-read', 'posted', 'pair') and record_phases:
                 expected_phases = set(
                     'read_changed_chunk read_retained_for_birth encode_and_fund_mapping materialize_and_prepare_sync '
                     'prepare_commit_accounting verify_mapping_for_signer sign_and_stage_filesystem plan_reclaim_queue '
@@ -274,9 +287,10 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                 mapping_phases = {name: median_p95(samples) for name, samples in mapping_phases.items()}
             else:
                 assert not mapping_phases
-            assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm in ('stable', 'window', 'fused', 'one-read', 'posted') else 0)
-            assert evidence.count('TIDEFS_SMALL_MAP sealed leaf=') == (count if arm in ('stable', 'window') else 0)
-            assert evidence.count(' pair_barriers=1') == (count if arm in ('stable', 'window') else 0)
+            assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm in ('stable', 'window', 'fused', 'one-read', 'posted', 'pair') else 0)
+            expected_solo = count if arm in ('stable', 'window') or (two_ready and arm == 'posted') else 0
+            assert evidence.count('TIDEFS_SMALL_MAP sealed leaf=') == expected_solo, evidence
+            assert evidence.count(' pair_barriers=1') == expected_solo, evidence
         remount(read_only=True)
         assert_exact(second)
         if zfs:
@@ -311,7 +325,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
         print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
-                              exact=True, active=active, export=drained, total=total,
+                              exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
                               write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs))), flush=True)

@@ -20,7 +20,7 @@ static int member_matches(int fd, const char *member) {
 
 static void hold_owner_prefix(int fd, size_t count) {
     const char *armed = getenv("TIDEFS_TEST_OWNER_PREFIX_ARM");
-    if (!armed || count < 140000 || count > 256 * 1024 || access(armed, F_OK) ||
+    if (!armed || count < 140000 || count > 384 * 1024 + 96 || access(armed, F_OK) ||
             !member_matches(fd, getenv("TIDEFS_TEST_SELECTOR_MEMBER"))) return;
     const char *reached = getenv("TIDEFS_TEST_OWNER_PREFIX_HELD");
     const char *release = getenv("TIDEFS_TEST_OWNER_PREFIX_RELEASE");
