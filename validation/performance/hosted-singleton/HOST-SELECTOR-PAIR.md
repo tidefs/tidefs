@@ -432,6 +432,38 @@ The ordinary receiver does not yet dispatch past this wait.
 | Mounted owner loss | `63d9bdc31a5d36a504295b31f65ecf19fbb2a1b60289ccfb21807d2dad3729b4` |
 | Rocq compile and kernel check | `68842fc80f589bb583cf4916a7401c359d1e235988e35f686ccf4605c8211ae0` |
 
+#### The mounted owner retains the filesystem commit
+
+The mounted owner now keeps the commit attempt, replay undo, previous
+accounting, and bounded reclaim-queue candidate while the selector is
+pending. Collection checks that the live queue still matches the
+predecessor. Only verified runtime publication lets the owner install
+the queue and complete the filesystem commit. The carrier still owes
+its final barrier before it replies.
+
+A file-backed Linux test used the real selector socket and worker. While
+held, the original root, queue, and durable commit group stayed in place.
+The successful case installed the candidate once. Changing the live
+queue before collection fenced the owner without overwriting the change.
+Abandoning the result also fenced the owner. Cold reopen found the exact
+new file and selected queue after each completed worker operation. Two
+existing replay and publication-failure checks passed. All four mounted
+release and process-loss cases passed through the synchronous caller.
+None of these cases establishes independent FUSE read progress.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `a41f7f06790756cd69fe9d578e2cc2b144b5dbab` |
+| Filesystem custody test | `eeb02e4f34e9174bac077bbf3cb427077edff0e3` |
+| Linux CLI | `79656fc899149f60253a415e90c01aa15b448b5a50bbc97d7840891a9df552ea` |
+| Linux WRITE service | `d721a513795ec05601178494f25d6fa40bcb66f68d26a78a826fb5e8f7d99881` |
+| Filesystem tests | `2e2c2d60c36092b650804d82ba67a3ca03f90d4c9195eaeed79c8d109b1a699c` |
+| Mounted release | `d11fb37c876a934e71964baef4019e510f32eb1dd6b7217995d41c47a90a9c39` |
+| Mounted early worker loss | `83572c46d1993ff008bae66f6f26f16f1912f0eac2afc17d0826051aa12a5462` |
+| Mounted late worker loss | `274379a81319573d23b23217f38f9609b7e080acdee36fe99d24eacaa731c21a` |
+| Mounted owner loss | `a2521f80a5b1f94326fe46473f2ee6e1e32a4ac1be27d3e8e3c2fff8958dcc87` |
+| Rocq compile and kernel check | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
