@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat Lia.
+From Stdlib Require Import Bool PeanoNat Lia List.
 
 (* One already authenticated exclusive grant. Each step is atomic at the
    originating kernel's publication gate. Quorum authentication, recipe
@@ -155,6 +155,86 @@ Proof.
     inversion P. lia.
 Qed.
 
+(* The syscall prepares complete records in kernel memory. Each record
+   includes its successor cookie, including the last record. Preparation
+   may fault but does not publish; this operation models the final nofault
+   copy attempt and position choice together under the same gate.
+   Layout, snapshot ordering, logical row packing, and byte-copy behavior
+   are premises. A partial fault can touch a prefix only after admission. *)
+Record directory_batch := DirectoryBatch {
+  batch_call : call;
+  first_cookie : nat;
+  final_cookie : nat;
+  batch_bytes : list nat
+}.
+
+Inductive directory_effect :=
+  | NoDirectoryOutput
+  | DirectoryFault (touched : list nat)
+  | DirectorySuccess (bytes : list nat).
+
+Definition commit_directory g authority position budget (batch : directory_batch)
+    copied (fault : bool) :=
+  let r := batch_call batch in
+  let valid := same_kind (kind r) ObserveDir && (position =? first_cookie batch) &&
+               (position <=? final_cookie batch) && (length (batch_bytes batch) <=? budget) in
+  if valid && snd (publish g r authority) then
+    if fault then (position, DirectoryFault (firstn copied (batch_bytes batch)))
+    else (final_cookie batch, DirectorySuccess (batch_bytes batch))
+  else (position, NoDirectoryOutput).
+
+Theorem stopped_dirent_copy_leaves_bytes_and_cookie g d pos budget batch copied fault :
+  commit_directory (stop g) d pos budget batch copied fault = (pos, NoDirectoryOutput).
+Proof. unfold commit_directory, publish, stop; cbn. now rewrite andb_false_r. Qed.
+
+Theorem unverified_directory_cannot_publish_even_eof g pos budget batch copied fault :
+  commit_directory g Unverified pos budget batch copied fault = (pos, NoDirectoryOutput).
+Proof.
+  unfold commit_directory. rewrite cached_observation_without_current_view_refused.
+  now rewrite andb_false_r.
+Qed.
+
+Theorem stale_directory_cookie_leaves_bytes_and_position g d pos budget batch copied fault :
+  pos <> first_cookie batch ->
+  commit_directory g d pos budget batch copied fault = (pos, NoDirectoryOutput).
+Proof.
+  intros H. apply Nat.eqb_neq in H. unfold commit_directory. rewrite H.
+  now repeat rewrite andb_false_r.
+Qed.
+
+Theorem committed_directory_copy_fault_never_moves_cookie g d pos budget batch copied next bytes :
+  commit_directory g d pos budget batch copied true = (next, DirectoryFault bytes) ->
+  next = pos /\ bytes = firstn copied (batch_bytes batch) /\
+  closed g = false /\ inflight g = Some (batch_call batch) /\ d = CurrentView.
+Proof.
+  unfold commit_directory.
+  destruct (same_kind (kind (batch_call batch)) ObserveDir && (pos =? first_cookie batch) &&
+           (pos <=? final_cookie batch) && (length (batch_bytes batch) <=? budget) &&
+           snd (publish g (batch_call batch) d)) eqn:H; try discriminate.
+  intros [= <- <-]. repeat rewrite andb_true_iff in H.
+  destruct H as [[[[K _] _] _] P]. apply same_kind_eq in K.
+  apply publication_requires_exact_open_call in P as [C [I P]].
+  rewrite K in P. destruct d; cbn in P; try discriminate. auto.
+Qed.
+
+Theorem successful_dirent_copy_binds_bytes_and_final_cookie g d pos budget batch copied fault next bytes :
+  commit_directory g d pos budget batch copied fault = (next, DirectorySuccess bytes) ->
+  bytes = batch_bytes batch /\ length bytes <= budget /\ next = final_cookie batch /\
+  pos = first_cookie batch /\ pos <= next /\
+  kind (batch_call batch) = ObserveDir /\ closed g = false /\
+  inflight g = Some (batch_call batch) /\ d = CurrentView.
+Proof.
+  unfold commit_directory.
+  destruct (same_kind (kind (batch_call batch)) ObserveDir && (pos =? first_cookie batch) &&
+           (pos <=? final_cookie batch) && (length (batch_bytes batch) <=? budget) &&
+           snd (publish g (batch_call batch) d)) eqn:H; try discriminate.
+  destruct fault; try discriminate. intros [= <- <-]. repeat rewrite andb_true_iff in H.
+  destruct H as [[[[K F] N] L] P]. apply same_kind_eq in K.
+  apply Nat.eqb_eq in F; apply Nat.leb_le in N, L.
+  apply publication_requires_exact_open_call in P as [C [I P]].
+  rewrite K in P. destruct d; cbn in P; try discriminate. auto 12.
+Qed.
+
 Print Assumptions publication_requires_exact_open_call.
 Print Assumptions publish_rename_needs_committed_decision.
 Print Assumptions cached_observation_without_current_view_refused.
@@ -165,3 +245,8 @@ Print Assumptions pending_blocks_return.
 Print Assumptions return_needs_closed_and_joined.
 Print Assumptions no_fence_no_return_no_takeover.
 Print Assumptions late_reply_refused_even_when_successor_reuses_ticket.
+Print Assumptions stopped_dirent_copy_leaves_bytes_and_cookie.
+Print Assumptions unverified_directory_cannot_publish_even_eof.
+Print Assumptions stale_directory_cookie_leaves_bytes_and_position.
+Print Assumptions committed_directory_copy_fault_never_moves_cookie.
+Print Assumptions successful_dirent_copy_binds_bytes_and_final_cookie.
