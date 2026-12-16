@@ -14074,8 +14074,13 @@ impl PoolDatasetOwner {
             })
             .collect::<Result<_>>()?;
 
-        for outcome in &mut outcomes {
-            self.filesystem.publication_chunk_evidence.record_checked_batch(outcome);
+        if let Some(mode) = std::env::var_os("TIDEFS_QA_GROUP_EVIDENCE") {
+            eprintln!("QA grouped files={selected}");
+            if mode != "control" {
+                for outcome in &mut outcomes {
+                    self.filesystem.publication_chunk_evidence.record_checked_batch(outcome);
+                }
+            }
         }
         self.snapshot_write_buffers_for_rollback();
         self.filesystem.mutation_recorded_commit_group_write = true;

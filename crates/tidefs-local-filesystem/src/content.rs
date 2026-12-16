@@ -1061,6 +1061,9 @@ impl PublicationChunkEvidence {
             if sealed.as_ref().is_some_and(|(checked_ref, checked_birth)|
                 checked_ref == reference && *checked_birth == witness
             ) {
+                if std::env::var_os("TIDEFS_QA_GROUP_EVIDENCE").is_some() {
+                    eprintln!("QA publication reused sealed chunk inode={}", inode_id.get());
+                }
                 Self::remember(&mut self.verified, key, reference, witness);
                 return Ok(());
             }
