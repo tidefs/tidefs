@@ -1959,11 +1959,16 @@ fn prepare_mount(
                 )
             }
             .map_err(|e| format!("probe mounted access.readonly: {e}"))?;
-            if probe == MountedAccessReadonlyProbe::Resolved(true) {
-                effective_mode = property_read_only_mode;
-                eprintln!(
-                    "tidefsctl: effective access.readonly=on; keeping mounted owner read-only"
-                );
+            match probe {
+                MountedAccessReadonlyProbe::Resolved(true) => {
+                    effective_mode = property_read_only_mode;
+                    eprintln!("tidefsctl: effective access.readonly=on; keeping mounted owner read-only");
+                }
+                MountedAccessReadonlyProbe::ReadOnlyFeatures => {
+                    effective_mode = property_read_only_mode;
+                    eprintln!("tidefsctl: unknown ro_compat features; keeping mounted owner read-only");
+                }
+                _ => {}
             }
         }
         let open_recovery_policy = if config.rebuild_only {

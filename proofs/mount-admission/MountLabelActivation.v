@@ -39,6 +39,23 @@ Print Assumptions resolved_readonly_cannot_touch_labels.
 Print Assumptions replaced_claim_cannot_activate.
 Print Assumptions admitted_writable_exports_active_labels.
 
+Definition access_with_features catalog_readonly incompatible feature_readonly :=
+  if incompatible : bool then Refused
+  else if catalog_readonly || feature_readonly then ReadOnly else Writable.
+
+Theorem unknown_incompat_refuses_before_writable_labels catalog_readonly feature_readonly exact :
+  access_with_features catalog_readonly true feature_readonly = Refused /\
+  after_probe Pending (access_with_features catalog_readonly true feature_readonly) exact = Pending.
+Proof. split; reflexivity. Qed.
+
+Theorem unknown_ro_compat_stays_readonly_before_writable_labels catalog_readonly exact :
+  access_with_features catalog_readonly false true = ReadOnly /\
+  after_probe Pending (access_with_features catalog_readonly false true) exact = Pending.
+Proof. now destruct catalog_readonly. Qed.
+
+Print Assumptions unknown_incompat_refuses_before_writable_labels.
+Print Assumptions unknown_ro_compat_stays_readonly_before_writable_labels.
+
 (* The standalone Pool's claim starts Pending, even if a predecessor's
    carrier is being recovered. A fresh refusal releases only the claim.
    A takeover refusal keeps custody of the existing carrier; neither

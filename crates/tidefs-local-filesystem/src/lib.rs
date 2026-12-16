@@ -506,6 +506,25 @@ fn map_feature_flags_load_error(
     }
 }
 
+/// Load the Pool-selected flag trees before filesystem recovery.
+fn load_mounted_feature_access(pool: &Pool, dataset: DatasetId) -> Result<(FeatureFlags, bool)> {
+    let roots_key = FilesystemObjectKeyspace::new(dataset).feature_flags_roots();
+    let flags = match read_feature_flags_root_record(pool, roots_key)? {
+        Some(roots) if !roots.is_empty() => {
+            FeatureFlags::load(pool, &roots).map_err(map_feature_flags_load_error)?
+        }
+        _ => FeatureFlags::new(),
+    };
+    use tidefs_dataset_feature_flags::MountCheckResult;
+    match flags.check_upgrade_gate(SupportedFeaturesV1::current().as_slice()) {
+        MountCheckResult::ReadWrite => Ok((flags, false)),
+        MountCheckResult::ReadOnly { .. } => Ok((flags, true)),
+        MountCheckResult::Refused { .. } => Err(FileSystemError::CorruptState {
+            reason: "dataset feature flags refused mount: unknown incompat features",
+        }),
+    }
+}
+
 fn filesystem_reclaim_queue_object_key() -> ObjectKey {
     ObjectKey::from_name(FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME.as_bytes())
 }
@@ -2555,6 +2574,7 @@ pub struct FilesystemDatasetEngine {
     #[cfg(feature = "data-policy")]
     online_defrag_stats: Option<Arc<Mutex<DefragStats>>>,
     feature_flags: FeatureFlags,
+    feature_read_only: bool,
     content_compression_policy: ContentCompressionPolicy,
     /// Tracks where the effective compression policy was resolved from.
     #[cfg(feature = "data-policy")]
@@ -4712,7 +4732,7 @@ pub struct MountedAccessReadonlyProbeConfig<'a> {
     pub block_devices: Option<&'a [std::path::PathBuf]>,
 }
 
-/// Result of probing the canonical Pool catalog for mounted read-only access.
+/// Result of probing the selected filesystem for mounted read-only access.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MountedAccessReadonlyProbe {
     /// The Pool exists but has no published catalog or filesystem root yet.
@@ -4723,6 +4743,8 @@ pub enum MountedAccessReadonlyProbe {
     /// The selected filesystem has a resolved local, inherited, or default
     /// `access.readonly` value.
     Resolved(bool),
+    /// Unknown read-only-compatible features forbid writable recovery and I/O.
+    ReadOnlyFeatures,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5572,7 +5594,9 @@ impl PoolDatasetOwner {
                 reason: "the dataset is not an active filesystem",
             });
         }
+        let (feature_flags, feature_read_only) = load_mounted_feature_access(self.store.pool(), dataset)?;
         let recovery_policy = if read_only
+            || feature_read_only
             || !self.filesystem.recovery_policy.allows_any_mutation()
             || mounted_access_readonly_from_catalog(catalog, path)?
         {
@@ -5602,6 +5626,8 @@ impl PoolDatasetOwner {
             recovery_policy,
             false,
         )?;
+        engine.feature_flags = feature_flags;
+        engine.feature_read_only = feature_read_only;
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
         engine.authenticated_content_allocation_cache
@@ -5658,9 +5684,12 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
-    /// Resolve whether the selected dataset's canonical property ancestry
-    /// requires a read-only mounted owner.
+    /// Resolve whether the selected dataset's features or canonical property
+    /// ancestry require a read-only mounted owner.
     pub fn mounted_access_readonly(&self) -> Result<bool> {
+        if self.filesystem.feature_read_only {
+            return Ok(true);
+        }
         mounted_access_readonly_from_catalog(
             self.dataset_catalog(),
             &self.filesystem.mounted_dataset_path,
@@ -7511,6 +7540,10 @@ impl PoolDatasetOwner {
             let bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
             validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
         }
+        let (_, feature_read_only) = load_mounted_feature_access(runtime.pool(), dataset_id)?;
+        if feature_read_only {
+            return Ok(MountedAccessReadonlyProbe::ReadOnlyFeatures);
+        }
         mounted_access_readonly_from_catalog(runtime.dataset_catalog(), dataset_path)
             .map(MountedAccessReadonlyProbe::Resolved)
     }
@@ -7704,9 +7737,8 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
         let unpublished = store.is_unpublished();
         let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
-        let (state, mounted_dataset_id, pending_replicated_repair_reconciliations) = if unpublished
-            || missing_root
-        {
+        let (state, mounted_dataset_id, pending_replicated_repair_reconciliations,
+            feature_flags, feature_read_only) = if unpublished || missing_root {
             if admitted_dataset_id.is_some() {
                 return Err(FileSystemError::CorruptState {
                     reason: "cannot initialize a missing admitted filesystem during writable recovery",
@@ -7738,7 +7770,7 @@ impl PoolDatasetOwner {
                 SyncGuarantee::default(),
                 root_authentication_key,
             )?;
-            (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
+            (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new(), FeatureFlags::new(), false)
         } else {
             let dataset_id = mounted_filesystem_id(store.dataset_catalog(), dataset_path)?;
             if admitted_dataset_id.is_some_and(|id| id != *dataset_id.as_bytes()) {
@@ -7763,6 +7795,13 @@ impl PoolDatasetOwner {
                     reason: "mounted filesystem dataset is not active",
                 });
             }
+            let (feature_flags, feature_read_only) = load_mounted_feature_access(store.pool(), dataset_id)?;
+            if feature_read_only && recovery_policy.allows_any_mutation() {
+                return Err(FileSystemError::Unsupported {
+                    operation: "open writable filesystem",
+                    reason: "unknown ro_compat features require a read-only filesystem",
+                });
+            }
             let (state, _root, pending_repair) =
                 recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
                     &mut store,
@@ -7770,9 +7809,9 @@ impl PoolDatasetOwner {
                     root_authentication_key,
                     recovery_policy,
                 )?;
-            (state, dataset_id, pending_repair)
+            (state, dataset_id, pending_repair, feature_flags, feature_read_only)
         };
-        let (filesystem, recovered_generation, pending_device_removal_recovery) =
+        let (mut filesystem, recovered_generation, pending_device_removal_recovery) =
             Self::assemble_filesystem_engine(
                 &mut store,
                 &root_path,
@@ -7786,6 +7825,8 @@ impl PoolDatasetOwner {
                 recovery_policy,
                 !pending_replicated_repair_reconciliations.is_empty(),
             )?;
+        filesystem.feature_flags = feature_flags;
+        filesystem.feature_read_only = feature_read_only;
         let mut fs = Self {
             store,
             filesystem: Box::new(filesystem),
@@ -7959,39 +8000,6 @@ impl PoolDatasetOwner {
 
     fn finish_mounted_filesystem_open(&mut self) -> Result<()> {
         let recovery_policy = self.filesystem.recovery_policy;
-        // Load persisted feature flags from the object store (Phase 3).
-        // A missing record means no features. A present non-current or
-        // unresolved record is corrupt and must not silently disable gates.
-        if let Some(roots) = read_feature_flags_root_record(
-            self.store.pool(), self.object_keyspace().feature_flags_roots(),
-        )? {
-            if !roots.is_empty() {
-                self.filesystem.feature_flags =
-                    tidefs_dataset_feature_flags::FeatureFlags::load(self.store.pool(), &roots)
-                        .map_err(map_feature_flags_load_error)?;
-            }
-        }
-
-        // Gate mount: refuse if dataset features are incompatible with this
-        // tidefs version. Unknown incompat features are a hard gate; unknown
-        // ro_compat features force read-only but allow mount.
-        let supported = SupportedFeaturesV1::current();
-        match self
-            .filesystem
-            .feature_flags
-            .check_upgrade_gate(supported.as_slice())
-        {
-            tidefs_dataset_feature_flags::MountCheckResult::Refused { .. } => {
-                return Err(FileSystemError::CorruptState {
-                    reason: "dataset feature flags refused mount: unknown incompat features",
-                });
-            }
-            tidefs_dataset_feature_flags::MountCheckResult::ReadOnly { .. } => {
-                eprintln!("warning: dataset mounted read-only due to unknown ro_compat features");
-            }
-            tidefs_dataset_feature_flags::MountCheckResult::ReadWrite => {}
-        }
-
         #[cfg(not(feature = "data-policy"))]
         {
             if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -8378,6 +8386,7 @@ impl PoolDatasetOwner {
             #[cfg(feature = "data-policy")]
             compression_policy_source: CompressionPolicySource::Default,
             feature_flags: FeatureFlags::new(),
+            feature_read_only: false,
             content_compression_policy: ContentCompressionPolicy::default(),
             pending_orphan_deletions: Arc::new(Mutex::new(Vec::new())),
             #[cfg(feature = "data-policy")]
