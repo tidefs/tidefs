@@ -5249,6 +5249,17 @@ when comparing performance at equal guarantees.
 
 ### Select file ranges, not a serialized allocator
 
+The [paired overwrite census](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-paired-overwrite-bytes-to-raw-member-records)
+found twelve 128 KiB replacement bodies for twelve 4 KiB edits. Sharing
+six publications with the paired path did not avoid those replacements.
+The new mapping must avoid copying unchanged bytes without increasing
+commit work in proportion to the file size or the number of earlier edits.
+On the same paired workload, require twelve short replacement bodies, no
+whole-chunk rewrite for isolated edits, and no extra selection or barrier.
+Compare loop-device bytes and first-sync latency against both the existing
+paired path and OpenZFS. Count read amplification and pinned old frames
+separately. A lower append total alone does not qualify the format.
+
 A mounted 4 KiB write into a synced unwritten reservation should not have to
 rewrite the other 124 KiB of a 128 KiB record, or describe unrelated parts of
 the file again. In one commit late in the 96 MiB member test (16 MiB grant,

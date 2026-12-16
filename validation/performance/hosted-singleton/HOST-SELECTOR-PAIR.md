@@ -1868,6 +1868,66 @@ and `TIDEFS_TEST_COHORT_RESERVE=3:8388608`. Use `selector-shared`,
 | Six rotated benchmark rounds | `b9638d436cf303672cf5baa2de3c498655a937666674f967b0f53265d16a4c02` |
 | Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
 
+#### Attribute paired overwrite bytes to raw member records
+
+Each 4 KiB edit replaces one full 128 KiB chunk on this carrier. Twelve
+edits supplied 49,152 bytes to FUSE and appended 1,572,864 bytes of chunk
+bodies. The replacement records, including framing, account for about
+90% of append growth. The two-edit commit shares barriers, not chunk
+replacement.
+
+Six mounted runs reused the protected-selector build and the same workload:
+12 edits, six paired appends, three rounds per worker configuration, and a
+retained snapshot. A read-only census walked the pinned genesis span from
+the zero guard before the workload to the zero guard after its last sync.
+It checked contiguous record sequences and matched each append group to the
+owner's quote and to its prepared canonical receipt. Both normal choices
+and the witness agreed at each sampled boundary. The fixture then exported
+and checked exact file and snapshot bytes on cold reopen in all six runs.
+The census uses frame boundaries and payload tags; it does not authenticate
+record contents or replace the cold reader. Census reads are outside the
+active sample. Do not use this run's timings to price the change.
+
+| Active byte source | Minimum | Maximum |
+| --- | ---: | ---: |
+| Twelve replacement chunk records | 1,576,080 | 1,576,080 |
+| Ordinary placement receipts (148–149 records) | 72,964 | 73,457 |
+| Reclaim records identified by tag | 22,880 | 23,832 |
+| Transaction manifests | 18,456 | 18,456 |
+| File extent maps and content mappings | 13,752 | 13,752 |
+| Filesystem roots, inode/directory records, Pool roots, canonical receipts and generation marker | 17,094 | 17,094 |
+| Other appended records | 23,024 | 23,584 |
+| **Total append growth** | **1,744,250** | **1,746,119** |
+| Witness and normal selector writes outside the append | 3,888 | 3,888 |
+| Zero guards written by prefixes and generation renewal | 672 | 672 |
+| Remaining loop-device bytes, not attributed | 96,691 | 100,905 |
+| **Loop-device writes** | **1,847,296** | **1,851,392** |
+
+Minima and maxima are per row and need not occur in the same run. The
+remaining loop-device bytes are not a measurement of padding, allocator
+traffic or physical media writes. The earlier uninstrumented matched
+OpenZFS runs wrote 696,320–733,184 loop-device bytes with the same 13
+active flushes. We did not classify OpenZFS's writes.
+
+The result points to the file data representation, not another worker
+split. Subtracting only the 124 KiB of unchanged payload in each
+replacement leaves about 221 KB of append growth. That is a byte budget
+for a trial, not an observed result: the new map, authentication paths,
+rereads, snapshot pins and allocator turnover can change the total.
+Use the [bounded direct file-range design](../../../docs/design/foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator),
+not a chain of preceding file versions or a global 4 KiB grain.
+
+Run `matched-range-sync.py` from `experiment/paired-byte-ledger` with its
+sibling `paired_byte_ledger.py`, `pair-pooled` or `pair-protected`, and
+`two-ready-ledger` on the disposable raw singleton fixture.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged mounted runtime source | `419bfbc4b5e6f5f46bb56189d506336d8a5b0dd8` |
+| Census and matched-workload fixture | `47bc760d78160afcd91e0f9cce215179bbd2cb15` |
+| Six mounted census runs | `9a5c4a025950c41f910eeec4cb4e6ad04236e5deb0cf8d749d3e543dfae37dac` |
+| Earlier untraced TideFS and OpenZFS comparison | `b9638d436cf303672cf5baa2de3c498655a937666674f967b0f53265d16a4c02` |
+
 #### Compare parked prepare with OpenZFS
 
 Parked prepare passed the progress tests but missed the performance gate.

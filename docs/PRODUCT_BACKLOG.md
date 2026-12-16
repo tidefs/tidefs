@@ -22102,10 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, account for bytes written by paired singleton sync.**
-Classify the exact appended records and bounds in the matched mounted
-workload. Separate payload replacement from placement receipts, metadata,
-and loop-device accounting. No selected-allocation or refill code changes.
+**Measured — full chunks dominate paired singleton append bytes.**
+The [mounted append census](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-paired-overwrite-bytes-to-raw-member-records)
+reconciled six paired checkpoints per run. Twelve 4 KiB edits appended
+twelve 128 KiB replacement chunks, about 90% of append growth. Test the
+bounded direct file-range mapping next; a shorter write by itself does
+not qualify read integrity, refill, or latency.
 
 **Measured — protect host WRITE service for a prepared selector.**
 The [protected worker trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#protect-service-for-prepared-selectors)
