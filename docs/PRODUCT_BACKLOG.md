@@ -21655,7 +21655,9 @@ independent objects with bounded pages under the existing root, without
 changing the reclaim queue, manifest transcript, or Pool budgets. The
 [first trial](design/foreground-storage-redesign.md#bound-the-small-extent-map-closure)
 must preserve exact mapped state and qualify single-file edits as well as
-waves. This does not claim packed format or performance support.
+waves. The [userspace decoder trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#prototype-decode-bounded-small-map-pages-before-writing-them)
+passed focused recovery checks. Native edits and offline checks still
+need to use the page before any writer emits it.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

@@ -169,3 +169,34 @@ for the proposed trial. No packed format was written in this run.
 | Binary and runner manifest | `01b8764e29d20cb58abd98b50ae10db2dd2f54dbf66ec271b47575e61c8d731d` |
 | Mounted small-map results | `92addb7eb3ac87896488e6978f674863e2469ac4c6665b09c60ec07124943bb9` |
 | Guest kernel | Linux `7.0.0-44-generic` |
+
+
+## Prototype: decode bounded small-map pages before writing them
+
+The prototype checks the page size and both embedded map counts before
+calling the extent-map decoder. Each page carries canonical inline map
+records with their original file identifiers and logical births. The
+userspace recovery reader rejects duplicates across a page and a
+standalone map, out-of-transaction births, and damaged bodies. The
+focused Linux run passed all 16 extent-map tests, including three new
+checks. It did not mount a grouped page or exercise a grouped writer.
+
+The Rocq model checks that replacing or splitting a map preserves its
+siblings, that an ambiguous or damaged selection does not supply a
+value, and that a still-reachable physical birth cannot retire. It
+assumes the authentication and reachability inputs are correct.
+
+Keep the writer disabled. The native growth, fold, and unlink paths
+read a standalone map per manifest edge. They must replace or remove
+one member without discarding its siblings. The offline checker also
+reconstructs standalone keys and must use the selected page authority
+instead. The tested userspace decoder alone does not qualify the
+layout, crash recovery, or performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Candidate decoder and model | `7e1c2c1cb47dccb10ec6288691f0e1736c538f26` |
+| Rocq check | `e713f0cac5aeaab8e83acf322cfc08fa6a89b1f16d961f71460353f3e05937d6` |
+| Focused Linux tests | `5872cb1a2c8f883f5233033d3d2b3fae42333f3a0f04a7f4bbe7613d7b515169` |
+| Linux test binary | `ef19270bd189ca43f23edc53f371ce66ab4f4469eb81a37343c926aa55b479b2` |
+| Guest kernel | Linux `7.0.0-44-generic` |
