@@ -60788,6 +60788,12 @@ space; no release artifact is retained from this run. This checks the
 mounted filesystem cases, not the full interface, physical recovery,
 FPGA or performance gates.
 
+**Taken — session three, recover a killed clustered FUSE waiter before activation.**
+Use the original Linux holder's locked state to commit withdrawal of its
+exact queued attempt, even if its ticket reply was lost. If activation won,
+report the exact grant for existing return recovery. Do not mount, clear
+another ticket, reopen I/O, or relax the current writer's recall.
+
 **Interrupt a queued FUSE successor.** On the previous install,
 `SIGTERM` killed the waiting command and left a ticket that blocked a
 third writer even after the first writer returned. The fixed command
