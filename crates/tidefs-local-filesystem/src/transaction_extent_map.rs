@@ -128,7 +128,6 @@ pub(crate) fn encode_storage(inode: InodeId, birth: u64, map: &ExtentMap) -> Res
 
 /// The physical receipt covers this whole page. Members keep the original
 /// per-file encoding and birth; the containing page does not issue births.
-#[cfg(test)]
 pub(crate) fn encode_group(members: &[&[u8]]) -> Result<Vec<u8>> {
     let mut bytes = group::MAGIC.to_vec();
     let count = u16::try_from(members.len()).map_err(|_| corrupt())?;
