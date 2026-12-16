@@ -434,3 +434,31 @@ native prepared witness, or simulate a power cut.
 | Grouped Linux tests | `7f40067f6b5dc58ae2c44d87f3e411e8d69ec137d9227840deecb4b4fcb7afe6` |
 | Initial manifest-order failure | `5059c89c170d8a0ecad461bdde72393d076337ff9bb1e6d14c70cded747d9f77` |
 | Linux test binary | `356dc39749b0c16e1f1ad647c053715df7675eee670413a35107457eb987c59a` |
+
+
+### Read grouped pages through an ordinary FUSE mount
+
+The grouped-page reader mounted two exported singleton fixtures through
+ordinary FUSE on a disposable Linux guest. Each fixture held a named
+filesystem with two or three 4 KiB files and one signed grouped map. The
+unchanged owner mounted the Pool root but refused to mount the named
+filesystem with `inconsistent immutable extent map pages`. It did not
+fall back to direct device access. The candidate mounted both named
+filesystems, listed the expected files, and returned every byte.
+
+Each trial used a fresh image copy attached as a read-only loop device.
+After export, each copy matched its source byte for byte. The result
+shows why readers must be upgraded before any writer emits grouped maps.
+It does not qualify native unlink, crash recovery, writer admission, or
+performance. The writer remains disabled.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged control | `1c35e167a5b1f5c2e40f9c0d5d6aa677041f02d7` |
+| Grouped reader | `6f38ab8df5e2f5f1928adf6d2ff2a45cc52e0c26` |
+| Exported named-filesystem fixture | `4e89a097b90a14e87282466d40b0bcdef4024bf4` |
+| Guest kernel | `7.0.0-44-generic` |
+| Control CLI | `c11e954340c7b0a6efbc18d9570073a11c8fd125c605bbdad03fc7d0d218c7a7` |
+| Candidate CLI | `21b503f35bdd5022f3a0b48b5ca19bc59571becd3fe0c8827697a66317666f45` |
+| Mounted probe | `e215ab5304d9bac1f58a4e6cebb7a74dff79fa25a094dea54908a8ba64d4f8fe` |
+| Mounted probe output | `1ac6bf72c38fa9d7b96b9b55c29f53cc587ce29dada288ce5cd32bcea4f43303` |
