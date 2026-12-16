@@ -36,7 +36,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     if (hit && (early || result == 216)) {
         int marker = open(getenv("TIDEFS_TEST_SELECTOR_REACHED"), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (marker < 0 || close(marker)) _exit(192);
-        for (int i = 0; i < 1000; i++) {
+        const int limit = getenv("TIDEFS_TEST_SELECTOR_LONG_HOLD") ? 6000 : 1000;
+        for (int i = 0; i < limit; i++) {
             if (!access(getenv("TIDEFS_TEST_SELECTOR_RELEASE"), F_OK)) goto settled;
             usleep(10000);
         }
