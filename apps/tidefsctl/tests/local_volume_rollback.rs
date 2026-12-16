@@ -1864,7 +1864,10 @@ fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit()
     let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["command"], "filesystem set", "{report}");
-    assert!(report["error"].as_str().unwrap().contains("filesystem set committed but Pool export failed"), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&format!(
+        "filesystem '{target}' ({id}): access.atime=off; filesystem set committed but Pool export failed",
+    )), "{report}");
     assert!(String::from_utf8_lossy(&failure.stderr).contains("injected mirrored export label EIO"), "{failure:?}");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
@@ -2134,7 +2137,10 @@ fn offline_volume_set_export_label_failure_releases_the_claim_after_commit() {
     let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["command"], "volume set", "{report}");
-    assert!(report["error"].as_str().unwrap().contains("property committed but Pool export failed"), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&format!(
+        "volume '{name}' ({id}): access.readonly=on; property committed but Pool export failed",
+    )), "{report}");
 
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
