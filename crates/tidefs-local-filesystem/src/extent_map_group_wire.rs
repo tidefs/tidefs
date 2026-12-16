@@ -136,3 +136,40 @@ pub(crate) fn replacement<'a>(
         suffix: &page[before.start + before.bytes.len()..],
     })
 }
+
+#[allow(dead_code)]
+pub(crate) enum Removal<'a> {
+    Standalone(&'a [u8]),
+    Group {
+        count: [u8; 2],
+        prefix: &'a [u8],
+        suffix: &'a [u8],
+    },
+}
+
+/// Remove only the named member. A one-member group has no wire form;
+/// keep its survivor's standalone body, including its original birth.
+#[allow(dead_code)]
+pub(crate) fn removal(page: &[u8], target: u64) -> Option<Removal<'_>> {
+    let mut matched = None;
+    let mut survivor = None;
+    visit(page, || (), |member| {
+        if member.inode == target {
+            matched = Some(member);
+        } else {
+            survivor = Some(member.bytes);
+        }
+        Ok(())
+    }).ok()?;
+    let before = matched?;
+    let count = u16::from_le_bytes(page[8..10].try_into().ok()?) - 1;
+    if count == 1 {
+        Some(Removal::Standalone(survivor?))
+    } else {
+        Some(Removal::Group {
+            count: count.to_le_bytes(),
+            prefix: &page[10..before.start - 2],
+            suffix: &page[before.start + before.bytes.len()..],
+        })
+    }
+}
