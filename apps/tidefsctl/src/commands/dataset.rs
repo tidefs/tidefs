@@ -2346,7 +2346,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     let output = with_offline_filesystem_mutation(
         (&target.pool, &target.dataset),
         args.devices.as_deref(),
-        "set-strategy",
+        ("set-strategy", |_| "filesystem set-strategy committed".into()),
         false,
         live_args,
         |fs| {
@@ -2469,7 +2469,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     let report = with_offline_filesystem_mutation(
         (&target.pool, &target.dataset),
         args.devices.as_deref(),
-        "upgrade",
+        ("upgrade", |_| "filesystem upgrade committed".into()),
         false,
         live_args,
         |fs| {
@@ -2689,7 +2689,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             "property",
             LivePoolAdminArg::String(assignment.key.to_string()),
         ),
-        ("assignment", LivePoolAdminArg::String(live_assignment)),
+        ("assignment", LivePoolAdminArg::String(live_assignment.clone())),
         ("value", property_value_live_admin_arg(&assignment.value)),
         (
             "display_value",
@@ -2718,11 +2718,15 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             .map_err(|error| format!("publish filesystem properties: {error}"))?;
         Ok(((), true))
     };
+    let describe_edit = |id, completed| format!(
+        "{} '{}/{}' ({id}): {live_assignment}; {completed}",
+        object_type.label(), target.pool, target.dataset,
+    );
     let result = if object_type == DatasetTypeArg::Filesystem {
         with_offline_filesystem_mutation(
             (&target.pool, &target.dataset),
             args.devices.as_deref(),
-            "set",
+            ("set", |id| describe_edit(id, "filesystem set committed")),
             args.json,
             live_args,
             |fs| {
@@ -2738,6 +2742,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             args.json,
             live_args,
             prepare,
+            |id| describe_edit(id, "property committed"),
         )
     };
     result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
@@ -2772,6 +2777,7 @@ fn update_offline_volume_properties(
     json: bool,
     live_args: LivePoolAdminArgs,
     prepare: impl Fn(&PoolRuntime) -> Result<(DatasetId, Option<PropertySet>), String>,
+    describe_commit: impl FnOnce(DatasetId) -> String,
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2861,14 +2867,17 @@ fn update_offline_volume_properties(
             }
         });
     }
-    let completed = if matches!(result, Ok(false)) { "property unchanged after recovery" } else { "property committed" };
-    finish_offline_dataset_edit(|_| completed.into(), result.map(|_| ()), owner.export_offline())
+    finish_offline_dataset_edit(
+        |changed| if *changed { describe_commit(id) } else { "property unchanged after recovery".into() },
+        result,
+        owner.export_offline(),
+    ).map(|_| ())
 }
 
 fn with_offline_filesystem_mutation<T>(
     (pool, filesystem_path): (&str, &str),
     devices: Option<&[PathBuf]>,
-    operation: &str,
+    (operation, describe_commit): (&str, impl Fn(DatasetId) -> String),
     json: bool,
     live_args: LivePoolAdminArgs,
     preflight: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<T, DatasetId>, String>,
@@ -2967,7 +2976,7 @@ fn with_offline_filesystem_mutation<T>(
         needs_reopen = closed.is_err();
         match (changed, closed) {
             (result, Ok(())) => result,
-            (Ok((_, true)), Err(error)) => Err(format!("filesystem {operation} committed but Pool close failed: {error}")),
+            (Ok((_, true)), Err(error)) => Err(format!("{} but Pool close failed: {error}", describe_commit(id))),
             (Ok((_, false)), Err(error)) => Err(format!("no filesystem change needed after recovery; Pool close failed: {error}")),
             (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
         }
@@ -2983,8 +2992,11 @@ fn with_offline_filesystem_mutation<T>(
             }
         });
     }
-    let completed = if matches!(result, Ok((_, false))) { "unchanged after recovery" } else { "committed" };
-    finish_offline_dataset_edit(|_| format!("filesystem {operation} {completed}"), result.map(|(report, _)| report), owner.export_offline())
+    finish_offline_dataset_edit(
+        |(_, changed)| if *changed { describe_commit(id) } else { format!("filesystem {operation} unchanged after recovery") },
+        result,
+        owner.export_offline(),
+    ).map(|(report, _)| report)
 }
 
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
