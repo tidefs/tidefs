@@ -7304,6 +7304,16 @@ remained separate. Private commits `5653ed3f7a` and `51cf3d9546` only
 classify one older transaction on a closed member. The lookup does not
 cover unqueued legacy births or authorize retirement.
 
+**An unselected write can leave live untagged receipts outside the queue.**
+The read-only Linux probe joined the exact keys, generations, and digests
+recorded before destroy to the selected queue, detached root, and both
+historical manifests. The untagged cut retained a descriptor and two
+chunks (262,364 bytes of object payload) outside all those records. The
+tagged control had retired all three. Both images were unchanged by the
+probe (`f7834b0854`). Those known keys came from the cut fixture, not from
+information discoverable through the queue. The bytes are not a measure
+of reusable space.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.

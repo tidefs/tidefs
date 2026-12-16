@@ -1992,6 +1992,15 @@ unknown. This locates historical dependencies without a Pool-wide scan;
 it does not establish that the queue contains every dependent or that
 any named birth can be retired.
 
+The untagged owner-loss cut also left one descriptor and two chunks
+outside the selected queue and the three checked manifests. The fixture
+could verify them only because it recorded their keys before destroy.
+Closing the historical-envelope checks would not discover those writes.
+For new writes, record ownership no later than the first durable receipt;
+do not make discovery depend on selecting the attempted filesystem root.
+For existing untagged media, keep this debt unresolved unless a separate
+path supplies exact birth and exclusion evidence.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
