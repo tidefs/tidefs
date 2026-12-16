@@ -63260,11 +63260,28 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
-**Taken — session b851, M2 recovery and proof replay on the CI producer's package.**
-Use the retained `1e5f9d063` QA-signed payload to rerun the installed,
-emulated NVMe two-cut recovery and the software/circuit correspondence from
-its exact locked source. This does not claim release-wide proof coverage,
-physical power-loss evidence, or mounted carrier performance.
+**Two-cut recovery and software/circuit replay on `1e5f9d063`.** The
+retained QA-signed package from the release-candidate producer installed
+into an empty, disconnected Nix store. On packaged Linux 7.3.8, the
+external-boot fixture refused two wrong scratch selections. It killed the
+whole VM after the acknowledged rename and volume flush, then again with a
+torn recovery write. Cold boot recovered the exact name and volume bytes.
+Corruption returned `EIO` and refused writer admission. The retained media
+matched the recorded raw hashes after decompression.
+
+From the same locked source and verified vendor closure, Coq checked disk
+rotation and the acknowledgement floor, and Verus rejected both guard
+mutations. Nine closed producer/batch/receipt/Join theorems matched the
+checked software blocks. The Kôika replay and RTL simulations passed,
+including file-backed receipts, allocator failure and subsequent takeover.
+These checks cover the named software and simulated histories, not release-wide
+proofs, electrical power interruption, or a physical FPGA.
+
+| Evidence under `m7-b851-offline-producer.KnyERm` | SHA-256 |
+| --- | --- |
+| `recovery/checks.sha256` | `39780cc7009d41021fa43ca901d8ebb7e842a7c71c7181acdedf377d6d9779a1` |
+| `correspondence/checks.sha256` | `09311b4cf529021a0bb2866a980a3bebac908a37dd1bdecb9adba56beadab306` |
+| `correspondence/evidence/proofs.log` | `dc2987008acf03538fda30e926b94a1647c6bcc01eca926e15ca7c6e5679ebe6` |
 
 **M2 source and circuit replay on the local recovery package `87b283948`.**
 The disconnected proof runner used the exact source tree and verified
