@@ -398,6 +398,35 @@ against current FUSE and matched OpenZFS. If there is no
 same-mount progress, or moving preparation leaves the cost in serial
 allocation and publication, do not widen the worker path.
 
+#### Seal the ready prefix without waiting for a peer
+
+The two-overwrite probe waits for both prepared bodies before its shared
+seal. That is a benchmark condition, not a dispatch policy. An ordinary
+write must reach its reply and its next `fsync()` if no second write ever
+arrives. Use the existing single-body path when only the head can run.
+Use the multi-parent seal only for a contiguous, already-ready prefix
+that fits the current claim. Do not start a timer to collect a pair.
+
+The shared WRITE lane returns a prepared body under the original
+request's lease. An uncompressed result can refer to that lease rather
+than echo plaintext. The Pool checks the live handle, expected version,
+range, and available credit before binding that result. A partially
+covered chunk or a changed predecessor needs the existing guarded path;
+worker completion grants neither dirty admission nor a placement receipt.
+A lost or cancelled later request must not keep an independent head from
+progressing. Its charge remains until custody is terminal. A failure
+inside a shared physical seal is different: fence the uncertain group
+and recover from the last selected root.
+
+Test a lone writer with no peer, a ready head with the next worker held,
+and a ready second body while its predecessor is held. In the last case
+the second body must not enter the predecessor's selection. Include a
+second Pool sharing the WRITE lane and an ordinary read that still
+finishes on the READ lane. Count copies and strict seals through the
+last explicit sync and drain. Compare the ready-prefix route with both
+ordinary FUSE and matched OpenZFS; a lower seal count alone does not
+qualify it.
+
 ### Share a content seal across ready FUSE closes
 
 Start with consecutive, already-ready `FLUSH` requests on one local

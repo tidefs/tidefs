@@ -24171,9 +24171,10 @@ capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
-Use the [transaction writeback handoff](design/transaction-writeback.md)
-for the next slice. Maintain one ordered Pool publisher and separate
-host-wide read and write lanes. Admit a successor while the sealed group
+Use the [ready-prefix writeback handoff](design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
+for the next slice. Keep a lone writer progressing without waiting for a
+peer. Maintain one ordered Pool publisher and separate host-wide read
+and write lanes. Admit a successor while the sealed group
 runs, without waiting for media, compute, or credit under the owner or
 on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
