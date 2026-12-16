@@ -627,6 +627,25 @@ still succeeded. Cold destroy retired only the continuously certified,
 unchanged pair and preserved the two others. This tests maintenance,
 not certificate issuance by a semantic checkpoint writer.
 
+The private `013bc3513e` build priced ordinary named-filesystem unlink
+and sync on Linux. For each file size, six pairs started from synced,
+byte-identical copies of a 128 MiB member, with the arm order alternating.
+Each pair began at the same append credit and next record. Neither arm
+changed the inventory epoch. Read-only reopen verified the selected root,
+queue index and pages, and sibling file.
+
+| Certified chunks | Selected index bytes, off / on | Append credit spent, off / on | Raw records added in either arm | Median paired sync change |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 620 / 946 | 8,494 / 8,820 bytes | 41 | +4.47 ms |
+| 96 | 3,068 / 13,438 | 67,990 / 78,360 bytes | 189 | +7.67 ms |
+
+All pairs paid exactly the added index bytes. Each issuance read one
+descriptor, with read charges of 1,382 and 5,102 bytes, respectively. The
+issuance code took 64–140 µs for three chunks and 391–444 µs for 96.
+Paired sync changes ranged from −38.24 to +221.68 ms and from −38.25 to
++109.50 ms, respectively. The small test prices the write footprint; it
+does not establish latency neutrality or measure mounted refill.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
