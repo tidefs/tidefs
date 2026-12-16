@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 
 use super::*;
+use tidefs_local_object_store::pool::RawNamedHistoryPressure;
 
 // Bound a single scan independently of inode count or media capacity. Exhaustion
 // leaves canonical nomination history intact and permits independent file work.
@@ -175,10 +176,11 @@ pub(super) fn checkpoint(
     if runtime.pending_metadata.is_some() {
         return Ok((0, Vec::new()));
     }
-    let ordinary_due = if caller == CheckpointCaller::Mounted {
-        runtime.has_mounted_raw_checkpoint_work()
-    } else {
-        runtime.pool.has_raw_online_checkpoint_work()
+    let ordinary_due = match caller {
+        CheckpointCaller::Mounted => runtime.has_mounted_raw_checkpoint_work(),
+        CheckpointCaller::Standalone => runtime.pool.has_raw_online_checkpoint_work()
+            || runtime.pool.has_raw_standalone_birth_checkpoint_work(MAX_ROOT_BIRTHS),
+        CheckpointCaller::OfflineRollback => runtime.pool.has_raw_online_checkpoint_work(),
     };
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
@@ -205,7 +207,11 @@ pub(super) fn checkpoint(
     match select(
         runtime,
         caller == CheckpointCaller::Mounted,
-        caller == CheckpointCaller::Mounted,
+        match caller {
+            CheckpointCaller::Mounted => RawNamedHistoryPressure::MountedMirror,
+            CheckpointCaller::Standalone => RawNamedHistoryPressure::StandaloneSingleton,
+            CheckpointCaller::OfflineRollback => RawNamedHistoryPressure::Bytes,
+        },
         root_birth_limit,
         None,
         latest,
@@ -226,7 +232,7 @@ pub(super) fn checkpoint(
 /// scan as the idle worker. There is no mounted file retirement authority
 /// at this ingress boundary, and a detached pin parks the attempt.
 pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
-    match select(runtime, false, false, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
+    match select(runtime, false, RawNamedHistoryPressure::Bytes, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
         Ok(Some((bytes, _))) if bytes != 0 => Ok(true),
         Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
@@ -275,7 +281,7 @@ pub(super) fn verify_omissions_unreachable(
 fn select(
     runtime: &mut PoolRuntime,
     can_drain_selected_cursor: bool,
-    mounted: bool,
+    pressure: RawNamedHistoryPressure,
     root_birth_limit: usize,
     demand: Option<u64>,
     latest: Option<ObjectKey>,
@@ -378,7 +384,7 @@ fn select(
         root_birth_limit,
         expected,
         demand,
-        mounted,
+        pressure,
         |pool, bytes| -> RetirementScanResult<()> {
             let root = decode_pool_root(bytes)?;
             if root.generation >= generation || root.replicated_volume.is_some() {

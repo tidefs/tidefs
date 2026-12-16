@@ -5154,7 +5154,7 @@ const RAW_BIRTH_CHECKPOINT_RETRY: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 struct RawBirthCheckpointAttempt {
-    inventory: (u64, [u64; 2]),
+    inventory: (u64, [Option<u64>; 2]),
     births: usize,
 }
 
@@ -5166,6 +5166,15 @@ impl RawBirthCheckpointAttempt {
                     || self.births >= last.births.saturating_add(RAW_BIRTH_CHECKPOINT_RETRY)
             })
     }
+}
+
+/// Select the foreground scan's early trigger, if any. This does not
+/// change ancestry or authorize an omission.
+#[derive(Clone, Copy)]
+pub enum RawNamedHistoryPressure {
+    Bytes,
+    MountedMirror,
+    StandaloneSingleton,
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
@@ -5199,7 +5208,8 @@ impl RawNamedRetirement<'_> {
     ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         if self.pool.has_single_raw_checkpoint_inventory() {
             self.pool.select_raw_checkpoint_retirement(
-                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges, self.append_demand,
+                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges,
+                self.append_demand, self.birth_pressure,
             )
         } else {
             // The mirror does not remove older births of the mutable legacy
@@ -19088,22 +19098,34 @@ impl Pool {
     /// A full writable mirror can attempt the existing scan before canonical
     /// history reaches the mounted cap. This hint does not authorize reuse.
     pub fn has_raw_mirror_birth_checkpoint_work(&self, limit: usize) -> bool {
-        self.raw_mirror_birth_checkpoint_attempt(limit).is_some()
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::MountedMirror).is_some()
     }
 
-    fn raw_mirror_birth_checkpoint_attempt(&self, limit: usize) -> Option<RawBirthCheckpointAttempt> {
-        if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
-            || self.mutation_requires_reopen()
-        {
+    /// The standalone singleton can retire old roots before append pressure
+    /// arrives after the history scan's hard limit.
+    pub fn has_raw_standalone_birth_checkpoint_work(&self, limit: usize) -> bool {
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::StandaloneSingleton).is_some()
+    }
+
+    fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
+        let members = match pressure {
+            RawNamedHistoryPressure::StandaloneSingleton if self.has_single_raw_checkpoint_inventory() => 1,
+            RawNamedHistoryPressure::MountedMirror if self.has_complete_raw_protection_mirror() => 2,
+            _ => return None,
+        };
+        if !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen() {
             return None;
         }
-        let a = self.devices[0].store();
-        let b = self.devices[1].store();
         let root = Self::canonical_root_key();
         let receipt = canonical_root_receipt_key();
-        let births = a.version_locations(root).len().max(a.version_locations(receipt).len())
-            .max(b.version_locations(root).len()).max(b.version_locations(receipt).len());
-        let inventory = (self.placement_epoch, [a.raw_birth_checkpoint_epoch()?, b.raw_birth_checkpoint_epoch()?]);
+        let mut epochs = [None; 2];
+        let mut births = 0;
+        for (epoch, member) in epochs[..members].iter_mut().zip(&self.devices) {
+            let store = member.store();
+            births = births.max(store.version_locations(root).len()).max(store.version_locations(receipt).len());
+            *epoch = Some(store.raw_birth_checkpoint_epoch()?);
+        }
+        let inventory = (self.placement_epoch, epochs);
         let attempt = RawBirthCheckpointAttempt { inventory, births };
         attempt.due(limit, self.raw_birth_checkpoint_attempt).then_some(attempt)
     }
@@ -19558,7 +19580,7 @@ impl Pool {
             let canonical = self.plan_raw_pool_checkpoint_projection(Self::canonical_root_key())?;
             if canonical.is_some() {
                 return self.select_raw_checkpoint_retirement(
-                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()), None,
+                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()), None, false,
                 );
             }
         }
@@ -19583,22 +19605,22 @@ impl Pool {
         demand: Option<u64>,
         visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
-        self.begin_raw_named_retirement_with_pressure(limit, current_digest, demand, false, visit)
+        self.begin_raw_named_retirement_with_pressure(limit, current_digest, demand, RawNamedHistoryPressure::Bytes, visit)
     }
 
-    /// Like the ordinary scan, with an earlier mounted turn for a complete
-    /// mirror near the birth limit. The caller must settle its file and volume state.
+    /// Allow an earlier turn on the chosen carrier near the birth limit.
+    /// The caller must settle file and volume state first.
     pub fn begin_raw_named_retirement_with_pressure<E: From<StoreError>>(
         &mut self,
         limit: usize,
         current_digest: [u8; 32],
         demand: Option<u64>,
-        mounted: bool,
+        pressure: RawNamedHistoryPressure,
         mut visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
         let singleton = self.has_single_raw_checkpoint_inventory();
-        let birth_attempt = if mounted && demand.is_none() {
-            self.raw_mirror_birth_checkpoint_attempt(limit)
+        let birth_attempt = if demand.is_none() {
+            self.raw_birth_checkpoint_attempt(limit, pressure)
         } else {
             None
         };
@@ -20395,7 +20417,7 @@ impl Pool {
         })?.is_none() {
             return Ok((0, Vec::new()));
         }
-        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()), None)
+        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()), None, false)
     }
 
     fn select_raw_checkpoint_retirement<E: From<StoreError>>(
@@ -20407,6 +20429,7 @@ impl Pool {
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
         verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
         demand: Option<u64>,
+        birth_pressure: bool,
     ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         let retirement = if files.is_empty() && demand.is_none() {
             None
@@ -20434,7 +20457,9 @@ impl Pool {
             Some(*request.finalize().as_bytes())
         };
         let store = self.devices[0].store_mut();
-        let attempt = if let (Some(identity), Some(bytes)) = (retirement, demand) {
+        let attempt = if birth_pressure {
+            store.begin_raw_birth_checkpoint()
+        } else if let (Some(identity), Some(bytes)) = (retirement, demand) {
             store.begin_raw_grant_checkpoint(identity, bytes)
         } else {
             store.begin_raw_online_checkpoint(retirement)

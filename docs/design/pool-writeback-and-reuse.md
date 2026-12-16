@@ -2278,6 +2278,34 @@ write tail that moves the stall to sync or export, loses usable capacity,
 or leaves the next checkpoint further behind. Cut before and after the
 final selection and check all acknowledged data on reopen.
 
+#### Start standalone volume retirement before the history cap
+
+Small synced writes can fill the canonical root and receipt histories before
+append-byte pressure calls the retirement scanner. On a 64 MiB singleton
+with ext4 over ublk, the first traced attempt saw 3,895 births in each
+history against a 1,024-birth scan limit. The resulting retaining attempt
+could not retire those births. Eventually a 2.61 MB inventory had only
+2.08 MB of safe staging and ext4 aborted its journal on a lower write.
+
+For ordinary standalone singleton ublk, use the same early window and
+retry spacing as the mounted mirror: start at 896 births in the longer
+history, never scan more than 1,024, and wait for 32 more births after a
+failed attempt on the same inventory. Keep the existing byte pressure
+path for large writes. The hint is constant work in the history length.
+Only the complete authenticated scan can nominate an omission. The Store
+still verifies the exact current root, disjoint staging, a funded successor
+window, and the same ordered selectors. An early attempt does not authorize
+reuse, and does not change the result of a failed or incomplete scan.
+Dirty payload, semantic pins and in-flight reads keep their existing
+protections. No format, receipt limit, or mounted-owner policy changes.
+
+[NamedVolumeBirthPressure.v](../../proofs/local-root/NamedVolumeBirthPressure.v)
+checks the hint and retry boundary and models preservation of the live set
+under the supplied scan, funding and selection conditions. It does not
+prove the physical placement or device barriers. The
+[ublk ext4 gate](../../validation/ublk-to-native/README.md#sustain-mounted-ext4-on-ordinary-ublk)
+checks the mounted write, journal recovery and retained snapshot.
+
 #### What survives a volume flush
 
 At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)
