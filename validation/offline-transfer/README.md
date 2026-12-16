@@ -1641,3 +1641,24 @@ Evidence in the guest QA archive, `exact-candidate-86a8e9fb.RRiKnK`:
 | `grant-selector-cut/checks.sha256` | `70ec21db72f40249dafc8bc494bb1adf412063894dcefb6b7e936ddcc5ef0415` |
 | `recovery/checks.sha256` | `558bef8bf491ad5143bf1da61c4ff152f65ddf215e57e4a651af80dc7e573a08` |
 | `physical-boot-stage/checks.sha256` | `a875042fa47cd6568a44d363b2497b04ee653b2e9beb23d7f8579df2ec81046e` |
+
+The exact same install passed software frame, receipt and publication
+correspondence and the missing-mirror blank and prefix recovery controls.
+Host FUSE and ublk owner loss, the native block and VFS checks, and all
+seven guest virtiofs and vhost-user-blk histories passed. In the first
+raw-loop lifecycle run, the isolated adjacent-replacement row stopped
+before replacement: one unmount got a retryable `owner_busy` refusal
+before detach. Both full-matrix repetitions passed on that attempt. On
+an unchanged rerun, all six single rows and both full matrices passed.
+The failed attempt is retained; the fixture still assumes the first
+unmount will be admitted. The product intentionally [refuses busy
+unmount before detach](../local-read-progress/README.md#refuse-local-filesystem-unmount-before-detaching-a-busy-carrier).
+
+| File | SHA-256 |
+| --- | --- |
+| `correspondence/checks.sha256` | `af02c37ac83dc2cbc7e0cdca1801c26403b271ab1458e7128aad36e1c4dddb04` |
+| `mirror-rebuild/checks.sha256` | `b19df816c0c2c5f960e44205396c0339e8acdc4dd2758a4ff86a83320375dcc3` |
+| `host-retry/checks.sha256` | `e7704447b334baf10da91792d86decddd7892c60d8cf2fd1267b5496f7699384` |
+| `failed-lifecycle-first-attempt.sha256` (verify from `lifecycle-retry-previous`) | `ae93473c772f8c6e7e793f9d6d37864639714286926e342835bf0fab1ce73c9e` |
+| `device-lifecycle/checks.sha256` | `30c22dea5ba37566d6b975aa4cc949ed8b5c1d7e40ac523600dbc7c602ef703c` |
+| `m4-guests/checks.sha256` | `010f1a1261d157ad11978bf149d989702184a52e293828e9ec6f6304ba0fcb30` |
