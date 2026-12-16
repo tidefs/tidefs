@@ -33472,6 +33472,9 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
+**Taken — session 1550, preserve fixed read cache policy on managed root remount.**
+Check warm buffered reopens on the same import and keep writable imports out of the fixed policy.
+
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),
 Linux served the data without another owner read. Throughput rose from
