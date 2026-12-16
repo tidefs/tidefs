@@ -40,7 +40,7 @@ def seed(pool, hot, cold):
         for kind, bodies in (('hot', hot), ('cold', cold)):
             for i, body in enumerate(bodies):
                 with (pool.mnt / f'{kind}-{i}').open('xb', buffering=0) as writer:
-                    assert writer.write(body) == WIDTH
+                    assert writer.write(body) == len(body)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
     finally:
         pool.export()
@@ -70,9 +70,9 @@ def delta(after, before):
 
 def pread(reader, body):
     fd = reader.fileno()
-    os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+    os.posix_fadvise(fd, 0, len(body), os.POSIX_FADV_DONTNEED)
     start = perf_counter_ns()
-    got = os.pread(fd, WIDTH, 0)
+    got = os.pread(fd, len(body), 0)
     took = perf_counter_ns() - start
     assert got == body, (reader.name, len(got))
     return took

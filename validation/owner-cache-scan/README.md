@@ -183,3 +183,32 @@ ms and 23.77 / 0.67 ms respectively. These are medians of the two trial
 percentiles in each run, not a repeatable wall-clock gain. The
 repeatable result is fewer replacements and owner misses under the
 same byte budget. The comparison does not rank other filesystems.
+
+
+### Scan a cold tail of smaller files
+
+Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH --unequal-tail`
+in the [same private mount namespace](#run-the-workload). Use a build with
+mixed byte-limit protection. Each case warms the same 112 complete
+128 KiB copies and reads the same 127 new 128 KiB files once. The control
+starts with 15 untouched 128 KiB files after the warm set. The other
+case starts with 30 untouched 64 KiB files. Both hold the same payload
+bytes; the extra entries in the smaller-file case add 1,024 bytes of
+table charge. Both need victims for the next 128 KiB copy.
+
+Four rotated rounds at `tidefs/tidefs@559bd609ed` on Linux
+`7.0.0-44-generic` checked 7,828 reads and all 284 files after read-only
+reimport. The counters below cover the first scan and the subsequent
+return to the original warm files.
+
+| Untouched tail | Scan fills / evictions per trial | Original hits across four trials | Return `pread` p50 / p95 |
+| --- | ---: | ---: | ---: |
+| 15 × 128 KiB | 30 / 30 | 448 of 448 | 0.69 / 6.96 ms |
+| 30 × 64 KiB | 127 / 142 | 1 of 448 | 1.78 / 14.30 ms |
+
+Latency values are medians of the four trial percentiles and exclude
+kernel page-drop advice. The smaller-file case took the ordinary clock
+path because its residents had unequal sizes. After the hot return, both
+cases admitted the scan set on its return and hit all 127 files on each
+of the next two passes. This comparison maps the limit of the shipped
+policy. It does not change it or rank other filesystems.
