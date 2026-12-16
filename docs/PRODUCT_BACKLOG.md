@@ -48951,6 +48951,39 @@ first-copy capacity and sustained refill stay open. Strict and Writeback log
 SHA-256: `bd533235e71b71ce66f3470506f5a9e89a563b478bad3a8230f38947d75c361c`
 and `45f274d694a139077d46fa733f9f08d9565ed053c358fae9d2a102c7c319a476`.
 
+**Measured — reclaim can finish without funding the next mounted write.**
+On VM 104, the instrumented runtime from `6aa95ad31e` reproduced the
+first-copy shortfall in Strict and Writeback. The first refusal asked for
+131,873 bytes of additional claim; raw append credit was about 3.65 MB,
+but only 88,169 Strict and 84,931 Writeback bytes were available to that
+claim. At a later root, the verified raw checkpoint retired 1,024 mounted
+queue entries in each profile. The new windows were 7,864,320 and
+7,860,224 bytes respectively, still shorter than the unchanged 8,371,200-byte
+reserve even before charging the stop header. Both profiles still had zero
+Data credit and refused the next write.
+
+After the first copy, reading the selected canonical receipt, Pool root
+and reclaim index found 44 inline manifest frames (4,464,944 framed bytes)
+still physically present and already queued in each profile. They are
+nominees, not a proof of cut-time eligibility or reusable ranges. The
+first replacement at that frontier ran without a nominated retirement
+batch. After the second copy, the remaining queued manifest frames varied
+with the schedule (9 Strict, 219 Writeback); neither total predicts progress.
+The [mounted design](design/recovered-ingest-drain.md#mounted-truncate-and-refill)
+requires usable credit for a complete write and a disjoint continuation,
+not retirement count or the unclaimed tail. Keep both owner boundaries:
+mounted admission reprices the prefix and successor; the raw planner
+quotes a geometrically valid placement, with no change to the reserve.
+
+Both traced arms wrote 243,807,017 bytes on the first copy; the second copy
+wrote 181,591,114 Strict and 157,008,214 Writeback, leaving 52 and 50 paths
+shorter, respectively. All 231 paths matched after `fsync`, owner kill and
+fresh read-only loop import. The fixture generated the same source bytes,
+modes and ext4 insertion order with less scratch memory; tracing was not a
+timing comparison. The runtime instrumentation is not shipped. Strict and
+Writeback owner log SHA-256: `d266652e1447e0bc3703ae3dbac1eb31fc102ad03d82b5564fb3067e90de3fef`
+and `f40577e377665c7f36d8366ef8d108aa00dd38ee2ce815a2c616e95dafe50370`.
+
 **Mounted `generic/077` — check new bytes on the second copy.**
 The pinned test output alone does not establish sustained reuse: it does
 not require both copies to succeed. A companion on `tidefs/tidefs@ef5761fd`
