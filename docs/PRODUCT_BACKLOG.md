@@ -21617,6 +21617,11 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, reuse checked grouped file receipts.**
+Check the already-admitted file drain for repeated leaf verification
+after the complete Pool placement seal. Keep per-file close batching,
+mapped receipt encoding, and the raw member barrier out of scope.
+
 **Where the small-file placement batch spends time.** On a QA-only build
 from `d688dc0d`, every 67th eligible one-member data batch timed placement,
 append, the existing member barrier, and strict readback separately. All 488
