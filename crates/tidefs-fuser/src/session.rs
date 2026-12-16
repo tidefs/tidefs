@@ -17,6 +17,8 @@ use std::time::Duration;
 use std::{io, ops::DerefMut};
 
 use crate::abort::{AbortHandle, AbortRegistry};
+#[cfg(target_os = "linux")]
+use crate::{channel::SessionEvent, CompletionSources};
 use crate::ll::fuse_abi as abi;
 use crate::request::Request;
 use crate::Filesystem;
@@ -123,7 +125,7 @@ pub(crate) struct DispatchState<FS: Filesystem> {
     pub(crate) guest: Option<(u32, u32, u32)>,
     /// Registry of in-flight abort handles keyed by request unique
     abort_registry: AbortRegistry,
-    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
     pub(crate) test_interrupt_fsync: bool,
 }
 
@@ -141,7 +143,7 @@ impl<FS: Filesystem> DispatchState<FS> {
             session_owner,
             guest,
             abort_registry: AbortRegistry::default(),
-            #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+            #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             test_interrupt_fsync: false,
             proto_major: 0,
             proto_minor: 0,
@@ -368,12 +370,6 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
-        // Linux can remove a canceled request between poll and read. An
-        // empty receive must return EAGAIN so we can poll the stop fd again.
-        #[cfg(target_os = "linux")]
-        if stop.is_some() {
-            self.ch.set_nonblocking()?;
-        }
         let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.
@@ -382,7 +378,36 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let (mut polling, mut prefer_kernel) = (false, false);
         loop {
+            #[cfg(target_os = "linux")]
+            {
+                let sources = if self.dispatch.initialized && self.dispatch.destroy_result.is_none() {
+                    self.dispatch.filesystem.completion_sources()
+                } else {
+                    CompletionSources::default()
+                };
+                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some()) {
+                    // A request can disappear between poll and read. Yield back
+                    // to poll on EAGAIN, even after the last completion.
+                    self.ch.set_nonblocking()?;
+                    polling = true;
+                }
+                if polling {
+                    match self.ch.wait_for_event(stop, sources, prefer_kernel)? {
+                        SessionEvent::Stop => break,
+                        SessionEvent::Kernel => prefer_kernel = false,
+                        SessionEvent::Completion(ready) => {
+                            prefer_kernel = true;
+                            let _demand = demand.as_deref().map(DispatchDemand::enter);
+                            self.dispatch.filesystem.complete_ready(ready)?;
+                            continue;
+                        }
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             if let Some(fd) = stop {
                 if !self.ch.request_ready(fd)? {
                     break;
