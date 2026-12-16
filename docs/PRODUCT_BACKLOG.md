@@ -33167,8 +33167,11 @@ windows on that inode. The next 64 reads missed before hits resumed.
 A write to a different inode left the windows in place. The fixture
 verified the changed bytes after reimport. No runtime policy changed.
 
-**Taken — session 1550, preserve GETATTR residency after a missed retirement.**
-Keep the combined status field compatible and report live residency with complete live coverage.
+**Show live GETATTR residency after a missed retirement sample.**
+The combined GETATTR report still requires complete lifetime activity.
+The separate gauges show entries and table bytes when every live table
+responds. The [mounted coverage check](../validation/mounted-ram-admission/README.md#check-getattr-reply-cache-sample-coverage)
+compares text and JSON through detach and reimport.
 
 **Pool status shows GETATTR reply-cache sample coverage.** Text and JSON
 identify unavailable live tables and incomplete retirement separately.

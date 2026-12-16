@@ -1874,10 +1874,12 @@ it closed during this import. The text view labels these fields
 `GETATTR sampling`.
 
 If a live table or retired activity is missing, `getattr` remains null.
-The coverage still includes each live mount. Zero sampled mounts and
-complete retired activity can mean the Pool is live with no mounts:
-activity remains, but no reply entries or table bytes remain. Payload
-sampling, inode ARC counters, and governor charges stay independent.
+Read `mounted_inode_cache.getattr_residency` for the live `entries` and
+`table_bytes` gauges. The text view labels them `GETATTR residency`.
+A missed retirement does not hide these gauges. If any live reply cache
+cannot be sampled, withhold the gauges instead of summing a subset.
+An owner with no mounts reports zero residency. Payload sampling,
+inode ARC counters, and governor charges stay independent.
 
 ### Show counters after the last charge is released
 

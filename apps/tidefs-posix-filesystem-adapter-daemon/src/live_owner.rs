@@ -995,6 +995,7 @@ struct MountedCacheReport {
     #[cfg(target_os = "linux")]
     kernel_directory_cache: KernelDirectoryCacheReport,
     attrs: Option<GetattrSample>,
+    retired_attrs: Option<GetattrActivity>,
     attr_sampling: CacheSampling,
 }
 
@@ -1007,6 +1008,7 @@ impl MountedCacheReport {
             #[cfg(target_os = "linux")]
             kernel_directory_cache: KernelDirectoryCacheReport::default(),
             attrs: Some(GetattrSample::default()),
+            retired_attrs: Some(GetattrActivity::default()),
             attr_sampling: CacheSampling::complete_empty(),
         }
     }
@@ -1036,10 +1038,13 @@ impl MountedCacheReport {
     #[cfg(target_os = "linux")]
     fn include_retired_attrs(&mut self, retired: Option<GetattrActivity>) {
         self.attr_sampling.retired_activity_complete = retired.is_some();
-        self.attrs = self.attrs.zip(retired).map(|(mut attrs, previous)| {
-            attrs.activity = attrs.activity.plus(previous);
-            attrs
-        });
+        self.retired_attrs = retired;
+    }
+
+    fn pool_getattr_sample(&self) -> Option<GetattrSample> {
+        let mut sample = self.attrs?;
+        sample.activity = sample.activity.plus(self.retired_attrs?);
+        Some(sample)
     }
 
     fn include_attr(&mut self, mount: Option<GetattrSample>) {
@@ -4409,7 +4414,8 @@ fn pool_status(
     let read_sampling = cache_report.as_ref().map(|report| report.read_sampling);
     #[cfg(target_os = "linux")]
     let kernel_directory_cache = cache_report.as_ref().map(|report| &report.kernel_directory_cache);
-    let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
+    let attr_stats = cache_report.as_ref().and_then(MountedCacheReport::pool_getattr_sample);
+    let attr_residency = cache_report.as_ref().and_then(|report| report.attrs).map(GetattrSample::residency);
     let attr_sampling = cache_report.as_ref().map(|report| report.attr_sampling);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
@@ -4540,6 +4546,7 @@ fn pool_status(
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets});
             if let Some(stats) = &inode_stats {
                 cache["getattr"] = json!(attr_stats);
+                cache["getattr_residency"] = json!(attr_residency);
                 cache["getattr_sampling"] = json!(attr_sampling);
                 cache["activity"] = json!(stats.activity);
                 cache["residency"] = json!(stats.residency);
@@ -4635,6 +4642,11 @@ fn pool_status(
                     let _ = write!(text, "\n    GETATTR replies: {attrs}");
                 } else {
                     text.push_str("\n    GETATTR replies: unavailable");
+                }
+                if let Some(residency) = attr_residency {
+                    let _ = write!(text, "\n    GETATTR residency: {residency}");
+                } else {
+                    text.push_str("\n    GETATTR residency: unavailable");
                 }
             }
             for row in rows {
@@ -5761,15 +5773,40 @@ mod tests {
         assert_eq!(json!(report.attr_sampling), json!({
             "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
         }));
+    }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn getattr_gauge_survives_missing_retirement() {
+        use crate::{getattr_cache::GetattrCache, workers_meta::FuseAttrOut};
+
+        let mut cache = GetattrCache::default();
+        let now = Instant::now();
+        cache.insert(9, FuseAttrOut::default(), Duration::from_secs(1), now);
+        assert!(cache.get(9, now).is_some());
+        let observation = cache.sample();
         let mut report = MountedCacheReport::empty();
+        report.include_retired_attrs(Some(observation.activity));
+        report.include_attr(Some(observation));
+        let before = json!(report.pool_getattr_sample());
+        assert_eq!(before["activity"]["hits"], 2);
+        assert_eq!(before["activity"]["fills"], 2);
+        assert_eq!(before["entries"], 1);
+        assert!(before["table_bytes"].as_u64().unwrap() > 0);
+
         report.include_retired_attrs(None);
-        report.include_attr(Some(GetattrSample::default()));
-        assert!(report.attrs.is_none());
-        assert!(report.reads.is_some());
+        assert!(report.pool_getattr_sample().is_none());
+        let residency = report.attrs.unwrap().residency();
+        assert_eq!(json!(residency), json!({"entries": before["entries"], "table_bytes": before["table_bytes"]}));
+        assert_eq!(residency.to_string(), format!("entries=1 table_bytes={}", before["table_bytes"]));
         assert_eq!(json!(report.attr_sampling), json!({
             "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
         }));
+
+        report.include_attr(None);
+        assert!(report.attrs.is_none());
+        assert!(report.pool_getattr_sample().is_none());
+        assert!(report.reads.is_some());
     }
 
     #[test]

@@ -223,3 +223,23 @@ Proof.
 Qed.
 
 Print Assumptions missing_retirement_preserves_complete_live_gauge.
+
+(* The compatible GETATTR projection still needs both observations. Its
+   separate residency field reports the complete live sample alone. *)
+Definition getattr_status_coverage (mounts : list (option nat)) (retired : option nat) :=
+  let (activity, residency) := read_cache_coverage mounts retired in
+  (match activity, residency with
+   | Some total, Some live => Some (total, live)
+   | _, _ => None
+   end, residency).
+
+Theorem getattr_gauge_survives_missing_retirement mounts :
+  unavailable_mounts mounts = 0 ->
+  exists live, getattr_status_coverage mounts None = (None, Some live).
+Proof.
+  intros Complete.
+  destruct (missing_retirement_preserves_complete_live_gauge mounts Complete) as [live Result].
+  exists live. unfold getattr_status_coverage. now rewrite Result.
+Qed.
+
+Print Assumptions getattr_gauge_survives_missing_retirement.

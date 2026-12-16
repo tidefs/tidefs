@@ -39,7 +39,23 @@ pub(crate) struct GetattrSample {
     table_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(crate) struct GetattrResidency {
+    entries: u64,
+    table_bytes: u64,
+}
+
+impl std::fmt::Display for GetattrResidency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "entries={} table_bytes={}", self.entries, self.table_bytes)
+    }
+}
+
 impl GetattrSample {
+    pub(crate) fn residency(self) -> GetattrResidency {
+        GetattrResidency { entries: self.entries, table_bytes: self.table_bytes }
+    }
+
     pub(crate) fn plus(self, other: Self) -> Self {
         Self {
             activity: self.activity.plus(other.activity),

@@ -24,10 +24,13 @@ def check(pool, phase, mounts, admission):
     assert inode['getattr_sampling'] == sampling, inode
     attrs = inode['getattr']
     assert attrs is not None, inode
+    residency = {key: attrs[key] for key in ('entries', 'table_bytes')}
+    assert inode['getattr_residency'] == residency, inode
     text = pool.status(text=True)
     fields = ' '.join(f'{k}={str(v).lower()}' for k, v in sampling.items())
     assert f'cache sampling: {fields}\n' in text, text
     assert f'GETATTR sampling: {fields}\n' in text, text
+    assert f'GETATTR residency: entries={residency["entries"]} table_bytes={residency["table_bytes"]}\n' in text, text
     attr_fields = ' '.join(f'{k}={v}' for k, v in (attrs['activity'] | {
         k: attrs[k] for k in ('entries', 'table_bytes')
     }).items())

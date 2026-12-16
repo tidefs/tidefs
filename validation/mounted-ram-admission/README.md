@@ -1050,8 +1050,8 @@ and JSON on a reserved Pool from its first empty root sample through a
 child attach, a read, detach, and reimport. It also checks a second Pool
 that can read but has no host cache reservation. Its mount still reports
 coverage and zero retained bytes. The focused owner test covers an
-unavailable table and a missing retired sample: both withhold totals
-without discarding the other mounts' coverage counts.
+unavailable table and a missing retired sample. Both withhold lifetime
+activity. A missed retirement alone does not hide live gauges.
 
 ### Check GETATTR reply-cache sample coverage
 
@@ -1060,9 +1060,12 @@ with the `GETATTR sampling` line in text status. It checks the reserved
 Pool with its root and child mounted, after each detach, and after
 reimport. Detach preserves the activity counts, not table entries or
 charges. A second Pool without a host cache reservation reports its
-own coverage. The focused owner test supplies a missing live sample and
-missing retirement activity separately. Each withholds the GETATTR
-totals without hiding payload statistics.
+own coverage. Compare `mounted_inode_cache.getattr_residency` and the
+`GETATTR residency` line with the live gauges in the combined report.
+The focused owner test supplies a missing live sample and missing
+retirement activity separately. Either withholds the combined
+`getattr` report. The live gauges remain available if only retirement
+is missing. Neither condition hides payload statistics.
 
 ### Reopen a retained snapshot
 
