@@ -2868,12 +2868,172 @@ mod prior_manifest_tests {
         signed_serial_rebake_cold_open(RebakeCase::GroupedExtents);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn grouped_extent_unlink_graph_reopens_at_the_selected_root() {
+        use crate::extent_map_group_wire::{self as group, Removal};
+        use crate::recovery::load_canonical_committed_state_for_dataset as load;
+        use crate::transaction_extent_map::{decode, object_key};
+        use crate::{LocalFileSystem, RecoveryPolicy, SpaceDelta};
+        use std::os::unix::fs::FileExt;
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        for members in [2, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let devices = [dir.path().join("member.img")];
+            std::fs::File::create(&devices[0]).unwrap().set_len(64 << 20).unwrap();
+            let auth = RootAuthenticationKey::demo_key();
+            let id = ROOT_DATASET_ID;
+            let keyspace = FilesystemObjectKeyspace::new(id);
+            let role = TransactionManifestObjectRole::TransactionExtentMap;
+            let io = DeviceIoClass::Metadata;
+            let try_open = |policy| {
+                let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                    dir.path(), &devices, "tidefs", PoolRedundancyPolicy::default(),
+                    StoreOptions::default(), auth, policy,
+                )?;
+                fs.stop_background_scheduler();
+                Ok::<_, FileSystemError>(fs)
+            };
+            let open = |policy| try_open(policy).unwrap();
+            let mut fs = open(RecoveryPolicy::default());
+            let mut inodes = Vec::new();
+            for i in 0..members {
+                let path = format!("/file{i}");
+                inodes.push(fs.create_file(&path, 0o600).unwrap().inode_id);
+                fs.write_file(&path, 0, &[0x30 + i as u8; 4096]).unwrap();
+            }
+            fs.sync_all().unwrap();
+            let victim = inodes[0];
+            let (page_key, page, page_receipt) = publish_grouped_extent_fixture(
+                fs.pool_runtime_mut("seed grouped unlink graph").unwrap(), keyspace, auth, members,
+            );
+            let predecessor = *fs.pool_runtime().dataset_root(id).unwrap();
+            let (old, root) = load(fs.pool_runtime(), id, auth).unwrap();
+            let outcome = group::removal(&page, victim.get()).unwrap();
+            let body = match outcome {
+                Removal::Standalone(bytes) => bytes.to_vec(),
+                Removal::Group { count, prefix, suffix } => {
+                    [group::MAGIC.as_slice(), &count, prefix, suffix].concat()
+                }
+            };
+            let survivor_key = object_key(keyspace, &body);
+            let prior_receipt = fs.pool_runtime().pool().raw_receipt_identity(io, survivor_key);
+            assert_eq!(prior_receipt.is_some(), members == 2);
+
+            // Use the ordinary namespace edit to construct the candidate but
+            // keep it unselected. Replace only the draft's flattened maps.
+            fs.set_auto_commit(false).unwrap();
+            fs.begin_transaction().unwrap();
+            fs.unlink("/file0").unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&predecessor));
+            let accounting = fs.prepare_checkpoint_accounting(SpaceDelta::default()).unwrap();
+            fs.filesystem.state.space_accounting = accounting;
+            let tx = next_mounted_commit_transaction_id(fs.filesystem.state.generation, &root.summary()).unwrap();
+            let (draft, mut batch) = stage_state_with_pool_at_transaction(
+                fs.pool_runtime().pool(), &fs.filesystem.state,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, None, None, false,
+            ).unwrap();
+            let tx = draft.signed.transaction_id;
+            let mut manifest = draft.manifest_rows;
+            let discard: BTreeSet<_> = manifest.entries.iter().filter(|row| row.role == role)
+                .map(|row| row.object_key).collect();
+            assert_eq!(discard.len(), members - 1);
+            let map_position = manifest.entries.iter().position(|row| row.role == role).unwrap();
+            manifest.entries.retain(|row| row.role != role);
+            manifest.entries.insert(map_position, TransactionManifestEntry {
+                role, object_key: survivor_key, checksum: checksum64(&body),
+            });
+            let manifest_key = keyspace.transaction_manifest(tx);
+            let sb_key = keyspace.transaction_superblock(tx);
+            let sb = &batch.iter().find(|(key, _)| *key == sb_key).unwrap().1;
+            let transcript = encode_transaction_manifest(&manifest);
+            let signed = sign_root_commit(&RootCommitRecord {
+                manifest_checksum: checksum64(&transcript),
+                manifest_entry_count: manifest.entries.len() as u64,
+                root_authentication: Some(root_authentication_record_for_bytes(sb, Some(&transcript))),
+                ..draft.signed
+            }, auth).unwrap();
+            batch.retain(|(key, _)| *key != manifest_key && !discard.contains(key));
+            if prior_receipt.is_none() {
+                batch.push((survivor_key, body.clone()));
+            }
+            batch.push((manifest_key, transcript));
+            let pool = fs.pool_runtime_mut("stage grouped unlink graph").unwrap().pool_mut();
+            pool.put_prepublication_metadata_batch(&batch).unwrap();
+            pool.sync_all().unwrap();
+            let receipt = pool.raw_receipt_identity(io, survivor_key).unwrap();
+            if let Some(prior) = prior_receipt {
+                assert_eq!(receipt, prior);
+            }
+            fs.fence_external_mutation_authority();
+            drop(fs);
+
+            let fs = open(RecoveryPolicy::ReadOnly);
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&predecessor));
+            assert_eq!(fs.read_file("/file0").unwrap(), [0x30; 4096]);
+            assert_eq!(load(fs.pool_runtime(), id, auth).unwrap().0.last_extent_map_write_tx,
+                old.last_extent_map_write_tx);
+            drop(fs);
+
+            let mut fs = open(RecoveryPolicy::default());
+            let runtime = fs.pool_runtime_mut("select grouped unlink graph").unwrap();
+            let selected = runtime.publish_dataset_root(id, DatasetRootKind::Filesystem,
+                signed.generation, &encode_root_commit(&signed)).unwrap();
+            fs.close_mounted().unwrap();
+            drop(fs);
+
+            let fs = open(RecoveryPolicy::ReadOnly);
+            let runtime = fs.pool_runtime();
+            assert_eq!(runtime.dataset_root(id), Some(&selected));
+            assert!(matches!(fs.stat("/file0"), Err(FileSystemError::NotFound { .. })));
+            let (after, root) = load(runtime, id, auth).unwrap();
+            let (_, rows, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                runtime.pool(), &root, auth, keyspace,
+            ).unwrap();
+            let map_rows: Vec<_> = rows.entries.iter().filter(|row| row.role == role).collect();
+            assert_eq!(map_rows.len(), 1);
+            assert_eq!(map_rows[0].object_key, survivor_key);
+            assert_eq!(get_pool_transaction_metadata(runtime.pool(), survivor_key).unwrap(), Some(body.clone()));
+            assert_eq!(runtime.pool().raw_receipt_identity(io, survivor_key), Some(receipt));
+            assert_eq!(runtime.pool().raw_receipt_identity(io, page_key), Some(page_receipt));
+            assert_eq!(get_pool_transaction_metadata(runtime.pool(), page_key).unwrap(), Some(page));
+            assert!(!after.last_extent_map_write_tx.contains_key(&victim));
+            for (i, inode) in inodes.iter().enumerate().skip(1) {
+                assert_eq!(after.last_extent_map_write_tx[inode], old.last_extent_map_write_tx[inode]);
+                assert_eq!(fs.read_file(format!("/file{i}")).unwrap(), [0x30 + i as u8; 4096]);
+            }
+            if members == 2 {
+                assert_eq!(decode(&body).unwrap().0, (inodes[1], old.last_extent_map_write_tx[&inodes[1]]));
+            }
+
+            // Damage only the selected replacement; the old group is still
+            // present and must not serve as a fallback.
+            let offset = runtime.pool().raw_primary_store().location_of(survivor_key).unwrap().payload_offset;
+            drop(fs);
+            let member = std::fs::OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
+            let mut first = [0];
+            member.read_exact_at(&mut first, offset).unwrap();
+            member.write_all_at(&[first[0] ^ 1], offset).unwrap();
+            member.sync_data().unwrap();
+            assert!(try_open(RecoveryPolicy::ReadOnly).is_err());
+            member.write_all_at(&first, offset).unwrap();
+            member.sync_data().unwrap();
+            drop(member);
+            let restored = open(RecoveryPolicy::ReadOnly);
+            assert_eq!(restored.pool_runtime().dataset_root(id), Some(&selected));
+            assert_eq!(restored.pool_runtime().pool().raw_receipt_identity(io, survivor_key), Some(receipt));
+        }
+    }
+
     // Seed only the fixture. The mounted writer still emits standalone maps.
     #[cfg(target_os = "linux")]
-    fn publish_grouped_rebake_fixture(
+    fn publish_grouped_extent_fixture(
         runtime: &mut PoolRuntime,
         keyspace: FilesystemObjectKeyspace,
         auth: RootAuthenticationKey,
+        count: usize,
     ) -> (ObjectKey, Vec<u8>, tidefs_local_object_store::pool::RawReceiptIdentity) {
         use crate::transaction_extent_map::{encode_group, object_key};
         let id = keyspace.dataset_id();
@@ -2885,8 +3045,9 @@ mod prior_manifest_tests {
         let members: Vec<_> = manifest.entries.iter().filter(|row| row.role == role).map(|row| {
             get_pool_transaction_metadata(runtime.pool(), row.object_key).unwrap().unwrap()
         }).collect();
-        assert_eq!(members.len(), 2);
-        let page = encode_group(&[&members[0], &members[1]]).unwrap();
+        assert_eq!(members.len(), count);
+        let bodies: Vec<_> = members.iter().map(Vec::as_slice).collect();
+        let page = encode_group(&bodies).unwrap();
         let page_key = object_key(keyspace, &page);
         let index = manifest.entries.iter().position(|row| row.role == role).unwrap();
         manifest.entries.retain(|row| row.role != role);
@@ -3204,7 +3365,7 @@ mod prior_manifest_tests {
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
         let grouped = (case == RebakeCase::GroupedExtents).then(|| {
-            publish_grouped_rebake_fixture(fs.pool_runtime_mut("seed grouped extent fixture").unwrap(), keyspace, auth)
+            publish_grouped_extent_fixture(fs.pool_runtime_mut("seed grouped extent fixture").unwrap(), keyspace, auth, 2)
         });
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
         let snapshot_id = crate::snapshot::snapshot_record_dataset_id_for_dataset(
