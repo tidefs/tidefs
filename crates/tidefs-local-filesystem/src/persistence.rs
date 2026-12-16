@@ -933,6 +933,18 @@ fn stage_filesystem_checkpoint<'q>(
                 eprintln!("QA checkpoint-gate overlay=true queue_bytes={} queue_limit={QUEUE_BYTES} fits={} edits={} index_bytes={index_bytes} rewritten_bytes={page_bytes} rewritten_pages={pages}",
                     queue.encoded_len(), pending.is_some(), edits.len());
             }
+            if std::env::var_os("TIDEFS_QA_OVERLAY_RECORD").is_some() {
+                if let Some(Some(crate::reclaim_persistence::PendingQueue::Paged { index, .. })) = &pending {
+                    let mut delta = String::new();
+                    use std::fmt::Write as _;
+                    for row in &edits {
+                        for b in row.encode() {
+                            write!(&mut delta, "{b:02x}").unwrap();
+                        }
+                    }
+                    eprintln!("QA overlay plan index={} edits={delta}", blake3::hash(index));
+                }
+            }
             if let Some(pending) = pending {
                 let checkpoint = CombinedFilesystemCheckpoint {
                     keyspace,

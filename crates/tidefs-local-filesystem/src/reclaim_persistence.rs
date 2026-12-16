@@ -1185,6 +1185,54 @@ pub(super) mod tests {
         assert_eq!(cold.read_file("/guard").unwrap(), &[0x31; 4096]);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "inspect only a disposable inactive member supplied by the mounted cut runner"]
+    fn inspect_overlay_cut_member() {
+        use crate::types::TransactionManifestObjectRole::TransactionExtentMap;
+        use tidefs_local_object_store::PoolRedundancyPolicy;
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        let member = std::path::PathBuf::from(std::env::var_os("TIDEFS_QA_OVERLAY_MEMBER").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::env::var("TIDEFS_QA_OVERLAY_POOL").unwrap();
+        let auth = RootAuthenticationKey::from_environment().unwrap();
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            dir.path(), &[member], &name, PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let id = ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let (state, root) = crate::recovery::load_canonical_committed_state(&runtime, auth).unwrap();
+        let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+            runtime.pool(), &root, auth, keyspace,
+        ).unwrap();
+        let queue = load(&runtime, keyspace).unwrap();
+        let index = runtime.filesystem_reclaim_index(id).unwrap().unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let pages: Vec<_> = index_rows(&index).unwrap().map(|(count, digest)| {
+            let key = page_key(id, digest);
+            let bytes = read_page(&runtime, keyspace, count, digest).unwrap();
+            serde_json::json!({"key": hex(key.as_bytes()),
+                "receipt": format!("{:?}", runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap()),
+                "offset": runtime.pool().raw_primary_store().location_of(key).unwrap().payload_offset,
+                "prefix": bytes[0]})
+        }).collect();
+        let maps: Vec<_> = manifest.entries.iter().filter(|row| row.role == TransactionExtentMap).map(|row| {
+            let key = row.object_key;
+            serde_json::json!({"key": hex(key.as_bytes()),
+                "receipt": format!("{:?}", runtime.pool().raw_receipt_identity(DeviceIoClass::Metadata, key).unwrap())})
+        }).collect();
+        let births: Vec<_> = state.last_extent_map_write_tx.iter().map(|(id, birth)| (id.get(), birth)).collect();
+        println!("QA_OVERLAY_STATE {}", serde_json::json!({
+            "pool": runtime.generation(), "tx": root.transaction_id,
+            "root": hex(runtime.dataset_root(id).unwrap().object_key.as_bytes()),
+            "index": blake3::hash(&index).to_hex().as_str(), "queue_bytes": queue.encoded_len(),
+            "rows": queue.ordered_rows().map(|row| hex(&row.encode())).collect::<Vec<_>>(),
+            "pages": pages, "maps": maps, "births": births,
+            "groups": state.selected_extent_groups.len(),
+        }));
+    }
+
     #[test]
     fn overlay_matches_full_queue_encoding_and_checks_unedited_pages() {
         use std::{fs::OpenOptions, os::unix::fs::FileExt};

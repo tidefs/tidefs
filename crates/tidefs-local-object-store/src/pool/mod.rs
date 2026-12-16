@@ -11496,6 +11496,15 @@ impl Pool {
             before_unscoped,
         } = shared;
         if let [(0, birth)] = prepared.as_slice() {
+            // Disposable fixture only: the dependency prefix and witness
+            // have passed their barrier and readback. Neither normal has
+            // been advanced by this checkpoint.
+            if let Some(marker) = std::env::var_os("TIDEFS_QA_OVERLAY_STOP_BEFORE_NORMAL") {
+                if std::path::Path::new(&marker).is_file() {
+                    eprintln!("QA overlay sealed prepare birth={birth}");
+                    std::process::exit(99);
+                }
+            }
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
             result?;
