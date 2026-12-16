@@ -22102,6 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, reserve private host WRITE capacity before mounted staging.**
+Add an opt-in fixed slot and byte reservation for the hosted singleton
+mapping prefix. Refuse full capacity before tentative owner state, keep
+submitted custody through terminal completion, and prove a live retry
+while another Pool remains held. Normal selector traffic stays separate.
+
 **Measured — queued WRITE work retains custody after owner death.**
 The [mounted saturation and owner-exit tests](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#fill-the-shared-write-queue-with-mounted-requests)
 showed independent READ progress and exact cold recovery. The private
