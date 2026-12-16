@@ -608,6 +608,54 @@ OpenZFS performance claim follows from these trials.
 | Owner loss | `52f450859acc978233a03c96870d61d144f1557b856f92bb421bf44e8d9582a2` |
 | Rocq compile and kernel check | `53a84fa91c301f9a3d5554ff0d8744a3dff1b23e389b1ca8e22d1559ac84e315` |
 
+#### Separate manifest traffic from chunk verification
+
+A bounded manifest cache cut the next 4 KiB direct read from four member
+calls to two. The two saved calls accounted for only 849 bytes at the
+default 128 KiB chunk size. The owner reused the manifest only while its
+open view, manifest record and receipt still matched. It verified the full
+data chunk and its receipt on both reads.
+
+The fixture wrote and synced the same 256 KiB file on fresh disposable
+Pools. It read an aligned page at 8 KiB and then a page in a different
+chunk at 128 KiB. Both requests went through the host READ service.
+
+| Content chunk | Manifest retention | First read, member bytes | Next read, member bytes |
+| ---: | --- | ---: | ---: |
+| 128 KiB | Off | 132,682 | 132,682 |
+| 128 KiB | On | 132,682 | 131,833 |
+| 32 KiB | On | 34,618 | 33,529 |
+| 16 KiB | On | 18,554 | 17,145 |
+| 4 KiB | On | 8,186 | 4,857 |
+
+These are returned bytes from positioned member calls. They do not measure
+physical device traffic, file-write cost or throughput. A miss made four
+calls, and the next read made two with retention enabled. Smaller chunks
+used the existing content-size setting and existing receipts; no format or
+default changed.
+
+After replacing the pathname and reopening it, the first read fetched the
+successor manifest and returned the successor bytes. At 128 KiB, damage in
+the requested chunk but outside the requested page returned `EIO` with the
+manifest retained. At each smaller size, damage in one chunk left a disjoint
+chunk readable, and a read of the damaged chunk failed. The fixture restored
+the modified byte before checking the cold namespace and contents. READ
+interrupt and deadline regression runs also recovered exact files.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `19eb77d4af3255d11671167bc0eedaaabe246821` |
+| Mounted fixture | `9c5500c936abaee9c8e45781222e3d5f0ac7c135` |
+| Linux CLI | `b716a061823e304348d89e6927d1fb26c84acf2249305ff61f20aadcbc96d727` |
+| Linux worker | `8ca42474626023ad9b433c36d6f77f6a6e5361c7ec0e746eab69f835a48db7bc` |
+| Retention disabled | `fdffe705d562e2188795b47567ed4fb9576af03aa7249041e98a1ba248aebb1f` |
+| Retention enabled | `bd3823b7ad9887c13dc6ec58dba4a0748940db23d4c658ec66301edbb1bc7a65` |
+| Replacement and damage | `9e7e5d96e1b2707d8eb7ba6c165a9b1798d3fd4399022ce8690673cad71f8500` |
+| 32 KiB chunks | `52dc658171bc17fcd884236ffefa3372da5b526279fb0f28d9b39c2f315788f1` |
+| 16 KiB chunks | `496e8699b45ac35eadec432cacec6a15e519c2df236209bc69c0914175909c07` |
+| 4 KiB chunks | `fae18373bd3a46886559eacbbbecb1938df04a483be658b00ffc80044d09390d` |
+| Rocq compile and kernel check | `c04113218e61621e6ae288bbc2211491308d8d99c572c277b4f50e50d1801713` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

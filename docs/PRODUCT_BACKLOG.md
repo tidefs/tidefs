@@ -21991,8 +21991,11 @@ proved that these opt-in paths share READ and WRITE capacity across
 independent owners. The [no-WRITE control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#a-direct-read-uses-the-host-service-without-a-pending-write)
 also routes a clean direct page without a pending publication. Timeout
 and interrupt retain its physical pin until worker completion; owner
-loss retains the import claim. General foreground routing, fair
-admission, overlapping mutation, and matched performance remain open.
+loss retains the import claim. The [read-byte comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-manifest-traffic-from-chunk-verification)
+removed two metadata calls on a cache hit but still had to verify the whole
+128 KiB chunk. Independently verified smaller units are the next control.
+General routing, fair admission, overlapping mutation, and matched performance
+remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

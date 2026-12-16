@@ -4935,6 +4935,34 @@ truncate or overwrite during I/O. Count parent walks, leaf reads, and metadata
 bytes on both sides; a lower lookup count must improve end-to-end throughput
 and tail latency at the same guarantees before it qualifies the read path.
 
+#### Compare small-read verification units without changing allocation
+
+The [mounted READ controls](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-manifest-traffic-from-chunk-verification)
+separate the two costs. Caching the existing 128 KiB-chunk manifest removed
+two member calls but left 131,833 bytes for a 4 KiB reply. A 16 KiB content
+chunk took 17,145 bytes on the same kind of hit. An independent 4 KiB chunk
+took 4,857 bytes, but a first read took 8,186 bytes once it fetched the larger
+manifest. These results do not set a new default chunk size. The existing
+whole-record integrity trailer and placement receipt cannot authenticate a
+slice of a larger chunk on their own.
+
+Use the existing independently framed chunks as the control for a design that
+keeps larger allocation and write batches. A selected mapping must bind each
+verification unit's exact address, birth, length, ordinal and digest. Keep
+whole-unit verification in the shared READ path. Do not fetch a sibling unit
+or trust bytes from an unauthenticated offset merely because they share an
+allocation. Keep the 128 KiB bulk-read control. Include 4 and 16 KiB as candidates
+for small plain reads and charge metadata, complete write and sync cost,
+reclaim, and scrub on the same workloads.
+
+For this small-read trial, require a 4 KiB reply to use at most two charged
+member ranges and 6 KiB on a verified mapping hit in the 4 KiB-unit arm. Price
+bounded mapping reads separately on misses. Reject any arm that exposes a
+stale or damaged requested unit, pins reusable space after terminal custody,
+or misses the existing matched write-and-drain and saturation gates. Exercise
+buffered and direct requests, first and repeated reads, and comparison against
+matched OpenZFS before calling the design a throughput improvement.
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the
