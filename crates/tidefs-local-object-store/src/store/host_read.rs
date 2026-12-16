@@ -41,12 +41,13 @@ pub struct HostReadClient {
     directory: PathBuf,
     import: File,
     page_learning: HostPageLearning,
+    buffered: bool,
 }
 
 impl HostReadClient {
     pub fn new(directory: PathBuf, import: File) -> io::Result<Self> {
         private_directory(&directory)?;
-        Ok(Self { directory, import, page_learning: HostPageLearning::Off })
+        Ok(Self { directory, import, page_learning: HostPageLearning::Off, buffered: false })
     }
 
     pub fn with_page_learning(mut self, learning: HostPageLearning) -> Self {
@@ -56,6 +57,15 @@ impl HostReadClient {
 
     pub fn page_learning(&self) -> HostPageLearning {
         self.page_learning
+    }
+
+    pub fn with_buffered_reads(mut self) -> Self {
+        self.buffered = true;
+        self
+    }
+
+    pub fn allows_buffered_reads(&self) -> bool {
+        self.buffered
     }
 
     pub(crate) fn post<const N: usize>(&self, member: &File, ranges: [(u64, usize); N]) -> io::Result<PendingRead> {

@@ -1990,9 +1990,18 @@ pub struct PostedOpenRead {
 
 #[cfg(target_os = "linux")]
 impl PostedOpenRead {
+    pub(crate) fn accepts_buffered_manifest(file: FileContentIdentity, bytes: &[u8]) -> bool {
+        let Ok(ContentLayout::Chunked(manifest)) = decode_content_layout(bytes) else { return false; };
+        (4096..=128 * 1024).contains(&manifest.chunk_size)
+            && manifest.chunk_size.is_power_of_two()
+            && file.size.div_ceil(u64::from(manifest.chunk_size)) == manifest.chunks.len() as u64
+            && manifest.chunks.iter().all(|row| !row.is_hole() && row.placement_receipt_generation != 0)
+            && validate_manifest(file, &manifest).is_ok()
+    }
+
     pub(crate) fn post(client: &HostReadClient, reader: DetachedMemberRead,
         view: std::sync::Arc<super::OpenFileRead>, keyspace: FilesystemObjectKeyspace, offset: u64,
-        stats: Option<&std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
+        buffered: bool, stats: Option<&std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
     ) -> Result<Option<Self>> {
         if offset % 4096 != 0 || offset.checked_add(4096).is_none_or(|end| end > view.file.size) {
             return Ok(None);
@@ -2001,10 +2010,14 @@ impl PostedOpenRead {
         let retain = stats.cloned();
         let chunk = if let Some(stats) = &retain {
             match view.cached_manifest(&reader, key, stats, |bytes| Self::chunk_at(view.file, bytes, offset)) {
+                Some(Err(FileSystemError::Unsupported { .. })) if buffered => return Ok(None),
                 Some(result) => Some(result?),
                 None => None,
             }
         } else { None };
+        // Unsupported or evicted buffered layouts take the ordinary path
+        // before any async stage has taken ownership of the kernel reply.
+        if buffered && chunk.is_none() { return Ok(None); }
         let (target, expected) = match &chunk {
             Some((chunk, _)) => Self::chunk_target(keyspace, view.file, chunk),
             None => (key, None),

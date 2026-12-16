@@ -2772,13 +2772,36 @@ impl DetachedMemberRead {
         Ok(self.observe_metadata(key, 0)?.map(|(bytes, _)| bytes))
     }
 
+    /// Bound a setup read before fetching the frame. The subsequent checked
+    /// read must also return a stamp for these exact indexed copies.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn observe_bounded_metadata(&self, key: ObjectKey, limit: usize)
+        -> Result<Option<(Vec<u8>, DetachedMetadataStamp)>>
+    {
+        let Some((payload, receipt)) = self.metadata_locations(key) else { return Ok(None); };
+        if payload.payload_len > limit as u64 || receipt.payload_len > 4096 {
+            return Ok(None);
+        }
+        Ok(self.observe_metadata_with_limit(key, limit, limit as u64)?.and_then(|(bytes, stamp)| {
+            stamp.filter(|stamp| (stamp.payload, stamp.receipt) == (payload, receipt))
+                .map(|stamp| (bytes, stamp))
+        }))
+    }
+
     /// Read and verify metadata. Retain its exact indexed copies only if
     /// they still name the same records after the read and fit the bound.
     pub fn observe_metadata(
         &self, key: ObjectKey, retain_max: usize,
     ) -> Result<Option<(Vec<u8>, Option<DetachedMetadataStamp>)>> {
+        self.observe_metadata_with_limit(key, retain_max, 1024 * 1024)
+    }
+
+    fn observe_metadata_with_limit(&self, key: ObjectKey, retain_max: usize, fetch_max: u64)
+        -> Result<Option<(Vec<u8>, Option<DetachedMetadataStamp>)>>
+    {
         let Some(plan) = self.select(key)? else { return Ok(None); };
-        if plan.payload.stored_len() > 1024 * 1024 {
+        if plan.payload.stored_len() > fetch_max {
             return Ok(None);
         }
         let Some(bytes) = self.source.accounting.observe(self.lease.read(&plan.payload))? else {

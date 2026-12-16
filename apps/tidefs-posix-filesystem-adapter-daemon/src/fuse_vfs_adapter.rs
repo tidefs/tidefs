@@ -8013,7 +8013,7 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn try_park_direct_read(&mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
+    fn try_park_host_read(&mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
         lock_owner: Option<u64>, reply: &mut Option<ReplyData>,
     ) {
         let during_write = self.parked_file_sync.is_some();
@@ -8029,14 +8029,19 @@ impl FuseVfsAdapter {
             let (Some((client, retain_manifest)), Some(owner)) = (&self.host_read, &self.native_owner) else { return Ok(None); };
             let entry = self.file_handles.lock().unwrap().handles.get(&fh).copied().ok_or(Errno::EBADF)?;
             let handle = entry.engine_handle(ino, lock_owner.unwrap_or(0))?;
-            if entry.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
-                || handle.open_flags & libc::O_DIRECT as u32 == 0
-                || handle.open_flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32
+            if handle.open_flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32 {
+                return Ok(None);
+            }
+            let kernel_direct = entry.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO != 0;
+            let requested_direct = handle.open_flags & libc::O_DIRECT as u32 != 0;
+            if kernel_direct != requested_direct || (!kernel_direct
+                && (!client.allows_buffered_reads() || self.writeback_cache_enabled
+                    || self.inode_has_dirty_owners(ino)))
             {
                 return Ok(None);
             }
             let Some(generation) = entry.native_generation else { return Ok(None); };
-            owner.post_host_open_read(client, &handle, generation, offset as u64, *retain_manifest).map_err(|_| Errno::EIO)
+            owner.post_host_open_read(client, &handle, generation, offset as u64, *retain_manifest, !kernel_direct).map_err(|_| Errno::EIO)
         })();
         match post {
             Ok(Some(read)) => self.parked_host_read = Some(ParkedHostRead { unique: req.unique(), read, reply: reply.take() }),
@@ -9824,6 +9829,19 @@ impl FuseVfsAdapter {
             }
             (adapter_fh, fuse_flags)
         };
+        #[cfg(target_os = "linux")]
+        if let (Some((client, _)), Some(owner), Some(generation)) =
+            (&self.host_read, &self.native_owner, native_generation)
+        {
+            if client.allows_buffered_reads() && !self.writeback_cache_enabled
+                && self.timestamp_policy == TimestampPolicy::NoAtime && !self.guest_transport
+                && fuse_flags & fuser::consts::FOPEN_DIRECT_IO == 0
+                && engine_open_flags & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32
+                && !self.inode_has_dirty_owners(ino)
+            {
+                owner.register_host_buffered_read(&engine_fh, generation);
+            }
+        }
         Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
             ino, adapter_fh, engine_fh,
         ));
@@ -11101,7 +11119,7 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         let reply = if self.host_read.is_some() && (admission.is_ok() || self.parked_file_sync.is_some()) {
             let mut slot = Some(reply);
-            self.try_park_direct_read(req, ino, fh, offset, size, lock_owner, &mut slot);
+            self.try_park_host_read(req, ino, fh, offset, size, lock_owner, &mut slot);
             let Some(reply) = slot else { return; };
             reply
         } else { reply };

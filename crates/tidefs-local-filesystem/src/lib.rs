@@ -3686,16 +3686,42 @@ impl SharedPoolDatasetOwner {
         Some((Arc::clone(&view.read), reader))
     }
 
-    /// Submit a pinned clean open's exact direct page to the shared READ service.
+    /// Register an already-authorized buffered open before the FUSE reply.
+    /// A parked request may use this binding, but may not lock the Pool to make one.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn register_host_buffered_read(&self, file: &tidefs_vfs_engine::EngineFileHandle, generation: u64) {
+        if !self.supports_open_read() { return; }
+        let selected = self.borrow();
+        if !matches!(self.publish_open_read_selected(&selected, file.inode_id, (file.fh_id.0, generation)),
+            OpenReadRegistration::Shared)
+        {
+            return;
+        }
+        let Some((view, reader)) = self.pin_open_range(file.inode_id, file.fh_id.0, generation) else { return; };
+        let key = selected.object_keyspace().content(view.file.inode, view.file.data_version);
+        let stats = &self.direct_manifest_stats;
+        if view.cached_manifest(&reader, key, stats, |bytes| PostedOpenRead::accepts_buffered_manifest(view.file, bytes)) == Some(true) {
+            return;
+        }
+        if let Ok(Some((bytes, stamp))) = reader.observe_bounded_metadata(key, OpenFileRead::MAX_CACHED_MANIFEST_BYTES) {
+            if PostedOpenRead::accepts_buffered_manifest(view.file, &bytes) {
+                view.retain_manifest(bytes, Some(stamp), stats);
+            }
+        }
+    }
+
+    /// Submit a pinned clean open's exact page to the shared READ service.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn post_host_open_read(&self, client: &tidefs_local_object_store::HostReadClient,
-        file: &tidefs_vfs_engine::EngineFileHandle, generation: u64, offset: u64, retain_manifest: bool,
+        file: &tidefs_vfs_engine::EngineFileHandle, generation: u64, offset: u64, retain_manifest: bool, buffered: bool,
     ) -> Result<Option<PostedOpenRead>> {
         let Some((view, reader)) = self.pin_open_range(file.inode_id, file.fh_id.0, generation)
         else { return Ok(None); };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
-        PostedOpenRead::post(client, reader, view, keyspace, offset, retain_manifest.then_some(&self.direct_manifest_stats))
+        PostedOpenRead::post(client, reader, view, keyspace, offset, buffered,
+            (retain_manifest || buffered).then_some(&self.direct_manifest_stats))
     }
 
     fn read_open_range(

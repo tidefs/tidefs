@@ -221,3 +221,24 @@ Proof.
 Qed.
 
 Print Assumptions reuse_requires_the_exact_verified_pair.
+
+(* After OPEN, the receiver may post a clean page without taking the Pool
+   owner lock. An exact live handle and a current manifest are still required.
+   A false gate leaves the reply on the regular path, or refuses it while a
+   native boundary is parked. This does not model Linux page-cache hits. *)
+Definition buffered_reply_gate opted_in clean full_page exact_handle current_manifest
+    (reader : nat) (parked : option nat) :=
+  (opted_in && clean && full_page && exact_handle && current_manifest &&
+    match parked with Some writer => negb (Nat.eqb reader writer) | None => true end)%bool.
+
+Theorem buffered_post_requires_current_open_and_disjoint_writer o c full handle current inode parked :
+  buffered_reply_gate o c full handle current inode parked = true ->
+  handle = true /\ current = true /\ parked <> Some inode.
+Proof.
+  unfold buffered_reply_gate. rewrite !andb_true_iff.
+  intros [[[[[_ _] _] Handle] Current] Disjoint].
+  repeat split; try assumption.
+  intros Same. rewrite Same, Nat.eqb_refl in Disjoint. discriminate.
+Qed.
+
+Print Assumptions buffered_post_requires_current_open_and_disjoint_writer.

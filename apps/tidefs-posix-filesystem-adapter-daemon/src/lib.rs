@@ -2051,6 +2051,13 @@ fn prepare_mount(
                 let retain_manifest = learning != HostPageLearning::Off
                     || std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_MANIFEST").is_some();
                 let client = client.with_page_learning(learning);
+                let client = if !effective_mode.writeback_cache
+                    && std::env::var_os("TIDEFS_EXPERIMENT_HOST_BUFFERED_READ").is_some()
+                {
+                    client.with_buffered_reads()
+                } else {
+                    client
+                };
                 host_read = Some((client, retain_manifest));
             }
         }
