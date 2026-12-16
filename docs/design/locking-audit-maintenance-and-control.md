@@ -314,6 +314,31 @@ The guard runs after the receipt/root closure. It does not replace an
 earlier quote for the entire closure, exact metadata publication or
 reclaim work performed by a writable open.
 
+The `16d9e80c5` reclaim hold also shows why the one-byte floor was
+insufficient: preserving retry subjects increased immediate credit just
+past that floor. At 17,936 KiB the cold writer still saw exactly the
+quoted 9,253 bytes. The one-byte claim was 2,806 bytes; the actual 8 KiB
+buffered claim was 11,281. No import-time credit decrease was needed to
+reproduce this failure. At 17,928 and 17,952 KiB the cold quotes were
+1,343 and 25,125 bytes respectively. See `tiny-quote/checks.sha256` under
+`exact-candidate-16d9e80c.eDCtZV`, SHA-256
+`abfd9d4e2e88e636a4f440dad850ab70b30636ac1281ea610234ced7c675e571`.
+
+Use a concrete first ordinary turn: two filesystem accounting blocks at
+offset zero in a new empty regular file. Price its full and tail chunks
+using the mounted writer's framing, manifest rows and selected canonical
+root length repriced on the joined roster. Use the same chunk grain as the
+next owner; changing it changes the quote. Include held grants and check
+both warm and cold Data credit before publishing any successor label.
+The bytes are a reference operation, not a threshold on raw space. This
+chooses a meaningful small write over arbitrary write sizes or a second
+management-only allocator. The quote is constant work, paid once by the
+exclusive rebuild owner with no new media records or foreground tax; it
+can refuse to select a pair that could fund a smaller write. It does not
+by itself fund mandatory cold ingest/retirement, file creation metadata
+or all filesystem barriers. The real carrier must still verify create,
+write, file/parent sync and cold reads at the boundary.
+
 The next implementation experiment should quote the actual successor
 closure under the existing exclusive rebuild permit. Inspect the selected
 live and retained roots, immutable metadata batches, reusable exact

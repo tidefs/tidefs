@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Arith Bool.
+From Coq Require Import Arith Bool Lia.
 
 (* Begin can activate the rebuild scope only after the actual Pool validates
    the survivor, exact topology, and receipt authority. This is the handle
@@ -176,3 +176,27 @@ Print Assumptions retaining_checkpoint_keeps_predecessor_birth.
 Print Assumptions retaining_turn_is_scoped.
 Print Assumptions uncertain_inventory_selector_cannot_cut_over.
 Print Assumptions relocated_raw_successor_is_requoted.
+
+(* The cold reference request starts at offset zero in an empty file.
+   Each chunk includes its payload record, receipt framing and one
+   manifest entry. The base is the empty manifest plus the canonical
+   root repriced on the joined roster, not the cached predecessor price.
+   Other mandatory appends outside this funded claim need a separate
+   proof or carrier observation. *)
+Definition fresh_file_turn base whole full tail := base + whole * full + tail.
+Definition rebuilt_turn held manifest joined_root whole full tail :=
+  held + fresh_file_turn (manifest + joined_root) whole full tail.
+
+Theorem rebuilt_writable_selection_covers_reference_writer
+    warm cold held manifest joined_root whole full tail :
+  finish_action false (Some (Nat.min warm cold))
+    (rebuilt_turn held manifest joined_root whole full tail) = SelectSuccessor ->
+  fresh_file_turn (manifest + joined_root) whole full tail <= cold - held.
+Proof.
+  intros H. apply selecting_raw_successor_funds_minimum in H.
+  destruct H as [_ H]. unfold rebuilt_turn in H.
+  pose proof (Nat.le_max_r 1 (held + fresh_file_turn
+    (manifest + joined_root) whole full tail)). lia.
+Qed.
+
+Print Assumptions rebuilt_writable_selection_covers_reference_writer.

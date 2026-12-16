@@ -36965,7 +36965,7 @@ keep the refusal and the post-selection cases distinct. The exact
 baseline evidence is in `grant-comparison/exact-baseline.sha256`
 (SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
 
-**Taken — session b851, cold write admission after raw mirror rebuild.**
+**Cold write admission after raw mirror rebuild: development checks passed.**
 The installed `16d9e80c5` bundle passed the 96 MiB grant selector-cut
 replay, but failed the next 17,936 KiB unreserved FUSE loop row: after
 selecting the topology, the first 8 KiB write returned `ENOSPC`. The two
@@ -36979,9 +36979,20 @@ and its mount and loop devices were gone. Evidence lives in
 `55b996ae9b1edfd799271d64a0412baab9c45ebc8b25a319e94126b14d63eb17`
 and `tiny-compare/checks.sha256`
 `224fc5c54d9e6cfbdf75e40b4a3c68a1f5bbbc0197c8444b9681c87a7421295c`.
-Compare the warm/cold cutover quote against the ordinary cold write and
-its preceding writes. Keep the grant recovery result and exact retry
-binding but do not claim installed acceptance or tune a raw byte constant.
+The cutover priced a one-byte write at 2,806 logical append bytes.
+After cold reopen the quote still matched 9,253 bytes of available credit,
+short of the ordinary 11,281-byte claim for the 8 KiB request. The fix
+quotes a fresh write of two filesystem accounting blocks at offset zero,
+including per-chunk receipts and manifest rows, with the canonical root
+repriced on the joined roster. Held grants remain liabilities. Both slots
+refuse safely at 17,936 KiB and pass the durable write at 17,952 KiB; the
+intact controls still pass. The grant selector cut and second cold replay
+still recover both 8 MiB files and 63 volume blocks with zero grant balance.
+Coq checked the claim arithmetic and 23 focused tests passed. Evidence:
+`exact-candidate-16d9e80c.eDCtZV/tiny-floor-candidate/qualified.sha256`
+`8caf98a22a56ee0ffdff8153e189b73deaf376a8907971bfccd953d7b69e0333`.
+This doesn't price all startup and metadata writes. Rebuild and rerun the
+installed gate on this change; no installed or physical acceptance yet.
 
 **Grant-backed raw mirror rebuild on a tight survivor: candidate passed.**
 The observation-only `6bc06a9b3` build replayed two frozen survivor images.

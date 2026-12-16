@@ -31,40 +31,42 @@ impl PoolDatasetOwner {
         let (entries, migration) = match layout {
             ContentLayout::Chunked(manifest) => (manifest.chunks.len() as u64, 0),
             ContentLayout::Inline(inline) => {
-                let size = inline.bytes.len() as u64;
-                let full = size / grain;
-                let last = size % grain;
-                let tail = if last == 0 {
-                    0
-                } else {
-                    self.buffered_chunk_cost(last)?
-                };
-                let cost = self
-                    .buffered_chunk_cost(grain)?
-                    .checked_mul(full)
-                    .and_then(|n| n.checked_add(tail))
-                    .ok_or(FileSystemError::SizeOverflow { requested: size })?;
-                (0, cost)
+                (0, self.buffered_contiguous_chunk_cost(inline.bytes.len() as u64, grain)?)
             }
         };
-        self.buffered_manifest_root_cost(entries)?.checked_add(migration)
+        self.buffered_manifest_root_cost(entries, self.store.canonical_root_append_cost())?
+            .checked_add(migration)
             .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
     }
 
-    fn buffered_manifest_root_cost(&self, entries: u64) -> Result<u64> {
+    fn buffered_contiguous_chunk_cost(&self, size: u64, grain: u64) -> Result<u64> {
+        let full = size / grain;
+        let rest = size % grain;
+        let tail = if rest == 0 { 0 } else { self.buffered_chunk_cost(rest)? };
+        self.buffered_chunk_cost(grain)?.checked_mul(full)
+            .and_then(|n| n.checked_add(tail))
+            .ok_or(FileSystemError::SizeOverflow { requested: size })
+    }
+
+    fn buffered_manifest_root_cost(&self, entries: u64, pool_root: u64) -> Result<u64> {
         let bytes = encoding::manifest_wire_len(entries).ok_or(FileSystemError::SizeOverflow {
             requested: u64::MAX,
         })?;
         self.store.pool().data_object_append_cost(bytes)?
-            .checked_add(self.store.canonical_root_append_cost())
+            .checked_add(pool_root)
             .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
     }
 
-    /// The smallest nonempty buffered write into an empty file. This is the
-    /// ordinary writer's admission claim, not a promise of later publication.
-    pub(super) fn minimum_new_file_buffered_claim(&self) -> Result<u64> {
-        self.buffered_manifest_root_cost(0)?.checked_add(self.buffered_chunk_cost(1)?)
-            .ok_or(FileSystemError::SizeOverflow { requested: 1 })
+    /// Fund the ordinary offset-zero buffered write of two accounting blocks
+    /// into a new empty file, using the chunk grain of a fresh file. This
+    /// prices write admission, not file creation or a later barrier.
+    pub(super) fn rebuilt_new_file_buffered_claim(&self) -> Result<u64> {
+        let size = 2 * tidefs_space_accounting::StatfsResult::DEFAULT_BLOCK_SIZE;
+        let grain = u64::from(content_chunk_size());
+        let root = self.store.canonical_root_append_cost_on_current_roster()?;
+        self.buffered_manifest_root_cost(0, root)?
+            .checked_add(self.buffered_contiguous_chunk_cost(size, grain)?)
+            .ok_or(FileSystemError::SizeOverflow { requested: size })
     }
 
     // A changed EOF can give a retained chunk a new encoded length even

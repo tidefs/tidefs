@@ -1265,6 +1265,13 @@ impl PoolRuntime {
         self.pending_payload.root_price()
     }
 
+    /// The selected root's append price on the current placement roster.
+    /// A rebuild can join a replacement after the predecessor price was
+    /// cached, without changing the encoded length of the selected root.
+    pub fn canonical_root_append_cost_on_current_roster(&self) -> Result<u64> {
+        Ok(self.pool.data_object_append_cost(self.canonical_root_len)?)
+    }
+
     /// Check the ordinary admission floor before selecting a rebuilt raw pair.
     /// All selected file grants remain liabilities on the successor.
     pub fn finish_missing_member_rebuild(
