@@ -320,6 +320,31 @@ mod tests {
     }
 
     #[test]
+    fn small_extent_map_fold_replacement_preserves_both_sides() {
+        use tidefs_types_extent_map_core::{ExtentMapEntryV2, LocatorId};
+        let empty = ExtentMap::new();
+        let data = ExtentMap::from_committed_entries(&[ExtentMapEntryV2::new_data(
+            0, 4096, LocatorId(3), [7; 32], 1,
+        )]).unwrap();
+        let left = encode(InodeId(1), 4, &empty).unwrap();
+        let before = encode(InodeId(2), 5, &empty).unwrap();
+        let after = encode(InodeId(2), 7, &data).unwrap();
+        let right = encode(InodeId(3), 6, &data).unwrap();
+        let page = encode_group(&[&left, &before, &right]).unwrap();
+        let replacement = group::replacement(&page, 2, &after).unwrap();
+        let encoded = replacement.pieces().concat();
+        assert_eq!(encoded, encode_group(&[&left, &after, &right]).unwrap());
+        assert_eq!(group::member(&encoded, 1).unwrap().bytes, left);
+        assert_eq!(group::member(&encoded, 3).unwrap().bytes, right);
+        assert_eq!(group::member(&page, 2).unwrap().birth, 5);
+        assert_eq!(group::member(&encoded, 2).unwrap().birth, 7);
+        assert!(group::replacement(&page, 2, &before).is_none());
+        assert!(group::replacement(&page, 2, &right).is_none());
+        assert!(group::replacement(&page, 4, &after).is_none());
+        assert!(group::replacement(&page[..page.len() - 1], 2, &after).is_none());
+    }
+
+    #[test]
     fn small_extent_map_group_rejects_bad_membership_or_framing() {
         let map = ExtentMap::new();
         let first = encode(InodeId::new(1), 4, &map).unwrap();
