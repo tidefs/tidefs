@@ -32886,6 +32886,10 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
+**Taken — session 1550, locate the warm-read latency outside the owner probe.**
+Compare exact reads against owner timer deltas and matched FUSE request
+intervals. Use an untraced control and keep the data path unchanged.
+
 **OpenZFS still led warm return in the rotated scan comparison.**
 TideFS served all 1,016 return reads from its owner cache at the same
 charge. In the [four-carrier comparison](../validation/owner-cache-scan/README.md#rotate-the-four-mounted-carriers),
