@@ -17,12 +17,15 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-assert mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
-                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages', 'park-read-buffered', 'park-read-buffered-control') and os.geteuid() == 0
+range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-loss',
+               'park-range-loss': 'loss', 'park-range-owner-loss': 'owner-loss'}
+range_edit = mode in range_cases
+assert os.geteuid() == 0 and (range_edit or mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
+                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages', 'park-read-buffered', 'park-read-buffered-control'))
 buffered = mode in ('park-read-buffered', 'park-read-buffered-control')
-case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release', 'park-read-pages': 'release', 'park-read-buffered': 'release', 'park-read-buffered-control': 'release'}.get(mode, mode.removeprefix('park-'))
+case = range_cases.get(mode) or {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release', 'park-read-pages': 'release', 'park-read-buffered': 'release', 'park-read-buffered-control': 'release'}.get(mode, mode.removeprefix('park-'))
 park = mode.startswith('park-')
-check_read = mode.startswith('park-read') or mode == 'read-join'
+check_read = mode.startswith('park-read') or mode == 'read-join' or range_edit
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount()
 cli = bin_dir / 'tidefsctl'
@@ -81,19 +84,19 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         return [cli, 'pool', 'import', name, '--foreground', '--devices', disk,
                 '--mountpoint', mnt, '-o', 'noatime', *(['--read-only'] if read_only else [])]
 
-    def mount(read_only=False):
+    def mount(read_only=False, recovery=False):
         env = os.environ.copy()
-        if not read_only:
+        if not read_only and not recovery:
             env['TIDEFS_EXPERIMENT_HOST_SELECTOR'] = str(endpoint)
             if park:
                 env['TIDEFS_EXPERIMENT_PARK_SELECTOR'] = '1'
             if check_read:
                 env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
-                if mode == 'park-read-pages' or buffered:
+                if mode == 'park-read-pages' or buffered or range_edit:
                     env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
                 if mode == 'park-read-buffered':
                     env['TIDEFS_EXPERIMENT_HOST_BUFFERED_READ'] = '1'
-        with (root / 'cold.log' if read_only else owner_log).open('xb') as log:
+        with (root / 'recover.log' if recovery else root / 'cold.log' if read_only else owner_log).open('xb') as log:
             owner = sp.Popen(import_args(read_only),
                              env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         try:
@@ -160,10 +163,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env=dict(env, TIDEFS_TEST_HOST_READ_LOG=str(read_trace)))
             until(lambda: (endpoint / 'read').is_socket())
         owner = mount()
-        names = [f'f{i:02d}' for i in range(4)]
+        names = ['edited'] if range_edit else [f'f{i:02d}' for i in range(4)]
         payloads = {n: hashlib.shake_256(n.encode()).digest(16384) for n in names}
+        before_edit = hashlib.shake_256(b'committed range predecessor').digest(256 << 10)
+        edit_at = (128 << 10) + 4096
+        replacement = hashlib.shake_256(b'aligned range replacement').digest(4096)
         for n in names:
-            (mnt / n).touch(exist_ok=False)
+            with (mnt / n).open('xb', buffering=0) as f:
+                if range_edit:
+                    assert f.write(before_edit) == len(before_edit)
+                    os.fsync(f.fileno())
         if check_read:
             read_bytes = hashlib.shake_256(b'disjoint committed page').digest(256 << 10)
             with (mnt / 'committed').open('xb', buffering=0) as seed:
@@ -186,10 +195,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         dirfd = os.open(mnt, os.O_DIRECTORY | os.O_RDONLY)
         os.fsync(dirfd)
         os.close(dirfd)
+        if range_edit:
+            command(cli, 'snapshot', 'create', f'{name}@before')
         for n in names:
             fd = os.open(mnt / n, os.O_RDWR)
             fds.append(fd)
-            assert os.write(fd, payloads[n]) == len(payloads[n])
+            if range_edit:
+                assert os.pwrite(fd, replacement, edit_at) == len(replacement)
+                payloads[n] = before_edit[:edit_at] + replacement + before_edit[edit_at + len(replacement):]
+            else:
+                assert os.write(fd, payloads[n]) == len(payloads[n])
         read_fd = os.open(mnt / 'committed', os.O_RDONLY | (0 if buffered else os.O_DIRECT)) if check_read else None
         if read_fd is not None:
             fds.append(read_fd)
@@ -202,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 read_trace.unlink()
             else:
                 assert not read_trace.exists()
-        if mode == 'park-read-pages':
+        if mode == 'park-read-pages' or range_edit:
             import mmap
             with mmap.mmap(-1, 4096) as page:
                 assert os.preadv(read_fd, (page,), 4096) == 4096
@@ -253,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     if mode == 'park-read-buffered-control':
                         assert result in {str(e).encode() for e in (errno.EBUSY, errno.EIO)} and not rows, (result, rows)
                         print(f'buffered kernel cache miss without opt-in: {errno.errorcode[int(result)]}, no worker reads', flush=True)
-                    elif mode == 'park-read-pages' or buffered:
+                    elif mode == 'park-read-pages' or buffered or range_edit:
                         assert result == read_bytes[8192:12288], (len(result), result[:16])
                         assert [tuple(map(int, row.split()[1:])) for row in rows] == [(96, 96), (4096, 4096)], rows
                         print(f'warm FUSE page used two READ ranges / 4192 bytes while disjoint fsync remained parked; buffered={buffered}', flush=True)
@@ -391,13 +406,43 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         seen = {n: (mnt / n).read_bytes() for n in names}
         # Process cuts do not clear the device cache. A prepared witness
         # alone keeps the predecessor; visible normal writes name the successor.
-        expected = dict.fromkeys(names, b'') if case == 'early-loss' else payloads
-        assert seen == expected
+        expected = (dict.fromkeys(names, before_edit if range_edit else b'')
+                    if case == 'early-loss' else payloads)
+        assert seen == expected, {n: (len(seen[n]), hashlib.sha256(seen[n]).hexdigest()) for n in names}
+        if range_edit:
+            with (mnt / 'edited').open('rb', buffering=0) as reopened:
+                assert os.fstat(reopened.fileno()).st_size == len(before_edit)
+                assert os.pread(reopened.fileno(), 4096, edit_at - 4096) == before_edit[edit_at - 4096:edit_at]
+                assert os.pread(reopened.fileno(), 4096, edit_at + 4096) == before_edit[edit_at + 4096:edit_at + 8192]
+                assert os.pread(reopened.fileno(), 4096, len(before_edit)) == b''
+            print('mounted aligned overwrite: exact current bytes, neighbors, size and EOF', flush=True)
         command(cli, 'pool', 'export', name)
         assert owner.wait(timeout=12) == 0
         print(f'{mode}: original terminal result and byte-exact cold reopen', flush=True)
+        if range_edit:
+            if case != 'release':
+                # Read-only inspection leaves an ACTIVE label unchanged.
+                # Let the normal writable recovery owner export it before
+                # trying the offline snapshot mount. Keep the pre-recovery
+                # byte check above independent of this step.
+                owner = mount(recovery=True)
+                assert {n: (mnt / n).read_bytes() for n in names} == expected
+                command(cli, 'pool', 'export', name)
+                assert owner.wait(timeout=12) == 0
+            with (root / 'snapshot.log').open('xb') as log:
+                owner = sp.Popen([cli, 'snapshot', 'export', f'{name}@before', mnt, '--devices', disk],
+                                 stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            until(lambda: owner.poll() is not None or mounted(), timeout=20)
+            assert owner.poll() is None, (root / 'snapshot.log').read_text()
+            assert os.statvfs(mnt).f_flag & os.ST_RDONLY
+            assert sorted(p.name for p in mnt.iterdir()) == ['committed', 'edited']
+            assert (mnt / 'edited').read_bytes() == before_edit
+            assert (mnt / 'committed').read_bytes() == read_bytes
+            command('umount', '--no-canonicalize', mnt)
+            assert owner.wait(timeout=15) == 0
+            print('retained snapshot exported read-only: exact predecessor and disjoint file', flush=True)
     except BaseException:
-        for log in (owner_log, root / 'cold.log'):
+        for log in (owner_log, root / 'cold.log', root / 'recover.log', root / 'snapshot.log'):
             if log.exists():
                 print(log.read_text(), file=sys.stderr)
         raise

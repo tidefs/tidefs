@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Compare durable mounted 4 KiB overwrites with an original snapshot."""
+import contextlib
+import hashlib
+import json
+import os
+import statistics
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+bins, scratch = map(Path, sys.argv[1:3])
+arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
+assert arm in ('inline', 'shared', 'zfs') and 1 <= count <= 16
+assert os.geteuid() == 0 and scratch.is_mount()
+assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+assert not any(k.startswith(('TIDEFS_TEST_', 'TIDEFS_QA_', 'TIDEFS_EXPERIMENT_')) for k in os.environ)
+cli = bins / 'tidefsctl'
+zfs = arm == 'zfs'
+page_size = 4096
+size = 256 << 10
+edit_at = (128 << 10) + page_size
+
+
+def command(*args):
+    return sp.check_output(args, text=True, timeout=30).strip()
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_file(path, payload):
+    with path.open('wb', buffering=0) as writer:
+        assert writer.write(payload) == len(payload)
+        os.fsync(writer.fileno())
+
+
+def stop(process):
+    if process is not None and process.poll() is None:
+        process.kill()
+        process.wait(timeout=10)
+
+
+def process_cpu(pid):
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def guest_steal_ticks():
+    return int(Path('/proc/stat').read_text().splitlines()[0].split()[8])
+
+
+def median_p95(samples):
+    return [statistics.median(samples), sorted(samples)[(95 * len(samples) + 99) // 100 - 1]]
+
+
+with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
+    root = Path(area)
+    name = root.name
+    member = root / 'member'
+    with member.open('xb') as f:
+        os.posix_fallocate(f.fileno(), 0, 512 << 20)
+        os.fsync(f.fileno())
+    disk = Path(command('losetup', '--find', '--show', member))
+    disk_id = disk.stat().st_rdev
+    stat = Path('/sys/class/block') / disk.name / 'stat'
+    mountpoint = root / 'mnt'
+    mountpoint.mkdir()
+    endpoint = root / 'service'
+    endpoint.mkdir(mode=0o700)
+    owner = worker = None
+    imported = False
+    env = os.environ.copy()
+    log = root / 'owner.log'
+
+    def start_worker():
+        child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '1'], env=env)
+        try:
+            deadline = time.monotonic() + 6
+            while not (endpoint / 'write').is_socket():
+                assert time.monotonic() < deadline and child.poll() is None
+                time.sleep(.01)
+            return child
+        except BaseException:
+            stop(child)
+            raise
+
+    def user_cpu():
+        phases = {'client': process_cpu(os.getpid())}
+        if not zfs:
+            phases['owner'] = process_cpu(owner.pid)
+        if worker is not None:
+            phases['worker'] = process_cpu(worker.pid)
+        return phases
+
+    def member_stats():
+        fields = list(map(int, stat.read_text().split()))
+        return {'read_bytes': 512 * fields[2], 'written_bytes': 512 * fields[6], 'flushes': fields[15]}
+
+    def phase(before):
+        start, counters = before
+        seconds = time.monotonic() - start
+        return dict(seconds=seconds, **{k: v - counters[k] for k, v in member_stats().items()})
+
+    def start_phase():
+        return time.monotonic(), member_stats()
+
+    def mount_tide(read_only=False, hosted=False):
+        child_env = env.copy()
+        argv = [cli, 'pool', 'import', name, '--foreground', '--devices', disk,
+                '--mountpoint', mountpoint, '-o', 'noatime']
+        if read_only:
+            argv += ['--read-only']
+        if hosted and arm == 'shared':
+            child_env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint), TIDEFS_EXPERIMENT_PARK_SELECTOR='1')
+        with log.open('ab') as out:
+            child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
+        try:
+            deadline = time.monotonic() + 16
+            while time.monotonic() < deadline:
+                assert child.poll() is None, log.read_text()
+                if mountpoint.is_mount():
+                    status = sp.run([cli, 'pool', 'status', name], capture_output=True, timeout=5)
+                    if status.returncode == 0:
+                        return child
+                time.sleep(.025)
+            raise AssertionError('TideFS import did not serve its mounted owner')
+        except BaseException:
+            stop(child)
+            raise
+
+    def export():
+        global imported
+        if zfs:
+            command('zpool', 'export', name)
+            imported = False
+        else:
+            command(cli, 'pool', 'export', name)
+            assert owner.wait(timeout=18) == 0, log.read_text()
+        assert not mountpoint.is_mount()
+
+    def remount(read_only=False, hosted=False):
+        global owner, imported
+        if zfs:
+            args = ['-o', 'readonly=on'] if read_only else []
+            command('zpool', 'import', '-d', disk, '-o', 'cachefile=none', *args, name)
+            imported = True
+            assert command('zpool', 'get', '-H', '-o', 'value', 'readonly', name) == ('on' if read_only else 'off')
+        else:
+            owner = mount_tide(read_only, hosted)
+        assert mountpoint.is_mount()
+
+    def payload(index, version):
+        return hashlib.shake_256(f'grain:{index}:{version}'.encode()).digest(size)
+
+    def assert_exact(expected):
+        assert sorted(p.name for p in mountpoint.iterdir()) == sorted(expected)
+        for path, want in expected.items():
+            assert (mountpoint / path).read_bytes() == want, path
+
+    try:
+        if zfs:
+            assert not command('zpool', 'list', '-Ho', 'name')
+            assert Path('/sys/module/zfs/parameters/zfs_nocacheflush').read_text().strip() == '0'
+            command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none', '-m', mountpoint,
+                    '-O', 'atime=off', '-O', 'checksum=blake3', '-O', 'compression=off',
+                    '-O', 'dedup=off', '-O', 'recordsize=128K', '-O', 'sync=standard', name, disk)
+            imported = True
+            props = dict(line.split('\t') for line in command('zfs', 'get', '-Hp', '-o', 'property,value',
+                'atime,checksum,compression,dedup,recordsize,sync,encryption', name).splitlines())
+            assert props == dict(atime='off', checksum='blake3', compression='off', dedup='off',
+                                 recordsize='131072', sync='standard', encryption='off'), props
+            assert disk.name in command('zpool', 'status', '-P', name)
+        else:
+            for attempt in range(10):
+                create = sp.run([cli, 'pool', 'create', '--no-mount', name, '--devices', disk], env=env,
+                                capture_output=True, text=True, timeout=25)
+                if create.returncode == 0:
+                    break
+                assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
+                time.sleep(.15)
+            if arm == 'shared':
+                worker = start_worker()
+            owner = mount_tide()
+        assert command('findmnt', '-nr', '-M', mountpoint, '-o', 'FSTYPE') == ('zfs' if zfs else 'fuse')
+        initial = {f'f{i:03}': payload(i, 0) for i in range(count)}
+        for path, body in initial.items():
+            write_file(mountpoint / path, body)
+        sync_directory(mountpoint)
+        if zfs:
+            command('zfs', 'snapshot', f'{name}@before')
+        else:
+            command(cli, 'snapshot', 'create', f'{name}@before')
+        export()
+        remount(hosted=True)
+        assert_exact(initial)
+        second = {}
+        writes, syncs = [], []
+        steal = guest_steal_ticks()
+        cpu = user_cpu()
+        begin = start_phase()
+        for path, body in initial.items():
+            replacement = payload(path, 1)[:page_size]
+            with (mountpoint / path).open('r+b', buffering=0) as writer:
+                start = time.monotonic_ns()
+                assert os.pwrite(writer.fileno(), replacement, edit_at) == page_size
+                writes.append(time.monotonic_ns() - start)
+                start = time.monotonic_ns()
+                os.fsync(writer.fileno())
+                syncs.append(time.monotonic_ns() - start)
+            second[path] = body[:edit_at] + replacement + body[edit_at + page_size:]
+        sync_directory(mountpoint)
+        active = phase(begin)
+        cpu_used = {key: t - cpu[key] for key, t in user_cpu().items()}
+        steal = guest_steal_ticks() - steal
+        drain = start_phase()
+        export()
+        drained, total = phase(drain), phase(begin)
+        remount(read_only=True)
+        assert_exact(second)
+        if zfs:
+            export()
+            remount()
+            assert command('zfs', 'list', '-H', '-t', 'snapshot', '-o', 'name', '-r', name) == f'{name}@before'
+            # Use an explicit read-only clone: .zfs snapshot automount is
+            # not a usable byte oracle in this private mount namespace.
+            snapshot = root / 'snapshot'
+            snapshot.mkdir()
+            clone = f'{name}/verification'
+            command('zfs', 'clone', '-o', 'readonly=on', '-o', f'mountpoint={snapshot}', f'{name}@before', clone)
+            try:
+                assert snapshot.is_mount() and os.statvfs(snapshot).f_flag & os.ST_RDONLY
+                assert sorted(p.name for p in snapshot.iterdir()) == sorted(initial)
+                for path, want in initial.items():
+                    assert (snapshot / path).read_bytes() == want, path
+            finally:
+                command('zfs', 'destroy', clone)
+            export()
+        else:
+            export()
+            with log.open('ab') as out:
+                owner = sp.Popen([cli, 'snapshot', 'export', f'{name}@before', mountpoint, '--devices', disk],
+                                 stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
+            deadline = time.monotonic() + 15
+            while not mountpoint.is_mount():
+                assert owner.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(.02)
+            assert os.statvfs(mountpoint).f_flag & os.ST_RDONLY
+            assert_exact(initial)
+            command('umount', '--no-canonicalize', mountpoint)
+            assert owner.wait(timeout=15) == 0
+        print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+                              exact=True, active=active, export=drained, total=total,
+                              process_cpu_s=cpu_used, guest_steal_ticks=steal,
+                              write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs))), flush=True)
+    except BaseException:
+        if log.exists():
+            print(log.read_text(), file=sys.stderr)
+        raise
+    finally:
+        stop(worker)
+        if imported:
+            command('zpool', 'export', name)
+        stop(owner)
+        if mountpoint.is_mount():
+            command('umount', '--lazy', '--no-canonicalize', mountpoint)
+        assert disk.stat().st_rdev == disk_id
+        assert command('losetup', '-n', '-O', 'BACK-FILE', disk) == str(member)
+        command('losetup', '-d', disk)
