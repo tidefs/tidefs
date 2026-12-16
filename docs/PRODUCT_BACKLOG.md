@@ -21746,9 +21746,10 @@ passed shared placement tests. The [file-backed trial](../validation/performance
 verified both survivor forms at cold open and refused damaged selected
 bytes. The [mounted read trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#read-grouped-pages-through-an-ordinary-fuse-mount)
 read both grouped fixtures through the candidate FUSE owner. The
-unchanged owner refused them; all trials left the media unchanged.
-Native build, mounted unlink and recovery, growth, and grouped replacement
-rename remain open. No grouped-page writer is enabled.
+unchanged owner refused them. The candidate refused damaged grouped
+pages without fallback and kept the Pool root readable. The mounted
+checks left the media unchanged. Native build, mounted unlink and
+recovery, growth, and grouped replacement rename remain open. No grouped-page writer is enabled.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

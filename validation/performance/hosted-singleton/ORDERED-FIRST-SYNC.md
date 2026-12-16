@@ -449,8 +449,18 @@ filesystems, listed the expected files, and returned every byte.
 Each trial used a fresh image copy attached as a read-only loop device.
 After export, each copy matched its source byte for byte. The result
 shows why readers must be upgraded before any writer emits grouped maps.
-It does not qualify native unlink, crash recovery, writer admission, or
-performance. The writer remains disabled.
+
+For the negative controls, the test flipped one byte in the selected
+map body on a new copy of each image. The candidate kept the Pool root
+readable through FUSE, but refused the named filesystem with
+`canonical manifest metadata object has no Pool placement receipt`.
+The CLI refused direct-device fallback. The damaged copies kept their
+post-damage digests through export, and the original images kept their
+initial digests. The user-facing diagnostic does not identify the
+payload offset.
+
+These trials do not qualify native unlink, crash recovery, writer
+admission, or performance. The writer remains disabled.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -462,3 +472,6 @@ performance. The writer remains disabled.
 | Candidate CLI | `21b503f35bdd5022f3a0b48b5ca19bc59571becd3fe0c8827697a66317666f45` |
 | Mounted probe | `e215ab5304d9bac1f58a4e6cebb7a74dff79fa25a094dea54908a8ba64d4f8fe` |
 | Mounted probe output | `1ac6bf72c38fa9d7b96b9b55c29f53cc587ce29dada288ce5cd32bcea4f43303` |
+| Damage locator | `42c1b7e3571e1882a52e611dfbdd06ffa606108e2de16bfe7852b88520ff1280` |
+| Mounted damage probe | `e14b812648716c41b394cea03fbc052e4b09bf7d4a3d61747125766fae48ee03` |
+| Mounted damage output | `41c38134591ca084d56802f3077fe50f9a86991cb7da0d6791300872a74815ac` |
