@@ -1867,6 +1867,16 @@ selection. Preserve the delete-before-cursor replay rule if testing a
 way to share an existing barrier. Do not trade away proof of exact absence
 or add a foreground barrier to improve the idle result.
 
+The [timed transaction](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+spent more time on the three durable handoff phases and cursor publication
+than on verifying the exact pairs. This measures the cost of the selected
+path, not its effect on p95; another arm missed plan selection entirely and
+still saw higher p95. Compare the current per-object Prepared/Committed
+handoff with using the already selected singleton plan as replay custody.
+Before removing a barrier, show that partial deletion, a reissued receipt,
+and a failed cursor publication cannot lose a live object or advance the
+cursor. Keep multi-member handoff and foreground admission outside that trial.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

@@ -602,6 +602,25 @@ pairs do not quantify the latency added by any one retirement write or
 barrier.
 CLI SHA-256: `e2bcff95bab2c46777328fee1be4b0395719979ec7298367e9027dbd9a5fb15c`.
 
+The private `cdbb8420d0` build timed the retirement phases with the early
+reuse offer disabled. The destroy-first arm never selected a plan; it
+tied keep at 87 MiB and its foreground p95 was 184.955 ms versus
+118.358 ms for keep. In the reverse order, destroy synced 103 MiB versus
+87 MiB and had p95 of 191.956 ms versus 144.003 ms.
+
+In the keep-first pair, plan selection took 12.8 ms. Six 16-chunk batches
+selected before refill. They spent 87.1 ms verifying pairs and assembling
+the handoff, 175.2 ms across 18 handoff sync calls, and 94.4 ms publishing
+the six successor cursors. The timings are sums across batches, not one
+continuous pause. One commit sync alone took 85.0 ms; the median for that
+phase was 4.7 ms. Two more batches finished during refill. Both pairs
+preserved the control, successor and paced files.
+
+These observations put a cost on the durability boundaries. They do not
+assign the foreground p95 difference to those boundaries: p95 also rose
+in the arm that did not publish a plan or cursor.
+CLI SHA-256: `e50cc5bec0f8888f575984ddc58857e61feac08cd96181b97e9950cd743248f1`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
