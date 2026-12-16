@@ -63760,6 +63760,13 @@ Kernel, test TideFS module, zvol module, log and console archive SHA-256:
 `019e228c8fec6ae93c5136f0adc82303eb5546ea3df12e2e541fa68a4fd7a633`,
 `414a48b9d976fa1aa08ecb597713af3f58cb22a4189356cc25fa50ef605d13ad`.
 
+**Taken — session three, full-frame native read cost.** Reduce lower
+buffered read calls and reuse the native filesystem's BLAKE3 batch path
+for ordinary clean block reads. Keep fresh full-frame/body authentication
+and the late-damage failure, neither retaining payloads nor changing the
+record format. Own the block read gate and shared verifier glue, not
+mounted policy, ZFS packaging, or native writes.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
