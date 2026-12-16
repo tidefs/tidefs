@@ -33,6 +33,7 @@ pub(crate) struct Member<'a> {
     pub(crate) inode: u64,
     pub(crate) birth: u64,
     pub(crate) bytes: &'a [u8],
+    start: usize,
 }
 
 fn owner(bytes: &[u8]) -> Option<(u64, u64)> {
@@ -60,12 +61,13 @@ fn owner(bytes: &[u8]) -> Option<(u64, u64)> {
     Some((inode, birth))
 }
 
-pub(crate) fn visit<E>(
-    bytes: &[u8],
+pub(crate) fn visit<'a, E>(
+    bytes: &'a [u8],
     invalid: impl Fn() -> E,
-    mut visit: impl FnMut(Member<'_>) -> Result<(), E>,
+    mut visit: impl FnMut(Member<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut rows = Rows::parse(bytes).ok_or_else(&invalid)?;
+    let page_len = bytes.len();
     let mut group = None;
     let mut previous = 0;
     for _ in 0..rows.count {
@@ -76,10 +78,61 @@ pub(crate) fn visit<E>(
             return Err(invalid());
         }
         previous = inode;
-        visit(Member { inode, birth, bytes })?;
+        let start = page_len - rows.tail.len() - bytes.len();
+        visit(Member { inode, birth, bytes, start })?;
     }
     if !rows.tail.is_empty() {
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Find one authenticated member, checking the framing of the whole page.
+#[allow(dead_code)]
+pub(crate) fn member(page: &[u8], target: u64) -> Option<Member<'_>> {
+    let mut matched = None;
+    visit(page, || (), |member| {
+        if member.inode == target {
+            matched = Some(member);
+        }
+        Ok(())
+    }).ok()?;
+    matched
+}
+
+pub(crate) struct Replacement<'a> {
+    prefix: &'a [u8],
+    size: [u8; 2],
+    row: &'a [u8],
+    suffix: &'a [u8],
+}
+
+impl Replacement<'_> {
+    #[allow(dead_code)]
+    pub(crate) fn pieces(&self) -> [&[u8]; 4] {
+        [self.prefix, &self.size, self.row, self.suffix]
+    }
+}
+
+/// The exact framing for a one-edge edit. The caller supplies the bounded
+/// output allocation. Siblings and the page header stay as read.
+#[allow(dead_code)]
+pub(crate) fn replacement<'a>(
+    page: &'a [u8],
+    target: u64,
+    after: &'a [u8],
+) -> Option<Replacement<'a>> {
+    let before = member(page, target)?;
+    let (inode, birth) = owner(after)?;
+    if inode != target || birth <= before.birth
+        || page.len() - before.bytes.len() + after.len() > MAX_BYTES
+    {
+        return None;
+    }
+    Some(Replacement {
+        prefix: &page[..before.start - 2],
+        size: (after.len() as u16).to_le_bytes(),
+        row: after,
+        suffix: &page[before.start + before.bytes.len()..],
+    })
 }

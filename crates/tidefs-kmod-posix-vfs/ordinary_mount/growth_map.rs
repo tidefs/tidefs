@@ -210,6 +210,27 @@ pub(super) fn visit_edge(
     })
 }
 
+/// A dense fold keeps the same number of manifest objects. Growth that
+/// would split the selected edge is not eligible for this planner.
+pub(super) fn replace_folded_edge(
+    edge: &[u8], transaction: u64, inode: u64, tx: u64, locator: u64,
+    generation: u64, data: &[u8],
+) -> Result<KVVec<u8>> {
+    use crate::extent_map_group_wire as group;
+    if !edge.starts_with(group::MAGIC) {
+        return Map::read_for_fold(edge, transaction)?.replace_dense(tx, locator, generation, data);
+    }
+    let member = group::member(edge, inode).ok_or_else(dirty)?;
+    let map = Map::read_for_fold(member.bytes, transaction)?;
+    let body = map.replace_dense(tx, locator, generation, data)?;
+    let replacement = group::replacement(edge, inode, &body).ok_or_else(unsupported)?;
+    let mut page = KVVec::new();
+    for bytes in replacement.pieces() {
+        page.extend_from_slice(bytes, GFP_KERNEL)?;
+    }
+    Ok(page)
+}
+
 pub(super) fn record(offset: u64, locator: u64, generation: u64, data: &[u8]) -> [u8; ENTRY] {
     let mut row = [0; ENTRY];
     set64(&mut row, 0, offset);
