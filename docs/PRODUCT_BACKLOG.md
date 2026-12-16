@@ -59627,58 +59627,19 @@ confirmed the original release after leader loss, both with the holder
 still running and by replaying its saved checkpoint after it was killed.
 Neither run duplicated the release, and both successors read exact bytes.
 
-**Taken — session three, stop clustered FUSE without detaching an unrelated mount.**
-Give namespace removal to the operator; let the signalled holder stop
-serving its exact FUSE channel without resolving any unmount pathname.
-Ordinary `umount` must still work while the holder is live. Check an
-idle moved mount with a replacement and a moved mount with an unresolved
-write on three Linux voters: preserve the replacement in both, confirm
-one exact idle return, and keep the unresolved grant pinned after restart.
-This does not claim automatic removal of a disconnected mount.
-
-**Open — clustered FUSE stop after a parent directory moves.** The
-[Linux reproduction](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
-left the intended mount attached and detached a replacement at the old
-pathname. Retire the exact mount without preventing ordinary `umount`.
-Keep the existing grant fencing rules.
-
-The [final-component symlink test](../validation/clustered-filesystem/README.md#preserve-the-mount-behind-a-symlink-on-stop)
-verified that direct Linux teardown now leaves an unrelated mount behind
-the symlink intact. The original, moved FUSE mount also remains attached.
-Exact grant return still succeeds. This does not address symlinks in parent
-components, non-symlink replacements, or helper-based teardown.
-
-The [direct Linux unmount refusal test](../validation/clustered-filesystem/README.md#preserve-the-mount-behind-a-symlink-on-stop)
-verified that TideFS reports the kernel error separately from grant return.
-An unread, full stderr pipe did not prevent the exact return. TideFS does
-not retry detach on this error.
-
-The [unresolved-overwrite test](../validation/clustered-filesystem/README.md#stop-a-moved-mount-with-an-unresolved-overwrite)
-also reproduced the wrong detach. The holder did not return its grant,
-and the successor was refused after all three voters restarted. The
-committed edit history and member bytes did not change.
-
-The [pathname reuse test](../validation/clustered-filesystem/README.md#reuse-the-pathname-during-native-fuse-cleanup)
-preserved the replacement after ordinary `umount`, but detached it after
-lazy unmount while a reference kept the old FUSE connection live. A
-failed forced unmount disconnected the device while leaving the original
-mount attached. Grant return succeeded in all three cases.
-
-Recording a mount ID without keeping a descriptor open preserved ordinary
-`umount`, but did not make shutdown safe: a cover inserted after the ID
-check was detached instead of the verified mount. Moving the verified
-mount by descriptor moved its cover too. A pinned working directory
-still detached the cover. One-way mount propagation removed an unrelated
-replacement after ordinary public unmount. No product change landed.
-
-A propagated placeholder did not fix the one-way propagation case. After
-ordinary public unmount, retiring the hidden original still detached a
-replacement on the placeholder. A private guard hid the propagated
-original at setup. Exact teardown remains open.
-
-The [native clustered FUSE operations guide](CLUSTERED_FILESYSTEM_OPERATIONS.md)
-describes ordinary unmount, the pathname reuse hazard, reservation status,
-and exact checkpoint replay. No mount or grant behavior changed.
+**Clustered FUSE stop no longer unmounts by pathname.** Stopping the
+holder closes the FUSE channel and does not ask Linux or `fusermount3`
+to detach anything. The [Linux moved-mount tests](../validation/clustered-filesystem/README.md#rename-the-parent-of-an-attached-mount-before-stopping)
+kept the replacement and its marker intact. An idle holder returned its
+exact grant and a successor read the same bytes. With an unresolved
+overwrite, the stopped holder kept its grant and voters fenced the
+successor after restart without changing the edit history or member bytes.
+Ordinary `umount` still works. If stop leaves a disconnected mount in
+the namespace, the [operator](CLUSTERED_FILESYSTEM_OPERATIONS.md) removes
+it at its verified location. Do not retry automatic pathname teardown:
+prior mount-ID checks, descriptor moves and propagation could still
+remove a cover or replacement, and a permanently pinned descriptor
+prevented ordinary `umount`.
 
 The [saved-return test](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return)
 confirmed the original release despite failed stdout. Working-output retries

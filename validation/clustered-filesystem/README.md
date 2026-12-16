@@ -2539,30 +2539,23 @@ passed. This test does not change or qualify mountpoint selection on teardown.
 
 ### Preserve non-UTF-8 mount paths on stop
 
-With a pure Linux CLI built without libfuse, add `--byte-mount-path` to
-`--mounted --unprivileged-holder UID` in a private Linux namespace. The
-fixture uses a pathname ending in byte `0xff` for the holder it stops
-with `SIGTERM`. On Linux `6.8.0-147-generic`, the old holder exited with
-status 0, but its original FUSE mount stayed attached. The fixed carrier
-passes the original bytes to the unmount helper. The fixture verifies
-that the mount is gone and that grant 2 returned at index 9. The successor
-reads the exact bytes, syncs the file and directory, and returns grant 3
-at index 12. Voter journals agree and member bytes stay unchanged.
+Add `--byte-mount-path` to `--mounted --unprivileged-holder UID`. The
+second holder mounts at a pathname ending in byte `0xff`. `SIGTERM`
+closes its channel without resolving that pathname for unmount. The
+mount remains visible with the same identity and returns `ENOTCONN`
+to the mounting user. The fixture verifies grant 2's return and the
+successor's exact read, file and directory `fsync`, and grant 3 return
+before removing the disconnected mount.
 
-This fixes pathname encoding, not mount identity after a move or replacement.
+### Check that stopping the writer does not invoke an unmount helper
 
-### Check an unmount helper failure after stopping the writer
-
-With a pure Linux CLI built without libfuse, add `--refuse-unmount-helper`
-to `--mounted --unprivileged-holder UID` in a private Linux namespace.
-The second holder mounts through real `fusermount3`. After `SIGTERM`, its
-helper exits 43 without unmounting. The old holder returned its grant and
-reported no cleanup error. The fixed holder reports the failed helper and
-its exit status while still returning grant 2 at index 9. Its original
-mount stays attached. A successor reads and syncs the exact bytes and
-returns grant 3 at index 12. The fixture then removes the original mount
-at its unchanged path. The diagnostic does not retry detach or change
-the grant return rules.
+Add `--refuse-unmount-helper` to `--mounted --unprivileged-holder UID`.
+The second holder mounts through real `fusermount3`. A test wrapper
+would record and refuse any request to unmount. `SIGTERM` does not
+invoke it. The original mount disconnects without detaching, the holder
+returns grant 2 at index 9, and the successor returns grant 3 at index
+12. The fixture then removes the original mount. The first holder uses
+ordinary `fusermount3 -u` while it is still serving as a control.
 
 ### Check a mount helper that sends no descriptor
 
@@ -2600,19 +2593,19 @@ the namespace mount is gone. This is a reproduction, not a cleanup fix.
 ### Stop an attached mount with SIGTERM
 
 Run `--mounted --signal-stop` to send `SIGTERM` to an idle writer.
-The holder stops accepting requests, tears down its FUSE session, and
-returns the grant. The test verifies the exact return in all three
-journals and reads the unchanged file through a successor mount. The
-old CLI exited on the signal and left the grant outstanding.
+The holder stops accepting requests, closes its FUSE channel, and
+returns the grant. The fixture checks that the original mount stays
+attached and disconnected before removing it with ordinary `umount`.
+It checks the exact return in all three journals and reads the unchanged
+file through a successor mount.
 
 Run `--mounted --stop-before-init` in a private mount and network
 namespace to pause after `mount(2)` succeeds but before the holder reads
-`/dev/fuse`. On Linux `6.8.0-147-generic`, the first poll reported both
-the stop descriptor and the FUSE device readable. The holder stopped
-without reading `FUSE_INIT`, detached the mount at its unchanged path,
-and returned grant 1 at index 6. All three journals agreed, with no edit.
-A successor read the exact bytes and returned its own grant. The test
-does not cover a moved mount or a reused pathname.
+`/dev/fuse`. The test checks that the stop descriptor and the FUSE device are both
+readable. The holder must stop without reading `FUSE_INIT`, disconnect
+the original mount, and return grant 1 at index 6. The fixture removes
+the disconnected mount and checks exact bytes and handback through a
+successor.
 
 The trial log SHA-256 was
 `28ff1005715945562244471bb55547ddccd734285bdb4367f5e292b31d57093c`.
@@ -2767,7 +2760,37 @@ updated bytes.
 
 #### Rename the parent of an attached mount before stopping
 
-In a private Linux mount namespace, renaming the parent directory
+Run in private Linux mount and network namespaces:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --replacement-on-stop
+```
+
+The fixture mounts a tmpfs with a marker at the writer's old pathname.
+`SIGTERM` leaves both mount identities in place and the tmpfs marker
+unchanged. Lookup at the moved original fails with `ENOTCONN`. All
+three voters record the same return for grant 1 at index 6. A successor
+reads the exact bytes and returns its grant using ordinary `umount`.
+The fixture removes only the original mount at its new location and
+checks the replacement and its marker again.
+
+On Linux `7.0.0-44-generic`, the optimized cluster CLI passed 12 tests
+on one VM running three voters. The matrix covered moved replacements,
+symlinks, a full stderr pipe, an unresolved overwrite, ordinary unmount
+and cold overwrite readback, unprivileged helper and lost channel,
+non-UTF-8 paths, and stops before init, during a read and during a
+dispatched write. The binary SHA-256 was
+`88b864229f8b70624b98d388564c07e9f8eb297cb09ddce6e8489c9ce16b6766`;
+the combined log SHA-256 was
+`b50c0520956dc323f28085552daab86491fed54aca816e7e9dc907e5ce819dfb`.
+Rocq checked `FilesystemMount.native_channel_stop_preserves_namespace`,
+`native_channel_stop_preserves_return_gate`, and
+`pending_channel_stop_cannot_return`. Linux disconnection on last close
+is a trusted boundary that the mounted tests exercise, not a proof of
+the kernel. These tests are not physical power-cut or performance results.
+
+Before channel-only stop, in a private Linux mount namespace, renaming the parent directory
 preserved the live FUSE mount ID at the new path. After `SIGTERM`,
 the holder exited successfully and returned grant 1 at index 6, but
 the moved FUSE mount remained in the mount table. When a distinct
@@ -2821,24 +2844,15 @@ Matrix SHA-256: `8616fa3eec143af4014f7fc43d773e766e8c9dccac5e5d551af5a67f8b61083
 
 #### Preserve the mount behind a symlink on stop
 
-With a pure Linux CLI built without libfuse, run `--mounted --symlink-on-stop`
-in a private Linux mount and network namespace. The fixture moves the
-parent of an attached FUSE mount and replaces its old mountpoint with a
-symlink to an unrelated tmpfs. On Linux `6.8.0-147-generic`, the old carrier
-followed the symlink and detached the tmpfs. With `UMOUNT_NOFOLLOW`, direct
-teardown preserves the tmpfs and its marker bytes. The moved FUSE mount
-remains attached. The holder returns grant 1 at index 6, and a successor
-reads the exact bytes and returns its own grant without changing the members.
+Run `--mounted --symlink-on-stop` in private Linux mount and network
+namespaces. A symlink at the old mountpoint points at an unrelated tmpfs.
+The fixture checks the same namespace, grant, and successor behavior as
+`--replacement-on-stop`. Add `--symlink-stop-full-stderr` to check that
+an unread full pipe stays full and blocking without delaying return.
 
-The flag affects only the final pathname component of the direct Linux
-unmount call. It does not give the carrier an exact mount selector or
-change how the unprivileged helper detaches a mount.
-
-TideFS reports the filename and kernel error when direct unmount fails.
-Add `--symlink-stop-full-stderr` to repeat the run with an unread, full
-stderr pipe. The diagnostic can be dropped, but the holder still returns
-the exact grant, and the successor reads the same bytes. The fixture
-checks that the pipe contents and blocking mode do not change.
+An earlier pure Linux build followed the symlink; `UMOUNT_NOFOLLOW`
+blocked only a final-component symlink. The clustered holder now avoids
+pathname-based unmount, including the unprivileged helper fallback.
 
 #### Stop a moved mount with an unresolved overwrite
 
@@ -2850,26 +2864,21 @@ sudo unshare -mn --propagation private python3 validation/clustered-filesystem/v
 ```
 
 The fixture loses the reply to a committed overwrite, renames the parent
-of the live mount, and installs a tmpfs at the old path. On Linux
-`6.8.0-147-generic`, `SIGTERM` detached the tmpfs and left the original
-FUSE mount attached at the moved path. The holder exited with an unresolved
-edit and did not return its grant.
+of the live mount, and installs a tmpfs at the old path. `SIGTERM` leaves
+the tmpfs and its marker intact. The original mount stays attached at the
+new path but rejects lookup with `ENOTCONN`. The holder exits with an
+unresolved edit and does not return the grant.
 
-After all three voters restarted, the successor was refused on the original
-grant. The only new journal command was the refused acquisition. All three
-voters kept the exact edit history and member bytes. The unchanged-path
-control also refused the successor. This checks grant fencing, not safe
-mount cleanup.
-
-| Trial log | SHA-256 |
-| --- | --- |
-| Moved mount | `8d61f9bad91c9c8406f50d6fb59fcc60e5650f3644f73125a6074f2be39e4bb5` |
-| Unchanged path | `e883c69542f3b2eb0d6cb120eebbaf5cfce33122b01bd4c35ee93124fcd648f3` |
+After all three voters restart, the successor is refused on the original
+grant. The only new journal command is the refused acquisition. All
+three voters keep the exact edit history and member bytes. The earlier
+Linux `6.8.0-147-generic` carrier preserved this grant fence but detached
+the tmpfs at the old path instead.
 
 #### Reuse the pathname during native FUSE cleanup
 
-On Linux `6.8.0-147-generic`, a test paused the holder just before its
-cleanup poll on `/dev/fuse`. The gate ran the real poll after the test
+Before channel-only stop, a test on Linux `6.8.0-147-generic` paused
+the holder just before its cleanup poll on `/dev/fuse`. The gate ran the real poll after the test
 had finished its mount changes.
 
 | Case | Device poll | What remained attached after the holder exited |

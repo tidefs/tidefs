@@ -237,7 +237,7 @@ def main():
     p.add_argument('--lose-mount-channel', action='store_true',
                    help='drop the first real helper reply after attachment (pure FUSE CLI only)')
     p.add_argument('--refuse-unmount-helper', action='store_true',
-                   help='fail the unprivileged SIGTERM holder detach helper (pure FUSE CLI only)')
+                   help='reject and record any attempt to call the unprivileged detach helper on SIGTERM')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
@@ -331,8 +331,11 @@ def main():
                    help='refuse a missing or incorrect FUSE device before acquiring a writer')
     p.add_argument('--mount-identity-preflight', action='store_true',
                    help='refuse an unavailable mount identity before acquiring a writer')
-    p.add_argument('--symlink-on-stop', action='store_true',
-                   help='replace a moved mount’s old name with a symlink (pure FUSE CLI only)')
+    stop_target = p.add_mutually_exclusive_group()
+    stop_target.add_argument('--symlink-on-stop', action='store_true',
+                             help='put a symlink to another mount at the moved holder’s old path')
+    stop_target.add_argument('--replacement-on-stop', action='store_true',
+                             help='mount an unrelated filesystem at the moved holder’s old path')
     p.add_argument('--symlink-stop-full-stderr', action='store_true',
                    help='require symlink-on-stop handback with an unread, full stderr pipe')
     p.add_argument('--observe-window', action='store_true',
@@ -380,11 +383,12 @@ def main():
     args = p.parse_args()
     if args.symlink_stop_full_stderr and not args.symlink_on_stop:
         p.error('--symlink-stop-full-stderr requires --symlink-on-stop')
-    if args.symlink_on_stop:
+    if args.symlink_on_stop or args.replacement_on_stop:
+        mode = '--symlink-on-stop' if args.symlink_on_stop else '--replacement-on-stop'
         flags = ['--symlink-stop-full-stderr'] if args.symlink_stop_full_stderr else []
-        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--symlink-on-stop', *flags])
+        standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', mode, *flags])
         if args != standalone:
-            p.error('--symlink-on-stop requires its own --mounted run')
+            p.error(f'{mode} requires its own --mounted run')
     if args.mount_identity_preflight:
         standalone = p.parse_args([str(args.cli), str(args.work), '--mounted', '--mount-identity-preflight'])
         if args != standalone:
@@ -1516,7 +1520,7 @@ def main():
 
     def mount_cmd(number):
         parent = args.work
-        if (args.move_pending_mount or args.symlink_on_stop) and number == 1:
+        if (args.move_pending_mount or args.symlink_on_stop or args.replacement_on_stop) and number == 1:
             parent = args.work / 'original-parent'
             parent.mkdir(exist_ok=True)
         target = parent / f'cluster-mount-{number}'
@@ -1536,6 +1540,25 @@ def main():
         fields, = matches
         at = fields.index(b'-')
         return (fields[0], fields[2], *fields[at + 1:at + 3])
+
+    def require_disconnected(target, identity, persona=None):
+        require(identity is not None and identity[2].startswith(b'fuse')
+                and mount_identity(target) == identity, 'stopped holder changed the original FUSE mount')
+        if persona is None:
+            fail_with(errno.ENOTCONN, lambda: os.stat(target / 'source'),
+                      'stopped FUSE channel did not reject lookup with ENOTCONN')
+        else:
+            # Without allow_other, the fixture's root identity cannot probe
+            # an unprivileged mount: Linux rejects it before checking the channel.
+            sp.run([sys.executable, '-B', '-c', '''
+import errno, os, sys
+try:
+    os.stat(sys.argv[1])
+except OSError as error:
+    assert error.errno == errno.ENOTCONN, error
+else:
+    raise RuntimeError('disconnected mount still serves lookups')
+''', target / 'source'], check=True, timeout=5, **persona)
 
     def check_size_warning(log, expected=None):
         warnings = [line for line in log.read_text().splitlines()
@@ -1677,14 +1700,18 @@ sys.exit(42)
                     shim = bin_dir / 'fusermount3'
                     shim.write_text('''#!/usr/bin/python3
 import os, sys
-if sys.argv[1:4] == ['-u', '-q', '-z']:
+if '-u' in sys.argv[1:]:
+    with open(os.environ['TIDEFS_TEST_UNMOUNT_ATTEMPT'], 'w'):
+        pass
     sys.exit(43)
 helper = os.environ['TIDEFS_TEST_REAL_MOUNT_HELPER']
 os.execv(helper, [helper, *sys.argv[1:]])
 ''')
                     shim.chmod(0o755)
+                    attempt = state / 'unmount-attempt'
                     env = dict(os.environ, PATH=f'{bin_dir.resolve()}:{os.environ["PATH"]}',
-                               TIDEFS_TEST_REAL_MOUNT_HELPER=str(helper.resolve(strict=True)))
+                               TIDEFS_TEST_REAL_MOUNT_HELPER=str(helper.resolve(strict=True)),
+                               TIDEFS_TEST_UNMOUNT_ATTEMPT=str(attempt))
                 with mount_log.open('wb') as out:
                     holder = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env, **persona)
                 mounted.append((target, holder, mount_log))
@@ -1700,16 +1727,7 @@ os.execv(helper, [helper, *sys.argv[1:]])
                         require(identity is not None and identity[2:] == (b'fuse', b'tidefs-cluster'),
                                 f'helper did not leave the original FUSE mount attached: {identity!r}')
                         stranded = target, identity
-                        probe = '''
-import errno, os, sys
-try:
-    os.stat(sys.argv[1] + '/source')
-except OSError as error:
-    assert error.errno == errno.ENOTCONN, error
-else:
-    raise RuntimeError('disconnected mount still serves lookups')
-'''
-                        sp.run([sys.executable, '-B', '-c', probe, target], check=True, timeout=5, **persona)
+                        require_disconnected(target, identity, persona)
                     else:
                         require(identity is None, 'silent helper unexpectedly attached a mount')
                 else:
@@ -1734,9 +1752,7 @@ finally:
 '''
                     sp.run([sys.executable, '-B', '-c', read_sync, target, DATA.hex()],
                            check=True, timeout=10, **persona)
-                    identity = mount_identity(target) if refuse_unmount else None
-                    if refuse_unmount:
-                        require(identity is not None, 'fixture did not observe the original mount')
+                    identity = mount_identity(target) if action == 'signal' else None
                     if action == 'signal':
                         holder.terminate()
                     else:
@@ -1746,8 +1762,12 @@ finally:
                     require(status == 0 and remaining == identity,
                             f'unprivileged mount exit {status}, expected remaining mount {identity!r}, '
                             f'got {remaining!r}: {mount_log.read_text()}')
-                    if refuse_unmount:
-                        stranded = target, identity
+                    if action == 'signal':
+                        require_disconnected(target, identity, persona)
+                        if args.lose_mount_channel:
+                            sp.run(['umount', '-c', target], check=True, timeout=5)
+                        else:
+                            stranded = target, identity
                 leader, _ = current_leader()
                 rows = tuple(journal_commands(journal(leader), committed_only=True))
                 require(rows[:-3] == baseline and [p[:6] for _, _, p in rows[-3:]] ==
@@ -1770,10 +1790,8 @@ finally:
                     outcome = 'disconnected mount still attached' if stranded else 'no attachment'
                     print(f'silent helper exit 42: {outcome}, grant {number} returned at {rows[-1][1]}', flush=True)
                 elif refuse_unmount:
-                    message = mount_log.read_text()
-                    require('FUSE unmount helper failed for ' in message and 'fusermount3: exit status: 43' in message,
-                            f'missing unmount helper failure after exact grant return: {message}')
-                    print(f'unmount helper exit 43 reported; original mount still attached, '
+                    require(not attempt.exists(), 'signal attempted to invoke the unmount helper')
+                    print(f'no unmount helper invoked; original mount disconnected, '
                           f'grant {number} returned at {rows[-1][1]}', flush=True)
                 else:
                     description = 'signal at a non-UTF-8 path' if args.byte_mount_path and number == 2 else action
@@ -1909,6 +1927,7 @@ finally:
                 target, proc, log = first = start_mount(1, env=env)
                 mounted.append(first)
                 require((target / 'source').read_bytes() == DATA, 'first holder read different bytes')
+            identity = None if args.stop_during_setup else mount_identity(target)
             expected = DATA
             edit = ()
             if args.stop_during_edit:
@@ -1934,7 +1953,7 @@ finally:
                         require(writing.result(timeout=5) == len(patch), 'dispatched write did not finish during stop')
                     require(proc.wait(timeout=30) == 0, f'holder did not return after the write: {log.read_text()}')
                 finally:
-                    # The stop retires the attachment while this fd is open.
+                    # The stop closes the channel while this fd is open.
                     try:
                         os.close(fd)
                     except OSError as exc:
@@ -2078,8 +2097,8 @@ finally:
                             except TimeoutError:
                                 raise RuntimeError(f'mounted {operation} kept waiting after SIGTERM') from None
                             require(result == (-1, errno.EINTR), f'wrong mounted stop result: {result}')
-                            require(proc.wait(timeout=2) == 0 and not target.is_mount(),
-                                    f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
+                            require(proc.wait(timeout=2) == 0,
+                                    f'SIGTERM did not stop the holder and return its grant: {log.read_text()}')
                         finally:
                             hold.resume.set()
                             cutting.clear()
@@ -2128,8 +2147,8 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                             result = proc.wait(timeout=2)
                         except sp.TimeoutExpired:
                             raise RuntimeError('holder stayed in an empty FUSE receive after SIGTERM') from None
-                        require(result == 0 and not target.is_mount(),
-                                f'holder did not detach and return its grant: {log.read_text()}')
+                        require(result == 0,
+                                f'holder did not stop and return its grant: {log.read_text()}')
                     finally:
                         if caller.poll() is None:
                             resume.touch(exist_ok=True)
@@ -2149,8 +2168,8 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                     proc.terminate()
                 finally:
                     resume.touch(exist_ok=True)
-                require(proc.wait(timeout=15) == 0 and mount_identity(target) is None,
-                        f'holder did not detach and return before FUSE_INIT: {log.read_text()}')
+                require(proc.wait(timeout=15) == 0,
+                        f'holder did not stop and return before FUSE_INIT: {log.read_text()}')
                 require('FUSE device and stop descriptor both readable before first receive' in log.read_text(),
                         'missing simultaneous FUSE and stop readiness')
                 print('SIGTERM took priority over queued FUSE_INIT at the attached mount', flush=True)
@@ -2171,8 +2190,11 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 if not args.stop_during_edit:
                     proc.terminate()
-                require(proc.wait(timeout=30) == 0 and not target.is_mount(),
-                        f'SIGTERM did not stop the mount and return its grant: {log.read_text()}')
+                require(proc.wait(timeout=30) == 0,
+                        f'SIGTERM did not stop the holder and return its grant: {log.read_text()}')
+            if not args.stop_during_setup:
+                require_disconnected(target, identity)
+                sp.run(['umount', '-c', target], check=True, timeout=5)
             wait_for(lambda: all(any(cmd.startswith(b'TDLG\x01\x06') for _, _, cmd in
                                      journal_commands(journal(i), committed_only=True)) for i in SLOTS),
                      'missing grant return after SIGTERM')
@@ -2207,9 +2229,9 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 print(f'SIGTERM finished the dispatched write at index {edit[0][0]} before teardown', flush=True)
             print(f'SIGTERM returned grant 1 at index {rows[-1][1]}; successor read exact bytes', flush=True)
             return
-        if args.symlink_on_stop:
+        if args.symlink_on_stop or args.replacement_on_stop:
             require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
-                    'symlink stop test needs a private mount namespace')
+                    'moved-mount stop test needs a private mount namespace')
             leader, _ = current_leader()
             baseline = tuple(journal_commands(journal(leader), committed_only=True))
             saved = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
@@ -2228,23 +2250,25 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                     'original mount did not serve the expected bytes')
             moved_parent = target.parent.with_name('moved-parent')
             moved = moved_parent / target.name
-            other = args.work / 'unrelated-mount'
-            other.mkdir()
+            other = args.work / 'unrelated-mount' if args.symlink_on_stop else target
             try:
                 target.parent.rename(moved_parent)
                 require(mount_identity(moved) == old_identity, 'rename changed the FUSE mount')
                 target.parent.mkdir()
-                sp.run(['mount', '-t', 'tmpfs', 'stop-symlink-control', other], check=True, timeout=5)
+                other.mkdir()
+                sp.run(['mount', '-t', 'tmpfs', 'stop-replacement', other], check=True, timeout=5)
                 other_identity = mount_identity(other)
-                require(other_identity is not None, 'fixture did not attach the unrelated mount')
+                require(other_identity is not None and other_identity[2:] == (b'tmpfs', b'stop-replacement'),
+                        'fixture did not attach the unrelated mount')
                 marker = other / 'marker'
                 marker.write_bytes(b'unrelated bytes')
-                target.symlink_to(other, target_is_directory=True)
+                if args.symlink_on_stop:
+                    target.symlink_to(other, target_is_directory=True)
                 holder.terminate()
                 require(holder.wait(timeout=15) == 0, f'holder did not return after stop: {log.read_text()}')
-                require(mount_identity(moved) == old_identity, 'stop changed the moved mount')
+                require_disconnected(moved, old_identity)
                 require(mount_identity(other) == other_identity and marker.read_bytes() == b'unrelated bytes',
-                        'stop followed the symlink and detached the unrelated mount')
+                        'stop detached or changed the unrelated mount')
                 leader, _ = current_leader()
                 rows = tuple(journal_commands(journal(leader), committed_only=True))
                 token = bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
@@ -2255,16 +2279,12 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                          'voters did not settle on the return')
                 for i in SLOTS:
                     check_retry_commands(journal(i), rows)
-                if stderr is None:
-                    message = log.read_text()
-                    require('FUSE direct unmount failed for ' in message and '(os error 22)' in message,
-                            f'missing direct unmount refusal after exact grant return: {message!r}')
-                    print('direct unmount refusal reported', flush=True)
-                else:
+                if stderr is not None:
                     require(os.get_blocking(stderr), 'holder changed inherited stderr flags')
                     require(os.read(reader, capacity) == bytes(capacity), 'holder changed full stderr pipe')
-                    print('direct unmount refusal did not block on full stderr', flush=True)
-                print(f'symlink target and moved mount preserved; grant 1 returned at {rows[-1][1]}', flush=True)
+                    print('full stderr pipe unchanged', flush=True)
+                print(f'replacement preserved and original disconnected; grant 1 returned at {rows[-1][1]}',
+                      flush=True)
                 successor = start_mount(2)
                 mounted.append(successor)
                 require((successor[0] / 'source').read_bytes() == DATA, 'successor read different bytes')
@@ -2273,7 +2293,10 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 require(all(fingerprint(seeded[i][1][0]) == saved[i] for i in SLOTS), 'stop changed a member')
                 require(mount_identity(moved) == old_identity and mount_identity(other) == other_identity,
                         'successor changed a stopped mount')
-                print('successor read exact bytes and returned its grant', flush=True)
+                sp.run(['umount', '-c', moved], check=True, timeout=5)
+                require(mount_identity(moved) is None and mount_identity(other) == other_identity
+                        and marker.read_bytes() == b'unrelated bytes', 'operator removed the wrong mount')
+                print('successor read exact bytes; operator removed only the original mount', flush=True)
             finally:
                 if target.is_symlink():
                     target.unlink()
@@ -3475,6 +3498,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                     check_retry_commands(journal(slot), baseline)
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     hold.resume.clear()
+                    identity = mount_identity(mount)
                     synced = pool.submit(sync_once)
                     try:
                         slot, size = hold.pause_result.get(timeout=3)
@@ -3482,12 +3506,13 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                                 'did not hold the final observation reply from the leader')
                         client.terminate()
                         require(synced.result(timeout=1.5) == (-1, errno.EINTR), 'fsync did not return EINTR')
-                        require(client.wait(timeout=2) == 0 and not mount.is_mount(),
-                                f'holder did not detach and return its grant: {log.read_text()}')
+                        require(client.wait(timeout=2) == 0,
+                                f'holder did not stop and return its grant: {log.read_text()}')
+                        require_disconnected(mount, identity)
                     finally:
                         hold.resume.set()
                 # The sync used a live descriptor. Its close can reach the
-                # disconnected FUSE device after the holder has detached.
+                # disconnected FUSE device after the holder stops.
                 try:
                     opened.close()
                 except OSError as error:
@@ -4226,18 +4251,19 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         marker = mount / 'marker'
                         marker.write_bytes(b'local replacement')
                     if args.signal_stop:
+                        if not args.move_pending_mount:
+                            old_mount = mount_identity(mount)
                         client.terminate()
                     else:
                         sp.run(['umount', mount], timeout=10, check=True)
                     require(client.wait(timeout=15) == 1, 'unresolved mount did not stop with status 1')
                     if args.move_pending_mount:
-                        moved_after, replacement_after = mount_identity(moved), mount_identity(mount)
-                        require(moved_after in (None, old_mount) and replacement_after in (None, replacement),
-                                'unexpected mount at a fixture path after shutdown')
-                        if replacement_after is not None:
-                            require(marker.read_bytes() == b'local replacement', 'replacement contents changed')
-                        print(f'moved FUSE still attached: {moved_after == old_mount}; '
-                              f'replacement preserved: {replacement_after == replacement}', flush=True)
+                        require_disconnected(moved, old_mount)
+                        require(mount_identity(mount) == replacement and marker.read_bytes() == b'local replacement',
+                                'pending stop detached or changed the replacement')
+                        print('replacement preserved and original disconnected with an unresolved edit', flush=True)
+                    elif args.signal_stop:
+                        require_disconnected(mount, old_mount)
                     else:
                         require(not mount.is_mount(), 'unresolved mount remained attached')
                     edit = 'rename' if rename else 'resize' if args.resize else 'overwrite'
@@ -4740,7 +4766,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
                       or args.observe_stream or interruptions or request_cut or args.mount_election)
             if ((report and client.poll() is None)
-                    or (mount_identity(mount) is not None if args.lose_mount_channel else mount.is_mount())):
+                    or mount_identity(mount) is not None):
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:
                 try:
