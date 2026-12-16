@@ -202,6 +202,24 @@ existing cuts. Add cuts on both sides of selection and an uncertain barrier
 before qualifying read continuity across that selection boundary. Keep the
 raw-device path and full production/release gate unqualified until tested.
 
+#### Near-full refusal must leave an exact readable view
+
+A complete receipt count does not prove that the filesystem can finish
+reconciliation. The small-media fixture found `ENOSPC` before topology
+selection even though every rebuild receipt verified. The same mount
+returned `EIO`; a fresh survivor import recovered the acknowledged live and
+snapshot bytes and the same pending replacement GUID.
+
+The mounted preparation must fund receipt work and the full root closure
+on each required member, including live, retained and fallback roots and
+publication overhead. Capacity must be measured against the actual append
+window and retained allocations, not free bytes from `statvfs`. If full
+funding is not possible, refuse without orphaning the still-selected read
+view. Selection uncertainty is different from a known preflight shortfall:
+keep the reopen fence for the former. Do not equate exact recovery after
+export with continuity on the present mount. Compare the smallest passing
+layout with the measured refusal and a larger, otherwise identical pool.
+
 ## Stop, cancellation, and ownership return
 
 - **Mounted export.** `request_shutdown` holds the unmount/secondary inventory

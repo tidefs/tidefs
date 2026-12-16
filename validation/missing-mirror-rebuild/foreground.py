@@ -28,6 +28,8 @@ p.add_argument('--private-copy-refusal', choices=('swap', 'sync-error'),
 p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root'),
                help='hold a verified survivor fsync by its owner stack (requires ELF symbols)')
 p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
+p.add_argument('--near-full', action='store_true',
+               help='exercise read continuity through a capacity refusal on small members')
 p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
 a = p.parse_args()
 if sum(bool(arm) for arm in (a.hold, a.hold_scan, a.hold_authority)) > 1:
@@ -38,6 +40,8 @@ if a.require_progress and not (a.hold or a.hold_scan or a.hold_authority):
     p.error('--require-progress requires a held phase')
 if a.private_copy_refusal and not a.hold:
     p.error('--private-copy-refusal requires --hold')
+if a.near_full and (a.hold or a.hold_scan or a.hold_authority):
+    p.error('--near-full is a separate capacity test')
 a.hold = a.hold or a.hold_scan or a.hold_authority is not None
 if not __debug__:
     p.error('run without -O: assertions perform and verify real I/O')
@@ -68,6 +72,7 @@ assert os.geteuid() == 0 and not os.getenv('LD_PRELOAD')
 DATA = hashlib.shake_256(b'tidefs-rebuild-load-live-v1').digest(8 * 2**20)
 OLD = hashlib.shake_256(b'tidefs-rebuild-load-snapshot-v1').digest(len(DATA))
 NEW = hashlib.shake_256(b'tidefs-rebuild-load-resumed-v1').digest(8192)
+MEMBER_BYTES = (17792 if a.near_full else 128 * 1024) * 1024
 PERIOD = 2_000_000  # 500 offered reads/s; do not skip missed arrivals.
 ENV = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 
@@ -84,7 +89,7 @@ def measure(idx, loaded):
         original, survivor, replacement = [row / n for n in ('original', 'survivor', 'replacement')]
         for path in (original, survivor, replacement):
             with path.open('xb') as f:
-                f.truncate(128 * 2**20)
+                f.truncate(MEMBER_BYTES)
         pool = 'rebuildload' + secrets.token_hex(5)
         owner = None
         worker = None
@@ -215,6 +220,11 @@ def measure(idx, loaded):
             sync_write('payload', OLD, 'xb')
             ctl('snapshot', 'create', pool+'@retained')
             sync_write('payload', DATA, 'wb')
+            if a.near_full:
+                fs = os.statvfs(mnt)
+                avail = fs.f_frsize * fs.f_bavail
+                assert avail <= 128 * 1024, (avail, fs)
+                print(f'near-full seed: {avail} mounted bytes available', flush=True)
             devices = json.loads(ctl('device', 'status', pool, '--json'))['members']
             known = {Path(d['runtime_locator']).resolve(): d['device_guid'] for d in devices}
             assert set(known) == {original, survivor}, devices
@@ -284,7 +294,7 @@ def measure(idx, loaded):
                             displaced = row / 'displaced'
                             replacement.rename(displaced)
                             with replacement.open('xb') as f:
-                                f.truncate(128 * 2**20)
+                                f.truncate(MEMBER_BYTES)
                     finally:
                         hold_released = now()
                         assert release_file.write(b'R') == 1
@@ -293,6 +303,33 @@ def measure(idx, loaded):
             stop.set()
             with run_log.open('a') as f:
                 print(request[1:], rebuild.returncode, stdout, stderr, sep='\n', file=f)
+            if a.near_full and rebuild.returncode != 0:
+                result = json.loads(stdout)
+                assert 'no space left on device' in result['error'], result
+                assert result['status'] == 'refused' and result['namespace_read_only']
+                assert not result['topology_committed'] and not result['ok'], result
+                worker.join(20)
+                assert not worker.is_alive()
+                same_mount_error = None
+                try:
+                    assert (mnt/'payload').read_bytes() == DATA
+                except OSError as e:
+                    same_mount_error = errno.errorcode.get(e.errno, str(e.errno))
+                assert not (mnt/'forbidden').exists()
+                print('same mount after space refusal:', same_mount_error or 'exact bytes', flush=True)
+                export()
+                mount((survivor,), '--read-only', '--rebuild-only')
+                assert (mnt/'payload').read_bytes() == DATA
+                evidence = json.loads(ctl('device','status',pool,'--json')).get('replacement')
+                if evidence is not None:
+                    assert not evidence['complete'] and evidence['new_device_guid'] == result['new_device_guid']
+                ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')
+                assert (row/'retained').read_bytes() == OLD
+                print('cold survivor recovered exact live and retained bytes', flush=True)
+                export()
+                assert same_mount_error is None and not failure, (
+                    'capacity refusal interrupted exact reads', same_mount_error, failure)
+                return
             if a.swap_candidate:
                 assert rebuild.returncode != 0 and 'lost its exact recovery binding' in stdout + stderr, (stdout, stderr)
                 worker.join(20)
@@ -320,7 +357,7 @@ def measure(idx, loaded):
                 if a.private_copy_refusal == 'swap':
                     with replacement.open('rb') as f:
                         blank = hashlib.file_digest(f, 'sha256').digest()
-                    assert blank == hashlib.sha256(bytes(128 * 2**20)).digest()
+                    assert blank == hashlib.sha256(bytes(MEMBER_BYTES)).digest()
                     assert media_digest(displaced) == candidate_image
                     displaced.replace(replacement)
                 else:
@@ -369,7 +406,7 @@ def measure(idx, loaded):
                          held_authority_phase=a.hold_authority, fresh_read_ns=next(iter(fresh_read), None),
                          direct_reads=a.direct_reads,
                          seed_live_bytes=len(DATA), seed_retained_bytes=len(OLD),
-                         nominal_member_bytes=128 * 2**20,
+                         nominal_member_bytes=MEMBER_BYTES,
                          live_sha256=hashlib.sha256(DATA).hexdigest(),
                          snapshot_sha256=hashlib.sha256(OLD).hexdigest())
             (a.log / f'{idx}.json').write_text(json.dumps(stats)+'\n')
@@ -399,5 +436,5 @@ def measure(idx, loaded):
             assert not mounted() and (worker is None or not worker.is_alive())
 
 
-for idx, loaded in enumerate((True,) if a.hold else (False, True, True, False, False, True)):
+for idx, loaded in enumerate((True,) if a.hold or a.near_full else (False, True, True, False, False, True)):
     measure(idx, loaded)

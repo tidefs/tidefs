@@ -122,6 +122,24 @@ adds overhead and is not a performance result. See
 `rebuild-development.T0RES6/rebuild-authority-direct.checks.sha256`,
 SHA-256 `e351d92546bd7121c691d84de34d3b1d47110791da1c36e147d82e1324eba718`.
 
+Run `foreground.py` with `--near-full --direct-reads` to exercise read
+continuity through tight capacity. The 17,792 KiB members keep an 8 MiB live
+file and a distinct 8 MiB retained snapshot. At 77,824 mounted bytes
+available, the CLI refused with `ENOSPC` after verifying every rebuild
+receipt but before committing topology. In both `c1ec42301` and
+`15c0d71e3` development builds the same mount then returned `EIO`; after
+export, a fresh survivor mount recovered the exact live and retained files
+and the pending replacement GUID. The test rejects that live `EIO` even
+when cold recovery passes. A capacity refusal may pass only if reads stay
+exact and the no-commit and cold-recovery checks pass.
+
+In the same geometric sweep, 17,920 KiB allowed the topology to commit
+but not the first new file write; 18,048 KiB completed the rebuild and
+verified that write through a cold import. These are fixture thresholds,
+not minimum supported capacities. `rebuild-headroom.checks.sha256` under
+`rebuild-development.T0RES6` has SHA-256
+`b9453ca6c52ec250a4ed64f7678c7e2b8f91af9c9228ec3c3a5920c3cfdd5a59`.
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single

@@ -36700,8 +36700,12 @@ held receipt sync, live-root reconciliation and fallback rotation, versus
 125 during the payload-sync control. The publication experiment must keep
 the authenticated predecessor available to a fresh open without cloning the
 Pool or widening read authority. Namespace writes stay refused until
-writable reimport. Raw block copy, near-full and matched-reference
-measurements remain open.
+writable reimport. Near-full FUSE now reproduces a separate recovery
+failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
+on the still-mounted live file. A fresh survivor recovered the exact live
+and retained bytes. Fund publication before modifying selected authority,
+and prove safe refusal and recovery on small media before returning to
+latency tuning. Raw block copy and matched-reference measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix
