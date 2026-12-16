@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Measure service during a read-only missing-mirror rebuild, not parity."""
 import argparse
+from contextlib import ExitStack
 import errno
 import hashlib
 import json
@@ -30,6 +31,10 @@ p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-r
 p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
 p.add_argument('--near-full', action='store_true',
                help='exercise read continuity through a capacity refusal on small members')
+p.add_argument('--member-kib', type=int, help='override the disposable member size for a capacity test')
+p.add_argument('--loop-members', action='store_true', help='use disposable Linux loop devices for a capacity test')
+p.add_argument('--capacity-expect', choices=('refusal', 'success', 'intact'),
+               help='require rebuild refusal, writable successor, or matched writable mirror without rebuild')
 p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
 a = p.parse_args()
 if sum(bool(arm) for arm in (a.hold, a.hold_scan, a.hold_authority)) > 1:
@@ -42,6 +47,10 @@ if a.private_copy_refusal and not a.hold:
     p.error('--private-copy-refusal requires --hold')
 if a.near_full and (a.hold or a.hold_scan or a.hold_authority):
     p.error('--near-full is a separate capacity test')
+if (a.loop_members or a.member_kib is not None or a.capacity_expect) and not a.near_full:
+    p.error('capacity options require --near-full')
+if a.member_kib is not None and not 16384 <= a.member_kib <= 131072:
+    p.error('--member-kib must be between 16384 and 131072')
 a.hold = a.hold or a.hold_scan or a.hold_authority is not None
 if not __debug__:
     p.error('run without -O: assertions perform and verify real I/O')
@@ -72,7 +81,7 @@ assert os.geteuid() == 0 and not os.getenv('LD_PRELOAD')
 DATA = hashlib.shake_256(b'tidefs-rebuild-load-live-v1').digest(8 * 2**20)
 OLD = hashlib.shake_256(b'tidefs-rebuild-load-snapshot-v1').digest(len(DATA))
 NEW = hashlib.shake_256(b'tidefs-rebuild-load-resumed-v1').digest(8192)
-MEMBER_BYTES = (17792 if a.near_full else 128 * 1024) * 1024
+MEMBER_BYTES = (a.member_kib or (17792 if a.near_full else 128 * 1024)) * 1024
 PERIOD = 2_000_000  # 500 offered reads/s; do not skip missed arrivals.
 ENV = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 
@@ -82,7 +91,7 @@ def now():
 
 
 def measure(idx, loaded):
-    with tempfile.TemporaryDirectory(prefix='rebuild-', dir=a.scratch) as root:
+    with tempfile.TemporaryDirectory(prefix='rebuild-', dir=a.scratch) as root, ExitStack() as devices:
         row = Path(root)
         mnt = row / 'mounted'
         mnt.mkdir()
@@ -90,6 +99,17 @@ def measure(idx, loaded):
         for path in (original, survivor, replacement):
             with path.open('xb') as f:
                 f.truncate(MEMBER_BYTES)
+        if a.loop_members:
+            def attach(path):
+                device = Path(sp.check_output(['losetup', '--find', '--show', path], text=True, timeout=15).strip())
+                devices.callback(sp.run, ['losetup', '-d', device], check=True, timeout=15)
+                assert device.is_block_device(), device
+                assert int(sp.check_output(['blockdev', '--getsize64', device], text=True, timeout=15)) == MEMBER_BYTES
+                return device
+
+            original, survivor, replacement = (attach(path) for path in (original, survivor, replacement))
+            sp.run(['udevadm', 'settle'], check=True, timeout=30)
+            print('raw member KiB:', MEMBER_BYTES // 1024, '; loop paths:', original, survivor, replacement, flush=True)
         pool = 'rebuildload' + secrets.token_hex(5)
         owner = None
         worker = None
@@ -214,7 +234,8 @@ def measure(idx, loaded):
                 ready.set()
 
         try:
-            ctl('pool', 'create', pool, '--file-devices', '--no-mount', '--redundancy',
+            backing = '--zero' if a.loop_members else '--file-devices'
+            ctl('pool', 'create', pool, backing, '--no-mount', '--redundancy',
                 'replicated=2', '--devices', original, survivor)
             mount((original, survivor))
             sync_write('payload', OLD, 'xb')
@@ -223,14 +244,30 @@ def measure(idx, loaded):
             if a.near_full:
                 fs = os.statvfs(mnt)
                 avail = fs.f_frsize * fs.f_bavail
-                assert avail <= 128 * 1024, (avail, fs)
+                if a.member_kib is None:
+                    assert avail <= 128 * 1024, (avail, fs)
                 print(f'near-full seed: {avail} mounted bytes available', flush=True)
+            if a.capacity_expect == 'intact':
+                export()
+                mount((original, survivor))
+                sync_write('first-after-rebuild', NEW, 'xb')
+                export()
+                mount((original, survivor), '--read-only')
+                assert (mnt/'payload').read_bytes() == DATA and (mnt/'first-after-rebuild').read_bytes() == NEW
+                ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')
+                assert (row/'retained').read_bytes() == OLD
+                export()
+                print('matched intact write and exact cold readback passed', flush=True)
+                return
             devices = json.loads(ctl('device', 'status', pool, '--json'))['members']
             known = {Path(d['runtime_locator']).resolve(): d['device_guid'] for d in devices}
             assert set(known) == {original, survivor}, devices
             export()
-            original.rename(row/'detached')
+            if not a.loop_members:
+                original.rename(row/'detached')
             mount((survivor,), '--read-only', '--rebuild-only')
+            degraded = json.loads(ctl('device', 'status', pool, '--json'))
+            assert [d['device_guid'] for d in degraded['members'] if not d['present']] == [known[original]], degraded
             try:
                 sync_write('forbidden', b'bad', 'xb')
             except OSError as e:
@@ -315,7 +352,14 @@ def measure(idx, loaded):
                     assert (mnt/'payload').read_bytes() == DATA
                 except OSError as e:
                     same_mount_error = errno.errorcode.get(e.errno, str(e.errno))
-                assert not (mnt/'forbidden').exists()
+                try:
+                    sync_write('after-space-refusal', b'bad', 'xb')
+                except OSError as e:
+                    assert e.errno == errno.EROFS, e
+                else:
+                    raise AssertionError('space refusal enabled writes')
+                assert not (mnt/'forbidden').exists() and not (mnt/'after-space-refusal').exists()
+                assert reads, 'the checked reader did not complete any reads'
                 print('same mount after space refusal:', same_mount_error or 'exact bytes', flush=True)
                 export()
                 mount((survivor,), '--read-only', '--rebuild-only')
@@ -329,6 +373,7 @@ def measure(idx, loaded):
                 export()
                 assert same_mount_error is None and not failure, (
                     'capacity refusal interrupted exact reads', same_mount_error, failure)
+                assert a.capacity_expect != 'success', 'expected a writable successor, got capacity refusal'
                 return
             if a.swap_candidate:
                 assert rebuild.returncode != 0 and 'lost its exact recovery binding' in stdout + stderr, (stdout, stderr)
@@ -386,7 +431,27 @@ def measure(idx, loaded):
             assert (mnt/'payload').read_bytes() == DATA and not (mnt/'forbidden').exists()
             export()
             mount((survivor, replacement))
-            sync_write('first-after-rebuild', NEW, 'xb')
+            try:
+                sync_write('first-after-rebuild', NEW, 'xb')
+            except OSError as e:
+                if not a.near_full or e.errno != errno.ENOSPC:
+                    raise
+                st = json.loads(ctl('device', 'status', pool, '--json'))
+                assert st['health'] == 'Online' and st['access'] == 'ReadWrite', st
+                assert (mnt/'payload').read_bytes() == DATA
+                # The failed new write was never acknowledged durable. Stop
+                # the writer before checking the two acknowledged versions.
+                owner.kill()
+                owner.wait(timeout=20)
+                owner = None
+                if mounted():
+                    sp.run(['fusermount3', '-u', mnt], check=True, timeout=15)
+                mount((survivor, replacement), '--read-only')
+                assert (mnt/'payload').read_bytes() == DATA
+                ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')
+                assert (row/'retained').read_bytes() == OLD
+                export()
+                raise AssertionError('topology committed without room for first durable write') from e
             durable = now()
             status = json.loads(ctl('device', 'status', pool, '--json'))
             assert status['health'] == 'Online' and status['access'] == 'ReadWrite'
@@ -399,6 +464,7 @@ def measure(idx, loaded):
             ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')
             assert (row/'retained').read_bytes() == OLD
             export()
+            assert a.capacity_expect != 'refusal', 'expected a capacity refusal, got a writable successor'
             stats = dict(index=idx, loaded=loaded, period_ns=PERIOD, rebuild_begin_ns=begin,
                          rebuild_done_ns=rebuilt, durable_write_ns=durable,
                          object_receipts=outcome['verified_receipt_count'], reads=reads,

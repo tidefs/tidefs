@@ -147,6 +147,31 @@ not minimum supported capacities. `rebuild-headroom.checks.sha256` under
 `rebuild-development.T0RES6` has SHA-256
 `b9453ca6c52ec250a4ed64f7678c7e2b8f91af9c9228ec3c3a5920c3cfdd5a59`.
 
+To rerun the boundary, use disposable Linux with `/dev/loop-control`,
+`losetup`, `blockdev` and `udevadm`. If the runner isolates `/run`, keep the
+udev runtime visible so it can settle the new loops before Pool creation.
+The script creates and detaches its own loop devices; it takes no device
+paths. Use an empty, private scratch location and a new log directory for
+each row. For example:
+
+```sh
+probe=validation/missing-mirror-rebuild/foreground.py
+python3 "$probe" "$cli" "$scratch" "$intact_log" --near-full --direct-reads \
+    --loop-members --member-kib 17920 --capacity-expect intact
+python3 "$probe" "$cli" "$scratch" "$edge_log" --near-full --direct-reads \
+    --loop-members --member-kib 17920
+python3 "$probe" "$cli" "$scratch" "$larger_log" --near-full --direct-reads \
+    --loop-members --member-kib 18048 --capacity-expect success
+```
+
+The edge row accepts either a clean refusal or a genuinely writable
+successor, and rejects `ENOSPC` on the first new write after a reported
+success. Use `--capacity-expect refusal` with 17,792 KiB to keep the
+known-refusal control and verify that the current mount still refuses
+writes. The package run of these checks (and the regular-file refusal
+control) is indexed by `loop-capacity-fixture/checks.sha256`, SHA-256
+`dc19ee88e2e142a465839f4a4ae6c0caa477a0de31cabfc77521b74fbb908fe4`.
+
 The same boundary reproduced on actual loop block devices with the
 [offline-installed `8c4cf41fb` package](../offline-transfer/README.md#offline-verified-8c4cf41fb).
 Each run used fresh raw loop members. The 17,664 and 17,792 KiB runs
