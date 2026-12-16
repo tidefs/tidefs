@@ -20,8 +20,9 @@ FIELDS = ('hits', 'misses', 'fills', 'hit_bytes')
 WIDTH = 64 << 10
 
 
-def status(pool, *, unavailable=False):
-    args = [pool.cli, 'pool', 'status', pool.name, '--cache-only', '--json']
+def status(pool, *, unavailable=False, activity_only=False):
+    mode = '--cache-activity-only' if activity_only else '--cache-only'
+    args = [pool.cli, 'pool', 'status', pool.name, mode, '--json']
     deadline = monotonic() + 8
     while True:
         result = sp.run(args, env=pool.env, text=True, capture_output=True, timeout=5)
@@ -35,6 +36,10 @@ def status(pool, *, unavailable=False):
             assert value['cache_only'] is True and value['source_classification'] == 'source:live-owner', value
             assert value['pool_name'] == pool.name, value
             assert not {'statfs', 'mounted_inode_cache'}.intersection(value), value
+            if activity_only:
+                assert value['activity_only'] is True, value
+                assert 'mounted_cache_host_admission' not in value, value
+                assert set(value['mounted_read_cache']) == {'import_id', 'sampling', 'activity'}, value
             return value
         assert value.get('kind') == 'owner_busy' and value.get('retryable') is True, value
         assert monotonic() < deadline and pool.owner.poll() is None, (value, result.stderr)
@@ -56,6 +61,9 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
     assert narrow['mounted_cache_host_admission'] == full['mounted_cache_host_admission'] == 'reserved'
     data = narrow['mounted_read_cache']
     assert data == full['mounted_read_cache'], (data, full['mounted_read_cache'])
+    counters = status(pool, activity_only=True)
+    assert counters['pool_uuid'] == narrow['pool_uuid'], counters
+    assert counters['mounted_read_cache'] == {key: data[key] for key in ('import_id', 'sampling', 'activity')}
     import_id = data['import_id']
     assert isinstance(import_id, str) and len(import_id) == 32, data
     assert bytes.fromhex(import_id).hex() == import_id, data
@@ -162,6 +170,7 @@ def run(cli, scratch, detached_drain):
             os.fsync(writer.fileno())
         pool.export()
         status(pool, unavailable=True)
+        status(pool, unavailable=True, activity_only=True)
 
         pool.mount('lifetime', '--options', 'noatime')
         peer.mount('peer', '--options', 'noatime')
@@ -194,6 +203,7 @@ def run(cli, scratch, detached_drain):
         view(pool, 'no live mounts', 0, 4 + extra_hits, 3, {}, identity, check_text=True)
         pool.export()
         status(pool, unavailable=True)
+        status(pool, unavailable=True, activity_only=True)
         pool.mount('fresh', '--read-only')
         # The child has a recorded mountpoint and returns with the Pool.
         fresh = view(pool, 'fresh import', 2, 0, 0, {}, check_text=True)

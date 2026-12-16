@@ -1067,6 +1067,45 @@ It does not count all application reads or all FUSE `READ` requests.
 A zero denominator means there were no counted probes in that interval.
 This check does not measure storage I/O or direct-read performance.
 
+### Compare activity-only and cache-only polls
+
+Use `tidefsctl pool status POOL --cache-activity-only --json` for
+import-scoped read-cache counters. Use `--cache-only --json` when you
+also need charge, residency, history, or dataset rows. Both accept a
+single live filesystem Pool. The lifecycle fixture compares both
+projections during child detach, drain, last unmount, and reimport.
+A CLI with this flag needs an owner that supports it; it does not
+fall back to the wider query.
+
+To compare polling cost, [prepare a dense exported member](#measure-warm-read-waits-during-cache-status-sampling)
+and run this check in the [private mount namespace](#run-the-workload).
+Use a soft file descriptor limit of at least 4,096. The check copies
+`MEMBER` before mounting. Pass the Pool name recorded on the member.
+
+```sh
+python3 -B validation/owner-cache-scan/cache_activity_poll.py TIDEFSCTL MEMBER SCRATCH --pool POOL
+```
+
+Two runs on Linux `7.0.0-44-generic` used the same release binary for both
+queries. Both sampled the same fixed read-only Pool with 1,024 resident 8 KiB
+files while a reader discarded clean Linux pages and checked warm owner
+hits on 32 files. Four paired rounds per run alternated poll order, with
+a 100 ms target between poll starts. The runs checked 8,192 timed reads and
+2,048 file contents after reimport. The lifecycle check separately compared
+27 live views and checked six files after reimport.
+
+| Run | Complete polls, cache-only → activity-only | Median complete stdout bytes | Median complete poll time (ms) | Median round warm-read p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| First | 43 → 40 | 5,935 → 2,037 | 130.37 → 167.00 | 8.35 → 9.80 |
+| Repeat | 46 → 48 | 5,935 → 2,036.5 | 131.76 → 118.47 | 11.69 → 10.96 |
+
+One activity-only poll in the first run withheld the incomplete aggregate;
+no poll returned an owner-busy refusal. Complete replies shrank by 66%.
+Warm-read p95 improved in two of four pairs in each run. Guest CPU steal
+was 39.0% and 38.1%. These end-to-end CLI timings include process launch
+and owner scheduling. They do not establish a poll-latency or reader
+speedup. The narrower route skips the residency walk and charge lookup.
+
 ### Check the import identity of cache counters
 
 The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`

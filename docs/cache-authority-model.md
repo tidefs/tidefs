@@ -1877,6 +1877,27 @@ coverage, or disagrees with full status at quiescence. Measure CLI
 latency separately from the lock boundary; do not infer foreground
 read gains from this status change.
 
+### Sample mounted read-cache counters without walking tables
+
+Use `pool status POOL --cache-activity-only --json` to sample counters for
+rates. The query requires a named live filesystem owner. It returns the
+Pool identity, the cache import ID, coverage, and the same Pool activity
+as `--cache-only`. It omits gauges, charges, and per-dataset rows. The
+existing full and cache-only responses keep their shape and behavior.
+
+Copy only the activity record under each mount's nonblocking cache lock.
+Include the retired tally once and keep counting answered locks after a
+refusal. Any missing mount or missing retirement makes activity null.
+A busy registry still returns `owner_busy`. Skip the data turn and the
+charge ledger. There is no new accounting, lock, or cost on a read hit.
+Polling cost scales with mounted carriers rather than resident entries.
+
+`MountedReadActivity.v` checks agreement with the full activity projection
+for the same samples and refusal of partial sums. Test counters and
+coverage across detach, retirement, and reimport. Compare both routes
+on the same mounted workload. Keep kernel page hits and direct bypasses
+out of the hit-rate denominator, as with `--cache-only`.
+
 ### Show buffered manifest charges in cache-only status
 
 Keep one manifest reservation in the Pool governor. Set or clear the

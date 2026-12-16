@@ -167,6 +167,9 @@ pub enum PoolCommand {
         /// Sample mounted read-cache stats without querying full Pool status
         #[arg(long, requires_all = ["pool_name", "json"], conflicts_with = "devices")]
         cache_only: bool,
+        /// Sample mounted read-cache counters without residency or charge lookups
+        #[arg(long, requires_all = ["pool_name", "json"], conflicts_with_all = ["devices", "cache_only"])]
+        cache_activity_only: bool,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -573,6 +576,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             expected_root_digest,
             check_append_space,
             cache_only,
+            cache_activity_only,
             json,
         } => {
             let Some(pool_name) = pool_name else {
@@ -584,10 +588,13 @@ pub fn handle_pool(cmd: PoolCommand) {
                 );
                 return;
             };
-            if cache_only {
+            if cache_only || cache_activity_only {
+                let mut args = LivePoolAdminArgs([("cache_only".into(), LivePoolAdminArg::Bool(true))].into());
+                if cache_activity_only {
+                    args.0.insert("activity_only".into(), LivePoolAdminArg::Bool(true));
+                }
                 super::live_owner::route_unique_reachable_owner_with_format_and_args(
-                    "pool", "status", &pool_name, json,
-                    LivePoolAdminArgs([("cache_only".into(), LivePoolAdminArg::Bool(true))].into()),
+                    "pool", "status", &pool_name, json, args,
                 );
             }
             if let Some(member) = canonical_member {

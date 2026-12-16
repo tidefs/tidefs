@@ -1876,7 +1876,6 @@ impl ReadCache {
         *total = total.saturating_add(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn activity(&self) -> ReadCacheStats {
         self.stats
     }

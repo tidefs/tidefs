@@ -990,6 +990,28 @@ struct KernelDirectoryCacheReport {
     plus_child_retention_mounts: usize,
 }
 
+struct MountedReadActivity {
+    activity: Option<ReadCacheStats>,
+    sampling: CacheSampling,
+}
+
+impl MountedReadActivity {
+    fn new(retired: Option<ReadCacheStats>) -> Self {
+        let mut sampling = CacheSampling::complete_empty();
+        sampling.retired_activity_complete = retired.is_some();
+        Self { activity: retired, sampling }
+    }
+
+    fn include(&mut self, mount: Option<ReadCacheStats>) {
+        if mount.is_some() {
+            self.sampling.sampled_mounts += 1;
+        } else {
+            self.sampling.unavailable_mounts += 1;
+        }
+        self.activity = self.activity.zip(mount).map(|(total, live)| total.plus(live));
+    }
+}
+
 // A busy live cache must not turn a Pool aggregate into a partial sum.
 struct MountedCacheReport {
     reads: Option<ReadCacheReport>,
@@ -1128,6 +1150,17 @@ impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
+    fn read_activity_report(&self, primary: &crate::fuse_vfs_adapter::DatasetReplacementHandle) -> MountedReadActivity {
+        let mut report = MountedReadActivity::new(self.retired.reads);
+        if self.primary_mount.is_some() {
+            report.include(primary.read_cache_activity());
+        }
+        for mount in &self.mounts {
+            report.include(mount.dataset_replacement.read_cache_activity());
+        }
+        report
+    }
+
     fn read_cache_report(&self, admin: &LiveOwnerAdmin) -> Option<MountedCacheReport> {
         let mut report = if self.primary_mount.is_some() {
             admin.primary_read_cache_report()?
@@ -2053,18 +2086,23 @@ fn dispatch_request(
     }
 
     if request.command == LivePoolAdminCommand::PoolStatus && request.args.0.contains_key("cache_only") {
-        if let Err(error) = validate_request_arg_names(&request.args, &["cache_only"]) {
+        if let Err(error) = validate_request_arg_names(&request.args, &["cache_only", "activity_only"]) {
             return live_admin_typed_error(error);
         }
-        return match request_arg_bool(&request.args, "cache_only") {
-            Ok(Some(true)) if request.output.wants_json() => pool_read_cache_status(
-                manifest, admin,
-                #[cfg(target_os = "linux")]
-                export_completion.state.secondary.as_ref(),
-            ),
-            Err(error) => live_admin_typed_error(error),
-            _ => live_admin_malformed("'cache_only' requires true and JSON output"),
+        match request_arg_bool(&request.args, "cache_only") {
+            Ok(Some(true)) if request.output.wants_json() => {}
+            Err(error) => return live_admin_typed_error(error),
+            _ => return live_admin_malformed("'cache_only' requires true and JSON output"),
+        }
+        let activity_only = match request_arg_bool(&request.args, "activity_only") {
+            Ok(value) => value.unwrap_or(false),
+            Err(error) => return live_admin_typed_error(error),
         };
+        return pool_read_cache_status(
+            manifest, admin, activity_only,
+            #[cfg(target_os = "linux")]
+            export_completion.state.secondary.as_ref(),
+        );
     }
 
     // Export itself waits for label handoff, and attach/detach use the
@@ -4341,10 +4379,11 @@ impl LiveOwnerAdmin {
 fn pool_read_cache_status(
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
+    activity_only: bool,
     #[cfg(target_os = "linux")] mounts: Option<&Arc<Mutex<SecondaryFilesystemMounts>>>,
 ) -> LivePoolAdminResponse {
-    let pool_owner = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner,
+    let (pool_owner, primary) = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, dataset_replacement, .. } => (pool_owner, dataset_replacement),
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { .. } => return LivePoolAdminResponse::error_machine_json(
             1, "mounted read-cache status requires a filesystem owner",
@@ -4352,16 +4391,41 @@ fn pool_read_cache_status(
         ),
     };
     #[cfg(target_os = "linux")]
-    let report = if let Some(mounts) = mounts {
-        match mounts.try_lock() {
-            Ok(mounts) => mounts.read_cache_report(admin),
-            Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
-            }
+    let mounts = match mounts.map(|mounts| mounts.try_lock()).transpose() {
+        Ok(mounts) => mounts,
+        Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
+        Err(std::sync::TryLockError::Poisoned(_)) => {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
         }
-    } else {
-        admin.primary_read_cache_report()
+    };
+    if activity_only {
+        let primary_report = || {
+            let mut report = MountedReadActivity::new(Some(ReadCacheStats::default()));
+            report.include(primary.read_cache_activity());
+            report
+        };
+        #[cfg(target_os = "linux")]
+        let report = mounts.as_ref().map_or_else(primary_report, |mounts| mounts.read_activity_report(primary));
+        #[cfg(not(target_os = "linux"))]
+        let report = primary_report();
+        #[cfg(target_os = "linux")]
+        drop(mounts);
+        return LivePoolAdminResponse::ok_machine_json(json!({
+            "pool_name": manifest.pool_name,
+            "pool_uuid": manifest.pool_uuid,
+            "cache_only": true,
+            "activity_only": true,
+            "mounted_read_cache": {
+                "import_id": manifest.cache_import_id,
+                "sampling": report.sampling,
+                "activity": report.activity,
+            },
+        }).to_string());
+    }
+    #[cfg(target_os = "linux")]
+    let report = match mounts {
+        Some(mounts) => mounts.read_cache_report(admin),
+        None => admin.primary_read_cache_report(),
     };
     #[cfg(not(target_os = "linux"))]
     let report = admin.primary_read_cache_report();
@@ -5668,11 +5732,14 @@ mod tests {
             let kind: LivePoolAdminErrorKind = serde_json::from_str(&body).unwrap();
             assert_eq!(kind, LivePoolAdminError::owner_busy("pool", operation).kind);
         }
-        let dispatch = |cache_only: bool| {
+        let dispatch = |cache_only: bool, activity_only: Option<LivePoolAdminArg>| {
             let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolStatus, &manifest.pool_name);
             request.output = LivePoolAdminOutput::MachineJson;
             if cache_only {
                 request.args.0.insert("cache_only".into(), LivePoolAdminArg::Bool(true));
+            }
+            if let Some(activity_only) = activity_only {
+                request.args.0.insert("activity_only".into(), activity_only);
             }
             dispatch_request(
                 request, &manifest, &admin,
@@ -5683,12 +5750,23 @@ mod tests {
                 &completion, &shutdown,
             )
         };
-        let refused = dispatch(true);
+        let refused = dispatch(true, None);
         assert_eq!(refused.exit_code, 1);
         let LivePoolAdminResponseBody::Error { machine_json: Some(body), .. } = refused.body else {
             panic!("expected a structured cache-only refusal");
         };
         assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["kind"], "owner_busy");
+        let LivePoolAdminResponseBody::Error { machine_json: Some(body), .. } =
+            dispatch(true, Some(LivePoolAdminArg::Bool(true))).body else {
+                panic!("expected a structured activity-only refusal");
+            };
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["kind"], "owner_busy");
+        let malformed = dispatch(true, Some(LivePoolAdminArg::String("true".into())));
+        assert_eq!(malformed.exit_code, 2);
+        let LivePoolAdminResponseBody::Error { machine_json: Some(body), .. } = malformed.body else {
+            panic!("expected a structured refusal for a non-boolean flag");
+        };
+        assert_eq!(serde_json::from_str::<LivePoolAdminErrorKind>(&body).unwrap(), LivePoolAdminErrorKind::Malformed);
         drop(held);
 
         let LiveOwnerAdmin::Fuse { pool_owner, .. } = &admin else { unreachable!() };
@@ -5696,8 +5774,8 @@ mod tests {
         let budget = pool_owner.read_cache_budget().0;
         let _charge = budget.admit_buffered_manifest(dataset, 220).unwrap();
         let _turn = pool_owner.borrow_mut();
-        assert_eq!(dispatch(false).exit_code, 1);
-        let sampled = dispatch(true);
+        assert_eq!(dispatch(false, None).exit_code, 1);
+        let sampled = dispatch(true, None);
         assert_eq!(sampled.exit_code, 0);
         let LivePoolAdminResponseBody::MachineJson(body) = sampled.body else {
             panic!("expected cache-only JSON under a held data turn");
@@ -5712,8 +5790,19 @@ mod tests {
         assert_eq!(value["mounted_read_cache"]["datasets"][0]["buffered_manifest_bytes"], 220);
         assert_eq!(value["mounted_read_cache"]["datasets"][0]["dataset_id"], dataset.to_string());
 
+        let LivePoolAdminResponseBody::MachineJson(body) =
+            dispatch(true, Some(LivePoolAdminArg::Bool(true))).body else {
+                panic!("expected activity-only JSON under a held data turn");
+            };
+        let counters: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(counters["activity_only"], true);
+        let cache = &value["mounted_read_cache"];
+        assert_eq!(counters["mounted_read_cache"], json!({
+            "import_id": cache["import_id"], "sampling": cache["sampling"], "activity": cache["activity"],
+        }));
+
         let _cache = adapter.page_cache.lock().unwrap();
-        let partial = pool_read_cache_status(&manifest, &admin, None);
+        let partial = pool_read_cache_status(&manifest, &admin, false, None);
         assert_eq!(partial.exit_code, 0);
         let LivePoolAdminResponseBody::MachineJson(body) = partial.body else {
             panic!("expected a report with incomplete coverage");
@@ -5725,6 +5814,14 @@ mod tests {
         assert_eq!(cache["activity"], serde_json::Value::Null);
         assert_eq!(cache["retained_bytes"], 220);
         assert_eq!(cache["buffered_manifest_bytes"], 220);
+
+        let partial = pool_read_cache_status(&manifest, &admin, true, None);
+        let LivePoolAdminResponseBody::MachineJson(body) = partial.body else {
+            panic!("expected an incomplete activity-only report");
+        };
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["mounted_read_cache"]["activity"], serde_json::Value::Null);
+        assert_eq!(value["mounted_read_cache"]["sampling"]["unavailable_mounts"], 1);
 
         let mount = adapter.dataset_replacement_handle();
         let mut report = MountedCacheReport::empty();
@@ -5743,6 +5840,26 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn activity_only_preserves_coverage_without_partial_sums() {
+        let stats = ReadCacheStats::default();
+        let mut report = MountedReadActivity::new(None);
+        report.include(Some(stats));
+        assert_eq!(report.activity, None);
+        assert!(!report.sampling.retired_activity_complete);
+        assert_eq!(report.sampling.sampled_mounts, 1);
+
+        let mut report = MountedReadActivity::new(Some(stats));
+        report.include(Some(stats));
+        assert_eq!(report.activity, Some(stats));
+        report.include(None);
+        report.include(Some(stats));
+        assert_eq!(report.activity, None);
+        assert_eq!(report.sampling.sampled_mounts, 2);
+        assert_eq!(report.sampling.unavailable_mounts, 1);
+        assert!(report.sampling.retired_activity_complete);
+    }
+
     #[test]
     fn read_cache_sampling_counts_survivors_without_reporting_partial_totals() {
         let mut report = MountedCacheReport::empty();
