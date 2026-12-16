@@ -40905,12 +40905,21 @@ not cover physical fencing or sustained clustered ublk load.
 ### M5: clustered virtiofs on the signed host-handoff package
 
 **Taken — session b851, clustered virtiofs across independent voter kernels.**
-Replace the voter-process dependency in the installed guest filesystem
-check with three independently booted Linux voters and separate journals
-and member disks. Start with minority refusal and exact FUSE handback.
-Then cut a voter after a committed edit but before the reply and check that
-retry neither appends nor republishes that edit. This slice changes the
-validation topology, not the TideFS protocol or product paths.
+The new independent-voter fixture passed minority refusal and exact
+FUSE handback against the unchanged QA-signed `d265928c6` runtime, with
+only the validation scripts replaced. Two voter VM cuts left one voter;
+read, uncached lookup and file sync returned `EIO` through guest virtiofs.
+After restoring quorum, the original guest recovered the held inode and
+returned its grant. All three voters then cold-rebooted on their original
+media. Fresh host FUSE saw the exact synced bytes and name. Each original
+journal and member contained the same three edits through index 5. The
+existing warm FUSE lost-reply test also passed with the updated fixture.
+Evidence: `m5-b851-virtiofs-cold-linux.dYrGjx/checks.sha256`, SHA-256
+`2b170249b3dd32ac0e87a86ce516e37a6ba87901aef6b718d13fce7cd71ec728`.
+
+Next in this slice: cut a voter after a committed virtiofs edit but before
+its reply and verify that retry neither appends nor republishes the edit.
+These VMs share one physical host.
 
 The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
 package passed four [clustered virtiofs histories](../validation/clustered-filesystem/README.md#clustered-virtiofs)

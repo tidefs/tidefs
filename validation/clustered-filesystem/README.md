@@ -1263,6 +1263,29 @@ byte, reopening at the committed position must return the new contents.
 
 ## Clustered virtiofs
 
+For the independent-voter minority and handback history, boot three KVM
+voter VMs from the installed x86-64 kernel. Use a disposable Linux host
+with `/dev/kvm`, `/dev/net/tun`, `/dev/fuse`, loop devices, and fresh local
+scratch mounted with device access for the fixture's loop aliases. Run
+from a fresh private mount and network namespace:
+
+```sh
+unshare --mount --propagation private --net \
+  python3 validation/clustered-filesystem/virtiofs-nodes.py \
+  "$TIDEFSCTL" "$VOTER_KERNEL" "$BUSYBOX" \
+  "$ARM64_IMAGE" "$ARM64_BUSYBOX" "$ARM64_VIRTIOFS_KO" "$OUTPUT"
+```
+
+The ARM64 guest holds its inode across a synced write, resize and rename.
+Two voter VM cuts leave a minority; the guest must reject read, uncached
+lookup and sync. After quorum restores, the same guest verifies the bytes
+and returns its grant. All three original voter disks then cold-reopen
+before a new host FUSE holder verifies the name and bytes. The fixture
+checks the exact committed edit sequence and each raw member's applied
+position. The VMs share a physical host; this is not physical loss.
+
+The other virtiofs histories below use separate voter processes.
+
 Run this fixture as root in a disposable Linux guest with `/dev/fuse`,
 QEMU for AArch64, a static AArch64 cross compiler, and an ARM64 kernel
 with virtiofs built in or available as a matching module. Use a fresh

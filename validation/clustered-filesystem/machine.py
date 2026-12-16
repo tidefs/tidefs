@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Run the packaged canonical filesystem through separate Linux voter and FUSE VMs."""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import errno
 import hashlib
 import json
@@ -302,8 +302,9 @@ def stage(opts):
 
 
 class Machines:
-    def __init__(self, opts, stack, helpers):
+    def __init__(self, opts, stack, helpers, *, tap_prefix=None):
         self.opts = opts
+        self.tap_prefix = tap_prefix
         self.segment = helpers['tcp_segment']
         self.offers_alpn = helpers['offers_alpn']
         self.drop_edit = False
@@ -327,8 +328,13 @@ class Machines:
     def start(self, slot, round_name, mode='voter', root_cut='none'):
         require(slot not in self.active, f'disk already active: {slot}')
         out = self.opts.output
-        guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-        with guest:
+        if self.tap_prefix is None:
+            guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            netdev, fds = f'socket,id=n,fd={guest.fileno()}', (guest.fileno(),)
+        else:
+            guest = switch = None
+            netdev, fds = f'tap,id=n,ifname={self.tap_prefix}{slot},script=no,downscript=no', ()
+        with guest if guest is not None else nullcontext():
             args = ['qemu-system-x86_64', '-machine', f'q35,accel={self.opts.accel}',
                     '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '768',
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
@@ -344,7 +350,7 @@ class Machines:
                     f'tfs_third_writer={int(self.opts.holder_return_cut or self.opts.native_owner_loss
                                             or self.opts.native_staged_stop
                                             or self.opts.native_recall == "retain")}',
-                    '-netdev', f'socket,id=n,fd={guest.fileno()}',
+                    '-netdev', netdev,
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
             st = path.stat()
@@ -357,16 +363,17 @@ class Machines:
                 require((st.st_dev, st.st_ino) == self.media[member], f'member replaced: {member}')
                 args += ['-drive', f'if=none,id=m,file={member},format=raw,cache=none',
                          '-device', 'virtio-blk-pci,drive=m,serial=fs-member,logical_block_size=4096,physical_block_size=4096']
-            proc = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE,
+            proc = sp.Popen(args, pass_fds=fds, stdin=sp.PIPE,
                             stdout=sp.PIPE, stderr=sp.STDOUT)
         log = (out / f'{round_name}-{slot}.log').open('xb')
         self.stack.callback(log.close)
         self.stack.callback(self.clean, proc, switch)
-        switch.setblocking(False)
         self.active[slot] = (proc, switch, log, bytearray())
         self.messages[slot] = []
         self.selector.register(proc.stdout, selectors.EVENT_READ, (slot, False))
-        self.selector.register(switch, selectors.EVENT_READ, (slot, True))
+        if switch is not None:
+            switch.setblocking(False)
+            self.selector.register(switch, selectors.EVENT_READ, (slot, True))
 
     @staticmethod
     def clean(proc, switch):
@@ -375,11 +382,13 @@ class Machines:
         proc.wait(timeout=10)
         proc.stdin.close()
         proc.stdout.close()
-        switch.close()
+        if switch is not None:
+            switch.close()
 
     def stop(self, slot, cut):
         proc, switch, log, _ = self.active.pop(slot)
-        self.selector.unregister(switch)
+        if switch is not None:
+            self.selector.unregister(switch)
         self.selector.unregister(proc.stdout)
         if cut:
             require(proc.poll() is None, f'VM {slot} not live at cut')
@@ -389,7 +398,8 @@ class Machines:
             log.flush()
         else:
             require(proc.wait(timeout=10) == 0, f'holder VM {slot} failed to power off')
-        switch.close()
+        if switch is not None:
+            switch.close()
 
     def send(self, slot, command):
         proc = self.active[slot][0]
