@@ -3750,6 +3750,62 @@ fn fresh_import_preserves_ready_owner_when_stdout_fails() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_import_refuses_a_mixed_incompat_label_before_activation() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "mixed-incompat-label");
+    let created = json(pool.create().arg("--no-mount"));
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    pool.mount_again(&[]);
+    let witness = pool.mount.join("witness");
+    fs::write(&witness, b"retained through label refusal").unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let marked = work.path().join("marked-label-copy.img");
+    copy_member_with_label_edit(&pool.member, &marked, |label| label.features_incompat |= 1 << 63);
+    let file = File::options().read(true).write(true).open(&pool.member).unwrap();
+    let offset = file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+    let mut backup = vec![0; POOL_LABEL_SIZE];
+    File::open(marked).unwrap().read_exact_at(&mut backup, offset).unwrap();
+    file.write_all_at(&backup, offset).unwrap();
+    file.sync_all().unwrap();
+    let stamp = |member: &Path| (
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize(),
+        fs::metadata(member).unwrap().modified().unwrap(),
+    );
+    let before = stamp(&pool.member);
+    fs::create_dir_all(&pool.mount).unwrap();
+    for options in [&[][..], &["--read-only"][..]] {
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--exit-on-unmount", "--mountpoint"])
+            .arg(&pool.mount).arg("--devices").arg(&pool.member).args(options)
+            .env(KEY, "42".repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("feature_flags") && error.contains("800000000000000"), "{error}");
+        assert!(!claim.exists());
+        assert_eq!(stamp(&pool.member), before);
+    }
+
+    // An invalid copy cannot veto the surviving clean primary.
+    backup.fill(0);
+    file.write_all_at(&backup, offset).unwrap();
+    file.sync_all().unwrap();
+    let before = stamp(&pool.member);
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(witness).unwrap(), b"retained through label refusal");
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert_eq!(stamp(&pool.member), before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mount_feature_compatibility_is_resolved_before_writer_activation() {
     use tidefs_dataset_feature_flags::FeatureFlags;
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
