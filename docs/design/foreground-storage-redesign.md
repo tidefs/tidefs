@@ -5171,9 +5171,11 @@ execution must fence mutation and retain delegated custody until member
 I/O is terminal. A late status cannot grant a retry or advance selection.
 The abstract `PostedMappingPrefix.v` model on the experiment branch
 checks these ordering rules given trusted inputs. It does not prove the
-transport or implementation. Gate the prototype on same-mount reads
-under both holds, cross-Pool capacity, exact recovery at each boundary,
-and a matched run against OpenZFS. Cold reopen remains a trial fence for
+transport or implementation. The [two-Pool trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-prepare-and-read-capacity-across-pools)
+verified shared capacity for the qualified requests. The [matched run](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-parked-prepare-with-openzfs)
+missed the OpenZFS performance gate. Offloading a barrier lets reads
+progress, but still leaves the barrier on the sync's critical path.
+Keep the prototype off `master`. Cold reopen remains a trial fence for
 tentative layout failures, not a production retry contract.
 
 #### Remove truncated mappings before publishing the new size

@@ -22048,8 +22048,10 @@ confirmed that a disjoint same-Pool read cannot reach host READ during
 prepare. An [opt-in hosted prepare trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#park-the-mounted-prepare-on-host-write)
 kept that read moving while host WRITE held either the append or the
 barrier. The owner still verifies the exact prefix before posting
-selection. Cross-Pool capacity and matched OpenZFS results are still
-needed. Bounded large-file replay, grant conversion, and power-loss
+selection. The [two-Pool trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-prepare-and-read-capacity-across-pools)
+verified shared capacity on both qualified lanes. The [matched run](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-parked-prepare-with-openzfs)
+missed the performance gate. Keep the runtime off `master`. Queue
+overload, bounded large-file replay, grant conversion, and power-loss
 recovery remain open.
 
 **Measured — first-file sync waits on root publication.**

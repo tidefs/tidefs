@@ -1631,8 +1631,8 @@ In all three cases no selector was posted, the normal copies stayed
 unchanged, and cold read-only import returned the exact predecessor.
 These are process and readback fault tests, not power-loss tests. The
 separate Pool replied, but the fixture saw no second Pool transfer on
-host READ. Cross-Pool capacity, overload recovery, and matched OpenZFS
-measurements remain open. Keep the runtime experiment off `master`.
+host READ. The [two-Pool follow-up](#share-prepare-and-read-capacity-across-pools)
+tests that routing directly.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -1645,6 +1645,63 @@ measurements remain open. Keep the runtime experiment off `master`.
 | Pool owner loss during append hold | `ea2aaaef8784735634ce785ebbf19e63b4f48e4fd46c3e28d0cf7966c8a97a5e` |
 | WRITE service loss during append hold | `8f5320012053d87e19bcd09a64cf43c7737c46f3857d39ea5d0e19f7979385e0` |
 | Rocq 9.3.0 compile and check log | `4e3c1bfa8a993aa4bf81f3da5c79d925211838411c3e33e2817b21d5cf9ec3ac` |
+
+#### Share prepare and read capacity across Pools
+
+Two independent mounted Pool owners used one host WRITE service and a
+separate host READ service. Each owner staged an aligned 4 KiB overwrite
+and opened and warmed a disjoint direct read before either `fsync()`.
+The fixture held the actual prepared append on a WRITE worker and the
+actual 4 KiB page transfer on a READ worker. It tracked connected owner
+sockets, member transfers, worker process and thread identities, and
+normal selectors.
+
+| WRITE workers | READ workers | Result while Pool A held a worker |
+| --- | --- | --- |
+| 1 | 2 | Pool B posted prepare but wrote neither prefix nor witness. Pool B's disjoint page returned through the other READ worker. |
+| 2 | 1 | Pool B reached prepare, but its posted read made no member transfer until the sole READ worker was released. |
+| 2 | 2 | Pool B reached prepare and completed its own exact read while A held both lanes. |
+
+With two WRITE workers, B completed its `fsync()` while A's prepare
+remained held and A's normal selectors still named its predecessor.
+The sole workers served both Pools in the one-worker arms. Cold
+read-only imports and snapshot exports returned each Pool's distinct,
+exact contents. This verifies shared capacity for the qualified mapping
+and warmed direct-read paths, not arbitrary reads or queue saturation.
+Opening the probe before staging the edit did not qualify in exploratory
+runs: its read returned `EBUSY` during prepare without a host transfer.
+
+#### Compare parked prepare with OpenZFS
+
+Parked prepare passed the progress tests but missed the performance gate.
+Across six rotated rounds of 12 durable 4 KiB overwrites, OpenZFS beat
+both TideFS arms on active runtime and on run median and p95 `fsync()`
+in all six rounds. Posted prepare beat the owner-side control on run p95
+in one round. The guest reported variable CPU steal. This comparison
+shows no reliable TideFS speedup and does not isolate a handoff cost.
+
+| Arm | Median run median `fsync()` (ms) | Median run p95 `fsync()` (ms) | Median active edits/s | Active member flushes per run |
+| --- | ---: | ---: | ---: | --- |
+| TideFS owner-side prepare, one retained read | 118.06 | 322.48 | 7.77 | 25 |
+| TideFS posted prepare, one retained read | 123.39 | 332.99 | 5.59 | 25–26 |
+| OpenZFS | 9.00 | 131.70 | 26.19 | 14 |
+
+Both TideFS arms used the same binary and host WRITE service. Each arm
+used singleton loop media on the same disposable scratch disk and
+retained the original snapshot. The timed runs had no hold hooks or
+per-phase tracing. All 18 runs verified exact current and snapshot bytes.
+Keep the runtime off `master`. Measure member barriers and handoff costs
+separately before choosing another optimization. Overload recovery and
+power-loss qualification remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Cross-Pool capacity fixtures | `e365e7a17466b4368a94cdb640791f398e1cf539` |
+| Matched benchmark runner | `1522119b4089ba35af32b0c2367e78ae2c590fd6` |
+| 1 WRITE, 2 READ | `4c266e5704a3c05d4887ecc3de56080a36a1f19a4350ef0b1719345cbffe9dd2` |
+| 2 WRITE, 1 READ | `bfc35c14db3956cf6c4e986baec6989c9103976d1d2963436f8c168978840f52` |
+| 2 WRITE, 2 READ | `c761ddbcf78618f93d06566f3e69552f261fd4260a1c65c0450d1a61e4001ebd` |
+| Six matched rounds | `8fadd316640a6a1ca7cf0abea8f66e8154d4b7555358552ae4af57edcaf431c6` |
 
 ### Data-only sync cost
 
