@@ -32867,6 +32867,11 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
+**Taken — session 1550, rotate the mounted warm-return scan comparison.**
+Recheck TideFS, OpenZFS, and both CephFS carriers with short and long
+scans on the same guest. Report cache sizes and operation counters
+separately from application timing.
+
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)
 kept all 127 hot files at the same charge through 1,143 cold reads per
