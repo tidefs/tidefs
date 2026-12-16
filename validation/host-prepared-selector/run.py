@@ -3,6 +3,7 @@
 """Check real singleton selector custody, not asynchronous FUSE dispatch."""
 import contextlib
 import errno
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-assert mode in ('release', 'loss', 'early-loss') and os.geteuid() == 0
+assert mode in ('release', 'loss', 'early-loss', 'owner-loss') and os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount()
 cli = bin_dir / 'tidefsctl'
@@ -52,13 +53,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     fds = []
     sync_pid = None
 
+    def import_args(read_only):
+        return [cli, 'pool', 'import', name, '--foreground', '--devices', disk,
+                '--mountpoint', mnt, '-o', 'noatime', *(['--read-only'] if read_only else [])]
+
     def mount(read_only=False):
         env = os.environ.copy()
         if not read_only:
             env['TIDEFS_EXPERIMENT_HOST_SELECTOR'] = str(endpoint)
         with (root / 'cold.log' if read_only else owner_log).open('xb') as log:
-            owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--devices', disk,
-                              '--mountpoint', mnt, '-o', 'noatime', *(['--read-only'] if read_only else [])],
+            owner = sp.Popen(import_args(read_only),
                              env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         try:
             until(lambda: owner.poll() is not None or mnt.is_mount(), timeout=12)
@@ -78,6 +82,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         try:
             os.fsync(fd)
         except OSError as error:
+            if mode == 'owner-loss':
+                os._exit(0 if error.errno in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO) else 5)
             if mode == 'release' or error.errno != errno.EIO:
                 os._exit(1)
             try:
@@ -131,6 +137,31 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if mode == 'release':
             release.touch(exist_ok=False)
             arm.unlink()
+        elif mode == 'owner-loss':
+            owner.kill()
+            assert owner.wait(timeout=6) == -signal.SIGKILL
+            if mnt.is_mount():
+                command('umount', '--lazy', '--no-canonicalize', mnt)
+            assert worker.poll() is None and not release.exists()
+            attempt = sp.run(import_args(True), capture_output=True, text=True, timeout=6)
+            assert attempt.returncode != 0 and 'still has delegated member I/O in flight' in attempt.stderr, attempt.stderr
+            claim, = [p for p in Path('/run/tidefs/import').iterdir() if len(p.name) == 32]
+            with claim.open('rb') as exact_claim:
+                def available():
+                    try:
+                        fcntl.flock(exact_claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return False
+                    fcntl.flock(exact_claim, fcntl.LOCK_UN)
+                    return True
+
+                assert not available()
+                assert choices() == candidate
+                print('replacement import denied after owner death while WRITE worker held exact claim', flush=True)
+                release.touch(exist_ok=False)
+                arm.unlink()
+                until(available)
+                assert worker.poll() is None
         else:
             worker.kill()
             assert worker.wait(timeout=6) == -signal.SIGKILL
@@ -146,8 +177,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             assert owner.wait(timeout=12) == 0
         else:
             assert choices() == candidate, 'failed sync or local retry changed selector'
-            owner.kill()
-            assert owner.wait(timeout=6) == -signal.SIGKILL
+            if owner.poll() is None:
+                owner.kill()
+                assert owner.wait(timeout=6) == -signal.SIGKILL
             if mnt.is_mount():
                 command('umount', '--lazy', '--no-canonicalize', mnt)
             while fds:
