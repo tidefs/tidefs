@@ -5900,10 +5900,12 @@ unchanged. A subsequent valid edit persisted through export and reopen,
 without carrying the refused flag. The successful persistence and policy
 refresh paths are unchanged.
 
-**Taken — snajpagent a013, enforce feature compatibility before writable ordinary FUSE import.**
-Resolve the selected filesystem's feature gate on the held read-only Pool.
-Unknown `ro_compat` flags must choose a read-only mount; unknown `incompat`
-flags must refuse without label activation. Verify both on exported members.
+**Ordinary FUSE import resolves feature compatibility before writer activation.**
+On Linux, an unknown `ro_compat` feature kept the owner read-only: the
+existing file read correctly and a create returned `EROFS`. An unknown
+`incompat` feature refused the mount. Neither run changed the member bytes
+or modification time, and both released the claim. The previous binary
+reported a writable owner for the same `ro_compat` fixture.
 
 **Strategy edits preserve prerequisites of enabled features.**
 On Linux, both the exported Pool and the live FUSE owner refused to remove

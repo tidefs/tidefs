@@ -3749,6 +3749,77 @@ fn fresh_import_preserves_ready_owner_when_stdout_fails() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mount_feature_compatibility_is_resolved_before_writer_activation() {
+    use tidefs_dataset_feature_flags::FeatureFlags;
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{PoolRuntime, ROOT_DATASET_ID};
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureFlagValueV1, FeatureName};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "feature-mount-access");
+    let created = json(pool.create().arg("--no-mount"));
+    let claim = Path::new("/run/tidefs/import").join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    pool.mount_again(&[]);
+    let witness = pool.mount.join("witness");
+    fs::write(&witness, b"compatible read").unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let name = pool.name.clone();
+    let member = pool.member.clone();
+    let metadata = work.path().join("feature-fixture");
+    fs::create_dir(&metadata).unwrap();
+    let put_feature = |class| {
+        assert!(!claim.exists());
+        let mut runtime = PoolRuntime::open_block_devices(
+            &metadata, std::slice::from_ref(&member), &name,
+            PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let key = tidefs_local_filesystem::feature_flags_roots_object_key();
+        let store = runtime.pool_mut();
+        let selected = store.get(DeviceIoClass::Data, key).unwrap().map_or_else(Default::default, |bytes| {
+            tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1::decode(&bytes).unwrap()
+        });
+        let mut flags = FeatureFlags::new();
+        flags.insert_unchecked_for_test(
+            FeatureName::from_str("com.example:future_feature").unwrap(), class, FeatureFlagValueV1::Enabled,
+        );
+        let flags = flags.stage_next_for_dataset(store, *ROOT_DATASET_ID.as_bytes(), &selected).unwrap();
+        store.sync_all().unwrap();
+        store.put(DeviceIoClass::Data, key, &flags.encode()).unwrap();
+        store.sync_all().unwrap();
+    };
+    let stamp = || (
+        blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize(),
+        fs::metadata(&member).unwrap().modified().unwrap(),
+    );
+
+    put_feature(FeatureClass::RoCompat);
+    let before = stamp();
+    pool.mount_again(&[]);
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["access"], "ReadOnly", "{status}");
+    assert_eq!(fs::read(&witness).unwrap(), b"compatible read");
+    assert_eq!(fs::write(pool.mount.join("must-not-write"), b"no").unwrap_err().raw_os_error(), Some(libc::EROFS));
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+    assert_eq!(stamp(), before);
+
+    put_feature(FeatureClass::Incompat);
+    let before = stamp();
+    fs::create_dir_all(&pool.mount).unwrap();
+    let failure = ctl()
+        .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
+        .arg(&pool.mount).arg("--devices").arg(&member).output().unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("dataset feature flags refused mount: unknown incompat features"), "{failure:?}");
+    assert!(!claim.exists());
+    assert_eq!(stamp(), before);
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn background_import_reports_persisted_read_only_access() {
     let work = tempfile::tempdir().unwrap();
