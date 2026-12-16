@@ -694,7 +694,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
         images = [image, row / 'peer'] if mirror else [image]
         for path in images:
             with path.open('xb') as f:
-                f.truncate(256 << 20)
+                f.truncate(int(os.environ.get('QA_MEMBER_MIB', 256)) << 20)
         saturated = mode.startswith('full-')
         dual = saturated or mode.startswith('dual-') or mode == 'mixed-signal-drain'
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
@@ -854,7 +854,12 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             member = members[0]
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             redundancy = ['--redundancy', 'replicated=2'] if mirror else []
-            ok('pool', 'create', '--no-mount', pool, '--devices', *members, *redundancy)
+            for attempt in range(10):
+                result = ctl('pool', 'create', '--no-mount', pool, '--devices', *members, *redundancy)
+                if result.returncode == 0:
+                    break
+                assert attempt < 9 and 'is locked by another holder' in result.stderr, result
+                time.sleep(.15)
             if cold or block_read or map_wait or pack_during_sync:
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
@@ -1391,6 +1396,83 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                     os.close(fd)
                 export()
                 print(f'{mode}: acknowledged file and block bytes exact after reopen; clean export', flush=True)
+                return
+            if mode == 'nomination-pressure':
+                chunk_size = int(os.environ.get('QA_CHUNK_SIZE', 131072))
+                rounds = int(os.environ.get('QA_ROUNDS', 128))
+                import hashlib
+                def data(seed, n):
+                    return hashlib.shake_256(str(seed).encode()).digest(n)
+
+                mount('pressure')
+                guard = mnt / 'guard'
+                guard_data = data(-2, 65536)
+                with guard.open('xb', buffering=0) as f:
+                    assert f.write(guard_data) == len(guard_data)
+                    os.fsync(f.fileno())
+                committed = data(-1, chunk_size)
+                with writer_path.open('xb', buffering=0) as f:
+                    assert f.write(committed) == len(committed)
+                    os.fsync(f.fileno())
+                dirfd = os.open(mnt, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dirfd)
+                finally:
+                    os.close(dirfd)
+                begin = time.monotonic()
+                expected = {}
+                stats = []
+                failure = None
+                for idx in range(rounds):
+                    fs_bytes = data(idx, chunk_size)
+                    vol_bytes = data(idx + rounds, BLOCK)
+                    start = time.monotonic()
+                    with writer_path.open('r+b', buffering=0) as f:
+                        assert f.write(fs_bytes) == len(fs_bytes)
+                        os.fsync(f.fileno())
+                    committed = fs_bytes
+                    after_file = time.monotonic()
+                    offset = (idx % 16) * BLOCK
+                    fd = os.open(disks['volume'], os.O_RDWR | os.O_DIRECT)
+                    try:
+                        block_io(fd, offset, vol_bytes, write=True)
+                        after_write = time.monotonic()
+                        os.fsync(fd)
+                        after_sync = time.monotonic()
+                        expected[offset] = vol_bytes
+                    except OSError as e:
+                        failure = (idx, offset, e.errno, str(e))
+                        print('WRITE_REFUSED', failure, flush=True)
+                        break
+                    finally:
+                        os.close(fd)
+                    assert guard.read_bytes() == guard_data
+                    stats.append(tuple(round((b-a)*1000,3) for a,b in
+                                 [(start,after_file),(after_file,after_write),(after_write,after_sync)]))
+                duration = time.monotonic()-begin
+                report = (row / 'pressure.owner.log').read_text()
+                for line in report.splitlines():
+                    if 'QA nomination' in line:
+                        print(line)
+                print('PRESSURE',json.dumps(dict(rounds=len(stats), elapsed=duration, sizes=chunk_size,
+                    timings=stats, refusal=failure)), flush=True)
+                export_started = time.monotonic()
+                export()
+                print('EXPORT', round(time.monotonic()-export_started,3), flush=True)
+                mount('recovered', read_only=True)
+                assert writer_path.read_bytes() == committed and guard.read_bytes() == guard_data
+                fd = os.open(disks['volume'], os.O_RDONLY | os.O_DIRECT)
+                try:
+                    if failure:
+                        # Failure after pwrite but before fsync need not leave its old sector.
+                        expected.pop(failure[1], None)
+                    for offset, payload in expected.items():
+                        block_io(fd, offset, payload)
+                    block_io(fd, 16 * BLOCK, bytes(BLOCK))
+                finally:
+                    os.close(fd)
+                export()
+                print('PRESSURE EXACT', flush=True)
                 return
             mount('live', instrument=gated)
             if not cold or mixed_read:
