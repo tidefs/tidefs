@@ -36613,13 +36613,31 @@ matched performance gate, or physical power loss. Evidence manifest
 
 ### M3: host-carrier handoff on the installed guest-carrier package
 
-**Taken — session b851, host owner-loss and native write recovery on the next signed package.**
-Build the current integrated revision after the Clang and mirrored cut
-fixes. From an empty disconnected install, repeat owner SIGKILL with
-pending FUSE and ublk requests, the ordinary native writer cut back to
-ublk, and the native VFS filesystem handoff/recovery rows. This claim
-covers the installed correctness gate, not the wide-volume handoff,
-new datapath work, or comparative timings.
+The exact QA-signed `tidefs/tidefs@d265928c6f91ae995dbe6cb8f5c41fe9c8d5a1a8`
+bundle installed into an empty, disconnected Nix store with Linux 7.3.8
+and both native modules. The M2 receiver rejected all eight admission
+controls and repeated the VM cuts, native handoffs and emulated NVMe
+cold boot. This is not a physical power-cut result.
+
+* Killing the owner with a request held failed the FUSE call with
+  `ECONNABORTED` and the ublk call with `EIO`. Fresh owners recovered
+  the acknowledged state on both carriers.
+* The native block writer refused to attach while ublk held the volume.
+  After handoff and a native flush, the fixture killed QEMU. Fresh ublk
+  verified all 2,048 blocks of the resulting image.
+* The full ordinary native VFS suite passed. It checked exact bytes and
+  namespace state through native/FUSE handoff, including vacant and
+  replacement renames, same- and cross-parent hard links and alias
+  unlinks, cut recovery, and refusal of corrupt state.
+
+| Evidence (`m3-b851-post-headers.OzZauQ`) | SHA-256 |
+| --- | --- |
+| Signed runtime export | `ea106884e6619aa935cc83ecb614020076d37aa92e502d1cefcad505be571ed1` |
+| Package and receiver index | `2c31be5f96d35e7e73db9b1289d4964a45ce8f2b9fe8bc46d6728af3f20d4b44` |
+| Host suite (`host/checks.sha256`) | `a604b9dfbce67e9e98b4c345b4723c9fa5ad1717c2c177efa03adbb14dff8e2c` |
+
+These are correctness rows. They do not measure performance or cover
+wide-volume handoff.
 
 The archived `598684abd0773b4a650c16e15181009df7646042` source resolved to
 both previously built native module derivations and outputs. An offline
@@ -37432,12 +37450,19 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
-**Taken — session b851, local guest reset and handback on the new host package.**
-After the installed host-carrier gate, run the seven local virtiofs and
-vhost-user-blk rows from the same QA-signed `d265928c6` package. Check
-that file and volume sync survive reset and fenced detach, and that held
-writes cannot complete into the next guest attachment. This does not
-cover clustered guest ownership or performance.
+All seven local guest rows passed on the same QA-signed `d265928c6`
+bundle as the host suite, reinstalled into another empty, disconnected
+Nix store. Named virtiofs recovered the synced state in host FUSE after
+QEMU loss. The held-write reset and pinned-worker reset checked fenced
+handback and a successor write after scrubbed guest RAM was reused.
+Named vhost-user-blk passed the read-only, clean reset and held-write
+reset checks with exact ublk handback. An injected prepare-sync failure
+returned `EIO` and recovered the predecessor; a second-selector failure
+returned `EIO` and recovered the selected successor. These runs do not
+qualify clustered guest ownership or comparative performance.
+
+Evidence: `m4-b851-post-headers.8dFJxs/checks.sha256`, SHA-256
+`d91456bba060b72f1a6549ef8e9bca99b95e0d5811e26af96b3d40a89d64595d`.
 
 **Ordinary named virtiofs reset.** On the same installed signed
 `tidefs/tidefs@67e854024`, the second write was held at the member after
