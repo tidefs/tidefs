@@ -49388,16 +49388,40 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
-**Taken — session three, sector-exact bodies on the private mapped singleton.**
-Try moving the short prefix of a sector-sized ordinary encoded body into
-its authenticated placement leaf. The member still owns one exact
-physical range and birth, and both selected readers must reconstruct
-and verify the original object. This tests live sector footprint rather
-than an earlier reclaim threshold; it does not change logical object,
-manifest or receipt formats, the recovery reserve, or hosted scheduling.
-Use the pinned first-fill and replacement lengths, exact cold recovery,
-and the named shared-owner six-copy gate in both FUSE profiles. No
-release if the total published geometry still cannot finish the refill.
+**Not shipped — moving a full body's prefix into the mapped placement leaf.**
+The private singleton trial moved 44 literal bytes into the checked leaf
+and wrote the remaining body as one aligned sector run. Both selected
+readers use the same leaf decoder. The logical bytes, receipt format,
+selection barriers and 8,371,200-byte recovery reserve were unchanged.
+
+On VM 104, the same CLI ran with the spelling enabled and disabled on
+fresh 256 MiB Linux loop members. The pinned mixed gate still failed:
+
+| Profile | Prefix | First bytes / paths below stock | Second bytes / shorter paths |
+| --- | --- | ---: | ---: |
+| Strict | Off | 256,111,146 / 9 | 255,852,993 / 4 |
+| Strict | On | 256,130,783 / 7 | 255,907,369 / 4 |
+| Writeback | Off | 256,111,146 / 9 | 255,886,780 / 3 |
+| Writeback | On | 256,132,640 / 6 | 255,908,339 / 4 |
+
+All four runs verified the 434 copy opens and exact bytes, lengths, and
+metadata on 231 paths after sync, owner kill, and fresh read-only import.
+In the separate six-pass shared-owner test, enabling the prefix lost
+128 KiB from the required 257,687,552-byte first fill in both profiles.
+Every later pass was still short with either setting. All four runs had
+247–250 successful named ublk flushes per refill without block refusal
+and recovered the filesystem and entire 8 MiB volume exactly. This is
+not a performance comparison or a physical power-loss result. Rocq
+checked the abstract split/reconstruction and range bound, not either
+Rust reader or media. Do not ship the spelling as a refill fix.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| CLI | `03666056e0d83422b310136e19e7eafc52c7659b43662ce80df13a8d4a0e13ec` |
+| Pinned Strict / Writeback, prefix on | `0efddec85198475501ccbc42e48ae834ea63aea5e473a4fa911058eaba8dccbf` / `57be56967135daaa23c64c9fdebf351268221003b7eff0a91ecd67f4d6d4a020` |
+| Pinned Strict / Writeback, control | `4d5bdb759c05cf19387cd6741892412948b02cbd0360782c54a3c60f48249b5c` / `41103b103afae27d21ac0e1bfa802bc6a94a01c7283407ae62efd1082b7574a8` |
+| Six-pass Strict / Writeback, prefix on | `4c92a8f321af64a2592bb228965dd8d49e18524569909ccb19ae52efb027e419` / `e5907c134639b87ca41cc015caf8d960973d01b2490891c85a376c3dbc4fa51f` |
+| Six-pass Strict / Writeback, control | `899fe86ad34e7df74cb47d89ad44b280e9db6a0c366e9881b0ad4d78a41c4733` / `e8b562fbdb77c6da47588043141d3ddaf4e9400979abdc806e7535ceba51b72e` |
 
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old

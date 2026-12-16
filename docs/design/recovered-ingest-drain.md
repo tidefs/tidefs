@@ -2032,16 +2032,16 @@ writes. A clean no-fit leaves the selected state intact; a possible
 selection fences reuse until recovery. A damaged selected body must not
 return bytes from its predecessor or read as a hole.
 
-A narrow physical trial can test one part of that budget on the existing
-private mapped singleton. Put a short literal prefix in the authenticated
-placement leaf when doing so leaves a sector-multiple body. Store the
-rest as one exact aligned range. Both readers reconstruct the exact
-object and verify the same logical digest and checksum; no filesystem
-header parser, special inode rule or fallback belongs in Store. Charge
-the added leaf bytes, changed pages, and predecessor against any saved
-body sectors. This is not a new namespace or receipt authority. Run the
-unmodified pinned mixed and six-copy gates; reject the trial if it merely
-moves the space cost or clips any stock path before recovery.
+The literal-prefix trial on VM 104 kept the original logical body and
+receipt but moved 44 bytes into the selected placement leaf. The pinned
+mixed first fill remained below stock in both profiles. The separate
+mixed FUSE and named ublk gate lost 128 KiB from first fill, then left
+short files on every replacement despite exact cold recovery. Charging
+fewer bytes for the body is not enough if the same turnover still pays
+for the external receipt, its routing entry, and the changed pages. Do
+not tune the literal prefix or lower the reserve. Test removal of a
+separate live placement dependency with the actual retained roots and
+control publications charged.
 
 Before closing the serial replay window, settle the predecessor's ordinary
 Store transaction under the exclusive member owner. Take the next placement
