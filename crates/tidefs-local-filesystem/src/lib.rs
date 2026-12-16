@@ -506,8 +506,12 @@ fn map_feature_flags_load_error(
     }
 }
 
-/// Load the Pool-selected flag trees before filesystem recovery.
-fn load_mounted_feature_access(pool: &Pool, dataset: DatasetId) -> Result<(FeatureFlags, bool)> {
+/// Load the Pool-selected flag trees before interpreting a filesystem root.
+fn load_filesystem_feature_access(
+    pool: &Pool,
+    dataset: DatasetId,
+    operation: &'static str,
+) -> Result<(FeatureFlags, bool)> {
     let roots_key = FilesystemObjectKeyspace::new(dataset).feature_flags_roots();
     let flags = match read_feature_flags_root_record(pool, roots_key)? {
         Some(roots) if !roots.is_empty() => {
@@ -519,14 +523,15 @@ fn load_mounted_feature_access(pool: &Pool, dataset: DatasetId) -> Result<(Featu
     let read_only = match flags.check_upgrade_gate(SupportedFeaturesV1::current().as_slice()) {
         MountCheckResult::ReadWrite => false,
         MountCheckResult::ReadOnly { .. } => true,
-        MountCheckResult::Refused { .. } => return Err(FileSystemError::CorruptState {
-            reason: "dataset feature flags refused mount: unknown incompat features",
+        MountCheckResult::Refused { .. } => return Err(FileSystemError::Unsupported {
+            operation,
+            reason: "dataset feature flags contain unknown incompat features",
         }),
     };
     #[cfg(not(feature = "data-policy"))]
     if feature_flags_select_data_policy(&flags) {
         return Err(FileSystemError::Unsupported {
-            operation: "mount filesystem with persisted data-policy feature flags",
+            operation,
             reason: "compression and dedup feature flags require the data-policy feature",
         });
     }
@@ -854,6 +859,14 @@ pub fn check_detached_filesystem_destroy(
     {
         return Err(FileSystemError::CorruptState {
             reason: "filesystem destroy requires an active filesystem",
+        });
+    }
+    let (_, feature_read_only) =
+        load_filesystem_feature_access(runtime.pool(), dataset_id, "destroy filesystem")?;
+    if feature_read_only {
+        return Err(FileSystemError::Unsupported {
+            operation: "destroy filesystem",
+            reason: "dataset features require read-only access",
         });
     }
     if !runtime.dataset_catalog().contains("root") {
@@ -5610,7 +5623,8 @@ impl PoolDatasetOwner {
             });
         }
         check_mounted_pool_data_policy(self.store.pool_properties())?;
-        let (feature_flags, feature_read_only) = load_mounted_feature_access(self.store.pool(), dataset)?;
+        let (feature_flags, feature_read_only) =
+            load_filesystem_feature_access(self.store.pool(), dataset, "mount filesystem")?;
         let recovery_policy = if read_only
             || feature_read_only
             || !self.filesystem.recovery_policy.allows_any_mutation()
@@ -7557,7 +7571,8 @@ impl PoolDatasetOwner {
             let bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
             validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
         }
-        let (_, feature_read_only) = load_mounted_feature_access(runtime.pool(), dataset_id)?;
+        let (_, feature_read_only) =
+            load_filesystem_feature_access(runtime.pool(), dataset_id, "mount filesystem")?;
         if feature_read_only {
             return Ok(MountedAccessReadonlyProbe::ReadOnlyFeatures);
         }
@@ -7813,7 +7828,8 @@ impl PoolDatasetOwner {
                     reason: "mounted filesystem dataset is not active",
                 });
             }
-            let (feature_flags, feature_read_only) = load_mounted_feature_access(store.pool(), dataset_id)?;
+            let (feature_flags, feature_read_only) =
+                load_filesystem_feature_access(store.pool(), dataset_id, "mount filesystem")?;
             if feature_read_only && recovery_policy.allows_any_mutation() {
                 return Err(FileSystemError::Unsupported {
                     operation: "open writable filesystem",
