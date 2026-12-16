@@ -27068,23 +27068,46 @@ mod orphan_index_integration_tests {
             .create_dir("/testdir", 0o755)
             .expect("create_dir")
             .inode_id;
+        let child = directory_fs
+            .create_file("/testdir/child", 0o644)
+            .expect("create directory witness");
         directory_fs.do_commit().expect("commit directory fixture");
         seed_metadata_fallback_records(&mut directory_fs, directory_id);
+        let key = directory_object_key(directory_id);
+        let original = directory_fs.store.pool().primary_store().get(key)
+            .expect("read fallback directory fixture")
+            .expect("fallback directory root exists");
         directory_fs
             .store
             .pool_mut()
             .primary_store_mut()
             .raw_store_mut()
-            .put(directory_object_key(directory_id), b"not-a-directory")
+            .put(key, b"not-a-directory")
             .expect("replace directory object with malformed bytes");
         evict_inode_for_metadata_fallback(&mut directory_fs, directory_id);
-        assert!(matches!(
-            directory_fs.ensure_inode_loaded_for_write(directory_id),
-            Err(FileSystemError::Decode {
-                object: "local filesystem directory",
-                ..
-            })
-        ));
+        for error in [
+            directory_fs.directory(directory_id, "/testdir").unwrap_err(),
+            directory_fs.ensure_inode_loaded_for_write(directory_id).unwrap_err(),
+        ] {
+            assert!(matches!(error, FileSystemError::Decode {
+                object: "filesystem directory root",
+                reason: "magic bytes do not match",
+            }), "{error:?}");
+        }
+        assert!(!directory_fs.state.inodes.contains_key(&directory_id));
+        assert!(!directory_fs.state.directories.contains_key(&directory_id));
+        assert!(directory_fs.inode_cache.borrow_mut().get(directory_id).is_none());
+
+        directory_fs.store.pool_mut().primary_store_mut().raw_store_mut()
+            .put(key, &original).expect("restore exact directory root");
+        let check_child = |directory: &DirectoryTable| {
+            let entry = directory.get(b"child").expect("recover child entry");
+            assert_eq!(entry.inode_id, child.inode_id);
+            assert_eq!(entry.generation, child.generation);
+        };
+        check_child(&directory_fs.directory(directory_id, "/testdir").unwrap());
+        directory_fs.ensure_inode_loaded_for_write(directory_id).unwrap();
+        check_child(&directory_fs.state.directories[&directory_id]);
         drop(directory_fs);
         let _ = std::fs::remove_dir_all(&directory_root);
     }

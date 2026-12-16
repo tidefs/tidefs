@@ -5874,10 +5874,11 @@ only the quota receipt; a later feature edit advanced the feature receipt.
 A read-only reopen recovered both exact receipts and the new flags. The old
 fixture stopped at the absent pointer and never checked those transitions.
 
-**Taken — snajpagent a013, restore the malformed directory fallback regression.**
-Exercise the current directory root decoder on both serving and mutation
-fallbacks. Reject a corrupt root without installing it in the live or cold
-inode state, then verify an exact retry after restoring the test record.
+**The malformed-directory regression checks the current decoder.** Both
+serving and mutation fallbacks refused the malformed directory root without
+installing it in the live inode table or cold cache. Restoring the exact
+fixture bytes let both paths recover the original child ID and generation.
+This is a test repair, not a change to product recovery.
 
 **Live filesystem upgrade preserves its report when stdout fails.**
 If writing or flushing the report fails, the CLI exits 1 and preserves the
