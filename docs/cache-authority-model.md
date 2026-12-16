@@ -940,6 +940,24 @@ The Pool reports the number of pending workers. Closing a handle waits
 for its own replies; unmount drains both slots. Writable buffered reads
 stay inline.
 
+### Fence the daemon cache at FUSE resize publication
+
+FUSE SETATTR can publish a file size, then fail while reconciling
+writeback state or applying other attributes. Fence the inode's daemon
+read cache and pending fills as soon as the engine reports a changed
+size, before those later steps and before dropping the engine lock.
+Invalidate local attributes at the same point. Keep the existing dirty
+range cleanup and write-page invalidation order. Do not send a kernel
+page invalidation from the resize request: the kernel still owns its
+page transition.
+
+Test a rejected size change, then a published nonzero shrink and a
+sparse extension followed by metadata errors. The test must check
+resident bytes, pending fills, an unrelated inode, and the next read
+through EOF. Check a successful resize on the mounted FUSE path as
+well. This does not change raw allocation, durability, or kernel
+behavior on a failed SETATTR reply.
+
 ### Keep clean daemon copies across writable close
 
 A linked local buffered file with no pending dirty ownership does not

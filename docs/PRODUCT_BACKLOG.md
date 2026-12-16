@@ -33029,9 +33029,15 @@ In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writa
 filled neither build's cache and left the original hot set intact.
 The comparison does not establish a latency or throughput gain.
 
-**Taken — session 1550, fence the daemon read cache after published FUSE SETATTR size changes.**
-Check errors after a successful size publication, before the final metadata reply.
-This leaves raw refill and truncate allocation policy unchanged.
+**Fence the daemon cache at FUSE resize publication.**
+A fault-injected SETATTR shrank a four-byte file to two bytes, then
+failed applying metadata. The old daemon cache returned four bytes.
+Once the size changes, evict the old copy and revoke pending fills
+before any later metadata work. The fix also covers extension and
+keeps the old copy when resize is rejected. A matched mounted smoke
+on Linux `7.0.0-44-generic` confirmed the unchanged successful resize
+and writer close behavior, with ten exact files after reimport.
+This fixes daemon read correctness; it does not qualify performance.
 
 **Keep clean daemon data after a local buffered writer closes.**
 The [mounted close comparison](../validation/owner-cache-scan/README.md#check-owner-cache-retention-after-a-writable-close)

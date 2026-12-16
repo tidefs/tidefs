@@ -5431,10 +5431,8 @@ impl FuseVfsAdapter {
         // engine's CapacityAuthority during truncate_extents dispatch.
         let mut data_invalidation_range = None;
 
-        // Perform extent mutation for size changes (shrink via punch-hole,
-        // grow via zero-fill allocate). The engine lock is already held so
-        // we call truncate_extents directly instead of going through
-        // dispatch_ftruncate_file / dispatch_truncate (which would deadlock).
+        // Keep the engine locked across size publication and the daemon
+        // read fence. A later metadata error must not leave the old EOF live.
         if attr.valid & FATTR_SIZE != 0 {
             if current_attr.kind == NodeKind::Dir {
                 return Err(Errno::EISDIR);
@@ -5452,27 +5450,25 @@ impl FuseVfsAdapter {
                 let old_sz = current_attr.posix.size;
                 let new_sz = attr.size;
                 Self::truncate_extents(&**e, inode_id, efh, old_sz, new_sz, ctx)?;
+                data_invalidation_range = self.fence_fuse_resize(ino, old_sz, new_sz);
                 if new_sz < old_sz {
                     self.clear_dirty_for_deallocate_range(ino, new_sz, old_sz - new_sz)?;
-                    data_invalidation_range = Some((new_sz, old_sz - new_sz));
-                } else if new_sz > old_sz {
-                    data_invalidation_range = Some((old_sz, new_sz - old_sz));
                 }
             } else {
                 // Path-based truncate (no open file handle): open, truncate, release.
                 let efh = e.open(inode_id, libc::O_RDWR as u32, ctx)?;
-                let current_size = e.getattr(inode_id, Some(&efh), ctx)?.posix.size;
-                let new_sz = attr.size;
-                let result =
-                    Self::truncate_extents(&**e, inode_id, &efh, current_size, new_sz, ctx);
-                if result.is_ok() && new_sz < current_size {
-                    self.clear_dirty_for_deallocate_range(ino, new_sz, current_size - new_sz)?;
-                    data_invalidation_range = Some((new_sz, current_size - new_sz));
-                } else if result.is_ok() && new_sz > current_size {
-                    data_invalidation_range = Some((current_size, new_sz - current_size));
-                }
+                let resize = (|| {
+                    let old_sz = e.getattr(inode_id, Some(&efh), ctx)?.posix.size;
+                    let new_sz = attr.size;
+                    Self::truncate_extents(&**e, inode_id, &efh, old_sz, new_sz, ctx)?;
+                    data_invalidation_range = self.fence_fuse_resize(ino, old_sz, new_sz);
+                    if new_sz < old_sz {
+                        self.clear_dirty_for_deallocate_range(ino, new_sz, old_sz - new_sz)?;
+                    }
+                    Ok::<(), Errno>(())
+                })();
                 let _ = e.release(&efh);
-                result?;
+                resize?;
             }
         }
         let mut effective_attr = apply_setattr_privilege_mode_rules(attr, &current_attr, ctx);
@@ -5508,10 +5504,10 @@ impl FuseVfsAdapter {
             // mapped truncate the kernel still owns the affected page-cache
             // pages until it receives this reply.  A same-request
             // FUSE_NOTIFY_INVAL_INODE can therefore wait on those pages and
-            // strand both the notification and the truncate.  Refresh the
-            // daemon mirrors here; the successful SETATTR reply owns the
-            // kernel size and page-cache transition.
-            self.invalidate_daemon_caches_after_engine_data_mutation(ino, offset, length);
+            // strand both the notification and the truncate. Leave the kernel
+            // transition to the reply. The read cache was fenced at publication.
+            self.invalidate_write_pages(ino, offset, length);
+            self.invalidate_inode_metadata_local(ino);
         } else {
             self.invalidate_inode_metadata_after_engine_write(ino);
         }
@@ -5521,6 +5517,15 @@ impl FuseVfsAdapter {
             &updated.posix,
             updated.kind,
         ))
+    }
+
+    fn fence_fuse_resize(&self, ino: u64, old_size: u64, new_size: u64) -> Option<(u64, u64)> {
+        if old_size == new_size {
+            return None;
+        }
+        self.invalidate_read_cache_entry(ino);
+        self.invalidate_inode_metadata_local(ino);
+        Some((old_size.min(new_size), old_size.abs_diff(new_size)))
     }
 
     fn dispatch_fuse_setattr(
@@ -6949,13 +6954,17 @@ impl FuseVfsAdapter {
         if length == 0 {
             return;
         }
-        let end = offset.saturating_add(length);
         self.invalidate_read_cache_entry(ino);
+        self.invalidate_write_pages(ino, offset, length);
+        self.invalidate_inode_metadata_local(ino);
+    }
+
+    fn invalidate_write_pages(&self, ino: u64, offset: u64, length: u64) {
+        let end = offset.saturating_add(length);
         if let Some(ref wb_cache) = self.writeback_page_cache {
             wb_cache.invalidate_range(ino, offset, end);
         }
         self.write_page_cache.invalidate_range(ino, offset, end);
-        self.invalidate_inode_metadata_local(ino);
     }
 
     /// Invalidate daemon and kernel caches after an engine mutation changes
@@ -38871,11 +38880,17 @@ mod tests {
     };
     use tidefs_types_vfs_core::FileHandleId;
 
+    struct ResizeThenFail {
+        final_size: AtomicU64,
+        reject_resize: bool,
+    }
+
     /// Minimal mock VFS engine for ACL enforcement unit testing.
     struct AclMockEngine {
         root_inode: Result<InodeId, Errno>,
         attr: Result<InodeAttr, Errno>,
         attr_refusal: Option<(InodeId, Errno)>,
+        resize_then_fail: Option<Arc<ResizeThenFail>>,
         attr_refusals_seen: Arc<AtomicU64>,
         dir_entries: Option<(Vec<DirEntry>, bool)>,
         lookup_result: Result<InodeAttr, Errno>,
@@ -38897,6 +38912,7 @@ mod tests {
                 root_inode: Err(Errno::ENOSYS),
                 attr: Err(Errno::ENOSYS),
                 attr_refusal: None,
+                resize_then_fail: None,
                 attr_refusals_seen: Arc::new(AtomicU64::new(0)),
                 dir_entries: None,
                 lookup_result: Err(Errno::ENOSYS),
@@ -39091,7 +39107,12 @@ mod tests {
                     attr
                 });
             }
-            self.attr
+            self.attr.map(|mut attr| {
+                if let Some(resize) = &self.resize_then_fail {
+                    attr.posix.size = resize.final_size.load(Ordering::Relaxed);
+                }
+                attr
+            })
         }
         fn setattr(
             &self,
@@ -39100,6 +39121,16 @@ mod tests {
             handle: Option<&EngineFileHandle>,
             ctx: &RequestCtx,
         ) -> Result<InodeAttr, Errno> {
+            if let Some(resize) = &self.resize_then_fail {
+                if sa.valid != FATTR_SIZE {
+                    return Err(Errno::EIO);
+                }
+                if resize.reject_resize {
+                    return Err(Errno::ENOSPC);
+                }
+                resize.final_size.store(sa.size, Ordering::Relaxed);
+                return self.getattr(inode, handle, ctx);
+            }
             Err(Errno::ENOSYS)
         }
         fn mkdir(
@@ -39196,6 +39227,11 @@ mod tests {
             size: u32,
             ctx: &RequestCtx,
         ) -> Result<Vec<u8>, Errno> {
+            if let Some(resize) = &self.resize_then_fail {
+                let mut body = b"old!".to_vec();
+                body.resize(resize.final_size.load(Ordering::Relaxed) as usize, 0);
+                return Ok(body.into_iter().skip(offset as usize).take(size as usize).collect());
+            }
             Err(Errno::ENOSYS)
         }
         fn write(
@@ -43165,6 +43201,46 @@ mod tests {
             .dispatch_write(&ctx, inode.get(), open.adapter_fh, 0, &[], 0)
             .expect("zero-length write");
         assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn fuse_setattr_fences_published_size_even_when_metadata_fails() {
+        let ctx = root_ctx();
+        for (fh_based, new_size, rejected) in [(true, 2, false), (false, 8, false), (true, 8, true)] {
+            let progress = Arc::new(ResizeThenFail { final_size: AtomicU64::new(4), reject_resize: rejected });
+            let mut engine = AclMockEngine::new()
+                .with_root(1)
+                .with_attr(0, 0, libc::S_IFREG | 0o666)
+                .with_no_acl()
+                .with_open_ok();
+            engine.resize_then_fail = Some(Arc::clone(&progress));
+            let adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+                .with_local_read_cache_retention(false)
+                .with_timestamp_policy(TimestampPolicy::NoAtime)
+                .with_writeback_cache_disabled();
+            let reader = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDONLY as u32).unwrap();
+            let writer = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDWR as u32).unwrap();
+            adapter.page_cache.lock().unwrap().insert(1, b"old!", 0);
+            adapter.page_cache.lock().unwrap().insert(2, b"peer", 0);
+            let delayed = adapter.reserve_test_fill(1);
+            let peer = adapter.reserve_test_fill(2);
+
+            let mut attr = SetAttr::new();
+            attr.valid = FATTR_SIZE | FATTR_MODE;
+            attr.size = new_size;
+            attr.mode = 0o644;
+            let err = if rejected { Errno::ENOSPC } else { Errno::EIO };
+            assert_eq!(adapter.dispatch_fuse_setattr(&ctx, 1, 1, &attr, fh_based.then_some(writer.adapter_fh)).err(), Some(err));
+            assert_eq!(progress.final_size.load(Ordering::Relaxed), if rejected { 4 } else { new_size });
+            let expected: &[u8] = if rejected { b"old!" } else if new_size == 2 { b"ol" } else { b"old!\0\0\0\0" };
+            assert_eq!(adapter.dispatch_read(&ctx, 1, reader.adapter_fh, 0, 16, None).unwrap(), expected,
+                "the cache must not answer with the EOF from before a published size change");
+            assert_eq!(delayed.is_live(), rejected, "only a published size change revokes the old fill");
+            delayed.install(None, b"old!");
+            assert!(peer.is_live());
+            assert!(adapter.page_cache.lock().unwrap().get_range(2, 0, 4, 0).is_some());
+            assert_eq!(adapter.dispatch_read(&ctx, 1, reader.adapter_fh, 0, 16, None).unwrap(), expected);
+        }
     }
 
     #[cfg(target_os = "linux")]

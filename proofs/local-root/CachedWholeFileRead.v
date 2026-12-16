@@ -2471,3 +2471,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions writer_close_retains_only_current.
 Print Assumptions uncertain_writer_flush_discards_copy.
+
+(* SETATTR can fail after resize publishes. The fence follows publication,
+   not the final reply. An existing hit or late fill then has no authority. *)
+Definition resize_read_authority {A : Type} (published : bool)
+    (resident : option A) (pending : bool) :=
+  if published then (None, false) else (resident, pending).
+
+Theorem published_resize_rejects_resident_and_late_fill (old : option (list nat)) pending :
+  resize_read_authority true old pending = (None, false).
+Proof. reflexivity. Qed.
+
+Theorem refused_resize_preserves_read_authority (old : option (list nat)) pending :
+  resize_read_authority false old pending = (old, pending).
+Proof. reflexivity. Qed.
+
+Print Assumptions published_resize_rejects_resident_and_late_fill.
+Print Assumptions refused_resize_preserves_read_authority.
