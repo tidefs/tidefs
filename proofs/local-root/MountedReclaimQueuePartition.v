@@ -1,4 +1,4 @@
-From Stdlib Require Import Bool Lia Lists.List Logic.Classical_Prop.
+From Stdlib Require Import Bool Lia Lists.List Logic.Classical_Prop ZArith.
 Import ListNotations.
 
 (* The selector is the exact receipt-selected canonical root. Unselected
@@ -88,3 +88,18 @@ Section ReadAdmission.
 End ReadAdmission.
 
 Print Assumptions admitted_page_wave_fits_both_dimensions.
+
+(* A readable row and an exact placement do not give an increment or a
+   no-op the meaning of a decrement. Both consumers apply this gate before
+   nomination, including the path that acknowledges already-absent keys. *)
+Definition nominate_decrement (delta : Z) (otherwise_eligible : bool) :=
+  Z.ltb delta 0 && otherwise_eligible.
+
+Theorem non_decrement_cannot_be_nominated delta eligible :
+  (0 <= delta)%Z -> nominate_decrement delta eligible = false.
+Proof.
+  intros Nonnegative. unfold nominate_decrement.
+  apply Z.ltb_ge in Nonnegative. now rewrite Nonnegative.
+Qed.
+
+Print Assumptions non_decrement_cannot_be_nominated.

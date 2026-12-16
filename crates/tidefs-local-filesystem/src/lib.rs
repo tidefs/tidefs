@@ -9368,7 +9368,7 @@ impl PoolDatasetOwner {
                     self.filesystem.checkpoint_reclaim_cursor = entries.last().map(|(key, _)| *key);
                     for (id, entry) in entries {
                         let key = ObjectKey::from_bytes(id.0);
-                        if protected.contains(&key) {
+                        if !entry.is_decrement() || protected.contains(&key) {
                             continue;
                         }
                         match entry.family {
@@ -9784,7 +9784,11 @@ impl PoolDatasetOwner {
         let queue = self.filesystem.reclaim_queue.lock().unwrap();
         let limit = limit.min(LOCAL_RECLAIM_BATCH);
         let after = if rotate { self.filesystem.mounted_reclaim_cursor.as_ref() } else { None };
-        let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
+        // A readable queue row is not necessarily a release request. Keep
+        // increments and no-ops selected, including rows for absent keys.
+        let ordinary = |entry: &ReclaimQueueEntry| {
+            entry.is_decrement() && entry.family != ReclaimQueueFamily::FilesystemMetadata
+        };
         let batch = queue.dequeue_batch_matching(after, limit, ordinary);
         if after.is_some() && batch.is_empty() {
             return queue.dequeue_batch_matching(None, limit, ordinary);
@@ -9805,8 +9809,8 @@ impl PoolDatasetOwner {
             self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
         }
         if batch.is_empty() {
-            // Durable metadata-only debt is handled by checkpoint retirement.
-            // The ordinary drain cannot retire it, regardless of protection.
+            // Metadata decrements are handled by checkpoint retirement;
+            // non-decrements are not deletion requests in either path.
             return Ok(ReclaimDrainStats { entries_drained: 0 });
         }
 
