@@ -22017,9 +22017,11 @@ An identical-byte rewrite under the same key was refused. The
 [mounted overwrite control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#overwrite-one-mounted-range-with-a-retained-snapshot)
 recovered exact live and snapshot bytes with the current format. The
 [mounted claim comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-the-stable-mapping-before-replacing-the-flat-claim)
-found the old claim can underfund a stable path. Next charge the chosen
-shape before dirty admission and seal it through the same checkpoint and
-Pool authority. New-format performance, bounded large-file replay, grant
+found the old claim can underfund a stable path. A
+[mounted debit trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#debit-the-selected-mapping-budget-in-the-mounted-pool-ledger)
+confirmed refusal and reuse in the existing Pool ledger while still
+writing the flat layout. Next seal an actual stable mapping against the
+funded claim. New-format performance, bounded large-file replay, grant
 conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**

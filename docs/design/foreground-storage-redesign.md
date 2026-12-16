@@ -5090,6 +5090,14 @@ less credit, but a change of shape must not spend credit the caller never
 secured. Do not select by the measured crossover: it omits conversion,
 checkpoint dependencies, and topology-dependent member credit.
 
+The [mounted debit trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#debit-the-selected-mapping-budget-in-the-mounted-pool-ledger)
+charged the proposed budget in the existing ledger. An artificial
+ceiling one unit short refused a write without altering the earlier
+accepted edit. The same owner reused the credit after that edit's
+checkpoint. The trial still wrote the flat format. A writer for the new
+layout must bind the held budget to its selected predecessor and present
+the full dependency plan to the Pool before issuing member writes.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

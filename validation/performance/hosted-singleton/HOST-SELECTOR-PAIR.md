@@ -1165,6 +1165,52 @@ and charge the full planned graph against the member's real credit.
 | Unaligned edit | `0bd17893d00068637a45d74547b9708b2be202891b0883871b5af87e70d870d0` |
 | Witness-only cut | `42f56dbcfb581f71c649c47777aa79be421fb80c747e6949a59ac6af6fcc6379` |
 
+#### Debit the selected mapping budget in the mounted Pool ledger
+
+A mounted trial charged the higher fixed-path budget during buffered
+write admission. The existing Pool ledger installed the debit before
+accepting dirty bytes. The trial added a ceiling after the ordinary Pool
+capacity check to make the one-unit boundary reproducible. It did not
+fill the member or replace the allocator's capacity or grant checks.
+The writer still sealed the flat format, so it held the larger of the
+flat claim and the fixed-path quote.
+
+The fixture first held 133,987 units for a dirty write to another file.
+The 4 KiB overwrite of a 256 KiB file then requested 142,393 units under
+the fixed budget or 133,987 under the flat control.
+
+| Case | Ledger ceiling | Result |
+| --- | ---: | --- |
+| Fixed, one unit short | 276,379 | Two `pwrite()` attempts returned `ENOSPC`; the target and selector stayed unchanged. The earlier edit still synced. |
+| Fixed, retry after peer checkpoint | 276,379 | The same owner accepted and synced the identical overwrite after the earlier edit committed. |
+| Fixed, exact headroom | 276,380 | Both edits synced and reopened byte-exact. |
+| Flat control | 276,379 | Both edits synced through the same capacity and ceiling checks. |
+| Fixed, exact headroom, worker killed before either normal selector write | 276,380 | Cold reopen returned both predecessors. |
+| Fixed, exact headroom, worker killed after both normal copies became visible | 276,380 | Cold reopen returned both successors, before a successful barrier reply. |
+
+Every arm reopened the retained snapshot with the exact original bytes.
+The qualified disjoint direct read also completed while the WRITE worker
+held the selector. `coqc` and `coqchk` checked refusal, equality, and
+credit reuse for the arithmetic model. The Linux runs exercised the live
+ledger, buffered write rollback, and current checkpoint, not a new disk
+format. Worker loss here is a process cut, not power loss.
+
+The next gate is to seal an actual fixed mapping under the funded claim
+and prove it fits the member plan. This trial does not qualify stable
+layout publication, low-space conversion of an unwritten reservation,
+performance, or replay at scale.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial, fixtures, and arithmetic model | `a53bdf39892cb536fe63b1d043369983b13da480` |
+| Mounted CLI | `a9702cbc0bcc5e28c13ba034a1f1489e5eb62f218788b0cc87c9b50326b378bb` |
+| One unit short | `ba2ceea92a95dcf9bf6c87d2870b2673678bf36f0e27291a0b099009b76ccc1c` |
+| Reuse | `bc194c079875e67362603597727a9f0be04430ed2e86b83eb760ee5ba7c9b977` |
+| Exact headroom | `43da050f9754b2d7375eab40f72c9c722f5872e38007d21fa1927edd9b45b645` |
+| Flat control | `04e86fce4cdbc61ce59aea7cbd3dc3067d77ad80e94eb6712683cd9066f8bb7d` |
+| Witness-only cut | `409feb72b8029f705b9830d6a4bd1ca6c3a18ed867d70b0c209cac608268937b` |
+| Cut with both normal copies visible | `8aa00c2093b84df46aee689791640367b73b87adb88d205a587aa22f63d35aad` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
