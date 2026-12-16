@@ -153,10 +153,17 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
+    peer=
+    redundancy=single
+    if $bb grep -qw 'tidefs_m3b_ext4_mirror=1' /proc/cmdline; then
+        peer=/dev/vdb
+        redundancy=replicated=2
+        [ -b "$peer" ]
+    fi
     handoff_checkpoint=
     if $bb grep -qw 'tidefs_m3b_ordinary_handoff=1' /proc/cmdline; then handoff_checkpoint=1; fi
     status_exported() {
-        tidefsctl pool status ordinary --devices /dev/vda --json >/status
+        tidefsctl pool status ordinary --devices /dev/vda ${peer:+"$peer"} --json >/status
         $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status
     }
     scatter_live_damage() {
@@ -170,7 +177,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         read -r go; [ "$go" = restored ]
     }
     ublk_check() {
-        tidefsctl block attach "$target" --devices /dev/vda --queue-depth 8 \
+        tidefsctl block attach "$target" --devices /dev/vda ${peer:+"$peer"} --queue-depth 8 \
             --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
         owner=$!
         n=0
@@ -227,19 +234,28 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         ext4-files "${2:-verify}" /mnt
         $bb umount /mnt
     }
+    ext4_sectors() {
+        set -- $($bb cat "/sys/class/block/$1/stat")
+        echo "$7"
+    }
     ext4_reuse() {
         $bb mount -t ext4 -o rw "$1" /mnt
-        set -- $($bb cat /sys/class/block/vda/stat)
-        before=$7
+        first_before=$(ext4_sectors vda)
+        peer_before=0
+        if [ -n "$peer" ]; then peer_before=$(ext4_sectors vdb); fi
         if ! ext4-files reuse /mnt; then
             $bb cat /ordinary-carrier
             $bb dmesg | $bb tail -40
             return 1
         fi
-        set -- $($bb cat /sys/class/block/vda/stat)
-        sectors=$(($7 - before))
+        sectors=$(($(ext4_sectors vda) - first_before))
         echo "M3B:ext4-reuse-member-sectors=$sectors"
         [ "$sectors" -gt "$(($($bb cat /sys/class/block/vda/size) * 2))" ]
+        if [ -n "$peer" ]; then
+            sectors=$(($(ext4_sectors vdb) - peer_before))
+            echo "M3B:ext4-reuse-peer-sectors=$sectors"
+            [ "$sectors" -gt "$(($($bb cat /sys/class/block/vdb/size) * 2))" ]
+        fi
         echo M3B:ext4-reuse-cut-ready
         while :; do $bb sleep 60; done
     }
@@ -515,10 +531,10 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         exit 0;;
     ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
     ordinary-ublk-ext4-reuse-seed)
-        tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
-        tidefsctl volume create "$target" --size 25165824 --devices /dev/vda
+        tidefsctl pool create --no-mount --zero ordinary --redundancy "$redundancy" --devices /dev/vda ${peer:+"$peer"} --json
+        tidefsctl volume create "$target" --size 25165824 --devices /dev/vda ${peer:+"$peer"}
         ublk_check ext4_seed
-        tidefsctl snapshot create "$target@retained" --devices /dev/vda
+        tidefsctl snapshot create "$target@retained" --devices /dev/vda ${peer:+"$peer"}
         exit 0;;
     ordinary-ublk-ext4-reuse-cut)
         ublk_check ext4_reuse
@@ -529,7 +545,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         exit 0;;
     ordinary-ublk-ext4-reuse-retained)
         verify=verify-seed
-        tidefsctl snapshot rollback "$target@retained" --devices /dev/vda
+        tidefsctl snapshot rollback "$target@retained" --devices /dev/vda ${peer:+"$peer"}
         ublk_check ext4_reuse_recover
         exit 0;;
     ordinary-ext4-cut)

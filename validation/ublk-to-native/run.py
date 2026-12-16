@@ -137,6 +137,7 @@ def main():
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
+    p.add_argument('--ordinary-ext4-mirror', action='store_true', help='use two mirrored raw members for the ordinary ublk ext4 reuse test')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
     p.add_argument('--expect-native-zero-refusal', action='store_true',
@@ -187,6 +188,8 @@ def main():
         p.error('--expect-native-shape-refusal requires an indexed fixture')
     if opts.expect_native_shape_refusal and not classic_ext4:
         p.error('--expect-native-shape-refusal requires --profile native-ext4-cut')
+    if opts.ordinary_ext4_mirror and opts.profile != ['ordinary-ublk-ext4-reuse-cut']:
+        p.error('--ordinary-ext4-mirror requires only --profile ordinary-ublk-ext4-reuse-cut')
     if ext4 != bool(opts.ext4_tools):
         p.error('supply --ext4-tools exactly when testing an ext4 cut')
     if ext4:
@@ -728,8 +731,14 @@ def exercise(opts, dst, profile):
         ordinary_readonly_handoff(opts, dst, disk, handoff, repeat=True)
         return
     if profile == 'ordinary-ublk-ext4-reuse-cut':
-        def span_selection():
-            with disk.open('rb') as raw:
+        peer = None
+        if opts.ordinary_ext4_mirror:
+            peer = dst / f'{profile}-peer.raw'
+            with peer.open('xb') as image:
+                image.truncate(disk.stat().st_size)
+
+        def span_selection(member):
+            with member.open('rb') as raw:
                 first, second = [os.pread(raw.fileno(), 88, at) for at in (274432, 278528)]
                 if first != second or first[:8] != b'TFRAWSEL':
                     raise SystemExit('ext4 reuse needs settled raw span selectors')
@@ -737,15 +746,17 @@ def exercise(opts, dst, profile):
                 inventory = struct.unpack('<Q', os.pread(raw.fileno(), 8, descriptor + 72))[0] if descriptor else 0
                 return generation, inventory
 
-        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-seed')
-        generation, _ = span_selection()
-        boot(opts, dst, disk, profile)
-        advanced, inventory = span_selection()
-        if advanced < generation + 2 or not inventory:
-            raise SystemExit('ext4 reuse did not advance to a new inventory across repeated selections')
-        print(f'ordinary ext4 raw span selection: {generation} -> {advanced} ({inventory} inventory bytes)')
-        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-recover')
-        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-retained')
+        members = (disk,) if peer is None else (disk, peer)
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-seed', peer=peer)
+        before = [span_selection(member)[0] for member in members]
+        boot(opts, dst, disk, profile, peer=peer)
+        for member, generation in zip(members, before):
+            advanced, inventory = span_selection(member)
+            if advanced < generation + 2 or not inventory:
+                raise SystemExit(f'ext4 reuse did not advance {member.name} across repeated selections')
+            print(f'{member.name}: ordinary ext4 raw span selection: {generation} -> {advanced} ({inventory} inventory bytes)')
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-recover', peer=peer)
+        boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-retained', peer=peer)
         return
     if profile == 'ordinary-native-range-io-error':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
@@ -890,7 +901,7 @@ def exercise(opts, dst, profile):
 
 
 def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, receipt_fault_offset=None,
-         blkdebug=None, ordinary_acked=None, failed_sector=None, log_name=None):
+         blkdebug=None, ordinary_acked=None, failed_sector=None, log_name=None, peer=None):
     log_name = log_name or profile
     console = dst / f'{log_name}.console'
     start = time.monotonic()
@@ -902,6 +913,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (' bdev_allow_write_mounted=0' if profile.startswith(('ordinary-native-', 'ordinary-receipt-', 'ordinary-write-prefix-', 'ordinary-ext4-')) else '')
             + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
             + (' tidefs_m3b_ordinary_write_refusal=1' if opts.expect_ordinary_native_write_refusal else '')
+            + (' tidefs_m3b_ext4_mirror=1' if peer is not None else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_ordinary_attribution=1' if opts.ordinary_attribution and
                profile == 'ordinary-native-reuse-cut' else '')
@@ -919,6 +931,9 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (f' tidefs_m3b_ordinary_acked={ordinary_acked}' if ordinary_acked is not None else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk if blkdebug is None else f"blkdebug:{blkdebug}:{disk}"},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
+    if peer is not None:
+        argv.extend(('-drive', f'if=none,id=peer,format=raw,file={peer},cache=none,werror=report',
+                     '-device', 'virtio-blk-pci,drive=peer,serial=tidefs-m3b-peer'))
     recut = profile.endswith('-recut')
     cut = recut or profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
         opts.expect_native_shape_refusal or opts.expect_native_flat_refusal))

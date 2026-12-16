@@ -58012,12 +58012,23 @@ also passed. This does not qualify physical power loss or OpenZFS parity.
 | Sustained ext4, guest cut and rollback | `fd2f6f7aa4dc3abe9512265d4004c24f441e6f4522596e5c4c24a25b653bb80a` |
 | Repeat sustained ext4 gate | `488705d00a671b5e5c3d75813cfc471e9064208a9d56fcfdfec2fc3ea83a4914` |
 
-**Taken — session three, sustained ext4 reuse through ordinary standalone mirrored ublk.**
-Repeat the standalone ext4 journal workload on a complete two-member raw
-mirror. Check whether both members can keep funding writes on the same
-attachment and recover the exact current and retained snapshot files
-across a guest cut. This does not take degraded import, replacement,
-mounted mirror admission, or signed-bundle validation from their owners.
+**Landed — sustained ext4 reuse through ordinary standalone mirrored ublk.**
+On Linux 7.3.8 KVM, stock `4161758ce7` failed at overwrite 1,981
+with `EIO` and an ext4 journal abort. The same 4,096 synced 4 KiB
+replacements passed after standalone ublk started using the mounted
+mirror's early history trigger. Both 64 MiB members saw 411,096 lower
+sectors written and advanced the settled raw span from generation 1 to 8.
+After killing QEMU, ordinary ublk reopened the exact files and metadata,
+including the unchanged guard, and passed journal replay and `e2fsck -fn`.
+Offline rollback recovered the exact original files from the retained
+snapshot. The singleton control passed again. This does not qualify
+physical power loss, degraded operation, or performance parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock mirror journal abort | `1805f5682472a5bb9b8e6e61831790ef9c22d00efb9ac49be1d83a475d3f9669` |
+| Mirror reuse, guest cut and rollback | `7c8820661f18261a584ec8ab5de86055f906c810fc9fba8e4b2412fe855c69eb` |
+| Singleton control | `ad26e7f59da265099c53e1c71aa023add4d626aa4784e48765508ccb8ce8e0a5` |
 
 **Named ublk durable 4 KiB comparison on `1af0421e4`.** VM 104 ran four
 alternating pairs per profile: 192 single-threaded `O_DIRECT` 4 KiB

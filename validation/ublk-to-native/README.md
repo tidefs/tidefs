@@ -169,6 +169,8 @@ and file descriptor then perform 4,096 synced 4 KiB replacements of one
 block. The test checks the target and an unrelated guard, requires lower
 writes totaling more than twice the 64 MiB member size, and checks that
 the settled raw span advanced repeatedly to a selected inventory.
+Add `--ordinary-ext4-mirror` to run the same workload on a complete mirror
+and require those checks on each 64 MiB member.
 
 QEMU is killed after file and directory `fsync`, without unmount. Another
 boot replays the journal, runs `e2fsck -fn`, and verifies both files and
