@@ -32,7 +32,7 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-fn private_directory(path: &Path) -> io::Result<()> {
+pub(super) fn private_directory(path: &Path) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
         return Err(invalid("prepared selector service requires a private root directory"));
@@ -40,7 +40,7 @@ fn private_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn root_peer(socket: &OwnedFd) -> io::Result<()> {
+pub(super) fn root_peer(socket: &OwnedFd) -> io::Result<()> {
     if rustix::net::sockopt::socket_peercred(socket)?.uid.as_raw() == 0 {
         return Ok(());
     }
@@ -213,9 +213,13 @@ fn serve(listener: &OwnedFd) -> io::Result<()> {
 }
 
 fn listen_private(directory: &Path) -> io::Result<OwnedFd> {
+    listen_private_lane(directory, "write")
+}
+
+pub(super) fn listen_private_lane(directory: &Path, lane: &str) -> io::Result<OwnedFd> {
     private_directory(directory)?;
     let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-    let path = directory.join("write");
+    let path = directory.join(lane);
     bind(&listener, &SocketAddrUnix::new(&path)?)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     listen(&listener, 8)?;

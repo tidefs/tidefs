@@ -9040,6 +9040,11 @@ impl VfsLocalFileSystem {
 
 impl VfsEngineStatFs for VfsLocalFileSystem {
     #[cfg(target_os = "linux")]
+    fn native_open_generation(&self, file: &EngineFileHandle) -> Option<u64> {
+        Some(self.validate_file_handle(file).ok()?.generation)
+    }
+
+    #[cfg(target_os = "linux")]
     fn start_native_file_sync(
         &self, file: &EngineFileHandle, datasync: bool, _: &RequestCtx,
     ) -> std::result::Result<tidefs_vfs_engine::NativeFileSyncStart, Errno> {

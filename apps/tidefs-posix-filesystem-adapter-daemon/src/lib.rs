@@ -1803,6 +1803,8 @@ fn prepare_mount(
     }
     #[cfg(target_os = "linux")]
     let mut park_native_selector = false;
+    #[cfg(target_os = "linux")]
+    let mut host_read = None;
     let (base_engine, writeback_tracker, dataset_id) = if let Some(ref snapshot_name) =
         config.snapshot_name
     {
@@ -2026,6 +2028,14 @@ fn prepare_mount(
                     .map_err(|error| error.to_string())?;
                 park_native_selector = !config.mount_authority.is_cluster_authorized()
                     && std::env::var_os("TIDEFS_EXPERIMENT_PARK_SELECTOR").is_some();
+                if park_native_selector {
+                    if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ") {
+                        let claim = import_owner.as_deref().expect("admitted import owner").retain_member_io()
+                            .map_err(|error| format!("retain mounted import for host READ: {error}"))?;
+                        host_read = Some(tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
+                            .map_err(|error| format!("configure host READ: {error}"))?);
+                    }
+                }
             }
         }
 
@@ -2202,7 +2212,7 @@ fn prepare_mount(
     }
     #[cfg(target_os = "linux")]
     if park_native_selector {
-        adapter = adapter.with_native_selector_park(shared_pool_owner.clone());
+        adapter = adapter.with_native_selector_park(shared_pool_owner.clone(), host_read);
     }
 
     if !effective_mode.read_only {

@@ -288,6 +288,9 @@ pub mod capacity_authority;
 mod commit_group;
 mod constants;
 mod content;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use content::PostedOpenRead;
 pub mod crash_hooks;
 #[cfg(test)]
 mod crash_recovery;
@@ -3614,6 +3617,18 @@ impl SharedPoolDatasetOwner {
         // Withdrawal serializes with admission, not with disk reads.
         let reader = view.read.source.pin()?;
         Some((Arc::clone(&view.read), reader))
+    }
+
+    /// Submit a pinned clean open's exact direct page to the shared READ service.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn post_host_open_read(&self, client: &tidefs_local_object_store::HostReadClient,
+        file: &tidefs_vfs_engine::EngineFileHandle, generation: u64, offset: u64,
+    ) -> Result<Option<PostedOpenRead>> {
+        let Some((view, reader)) = self.pin_open_range(file.inode_id, file.fh_id.0, generation)
+        else { return Ok(None); };
+        let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
+        PostedOpenRead::post(client, reader, view, keyspace, offset)
     }
 
     fn read_open_range(

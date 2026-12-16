@@ -56,3 +56,26 @@ Qed.
 
 Print Assumptions write_expiry_needs_no_socket_or_kernel_request.
 Print Assumptions file_sync_success_requires_finished_barrier.
+
+(* The provider may return bytes, but only the owner can qualify them.
+   A terminal write or read timeout does not confer any read authority. *)
+Definition read_reply_allowed exact_open pinned manifest receipt frame cancelled :=
+  exact_open && pinned && manifest && receipt && frame && negb cancelled.
+
+Theorem unqualified_read_never_returns_bytes exact_open pinned manifest receipt frame cancelled :
+  read_reply_allowed exact_open pinned manifest receipt frame cancelled = true ->
+  exact_open = true /\ pinned = true /\ manifest = true /\ receipt = true /\ frame = true /\ cancelled = false.
+Proof.
+  destruct exact_open, pinned, manifest, receipt, frame, cancelled; simpl; intuition discriminate.
+Qed.
+
+(* The owner does not collect the WRITE result over a live read pin. *)
+Definition offer_write_collection read_pinned write_ready :=
+  negb read_pinned && write_ready.
+
+Theorem write_does_not_collect_over_read_pin write_ready :
+  offer_write_collection true write_ready = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unqualified_read_never_returns_bytes.
+Print Assumptions write_does_not_collect_over_read_pin.

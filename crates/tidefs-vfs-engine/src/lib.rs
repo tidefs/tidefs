@@ -2063,6 +2063,10 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
 
+    /// Return the generation of an already authorized native file handle.
+    #[doc(hidden)]
+    fn native_open_generation(&self, _file: &EngineFileHandle) -> Option<u64> { None }
+
     /// If this native local engine supports parking a file sync, start it
     /// through exact handle validation. A completed result includes the
     /// same final durability barrier as the synchronous engine path.

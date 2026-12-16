@@ -371,7 +371,7 @@ impl<FS: Filesystem> Session<FS> {
                 } else {
                     CompletionSources::default()
                 };
-                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some() || sources.write_deadline.is_some()) {
+                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some() || sources.write_deadline.is_some() || sources.read_deadline.is_some()) {
                     // A request can disappear between poll and read. Yield back
                     // to poll on EAGAIN, even after the last completion.
                     self.ch.set_nonblocking()?;

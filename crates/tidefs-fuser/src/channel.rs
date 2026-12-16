@@ -82,7 +82,7 @@ impl Channel {
         loop {
             // Round up milliseconds; interrupted waits recompute from the
             // original deadline rather than extending it.
-            let timeout = sources.write_deadline.map_or(-1, |deadline| {
+            let timeout = sources.read_deadline.into_iter().chain(sources.write_deadline).min().map_or(-1, |deadline| {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 left.as_nanos().div_ceil(1_000_000).min(c_int::MAX as u128) as c_int
             });
@@ -108,11 +108,12 @@ impl Channel {
             if (read | write) & libc::POLLNVAL != 0 {
                 return Err(io::Error::other("FUSE completion descriptor is invalid"));
             }
-            let expired = sources.write_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-            if (expired || read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+            let now = std::time::Instant::now();
+            let read = read != 0 || sources.read_deadline.is_some_and(|deadline| now >= deadline);
+            let write = write != 0 || sources.write_deadline.is_some_and(|deadline| now >= deadline);
+            if (read || write) && !(kernel != 0 && prefer_kernel) {
                 return Ok(SessionEvent::Completion(CompletionReady {
-                    read: read != 0,
-                    write: expired || write != 0,
+                    read, write,
                 }));
             }
             if kernel != 0 {
@@ -194,7 +195,7 @@ mod tests {
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), write_deadline: None };
+        let sources = || CompletionSources { read: Some(read.as_fd()), read_deadline: None, write: Some(write.as_fd()), write_deadline: None };
         let ready = SessionEvent::Completion(CompletionReady { read: true, write: true });
 
         read_worker.write_all(b"completion").unwrap();

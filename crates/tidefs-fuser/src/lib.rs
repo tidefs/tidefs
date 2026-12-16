@@ -434,6 +434,8 @@ pub struct CompletionReady {
 pub struct CompletionSources<'a> {
     /// Read work completion source, when read work is pending.
     pub read: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Wake the READ collector even if the worker has not responded.
+    pub read_deadline: Option<std::time::Instant>,
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
     /// Wake the WRITE collector by this absolute time, even without socket progress.

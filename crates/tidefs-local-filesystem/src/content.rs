@@ -1966,6 +1966,66 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
     CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len)
 }
 
+#[cfg(target_os = "linux")]
+use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject}, HostReadClient};
+
+/// The two immutable object reads required for one aligned FUSE page.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct PostedOpenRead {
+    reader: DetachedMemberRead,
+    view: std::sync::Arc<super::OpenFileRead>,
+    keyspace: FilesystemObjectKeyspace,
+    offset: u64,
+    pending: PostedDetachedObject,
+    chunk: Option<(ContentChunkRef, u32)>,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedOpenRead {
+    pub(crate) fn post(client: &HostReadClient, reader: DetachedMemberRead,
+        view: std::sync::Arc<super::OpenFileRead>, keyspace: FilesystemObjectKeyspace, offset: u64,
+    ) -> Result<Option<Self>> {
+        if offset % 4096 != 0 || offset.checked_add(4096).is_none_or(|end| end > view.file.size) {
+            return Ok(None);
+        }
+        let key = keyspace.scope(content_object_key_for_version(view.file.inode, view.file.data_version));
+        let Some(pending) = reader.post_host_object(client, key, None)? else { return Ok(None); };
+        Ok(Some(Self { reader, view, keyspace, offset, pending, chunk: None }))
+    }
+
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.pending.completion()
+    }
+
+    /// Advance at most one stage, with no fallback reads or Pool lock.
+    pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
+        let Some((bytes, checksum)) = self.reader.collect_host_object(&self.pending)? else { return Ok(None); };
+        let file = self.view.file;
+        if let Some((chunk, grain)) = &self.chunk {
+            let payload = decode_plain_member_chunk(file.inode, chunk, &bytes, checksum)
+                .ok_or(FileSystemError::CorruptState { reason: "host READ payload differs from its manifest" })?;
+            let start = (self.offset % u64::from(*grain)) as usize;
+            let page = payload.get(start..start + 4096).ok_or(FileSystemError::CorruptState {
+                reason: "host READ payload does not contain the requested page",
+            })?;
+            return Ok(Some(page.to_vec()));
+        }
+        let unavailable = || FileSystemError::Unsupported { operation: "host READ", reason: "not one plain, pinned page" };
+        let manifest = decode_detached_manifest_window(file, &bytes, self.offset, 4096)?.ok_or_else(unavailable)?;
+        let [chunk] = manifest.chunks.as_slice() else { return Err(unavailable()); };
+        if chunk.is_hole() || manifest.chunk_size < 4096 || manifest.chunk_size > 128 * 1024 {
+            return Err(unavailable());
+        }
+        let key = self.keyspace.scope(content_chunk_object_key_for_version(file.inode, chunk.data_version, chunk.chunk_index));
+        self.pending = self.reader.post_host_object(client, key,
+            Some((chunk.placement_receipt_generation, plain_content_frame_len(chunk))))?
+            .ok_or_else(unavailable)?;
+        self.chunk = Some((chunk.clone(), manifest.chunk_size));
+        Ok(None)
+    }
+}
+
 pub(crate) struct MemberReadPlan {
     manifest: ContentManifestObject,
     read: Option<tidefs_local_object_store::pool::PreparedMemberReads>,
