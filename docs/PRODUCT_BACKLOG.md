@@ -32832,6 +32832,10 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, read mounted cache status without a Pool data turn.**
+Test a named live Pool JSON query using only cache and governor samples.
+Keep missing totals explicit, and leave ordinary status unchanged.
+
 **Concurrent scans preserved the tested hot set, but status could be incomplete.**
 In the [simultaneous comparison](../validation/owner-cache-scan/README.md#read-during-a-simultaneous-scan),
 neither scan placement evicted a warm copy. The hot Pool returned a
