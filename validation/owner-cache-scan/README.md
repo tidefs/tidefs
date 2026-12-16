@@ -1032,6 +1032,27 @@ and all three files matched after fresh import. An adapter test held
 each cache lock in turn and confirmed that retirement still copied the
 other cache's counters without waiting. These checks do not time close.
 
+### Check the import identity of cache counters
+
+The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`
+in full and `--cache-only --json` status. It compares full text at the
+initial mount, after the last unmount, and after reimport. Run it with
+`--detached-drain` to hold a child reference open while the path is gone.
+The ID must stay fixed through carrier changes, differ across the two
+Pools, and change on reimport even though the Pool UUID has not changed.
+
+Three runs on Linux `7.0.0-44-generic` checked 42 live observations, six
+export refusals, and nine exact file reads after reimport. Two runs held
+a child descriptor through a refused drain. Full JSON, cache-only JSON,
+and the text checks matched. The identifier stayed out of `owner.json`.
+The same fixture rejected the older owner at the first missing ID.
+
+For cache rates, key the baseline on both `pool_uuid` and `import_id`.
+Start a new baseline when the import ID changes. If either the ID or
+`activity` is missing or null, skip that sample for rate calculations.
+Do not treat a decrease within a series as a delta. The identifier does
+not measure activity or order imports.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`

@@ -49,15 +49,24 @@ def counts(activity):
     return tuple(activity[key] for key in FIELDS)
 
 
-def view(pool, label, mounts, hits, fills, residents, uuid=None):
+def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_text=False):
     narrow = status(pool)
     full = pool.status()
     assert narrow['pool_uuid'] == full['pool_uuid'], (narrow, full)
-    if uuid is not None:
-        assert narrow['pool_uuid'] == uuid, narrow
     assert narrow['mounted_cache_host_admission'] == full['mounted_cache_host_admission'] == 'reserved'
     data = narrow['mounted_read_cache']
     assert data == full['mounted_read_cache'], (data, full['mounted_read_cache'])
+    import_id = data['import_id']
+    assert isinstance(import_id, str) and len(import_id) == 32, data
+    assert bytes.fromhex(import_id).hex() == import_id, data
+    current = (narrow['pool_uuid'], import_id)
+    if identity is not None:
+        assert current == identity, (label, current, identity)
+    if check_text:
+        assert f'    import ID: {import_id}' in pool.status(text=True).splitlines()
+        discovery = json.loads(Path(full['socket_path']).with_name('owner.json').read_text())
+        assert discovery['pool_uuid'] == current[0]
+        assert {'cache_import_id', 'import_id'}.isdisjoint(discovery)
     assert data['buffered_manifest_bytes'] == 0, data
     assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0,
                                     retired_activity_complete=True), data
@@ -79,9 +88,9 @@ def view(pool, label, mounts, hits, fills, residents, uuid=None):
             gauges[key] += now[key]
         charge += row['retained_bytes']
     assert data['residency'] == gauges and data['retained_bytes'] == charge, data
-    print(json.dumps(dict(phase=label, pool_uuid=narrow['pool_uuid'], coverage=mounts,
+    print(json.dumps(dict(phase=label, pool_uuid=current[0], import_id=import_id, coverage=mounts,
                           hits=hits, fills=fills, datasets=sorted(rows), retained_bytes=charge)), flush=True)
-    return narrow['pool_uuid']
+    return current
 
 
 def read_from(fd, body):
@@ -114,7 +123,7 @@ def unmount(pool, target, *, expect_drain=False):
         sleep(.025)
 
 
-def detach_with_reader(pool, child, target, body, dataset, uuid):
+def detach_with_reader(pool, child, target, body, dataset, identity):
     with (child / 'payload').open('rb', buffering=0) as reader:
         fd = reader.fileno()
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
@@ -123,12 +132,12 @@ def detach_with_reader(pool, child, target, body, dataset, uuid):
         assert not (child / 'payload').exists(), child
         assert child.stat().st_dev == pool.mnt.stat().st_dev, child
         root = activity(1, 1)
-        view(pool, 'child path detached', 2, 3, 2, {ROOT: root, dataset: activity(2, 1)}, uuid)
+        view(pool, 'child path detached', 2, 3, 2, {ROOT: root, dataset: activity(2, 1)}, identity)
         read_from(fd, body)
         unmount(pool, target, expect_drain=True)
-        view(pool, 'child close refused', 2, 4, 2, {ROOT: root, dataset: activity(3, 1)}, uuid)
+        view(pool, 'child close refused', 2, 4, 2, {ROOT: root, dataset: activity(3, 1)}, identity)
         read_from(fd, body)
-        view(pool, 'reader still served', 2, 5, 2, {ROOT: root, dataset: activity(4, 1)}, uuid)
+        view(pool, 'reader still served', 2, 5, 2, {ROOT: root, dataset: activity(4, 1)}, identity)
 
 
 def run(cli, scratch, detached_drain):
@@ -156,44 +165,47 @@ def run(cli, scratch, detached_drain):
 
         pool.mount('lifetime', '--options', 'noatime')
         peer.mount('peer', '--options', 'noatime')
-        uuid = view(pool, 'initial', 2, 0, 0, {})
-        peer_uuid = view(peer, 'peer initial', 1, 0, 0, {})
-        assert peer_uuid != uuid
+        identity = view(pool, 'initial', 2, 0, 0, {}, check_text=True)
+        peer_identity = view(peer, 'peer initial', 1, 0, 0, {})
+        assert peer_identity[0] != identity[0] and peer_identity[1] != identity[1]
         read(pool.file, pool.payload, repeats=1)
         read(child / 'payload', child_body, repeats=2)
         read(peer.file, peer.payload, repeats=3)
         primary, child_first = activity(1, 1), activity(2, 1)
-        view(pool, 'both resident', 2, 3, 2, {ROOT: primary, dataset: child_first}, uuid)
+        view(pool, 'both resident', 2, 3, 2, {ROOT: primary, dataset: child_first}, identity)
         peer_active = {ROOT: activity(3, 1)}
-        view(peer, 'peer resident', 1, 3, 1, peer_active, peer_uuid)
+        view(peer, 'peer resident', 1, 3, 1, peer_active, peer_identity)
 
         extra_hits = 0
         if detached_drain:
-            detach_with_reader(pool, child, target, child_body, dataset, uuid)
+            detach_with_reader(pool, child, target, child_body, dataset, identity)
             extra_hits = 2
         unmount(pool, target)
-        view(pool, 'child retired', 1, 3 + extra_hits, 2, {ROOT: primary}, uuid)
+        view(pool, 'child retired', 1, 3 + extra_hits, 2, {ROOT: primary}, identity)
         pool.ctl('fs', 'mount', target, child, '--read-only')
-        view(pool, 'child reattached empty', 2, 3 + extra_hits, 2, {ROOT: primary}, uuid)
+        view(pool, 'child reattached empty', 2, 3 + extra_hits, 2, {ROOT: primary}, identity)
         read(child / 'payload', child_body, repeats=1)
-        view(pool, 'child refilled', 2, 4 + extra_hits, 3, {ROOT: primary, dataset: activity(1, 1)}, uuid)
+        view(pool, 'child refilled', 2, 4 + extra_hits, 3, {ROOT: primary, dataset: activity(1, 1)}, identity)
         unmount(pool, target)
-        view(pool, 'child retired again', 1, 4 + extra_hits, 3, {ROOT: primary}, uuid)
-        view(peer, 'peer unchanged', 1, 3, 1, peer_active, peer_uuid)
+        view(pool, 'child retired again', 1, 4 + extra_hits, 3, {ROOT: primary}, identity)
+        view(peer, 'peer unchanged', 1, 3, 1, peer_active, peer_identity)
 
         unmount(pool, pool.name + '/root')
-        view(pool, 'no live mounts', 0, 4 + extra_hits, 3, {}, uuid)
+        view(pool, 'no live mounts', 0, 4 + extra_hits, 3, {}, identity, check_text=True)
         pool.export()
         status(pool, unavailable=True)
         pool.mount('fresh', '--read-only')
         # The child has a recorded mountpoint and returns with the Pool.
-        view(pool, 'fresh import', 2, 0, 0, {}, uuid)
+        fresh = view(pool, 'fresh import', 2, 0, 0, {}, check_text=True)
+        assert fresh[0] == identity[0] and fresh[1] not in (identity[1], peer_identity[1])
         for file, body in ((pool.file, pool.payload), (child / 'payload', child_body)):
             assert file.read_bytes() == body, file
         pool.export()
         peer.export()
         peer.mount('peer fresh', '--read-only')
-        view(peer, 'peer fresh import', 1, 0, 0, {}, peer_uuid)
+        peer_fresh = view(peer, 'peer fresh import', 1, 0, 0, {})
+        assert peer_fresh[0] == peer_identity[0]
+        assert peer_fresh[1] not in (identity[1], peer_identity[1], fresh[1])
         assert peer.file.read_bytes() == peer.payload
         peer.export()
     print(json.dumps(dict(verified_files=3, retired_mounts=3, exported_refusals=2,

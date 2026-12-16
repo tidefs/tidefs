@@ -1810,6 +1810,29 @@ reporting partial sums. Read-cache charges come from the governor and
 remain separate. Check `mounted_cache_host_admission` to see whether
 the cache can retain data.
 
+### Identify the import behind cache counters
+
+Use `mounted_read_cache.import_id` with `pool_uuid` to identify a counter
+series. The live filesystem owner chooses one random 128-bit identifier
+before serving status. It keeps the identifier when carriers attach, drain,
+or close, including when no carrier remains. Export removes the live view.
+Reimport creates another owner, with a different identifier and new counters.
+Full and cache-only JSON share the field; full text labels it `import ID`.
+
+This identifier is not persistent metadata, authorization, a Pool UUID, or
+an ordering key. It lives with the serving owner, not the discovery file.
+If entropy is unavailable, emit `null` and keep serving the existing status.
+Standalone block owners and offline status do not gain this cache surface.
+The identifier adds no cache lock, read-path work, or I/O on status polls.
+
+Do not derive a counter delta across different imports, across Pools, or
+from an absent identifier or activity. Use `sampling` to tell why activity is
+unavailable; a partial sample can still identify its import. The
+`MountedCacheImportIdentity.v` model assumes distinct IDs and checks the
+comparison rule, not random generation. Verify both status formats through
+child detach, reattach, last unmount, export, and read-only reimport of two
+live Pools. The import identifier must survive every carrier change.
+
 ### Read mounted cache stats without a Pool data turn
 
 Full `pool status` needs the data owner for statfs, capacity, and other

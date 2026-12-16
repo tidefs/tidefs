@@ -33384,9 +33384,11 @@ read history, and active dataset activity. Lifetime Pool activity stays
 unavailable when a retired sample is missing. A regression test covers
 that case and checks that a blocked live cache still withholds aggregates.
 
-**Taken — session 1550, identify the import behind mounted cache counters.**
-Keep identity across carrier changes and change it on reimport. Do not use
-the Pool UUID alone to join counter samples.
+**Identify the import behind mounted cache counters.**
+Use `mounted_read_cache.import_id` with the Pool UUID for rate calculations.
+The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-the-import-identity-of-cache-counters)
+kept the ID through detach, drain, and the last unmount. Reimport changed
+the ID and reset the counters without changing the Pool UUID.
 
 **Cache-only status keeps activity after the last unmount.**
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts)
