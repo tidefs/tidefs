@@ -1764,6 +1764,28 @@ unchanged image, the worker still retired exactly the two intended chunks
 after reopen. Deletion and cursor publication still hold the owner lock.
 Neither run measured FUSE refill or foreground latency.
 
+The [FUSE owner-loss comparison](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+of the same binary gained no space at 30 seconds, idle or paced, but gained
+11 MiB after 110 seconds idle. The current unit of discovery requires a
+scheduler turn for every chunk. Even with no other filesystem maintenance
+work, the intervening yield can return a non-preparing slice and incur the
+500 ms maintenance interval. A 16 MiB file at the default 128 KiB grain
+has 128 chunks. That source path can spend over a minute waiting between
+reads; the refill totals alone do not measure where the time went.
+
+Keep the owner-side validation of exact witnesses, but test bounded read
+waves instead of shortening the global maintenance timer. Quote several
+consecutive rows from the same signed descriptor under the owner, cap
+both the pair count and the framed I/O per wave, then read without the
+owner. Retain the same selected root, index and exact witness checks,
+and the existing funded deletion and cursor transaction. Owner loss
+discards unselected discovery only. No new on-disk state is needed for
+this comparison. A wider wave uses more I/O before yielding on slow
+members, so test stale witnesses and compare the same 30-second paced
+window in both orders. Reject the change if it cannot add 8 MiB of
+synced refill without a repeatable foreground p95 regression. Do not
+relax the ownership or old-writer refusal requirements to meet that gate.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

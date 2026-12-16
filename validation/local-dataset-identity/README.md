@@ -469,6 +469,27 @@ and same-name successor were exact after the fill. The test did not pace
 foreground writes and does not update the earlier latency comparison.
 CLI SHA-256: `0d3fc21a293fb647836bc56aa59d543e49799f352420b1aad9e14b98daea4d30`.
 
+### Bounded discovery outside the owner lock
+
+The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
+`6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
+The root control, the new dataset's witness, and all paced files matched
+after refill. The keep arm also verified the old payload after reopen.
+
+| Window | First arm | Keep / destroy refill (MiB) | Keep / destroy foreground p95 (ms) |
+| --- | --- | ---: | ---: |
+| 30 s, 120 paced syncs | Keep | 87 / 87 | 108.398 / 137.156 |
+| 30 s, 120 paced syncs | Destroy | 87 / 87 | 177.184 / 146.591 |
+| 30 s idle | Keep | 98 / 98 | — |
+| 110 s idle | Destroy | 98 / 109 | — |
+
+The 30-second trials missed the 8 MiB gate; the 110-second trial is a
+positive reuse control, not a pass at the target. The two paced p95
+differences went in opposite directions and do not establish latency
+equivalence. The mount reported that read-cache retention was unavailable
+in the private runtime directory. There was no selection or power cut.
+CLI SHA-256: `040df81966c0f850bc40e66afebc7272f0ef9fd7cbfbdc5f76a62ebf2c780655`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
