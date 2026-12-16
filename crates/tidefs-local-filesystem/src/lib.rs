@@ -9259,7 +9259,8 @@ impl PoolDatasetOwner {
             && (self.reclaim_queue_depth() != 0
                 || self.has_raw_checkpoint_work_for(trigger)
                 || (matches!(trigger, IdleReclaimTrigger::MountedScheduler)
-                    && self.store.has_raw_idle_consolidation_work())
+                    && (self.store.has_published_volume_discard_work()
+                        || self.store.has_raw_idle_consolidation_work()))
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -9341,8 +9342,9 @@ impl PoolDatasetOwner {
         let singleton = pool.has_single_raw_checkpoint_inventory();
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
-        let consolidate = !queue_pending && matches!(trigger, IdleReclaimTrigger::MountedScheduler)
-            && self.store.has_raw_idle_consolidation_work();
+        let idle_singleton = !queue_pending && matches!(trigger, IdleReclaimTrigger::MountedScheduler);
+        let retire_discard = idle_singleton && self.store.has_published_volume_discard_work();
+        let consolidate = idle_singleton && self.store.has_raw_idle_consolidation_work();
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
         let checkpoint_due = self.has_raw_checkpoint_work_for(trigger)
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
@@ -9353,7 +9355,7 @@ impl PoolDatasetOwner {
             .filter(|plan| plan.pool_generation == generation)
             .map(|plan| Arc::clone(&plan.keys));
         if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
-            && (checkpoint_due || consolidate)
+            && (checkpoint_due || retire_discard || consolidate)
             && (authority.is_some() || !file_retirement || !queue_pending)
         {
             let keyspace = self.object_keyspace();
@@ -9393,7 +9395,9 @@ impl PoolDatasetOwner {
                 }
             }
             before_mutation();
-            let checkpoint = if consolidate {
+            let checkpoint = if retire_discard {
+                self.store.checkpoint_published_volume_discards().map(|bytes| (bytes, Vec::new()))
+            } else if consolidate {
                 self.store.consolidate_raw_idle_window().map(|bytes| (bytes, Vec::new()))
             } else {
                 self.store.checkpoint_mounted_raw_retirement(

@@ -728,6 +728,7 @@ pub struct PoolRuntime {
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
     ingest_startup_root: Option<IngestStartupRootIdentity>,
+    published_volume_discard: bool,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
@@ -818,6 +819,7 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::new(PendingPayload::new(root_price)),
+            published_volume_discard: false,
             standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
@@ -3426,6 +3428,7 @@ impl PoolRuntime {
             root,
             dirty_ranges: BTreeMap::new(),
             range_append_bytes: 0,
+            staged_discard: false,
             export_pin: None,
             read_pin: VolumeReadPin::new(&self.volume_read_pins, reference)?,
             claim: PayloadClaim::new(&self.pending_payload),
@@ -3498,6 +3501,7 @@ impl PoolRuntime {
             root,
             dirty_ranges: BTreeMap::new(),
             range_append_bytes: 0,
+            staged_discard: false,
             export_pin: Some(self.active_volume_exports.pin(snapshot_id, path, true)?),
             read_pin: VolumeReadPin::new(&self.volume_read_pins, source)?,
             claim: PayloadClaim::new(&self.pending_payload),
@@ -3667,6 +3671,25 @@ impl PoolRuntime {
     pub fn has_raw_idle_consolidation_work(&self) -> bool {
         self.may_drain_mounted_volume() && self.pending_payload.total() == 0
             && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due()
+    }
+
+    pub fn has_published_volume_discard_work(&self) -> bool {
+        self.published_volume_discard && self.has_quiescent_raw_singleton_without_file_grants()
+            && self.pool.has_raw_published_release_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
+    }
+
+    /// The hint comes only from a successfully published discard. It does
+    /// not nominate any key; the same authenticated retirement walk must
+    /// protect current roots, held readers and snapshots before selection.
+    pub fn checkpoint_published_volume_discards(&mut self) -> Result<u64> {
+        if !self.has_published_volume_discard_work() { return Ok(0); }
+        let (bytes, _) = self.checkpoint_raw_retirement(
+            None, &[], |_, _| false, volume_retirement::CheckpointCaller::PublishedDiscard,
+        )?;
+        if bytes != 0 {
+            self.published_volume_discard = false;
+        }
+        Ok(bytes)
     }
 
     pub fn consolidate_raw_idle_window(&mut self) -> Result<u64> {
@@ -4729,6 +4752,7 @@ pub struct PoolVolume {
     root: VolumeRoot,
     dirty_ranges: BTreeMap<u64, volume_ranges::DirtyLeaf>,
     range_append_bytes: u64,
+    staged_discard: bool,
     export_pin: Option<VolumeExportPin>,
     read_pin: VolumeReadPin,
     claim: PayloadClaim,
@@ -4744,6 +4768,7 @@ struct VolumeLeafEdit<'a> {
 struct AdmittedVolumeEdit<'a> {
     leaves: Vec<VolumeLeafEdit<'a>>,
     append_bytes: u64,
+    staged_discard: bool,
 }
 
 struct VolumeLeafChanges<'a> {
@@ -7314,7 +7339,9 @@ impl PoolVolume {
             *refused_claim = Some(next);
         }
         result?;
-        Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes })
+        let staged_discard = matches!(operation, VolumeEdit::Zero { preserve_mappings: false, .. })
+            && leaves.iter().any(|leaf| leaf.changes.iter().any(|(_, keep, bytes)| *keep && bytes.is_none()));
+        Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes, staged_discard })
     }
 
     fn load_fresh_leaf_bytes(&self, pool: &Pool, index: u64) -> Result<Option<Vec<u8>>> {
@@ -7354,6 +7381,7 @@ impl PoolVolume {
             }
         }
         self.range_append_bytes = edit.append_bytes;
+        self.staged_discard |= edit.staged_discard;
     }
 
     /// Bound every changed map level and both roots without scanning the map
@@ -7535,7 +7563,7 @@ impl PoolVolume {
             let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), .. }) = pack.take() else {
                 unreachable!("selected pair successor");
             };
-            volume.accept_dirty_successor(encoded.root, encoded.reference);
+            volume.accept_dirty_successor(runtime, encoded.root, encoded.reference);
         }
         Ok(true)
     }
@@ -7967,7 +7995,7 @@ impl PoolVolume {
                 self.dataset_id, DatasetRootKind::Volume, &bytes, || reference,
             )?;
         }
-        self.accept_dirty_successor(root, reference);
+        self.accept_dirty_successor(runtime, root, reference);
         Ok(())
     }
 
@@ -8010,7 +8038,8 @@ impl PoolVolume {
         )
     }
 
-    fn accept_dirty_successor(&mut self, root: VolumeRoot, reference: DatasetRootRef) {
+    fn accept_dirty_successor(&mut self, runtime: &mut PoolRuntime, root: VolumeRoot, reference: DatasetRootRef) {
+        runtime.published_volume_discard |= std::mem::take(&mut self.staged_discard);
         self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);

@@ -1164,8 +1164,11 @@ fn handle_attach(
                 retire.recv_timeout(Duration::from_millis(50))
             {
                 if let Ok(mut runtime) = runtime.try_lock() {
-                    let progress = runtime.checkpoint_standalone_raw_retirement()
-                        .and_then(|()| runtime.consolidate_raw_idle_window());
+                    let progress = runtime.checkpoint_published_volume_discards().and_then(|bytes| {
+                        if bytes != 0 { return Ok(bytes); }
+                        runtime.checkpoint_standalone_raw_retirement()
+                            .and_then(|()| runtime.consolidate_raw_idle_window())
+                    });
                     match progress {
                         Ok(_) => retirement_retries = 0,
                         Err(error)

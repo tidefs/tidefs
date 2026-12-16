@@ -159,6 +159,7 @@ pub(super) fn resume_protected_release(
 pub(super) enum CheckpointCaller {
     Mounted { before_volume_write: bool },
     Standalone,
+    PublishedDiscard,
     OfflineRollback,
 }
 
@@ -182,6 +183,7 @@ pub(super) fn checkpoint(
         CheckpointCaller::Mounted { .. } => early_singleton || runtime.has_mounted_raw_checkpoint_work(),
         CheckpointCaller::Standalone => runtime.pool.has_raw_online_checkpoint_work()
             || runtime.pool.has_raw_birth_checkpoint_work(MAX_ROOT_BIRTHS),
+        CheckpointCaller::PublishedDiscard => runtime.has_published_volume_discard_work(),
         CheckpointCaller::OfflineRollback => runtime.pool.has_raw_online_checkpoint_work(),
     };
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
@@ -212,6 +214,7 @@ pub(super) fn checkpoint(
         match caller {
             CheckpointCaller::Mounted { .. } if !early_singleton => RawNamedHistoryPressure::MountedMirror,
             CheckpointCaller::Mounted { .. } | CheckpointCaller::Standalone => RawNamedHistoryPressure::CompleteRoster,
+            CheckpointCaller::PublishedDiscard => RawNamedHistoryPressure::SingletonPublishedRelease,
             CheckpointCaller::OfflineRollback => RawNamedHistoryPressure::Bytes,
         },
         root_birth_limit,

@@ -5317,6 +5317,7 @@ pub enum RawNamedHistoryPressure {
     Bytes,
     MountedMirror,
     CompleteRoster,
+    SingletonPublishedRelease,
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
@@ -19506,9 +19507,14 @@ impl Pool {
         self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::CompleteRoster).is_some()
     }
 
+    pub fn has_raw_published_release_checkpoint_work(&self, limit: usize) -> bool {
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::SingletonPublishedRelease).is_some()
+    }
+
     fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
         let members = match pressure {
-            RawNamedHistoryPressure::CompleteRoster if self.has_single_raw_checkpoint_inventory() => 1,
+            RawNamedHistoryPressure::CompleteRoster | RawNamedHistoryPressure::SingletonPublishedRelease
+                if self.has_single_raw_checkpoint_inventory() => 1,
             RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::CompleteRoster
                 if self.has_complete_raw_protection_mirror() => 2,
             _ => return None,
@@ -19527,7 +19533,14 @@ impl Pool {
         }
         let inventory = (self.placement_epoch, epochs);
         let attempt = RawBirthCheckpointAttempt { inventory, births };
-        attempt.due(limit, self.raw_birth_checkpoint_attempt).then_some(attempt)
+        let due = match pressure {
+            RawNamedHistoryPressure::SingletonPublishedRelease => (2..=limit).contains(&births)
+                && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
+                    last.inventory != attempt.inventory || last.births < births
+                }),
+            _ => attempt.due(limit, self.raw_birth_checkpoint_attempt),
+        };
+        due.then_some(attempt)
     }
 
     /// Pressure and attempt eligibility before waiting for read pins.
