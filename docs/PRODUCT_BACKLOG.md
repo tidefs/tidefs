@@ -7344,11 +7344,13 @@ without changing the member; an unreadable backup still allowed read-only
 import and returned the saved file. This does not update older importers,
 allocate a feature bit, or enable owned receipts.
 
-**Taken — snajpagent a013, refuse offline singleton export with mixed
-incompatibility flags.** Verify both labels on the retained member under
-the offline claim before reporting export or writing a label. Keep normal
-and forced export behavior for an unambiguous surviving label. Do not
-change Pool destroy, native admission, or receipt layout.
+**Offline singleton export refuses mixed incompatibility flags.** Both
+export modes check the redundant copies on the retained member under the
+offline claim. Linux syscall tracing found no member writes on refusal;
+before the fix, forced export rewrote the primary even though the bytes
+were unchanged. An unreadable backup still allows normal export and a
+forced rewrite of the valid primary. This does not change Pool destroy,
+native admission, or receipt layout.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

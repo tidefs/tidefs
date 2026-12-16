@@ -10401,6 +10401,71 @@ fn offline_pool_export_preserves_the_text_outcome_when_stdout_fails() {
 
 #[test]
 #[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn offline_singleton_export_refuses_mixed_incompat_labels_before_writes() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "mixed-export");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let marked = work.path().join("marked-label-copy.img");
+    copy_member_with_label_edit(&pool.member, &marked, |label| label.features_incompat |= 1 << 63);
+    let file = File::options().read(true).write(true).open(&pool.member).unwrap();
+    let offset = file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+    let mut backup = vec![0; POOL_LABEL_SIZE];
+    File::open(marked).unwrap().read_exact_at(&mut backup, offset).unwrap();
+    file.write_all_at(&backup, offset).unwrap();
+    file.sync_all().unwrap();
+
+    let stamp = || (
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize(),
+        fs::metadata(&pool.member).unwrap().modified().unwrap(),
+    );
+    let trace = work.path().join("export.trace");
+    let member_fd = format!("<{}>", pool.member.display());
+    let run = |force| {
+        let mut cmd = Command::new("strace");
+        cmd.args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2", "-o"])
+            .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "export", &pool.name, "--json", "--devices"]).arg(&pool.member);
+        if force {
+            cmd.arg("--force");
+        }
+        let output = cmd.output().unwrap();
+        assert!(!claim.exists(), "{output:?}");
+        let writes_member = fs::read_to_string(&trace).unwrap().lines().any(|row| row.contains(&member_fd));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status, report, writes_member)
+    };
+    let before = stamp();
+    for force in [false, true] {
+        let (status, report, writes_member) = run(force);
+        assert_eq!(status.code(), Some(1), "{report}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("state").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains("feature_flags"), "{report}");
+        assert!(!writes_member);
+        assert_eq!(stamp(), before);
+    }
+
+    backup.fill(0);
+    file.write_all_at(&backup, offset).unwrap();
+    file.sync_all().unwrap();
+    for force in [false, true] {
+        let (status, report, writes_member) = run(force);
+        assert!(status.success(), "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["state"], "Exported", "{report}");
+        assert_eq!(writes_member, force);
+        file.read_exact_at(&mut backup, offset).unwrap();
+        assert!(backup.iter().all(|&byte| byte == 0));
+    }
+}
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
 fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "exact-export");
