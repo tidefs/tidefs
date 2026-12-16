@@ -819,6 +819,49 @@ coverage for mounted page tables, and paired throughput remain open.
 | Warm READ during parked WRITE | `8292fbde2b6b6566e484c4b4e4ed643adf772c258f53a8a1b099962f874e77c5` |
 | Rocq compile and kernel check | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
 
+#### Price mounted page-table locality
+
+The one-slot learned page table lowered the median for same-body bursts
+in all six pairs. Alternating between two bodies made this arm slower in
+four of six pairs. Keep the path opt-in. The byte savings on a hit do not
+pay for hashing and replacing a table on each miss.
+
+Each arm used a fresh singleton on a preallocated 512 MiB loop member.
+The two TideFS arms ran the same binary at the default 128 KiB grain with
+one shared READ worker. OpenZFS used the 128 KiB, BLAKE3, `ashift=12`,
+`sync=standard` settings above. Each run wrote and replaced twelve 256 KiB
+files, synced each file and the directory, and exported. Clean reopens
+checked every byte. Fresh writable imports ran the timed direct reads.
+
+Each profile used a separate pre-opened file and one priming 4 KiB read.
+The subsequent 512 aligned reads touched the same pages in both profiles.
+Bursts grouped 32 shuffled pages from each body. Alternation switched
+bodies on each read. Six rounds rotated the arm order and alternated the
+profile order. All 18 runs checked exact contents, with no I/O tracing.
+
+| Arm | Burst median / p95 (µs) | Alternating median / p95 (µs) | Initial sync and export (s) | Replacement sync and export (s) |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS manifest only | 1,296 / 2,436 | 1,398 / 3,293 | 1.269 | 1.928 |
+| TideFS learned page table | 1,086 / 1,967 | 1,696 / 5,086 | 2.124 | 1.954 |
+| OpenZFS | 716 / 4,570 | 726 / 2,747 | 0.564 | 0.932 |
+
+Each cell is the median of six per-run statistics. For manifest-only and
+page-table TideFS, median owner CPU time was 0.510 and 0.425 seconds for
+bursts and 0.555 and 0.655 seconds for alternation. These process totals
+include kernel time; they do not isolate hashing or capture OpenZFS kernel
+worker CPU. Replacement member writes and flush counts were similar
+between the TideFS arms. The initial write timings varied even though the
+read option did not change the write path. The guest also recorded variable
+CPU steal. The loop saw zero read-sector bytes for either TideFS arm and
+64 MiB per OpenZFS stream. These timings compare mounted paths with the
+same API and durability contract, not equal device-cache states.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime shared by both TideFS arms | `cfce65070288fbca2d7f156d6daefc51038b5462` |
+| Mounted fixture | `8bbfb20c8f71c9aac19e57142ce4e6c04dba61f7` |
+| Six rotated rounds and exact checks | `91e3c42da131a6b6e625d3c2b5983f2c961989a45bf9fd9c7a60110304676b66` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
