@@ -83,5 +83,18 @@ Theorem edit_refusal_with_failed_release_does_not_claim_commit :
   finish_offline_edit false true false = (false, true, false).
 Proof. reflexivity. Qed.
 
+Definition rename_cleanup_receipt {receipt : Type}
+    (confirmed : option receipt) (requires_reopen exported released : bool) :=
+  if requires_reopen || (exported && released) then None else confirmed.
+
+Theorem failed_rename_cleanup_preserves_only_the_confirmed_edit
+    {receipt : Type} (exact : receipt) exported released :
+  exported && released = false ->
+  rename_cleanup_receipt (Some exact) false exported released = Some exact /\
+  rename_cleanup_receipt (Some exact) true exported released = None /\
+  rename_cleanup_receipt (@None receipt) false exported released = None.
+Proof. intro H. unfold rename_cleanup_receipt. rewrite H. repeat split. Qed.
+
 Print Assumptions failed_edit_claim_release_preserves_commit_and_export.
 Print Assumptions edit_refusal_with_failed_release_does_not_claim_commit.
+Print Assumptions failed_rename_cleanup_preserves_only_the_confirmed_edit.

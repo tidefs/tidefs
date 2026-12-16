@@ -2119,11 +2119,11 @@ fn rename_admitted_dataset(
     source: &str,
     destination: &str,
     parent: Option<DatasetId>,
-) -> Result<(), String> {
+) -> Result<DatasetId, String> {
     if rename_destination_parent_id(runtime.dataset_catalog(), destination) != Ok(parent) {
         return Err("rename destination parent identity changed during writable recovery".into());
     }
-    runtime.rename_dataset(source, destination).map(|_| ()).map_err(|error| error.to_string())
+    runtime.rename_dataset(source, destination).map_err(|error| error.to_string())
 }
 
 fn rename_offline_dataset(
@@ -2132,12 +2132,15 @@ fn rename_offline_dataset(
     object_type: DatasetTypeArg,
     devices: &[PathBuf],
     live_args: LivePoolAdminArgs,
-) -> Result<(), String> {
+) -> Result<DatasetId, String> {
     edit_offline_dataset(
         source, object_type, "rename", devices, false, live_args,
         |runtime| inspect_offline_rename(runtime, &source.dataset, destination),
         |runtime, parent| rename_admitted_dataset(runtime, &source.dataset, destination, parent),
-        |_| "rename committed".into(),
+        |id| format!(
+            "{} '{}/{}' ({id}) to '{}/{}': rename committed",
+            object_type.label(), source.pool, source.dataset, source.pool, destination,
+        ),
     )
 }
 
