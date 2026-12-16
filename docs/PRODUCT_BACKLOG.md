@@ -7213,9 +7213,15 @@ authenticated by the detached root. A one-page stop reported incomplete.
 On a disposable copy, a fifth same-attempt receipt outside the signed graph
 reported unresolved. The read-only runs preserved member hashes and times.
 Private commits `23abcc1014` and `9ac1a7ed73` cover the bounded reads and
-fixture. The [live census gate](design/pool-writeback-and-reuse.md#account-for-the-births-that-still-need-a-historical-envelope)
-still needs a stable birth domain under concurrent writes and relocation.
-No retirement or reusable capacity changed.
+fixture. A follow-up file-backed Linux Pool test kept a census watch valid
+across a sibling's tagged write. It invalidated the watch on a watched
+receipt inserted behind the cursor, retirement and recreation with identical
+payload bytes, raw inventory relocation, and owner reopen. Removing the
+write-side invalidation reproduced the missed receipt. Private commits
+`4efc0e89b2` and `7100c7270b` cover the watch and test. The
+[live census gate](design/pool-writeback-and-reuse.md#account-for-the-births-that-still-need-a-historical-envelope)
+still needs paced FUSE validation and a join to the exact selected detached
+root, queue, and envelope. No retirement authority or reusable capacity changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
