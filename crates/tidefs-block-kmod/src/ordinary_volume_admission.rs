@@ -38,12 +38,12 @@ pub(super) fn check(
     // Only the immutable clean view keeps the receipt checked at attach.
     let clean_read_only = !write && admitted.intent.is_none()
         && admitted.prepared.is_none() && admitted.intent_repair.is_none();
-    let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume, clean_read_only)?;
+    let graph = super::ordinary_volume::inspect(&authority, &volume, clean_read_only)?;
     pr_info!(
         "ordinary named volume map verified: generation={} bytes={} extents={}\n",
         volume.generation,
         volume.capacity,
-        extents.len()
+        graph.extents.len()
     );
     let base = if write {
         if admitted
@@ -60,12 +60,5 @@ pub(super) fn check(
     } else {
         None
     };
-    Ok((
-        Verified {
-            volume,
-            extents,
-            usage,
-        },
-        base,
-    ))
+    Ok((graph, base))
 }

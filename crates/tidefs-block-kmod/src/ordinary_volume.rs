@@ -5,7 +5,7 @@ use super::{
     ordinary_object::{sort, Object, Objects, SelectedObject},
     ordinary_receipt::corrupt,
     unsupported,
-    volume_map_wire::{self, Leaf, Node, Reference},
+    volume_map_wire::{self, Leaf, Node, Reference, Span},
     volume_root_wire::{map_level, Volume, BLOCK, CHUNK, LEAF_BLOCKS},
     Member,
 };
@@ -26,7 +26,7 @@ pub(super) struct Extent {
     start: u64,
     end: u64,
     offset: usize,
-    backing: Backing,
+    backing: usize,
 }
 
 enum Backing {
@@ -48,18 +48,68 @@ fn budget(left: &mut usize, bytes: usize) -> Result<()> {
     Ok(())
 }
 
+struct Allocation {
+    digest: [u8; 32],
+    length: usize,
+    backing: usize,
+}
+
+// Entries never outlive this leaf's walk under one held Member and one
+// Objects authority. Cache the admitted identity, not any payload bytes.
+#[inline(never)]
+fn admit_span(
+    objects: &Objects<'_>,
+    span: Span,
+    seen: &mut Option<RBTree<[u8; 32], Allocation>>,
+    remaining: &mut usize,
+    backings: &mut KVVec<Backing>,
+) -> Result<usize> {
+    let Reference { key, digest } = span.reference;
+    let length = usize::from(span.object_blocks) * BLOCK as usize;
+    if let Some(old) = seen.as_ref().and_then(|seen| seen.get(&key)) {
+        if old.digest != digest || old.length != length {
+            return Err(dirty());
+        }
+        return Ok(old.backing);
+    }
+    let object = objects.locate(key, digest, false)?;
+    if object.payload_len() != length as u64 {
+        return Err(corrupt(
+            object.payload_offset(),
+            "volume span payload has the wrong length",
+        ));
+    }
+    budget(remaining, length)?;
+    let index = backings.len();
+    let backing = if let Some(seen) = seen {
+        let (_, checked) = object.select(objects.member, length)?;
+        drop(seen.insert(RBTreeNode::new(
+            key,
+            Allocation { digest, length, backing: index },
+            GFP_KERNEL,
+        )?));
+        Backing::Selected(checked)
+    } else {
+        object.read(objects.member, length)?;
+        Backing::Full(object)
+    };
+    backings.push(backing, GFP_KERNEL)?;
+    Ok(index)
+}
+
 #[inline(never)]
 pub(super) fn inspect(
     objects: &Objects<'_>,
     volume: &Volume,
     clean_read_only: bool,
-) -> Result<(KVVec<Extent>, Usage)> {
+) -> Result<Verified> {
     if volume.capacity > i64::MAX as u64 || !volume.physical.is_power_of_two() {
         return Err(unsupported());
     }
     let mut extents = KVVec::new();
+    let mut backings = KVVec::new();
     let Some((key, digest)) = volume.map else {
-        return Ok((extents, Usage::default()));
+        return Ok(Verified { volume: *volume, extents, backings, usage: Usage::default() });
     };
     let mut remaining = MAX_GRAPH_BYTES;
     let mut visits = 0;
@@ -108,28 +158,14 @@ pub(super) fn inspect(
             let leaf = Leaf::decode(bytes.as_slice())
                 .map_err(|why| corrupt(object.payload_offset(), why))?;
             let base = prefix * CHUNK as u64;
+            let mut seen = clean_read_only.then(RBTree::new);
             for span in leaf.spans() {
                 let start = base + u64::from(span.start) * u64::from(BLOCK);
                 let end = start + u64::from(span.count) * u64::from(BLOCK);
                 if end > volume.capacity || extents.len() == MAX_EXTENTS {
                     return Err(unsupported());
                 }
-                let object = objects.locate(span.reference.key, span.reference.digest, false)?;
-                let len = usize::from(span.object_blocks) * BLOCK as usize;
-                if object.payload_len() != len as u64 {
-                    return Err(corrupt(
-                        object.payload_offset(),
-                        "volume span payload has the wrong length",
-                    ));
-                }
-                budget(&mut remaining, len)?;
-                let backing = if clean_read_only {
-                    let (_, checked) = object.select(objects.member, len)?;
-                    Backing::Selected(checked)
-                } else {
-                    object.read(objects.member, len)?;
-                    Backing::Full(object)
-                };
+                let backing = admit_span(objects, span, &mut seen, &mut remaining, &mut backings)?;
                 extents.push(
                     Extent {
                         start,
@@ -148,7 +184,7 @@ pub(super) fn inspect(
         bytes: MAX_GRAPH_BYTES - remaining,
         visits,
     };
-    Ok((extents, usage))
+    Ok(Verified { volume: *volume, extents, backings, usage })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -167,6 +203,7 @@ impl Usage {
 pub(super) struct Verified {
     pub(super) volume: Volume,
     pub(super) extents: KVVec<Extent>,
+    backings: KVVec<Backing>,
     pub(super) usage: Usage,
 }
 
@@ -277,7 +314,7 @@ impl State {
             out.fill(0);
             return Ok(());
         };
-        let payload = extent.backing.read(&self.member)?;
+        let payload = self.graph.backings[extent.backing].read(&self.member)?;
         let start = extent.offset + (byte - extent.start) as usize;
         out.copy_from_slice(
             payload
