@@ -7988,6 +7988,21 @@ impl LocalObjectStore {
                         source,
                     ));
                 } else {
+                    // Disposable mounted QA: inject only into the observed
+                    // readback of a marked grouped leaf, never into member media.
+                    if let Some(arm) = std::env::var_os("TIDEFS_QA_GROUP_READBACK_ARM") {
+                        if let Ok(marker) = std::fs::read(&arm) {
+                            if marker.len() == 32 {
+                                if let Some(at) = self.prepublication_readback_bytes.windows(32)
+                                    .position(|bytes| bytes == marker)
+                                {
+                                    std::fs::remove_file(arm).expect("consume one-shot QA fault");
+                                    self.prepublication_readback_bytes[at] ^= 1;
+                                    eprintln!("QA grouped leaf corrupted readback batch={len} at={at}");
+                                }
+                            }
+                        }
+                    }
                     match self.index_prepublication_batch_readback(start, len, kind) {
                         Ok(records) => self.prepublication_readback_records = records,
                         Err(error) => {
