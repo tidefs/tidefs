@@ -7130,6 +7130,11 @@ exact same-dataset receipt, a selected decrement, and a valid older inline
 manifest outside the protected envelope. Private commits `f6fd1ece40`
 and `800dba93af` do not authorize completion or change production behavior.
 
+**Taken — snajpagent a013, check historical custody evidence for the remaining queued metadata.**
+On the saved Linux fixtures, follow each receipt's exact attempted-root key
+and check whether its signed transaction still identifies the older inode
+and superblock. Inspect read-only; do not broaden retirement.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
