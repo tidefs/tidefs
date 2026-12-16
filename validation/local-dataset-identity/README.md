@@ -583,6 +583,15 @@ named by the successor manifest, in the second. Its exact receipt and the
 sibling file survived both cuts. These are publication fault tests, not
 physical power-loss tests.
 
+At private revision `dbda26f11a`, one ordinary file creation and sync after
+unlink selected a new predecessor edge. All three original payload and
+receipt pairs and their extent decrement rows survived. After destroy and
+cold reopen, the worker authenticated the new edge's source but nominated
+zero subjects. Final reopen preserved all three exact pairs and rows. The
+immediate-destroy control still retired two original pairs and preserved
+the byte-identical newer receipt. A single edge is not sufficient coverage
+for queued debt that survives later checkpoints.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched

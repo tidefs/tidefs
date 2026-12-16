@@ -2011,6 +2011,12 @@ transition: a queue rewrite may drop the edge, and an edge whose successor
 is no longer selected gives no authority. Do not write this format on a
 pool that older writers can open.
 
+One unrelated file creation and sync after unlink was enough to replace
+the edge while all three original chunk pairs and their queue rows were
+still present. Cold destroy found no eligible pairs. The edge proves one
+transition, not the lifetime of the debt. Keep exact birth evidence with
+outstanding work rather than infer it from the most recent predecessor.
+
 Keep the detached row and frontier until the worker can account for the
 graph and queue and establish that no live receipt depends on that frontier.
 Do not scan the whole member under the Pool owner to prove this. A bounded
