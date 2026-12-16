@@ -25,8 +25,10 @@ static void hold_owner_prefix(int fd, size_t count) {
     const char *reached = getenv("TIDEFS_TEST_OWNER_PREFIX_HELD");
     const char *release = getenv("TIDEFS_TEST_OWNER_PREFIX_RELEASE");
     if (!reached || !release) _exit(190);
+    char thread[16];
+    if (prctl(PR_GET_NAME, thread)) _exit(190);
     int marker = open(reached, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (marker < 0 || dprintf(marker, "%zu\n", count) < 0 || close(marker)) _exit(190);
+    if (marker < 0 || dprintf(marker, "%zu %s\n", count, thread) < 0 || close(marker)) _exit(190);
     for (int i = 0; access(release, F_OK); i++) {
         if (i == 800) _exit(190);
         usleep(10000);

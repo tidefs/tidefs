@@ -30,12 +30,19 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-small-map-read-bad': 'release',
                'park-small-map-prefix-append': 'release', 'park-small-map-prefix-barrier': 'release',
                'park-small-map-prefix-barrier-cut': 'release',
+               'park-small-map-host-prepare': 'release',
+               'park-small-map-host-prepare-owner-loss': 'release',
+               'park-small-map-host-prepare-worker-loss': 'release',
                'park-small-map-release': 'release', 'park-small-map-witness': 'early-loss',
                'park-small-map-late': 'loss', 'park-small-map-owner-loss': 'owner-loss'}
 small_map_case = mode.startswith('park-small-map-')
 owner_read_case = mode.startswith('park-small-map-read-')
-prefix_cut = mode == 'park-small-map-prefix-barrier-cut'
-prefix_stage = mode.removeprefix('park-small-map-prefix-').removesuffix('-cut') if mode.startswith('park-small-map-prefix-') else None
+hosted_prepare = mode.startswith('park-small-map-host-prepare')
+hosted_owner_loss = mode == 'park-small-map-host-prepare-owner-loss'
+hosted_worker_loss = mode == 'park-small-map-host-prepare-worker-loss'
+prefix_cut = mode == 'park-small-map-prefix-barrier-cut' or hosted_owner_loss or hosted_worker_loss
+prefix_stage = 'append' if hosted_prepare else (mode.removeprefix('park-small-map-prefix-').removesuffix('-cut')
+                                               if mode.startswith('park-small-map-prefix-') else None)
 read_bad = mode == 'park-small-map-read-bad'
 claim_case = mode.startswith('park-claim-')
 claim_reuse = mode == 'park-claim-reuse'
@@ -141,7 +148,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                         env['TIDEFS_TEST_OWNER_READ_BAD'] = '1'
             if prefix_stage:
                 env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
-                if prefix_stage == 'append':
+                if hosted_prepare:
+                    env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
+                elif prefix_stage == 'append':
                     env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
                                TIDEFS_TEST_OWNER_PREFIX_ARM=str(prefix_arm),
                                TIDEFS_TEST_OWNER_PREFIX_HELD=str(prefix_held),
@@ -222,6 +231,14 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         try:
             (os.fdatasync if mode == 'park-data' else os.fsync)(fd)
         except OSError as error:
+            if hosted_worker_loss:
+                if error.errno != errno.EIO:
+                    os._exit(15)
+                try:
+                    os.fsync(fd)
+                except OSError as retry:
+                    os._exit(14 if retry.errno == errno.EIO else 16)
+                os._exit(17)
             if read_bad:
                 os._exit(12 if error.errno == errno.EIO else 13)
             if case == 'owner-loss':
@@ -261,6 +278,10 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
                 time.sleep(.15)
             env.update(TIDEFS_TEST_HOST_READ_PEER=str(peer_disk), TIDEFS_TEST_HOST_READ_PEER_LOG=str(peer_log))
+        if hosted_prepare:
+            env.update(TIDEFS_TEST_OWNER_PREFIX_ARM=str(prefix_arm),
+                       TIDEFS_TEST_OWNER_PREFIX_HELD=str(prefix_held),
+                       TIDEFS_TEST_OWNER_PREFIX_RELEASE=str(prefix_release))
         if case == 'timeout':
             env['TIDEFS_TEST_SELECTOR_LONG_HOLD'] = '1'
         if case == 'early-loss':
@@ -416,7 +437,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if prefix_stage:
             until(prefix_held.is_file)
             if prefix_stage == 'append':
-                print(f'held before {int(prefix_held.read_text().strip())}-byte prepared append', flush=True)
+                count, where = prefix_held.read_text().strip().split()
+                assert where.startswith('tidefs-write-') == hosted_prepare, where
+                print(f'{where} held before {count}-byte prepared append', flush=True)
             else:
                 print('held after append and tail check, before prepare fdatasync', flush=True)
             assert not reached.exists() and choices()[:2] == prior[:2]
@@ -443,11 +466,36 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 print('same-Pool read had no kernel reply or shared READ transfer under owner hold', flush=True)
                 if prefix_cut:
                     witness_only = choices()
+                    if hosted_worker_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=6) == -signal.SIGKILL
+                        assert os.waitstatus_to_exitcode(os.waitpid(sync_pid, 0)[1]) == 14
+                        sync_pid = None
+                        print('prepare worker loss returned EIO and fenced retry', flush=True)
                     owner.kill()
                     assert owner.wait(timeout=6) == -signal.SIGKILL
                     if mounted():
                         command('umount', '--lazy', '--no-canonicalize', mnt)
                     assert not reached.exists() and choices() == witness_only
+                    if hosted_owner_loss:
+                        assert worker.poll() is None and not prefix_release.exists()
+                        attempt = sp.run(import_args(True), capture_output=True, text=True, timeout=6)
+                        assert attempt.returncode != 0 and 'still has delegated member I/O in flight' in attempt.stderr, attempt.stderr
+                        line, = [line for line in owner_log.read_text().splitlines() if 'pool uuid:' in line]
+                        claim = Path('/run/tidefs/import') / line.split()[-1]
+                        with claim.open('rb') as exact_claim:
+                            def claim_released():
+                                try:
+                                    fcntl.flock(exact_claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                except BlockingIOError:
+                                    return False
+                                fcntl.flock(exact_claim, fcntl.LOCK_UN)
+                                return True
+                            assert not claim_released()
+                            prefix_release.touch(exist_ok=False)
+                            until(claim_released)
+                        assert worker.poll() is None and not reached.exists()
+                        print('queued prepare retains import custody after owner death, until its append terminates', flush=True)
                     for fd in fds:
                         with contextlib.suppress(OSError):
                             os.close(fd)
@@ -456,7 +504,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     assert (mnt / 'edited').read_bytes() == before_edit
                     assert (mnt / 'committed').read_bytes() == read_bytes
                     assert choices() == witness_only
-                    print('owner loss before prepare fdatasync: no selector handoff; cold import returned exact predecessor', flush=True)
+                    print('prepare cut: no selector handoff; cold import returned exact predecessor', flush=True)
                     raise SystemExit(0)
                 prefix_release.touch(exist_ok=False)
                 until(reached.is_file)
