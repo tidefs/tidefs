@@ -881,3 +881,48 @@ single Pool publisher throughout.
 | Linux CLI | `1caa5b5b90f7ec5918c05e454f26bafe2f4df04cb9b2257db0cdb47c96a6ae50` |
 | Mounted runner | `c78a8dd32e6ef62f1bb255620a7c59308365c626aa52fb86b1778b964fc1b0b9` |
 | Paired log with per-wave spans | `a089905d3fe61cea9ade10b72b9988213eb5cf6188d17c1303b231936812ec93` |
+
+
+### Hold selector sync on the real FUSE path
+
+An already-open direct read of a disjoint file waited in the Linux
+FUSE kernel while `fsync()` held the normal selector barrier. The
+runner paused the request after both normal selector writes and just
+before their `fdatasync`. The read returned exact bytes after release,
+and the selecting `fsync()` acknowledged. Read-only import after clean
+export recovered the expected files. This is a negative progress control
+for the experimental singleton writer, not a cut or a durability test.
+
+A separate run timed eight 32-file and eight 48-file waves with the
+hold disarmed. The same binary ran each width with tracing on and off.
+All four arms reopened read-only with exact names and data. For each
+traced width, the runner matched eight first-file calls by inode.
+
+| Files per wave | Adapter handle flush | All-inode buffer drain | Fresh reclaim check | Prepare barrier | Normal selector `fdatasync` | Pool final barrier check |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 6.67 ms | 29.31 ms | 9.24 ms | 7.24 ms | 5.00 ms | 0.03 ms |
+| 48 | 6.45 ms | 31.52 ms | 9.64 ms | 13.79 ms | 5.09 ms | 0.04 ms |
+
+The table reports per-phase medians. Time acquiring either engine lock
+was about 1 µs at both widths in this single-caller workload. The
+slowest traced 32-file call spent 146 ms draining pending buffers and
+97 ms in normal selector sync. The slowest 48-file call spent 73 ms in
+the prepare barrier and 130 ms in normal selector sync. The shared
+publisher's final check did not add a comparable wait. These timings
+identify work on this path; they do not measure tracing overhead or
+establish parity with OpenZFS.
+
+Use the held selector as a regression test for the independent read
+path. A candidate must return exact bytes before release, leave the
+blocked `fsync()` unacknowledged, and preserve the single Pool publisher.
+Reducing reclaim work alone cannot pass that test. Treat the all-inode
+buffer drain as a separate write-path target: admit and prepare bounded
+immutable work without waiting for unrelated writes on the receiver.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental timing and hold | `37f4fef2a518a5ca9d9dbc953178e951fa20db86` |
+| Linux CLI | `03490a11476d25bf0b88fcbbe0d78e41b77167d926d85f873d4b91d137c9c746` |
+| Mounted runner | `134adbfd0c6e4fe41a343d575027653bda354e9cc5ab8b43417e08115794c504` |
+| Hold log | `36c916a64e4ae9c58c5e37db89b4ac51f65ac33b40196036871a855f9473862a` |
+| Paired timing log | `643b85aabc87a27ce5a2e359fce3a874626f9c6c0264f05300418c41cd613881` |

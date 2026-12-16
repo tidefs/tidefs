@@ -21909,8 +21909,11 @@ within selector activation remain open. The [untraced comparison](../validation/
 showed higher median throughput through export but missed the OpenZFS
 first-file latency target. The overlay remains experimental. A
 [phase trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#split-the-first-file-sync-into-phases)
-put the fresh queue check at about 10 ms. Split the adapter, buffer
-drain, and selector timings before attributing the untraced tail.
+put the fresh queue check at about 10 ms. The [finer trace and hold](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#hold-selector-sync-on-the-real-fuse-path)
+found long waits in the buffer drain and selector `fdatasync`. While the
+selector was held, a disjoint direct read waited in the FUSE kernel.
+The candidate must return that read before release without acknowledging
+the blocked sync.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

@@ -4150,9 +4150,12 @@ against its TideFS parent. Keep the prototype off `master`. A
 found a roughly 10 ms median reclaim check at both widths. The slowest
 traced calls instead spent time in commit preparation, outside the
 inode-sync call, or in selector completion. The trace did not reproduce
-the longer untraced tails. Separate the adapter barrier and all-inode
-buffer drain, and distinguish selector activation from the final barrier
-before choosing a fix.
+the longer untraced tails. A [finer trace and hold](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#hold-selector-sync-on-the-real-fuse-path)
+separated the dirty buffer drain from the normal selector's `fdatasync`.
+The ordinary receiver still blocked a disjoint direct read while that
+barrier was held. Prove progress across this boundary before qualifying
+any read executor. Measure the all-inode buffer drain as a separate
+write-path target.
 
 Reject the design if mounted files that pass the existing funding checks
 still exceed the Pool's object limit, or if page rewrites shift the cost
