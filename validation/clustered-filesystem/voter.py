@@ -240,7 +240,7 @@ def main():
                    help='reject and record any attempt to call the unprivileged detach helper on SIGTERM')
     p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
                    help='restart the mounted voters with blocked or failed diagnostics')
-    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
+    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'stop', 'abandon', 'reopen', 'refill'),
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
     p.add_argument('--delay-read-reply', action='store_true',
                    help='deliver a read after voter idle close and delay EOF on that connection')
@@ -560,9 +560,9 @@ def main():
         p.error('--abort-full-stderr requires a separate --mounted --overwrite run')
     if args.signal_stop and (not args.mounted or waiter or cut_leader or args.abort_full_stderr
                              or args.fuse_device_preflight or args.mount_refused or args.observe_stream
-                             or args.reply_cut not in (None, 'abandon')
+                             or args.reply_cut not in (None, 'stop', 'abandon')
                              or (args.reply_cut is None and (args.overwrite or args.resize or args.rename_preflight))):
-        p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut abandon')
+        p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut stop/abandon')
     if args.move_pending_mount and not (args.overwrite and args.signal_stop and args.reply_cut == 'abandon'):
         p.error('--move-pending-mount needs --mounted --overwrite --signal-stop --reply-cut abandon')
     if args.stop_during_edit and (not args.mounted or args.signal_stop or waiter or cut_leader
@@ -4228,7 +4228,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         'committed mutation was not published by all members')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 check_size_warning(log)
-                if args.reply_cut == 'abandon':
+                if args.reply_cut in ('stop', 'abandon'):
                     opened.close()
                     directory.close()
                     if args.move_pending_mount:
@@ -4250,13 +4250,57 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                                 'wrong replacement identity')
                         marker = mount / 'marker'
                         marker.write_bytes(b'local replacement')
+                    if args.reply_cut == 'abandon':
+                        # Keep withholding edit receipts through stop confirmation.
+                        cutting.set()
                     if args.signal_stop:
                         if not args.move_pending_mount:
                             old_mount = mount_identity(mount)
                         client.terminate()
                     else:
                         sp.run(['umount', mount], timeout=10, check=True)
-                    require(client.wait(timeout=15) == 1, 'unresolved mount did not stop with status 1')
+                    status = client.wait(timeout=15)
+                    cutting.clear()
+                    if args.reply_cut == 'stop':
+                        require(status == 0, f'stopped holder did not return: {log.read_text()}')
+                        if args.signal_stop:
+                            require_disconnected(mount, old_mount)
+                            sp.run(['umount', mount], timeout=10, check=True)
+                        require(not mount.is_mount(), 'stopped mount remained attached')
+                        def returned():
+                            rows = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+                            if len(rows) != len(commands) + 2 or not all(
+                                tuple(journal_commands(journal(s), committed_only=True)) == rows for s in SLOTS
+                            ):
+                                return None
+                            return rows
+                        wait_for(returned, 'the exact grant return did not settle')
+                        rows = returned()
+                        require(rows is not None, 'the confirmed return changed')
+                        require(rows[:-2] == commands and [r[2][:6] for r in rows[-2:]] ==
+                                [b'TDLG\x01\x05', b'TDLG\x01\x06'], 'stop replay added an edit or missed return')
+                        binding = bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
+                        require(all(r[2][48:80] == binding for r in rows[-2:]), 'stop returned the wrong grant')
+                        for s in SLOTS:
+                            check_retry_commands(journal(s), rows)
+                            require(fingerprint(seeded[s][1][0]) == fingerprints[s], 'stop replay rewrote a member')
+                        stop()
+                        for s in SLOTS:
+                            start('confirmed-stop-cold', s)
+                        wait_for(lambda: ready(0), 'no fresh majority after confirmed stop')
+                        mount2, holder2, log2 = start_mount(2)
+                        mounted.append((mount2, holder2, log2))
+                        require((mount2 / dest).read_bytes() == expected, 'cold successor read wrong bytes')
+                        for name, contents in siblings.items():
+                            require((mount2 / name).read_bytes() == contents, f'handback changed {name}')
+                        sp.run(['umount', mount2], timeout=10, check=True)
+                        require(holder2.wait(timeout=15) == 0, f'cold successor did not return: {log2.read_text()}')
+                        print(f'stopped holder confirmed edit {index} and returned grant 1 at {rows[-1][1]}; '
+                              'cold successor read exact bytes', flush=True)
+                        return
+                    require(status == 1, 'unresolved mount did not stop with status 1')
+                    slot, size = dropped.get(timeout=2)
+                    require(slot in SLOTS and size > 68, 'stop did not reach a protected edit reply')
                     if args.move_pending_mount:
                         require_disconnected(moved, old_mount)
                         require(mount_identity(mount) == replacement and marker.read_bytes() == b'local replacement',

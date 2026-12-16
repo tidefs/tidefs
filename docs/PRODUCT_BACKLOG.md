@@ -60079,12 +60079,13 @@ sync recovered the write exactly once. The mount refused an append
 and a new holder read the expected bytes after restart. The cause of
 the original delay remains unknown.
 
-**Taken — session three, confirm a dispatched clustered FUSE edit at stop.**
-After the Linux FUSE channel closes, try to confirm only the original
-pending edit while the holder is still alive. Return the grant only after
-an exact terminal quorum decision. Check restored quorum and persistent
-reply loss on real mounts; do not infer drain after process death or
-change kernel and guest stop behavior.
+**Fixed — clustered FUSE confirms the saved edit on stop.**
+After the Linux FUSE channel closes, the live holder can [confirm a lost
+edit reply](../validation/clustered-filesystem/README.md#confirm-the-saved-edit-at-stop)
+and return its exact grant. VM 104 verified rename, overwrite, and resize
+without another edit or member rewrite; successors read exact bytes after
+all three voters restarted. If the confirmation reply is also lost, the
+successor remains fenced. This does not recover an edit after holder death.
 
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.

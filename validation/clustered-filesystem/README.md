@@ -2854,6 +2854,33 @@ An earlier pure Linux build followed the symlink; `UMOUNT_NOFOLLOW`
 blocked only a final-component symlink. The clustered holder now avoids
 pathname-based unmount, including the unprivileged helper fallback.
 
+#### Confirm the saved edit at stop
+
+Use `--mounted --reply-cut stop` with the fixture above. Repeat with
+`--overwrite --signal-stop`, then with `--resize`. The fixture drops the
+committed edit's reply, checks that the original caller gets `EIO` and
+that the mount refuses different operands, restores replies, and stops
+the holder without a recovery `fsync`. The holder confirms the original
+edit and returns its exact grant. All voters agree on the same edit
+history and the member bytes do not change during confirmation. After
+all three voters restart, a different holder reads the exact bytes and
+returns its own grant.
+
+On VM 104 (Linux `7.0.0-44-generic`), the baseline stopped with the grant
+outstanding after the lost overwrite reply. All seven candidate runs
+passed, including the persistent-loss case below, explicit `fsync`
+recovery, a stop during an in-flight write, and the ordinary mounted
+write, minority, restart and handback control. The Rocq model checks
+that only the saved request can be retried after channel close and that
+return requires its exact quorum decision. It does not prove the Rust
+path, Linux channel shutdown, or media persistence.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Baseline refusal log | `b5c2db18ad7f77e9bdaa54856ac90c0fee8a866355131419313b7f8be033b181` |
+| Candidate CLI | `88ccaa00db9542e34bd76b4ce7acbc4907630ca0eb52185ddc796fe2a19d896a` |
+| Linux matrix | `34838b2c20d33566a5aae8ba876c82f9cf9e47f4abe20e4f8cd68fffd71b9083` |
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:
@@ -2864,7 +2891,8 @@ sudo unshare -mn --propagation private python3 validation/clustered-filesystem/v
 ```
 
 The fixture loses the reply to a committed overwrite, renames the parent
-of the live mount, and installs a tmpfs at the old path. `SIGTERM` leaves
+of the live mount, and installs a tmpfs at the old path. It also checks
+that the switch withholds a protected edit reply during stop. `SIGTERM` leaves
 the tmpfs and its marker intact. The original mount stays attached at the
 new path but rejects lookup with `ENOTCONN`. The holder exits with an
 unresolved edit and does not return the grant.
