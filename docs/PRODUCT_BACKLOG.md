@@ -33474,6 +33474,9 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
+**Taken — session 1550, time warm reopens after a read-only root remount.**
+Compare the fixed and previous TideFS builds and OpenZFS with exact reads.
+
 **Preserve fixed read cache policy on managed root remount.**
 The replacement carrier now reuses the original read-only import decision
 after entering read-only mode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
