@@ -1967,7 +1967,7 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject, PostedHostPage}, HostReadClient};
+use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject, PostedHostPage}, HostPageLearning, HostReadClient};
 
 #[cfg(target_os = "linux")]
 enum HostFileReadStage {
@@ -2017,7 +2017,7 @@ impl PostedOpenRead {
     fn post_chunk_or_object(client: &HostReadClient, reader: &DetachedMemberRead, view: &super::OpenFileRead,
         target: ObjectKey, expected: Option<(u64, u64)>, offset: u64, chunk: &Option<(ContentChunkRef, u32)>,
     ) -> Result<Option<HostFileReadStage>> {
-        if let Some(binding) = expected.filter(|_| client.retains_plain_pages()) {
+        if let Some(binding) = expected.filter(|_| (client.page_learning() != HostPageLearning::Off)) {
             if let Some((_, grain)) = chunk.as_ref().filter(|(row, grain)| row.len == 128 * 1024 && *grain == row.len) {
                 let ordinal = (offset % u64::from(*grain) / 4096) as usize;
                 if let Some(posted) = view.post_cached_host_page(client, reader, target, ordinal, binding)? {
@@ -2053,13 +2053,19 @@ impl PostedOpenRead {
     /// Advance at most one stage, with no fallback reads or Pool lock.
     pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
         let pending = match &mut self.pending {
-            HostFileReadStage::Page(read) => return Ok(self.reader.collect_verified_host_page(read)?),
+            HostFileReadStage::Page(read) => {
+                let result = self.reader.collect_verified_host_page(read)?;
+                if result.is_some() && client.page_learning() == HostPageLearning::Reuse {
+                    self.view.clear_host_page_probation();
+                }
+                return Ok(result);
+            }
             HostFileReadStage::Object(read) => read,
         };
         let stamp_metadata = self.chunk.is_none() && self.retain.is_some();
-        let stamp_pages = client.retains_plain_pages() && self.chunk.as_ref()
+        let stamp_pages = (client.page_learning() != HostPageLearning::Off) && self.chunk.as_ref()
             .is_some_and(|(row, grain)| row.len == 128 * 1024 && *grain == row.len);
-        let Some(mut object) = self.reader.collect_host_object(pending, stamp_metadata, stamp_pages)?
+        let Some(object) = self.reader.collect_host_object(pending, stamp_metadata, stamp_pages)?
         else { return Ok(None); };
         let file = self.view.file;
         if let Some((chunk, grain)) = &self.chunk {
@@ -2071,9 +2077,9 @@ impl PostedOpenRead {
             })?.to_vec();
             if stamp_pages {
                 let payload_start = (plain_content_frame_len(chunk) - u64::from(chunk.len)) as usize;
-                if let Some(pages) = object.take_verified_pages(payload_start) {
-                    self.view.retain_host_pages(pages);
-                }
+                self.view.consider_host_pages(object, payload_start, client.page_learning());
+            } else if client.page_learning() == HostPageLearning::Reuse {
+                self.view.clear_host_page_probation();
             }
             return Ok(Some(page));
         }

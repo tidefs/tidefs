@@ -336,7 +336,7 @@ pub(crate) use host_selector::wait_ready as wait_host_read;
 #[cfg(target_os = "linux")]
 pub(crate) mod host_read;
 #[cfg(target_os = "linux")]
-pub use host_read::{run_host_read, HostReadClient};
+pub use host_read::{run_host_read, HostPageLearning, HostReadClient};
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use host_selector::run_host_selector;

@@ -205,3 +205,19 @@ Proof.
 Qed.
 
 Print Assumptions a_cached_page_table_cannot_cross_owner_view_or_receipt.
+
+(* Reuse admission is a performance hint. It compares both verified
+   physical frames and the source of the open view. It grants no read. *)
+Definition learn_repeated_pair same_source last next last_receipt next_receipt :=
+  (same_source && pair_current last next last_receipt next_receipt)%bool.
+
+Theorem reuse_requires_the_exact_verified_pair same_source last next lr nr :
+  learn_repeated_pair same_source last next lr nr = true ->
+  same_source = true /\ last = next /\ lr = nr.
+Proof.
+  unfold learn_repeated_pair.
+  rewrite andb_true_iff. intros [Source Pair].
+  apply no_cached_binding_after_a_frame_moves in Pair. auto.
+Qed.
+
+Print Assumptions reuse_requires_the_exact_verified_pair.

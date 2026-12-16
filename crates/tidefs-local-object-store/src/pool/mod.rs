@@ -2610,6 +2610,14 @@ impl CollectedHostObject {
 
     pub fn into_metadata(self) -> (Vec<u8>, Option<DetachedMetadataStamp>) { (self.bytes, self.stamp) }
 
+    pub fn take_stamp(&mut self) -> Option<DetachedMetadataStamp> { self.stamp.take() }
+
+    pub fn matches_stamp(&self, stamp: &DetachedMetadataStamp) -> bool {
+        self.stamp.as_ref().is_some_and(|seen| seen.key == stamp.key
+            && std::sync::Weak::ptr_eq(&seen.source, &stamp.source)
+            && seen.payload == stamp.payload && seen.receipt == stamp.receipt)
+    }
+
     /// Keep a full 128 KiB body only as an ordinal digest table.
     pub fn take_verified_pages(&mut self, start: usize) -> Option<VerifiedHostPages> {
         let end = start.checked_add(32 * 4096)?;

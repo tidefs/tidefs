@@ -28,27 +28,34 @@ fn seals() -> SealFlags {
     SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HostPageLearning {
+    Off,
+    Immediate,
+    Reuse,
+}
+
 /// One private shared READ service and the exact local import lifetime.
 #[doc(hidden)]
 pub struct HostReadClient {
     directory: PathBuf,
     import: File,
-    retain_plain_pages: bool,
+    page_learning: HostPageLearning,
 }
 
 impl HostReadClient {
     pub fn new(directory: PathBuf, import: File) -> io::Result<Self> {
         private_directory(&directory)?;
-        Ok(Self { directory, import, retain_plain_pages: false })
+        Ok(Self { directory, import, page_learning: HostPageLearning::Off })
     }
 
-    pub fn with_plain_pages(mut self) -> Self {
-        self.retain_plain_pages = true;
+    pub fn with_page_learning(mut self, learning: HostPageLearning) -> Self {
+        self.page_learning = learning;
         self
     }
 
-    pub fn retains_plain_pages(&self) -> bool {
-        self.retain_plain_pages
+    pub fn page_learning(&self) -> HostPageLearning {
+        self.page_learning
     }
 
     pub(crate) fn post<const N: usize>(&self, member: &File, ranges: [(u64, usize); N]) -> io::Result<PendingRead> {

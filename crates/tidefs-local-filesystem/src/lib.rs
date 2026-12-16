@@ -2871,8 +2871,15 @@ struct OpenFileRead {
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
     manifest: Mutex<Option<CachedDirectManifest>>,
     #[cfg(target_os = "linux")]
-    host_pages: Mutex<Option<Box<CachedHostPages>>>,
+    host_pages: Mutex<HostPageCache>,
     charge: OpenFileReadCharge,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct HostPageCache {
+    probation: Option<tidefs_local_object_store::pool::DetachedMetadataStamp>,
+    cached: Option<Box<CachedHostPages>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2958,22 +2965,39 @@ impl OpenFileRead {
         reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey, ordinal: usize, expected: (u64, u64),
     ) -> Result<Option<tidefs_local_object_store::pool::PostedHostPage>> {
         let slot = self.host_pages.lock().unwrap();
-        let Some(entry) = slot.as_ref() else { return Ok(None); };
+        let Some(entry) = slot.cached.as_ref() else { return Ok(None); };
         Ok(reader.post_verified_host_page(client, key, &entry.pages, ordinal, expected)?)
     }
 
     #[cfg(target_os = "linux")]
-    fn retain_host_pages(&self, pages: tidefs_local_object_store::pool::VerifiedHostPages) {
+    fn clear_host_page_probation(&self) {
+        self.host_pages.lock().unwrap().probation = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn consider_host_pages(&self, mut object: tidefs_local_object_store::pool::CollectedHostObject,
+        start: usize, learning: tidefs_local_object_store::HostPageLearning,
+    ) {
+        use tidefs_local_object_store::HostPageLearning;
+        let mut slot = self.host_pages.lock().unwrap();
+        if learning == HostPageLearning::Reuse
+            && !slot.probation.as_ref().is_some_and(|seen| object.matches_stamp(seen))
+        {
+            // A one-off verified read does not hash a body or evict the table.
+            slot.probation = object.take_stamp();
+            return;
+        }
+        slot.probation = None;
         let credit = &self.charge.credit;
         let dataset = credit.partition.expect("open read credit is dataset-scoped");
         let governor = &self.charge.governor;
-        let mut slot = self.host_pages.lock().unwrap();
-        *slot = None;
+        slot.cached = None;
         let weight = std::mem::size_of::<CachedHostPages>() as u64;
         let Ok(credit) = governor.admit_for_partition(dataset, credit.category, weight) else { return; };
-        *slot = Some(Box::new(CachedHostPages { pages,
-            _charge: OpenFileReadCharge { governor: governor.clone(), credit },
-        }));
+        let charge = OpenFileReadCharge { governor: governor.clone(), credit };
+        if let Some(pages) = object.take_verified_pages(start) {
+            slot.cached = Some(Box::new(CachedHostPages { pages, _charge: charge }));
+        }
     }
 
     fn with_pinned_manifest<T>(
