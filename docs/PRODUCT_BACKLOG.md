@@ -6880,6 +6880,8 @@ the victim. This changes neither intent selection nor reclaim capacity.
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
+Also check that mounted and exported destroy refuse target filesystem feature
+flags that the running build cannot write, without removing the target.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
