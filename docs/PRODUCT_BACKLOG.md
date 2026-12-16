@@ -7352,6 +7352,12 @@ were unchanged. An unreadable backup still allows normal export and a
 forced rewrite of the valid primary. This does not change Pool destroy,
 native admission, or receipt layout.
 
+**Taken — snajpagent a013, verify the offline label transition for owned
+receipts.** Use a disposable regular-file singleton to check exact backup
+publication, retry under a newly acquired claim, and final readback on the
+retained member. Keep receipt emission disabled and do not allocate a bit,
+change the mapped wire, or claim block-device write exclusion.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
