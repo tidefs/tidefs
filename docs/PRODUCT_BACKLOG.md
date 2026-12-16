@@ -49220,16 +49220,33 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
-**Taken — session three, retire verified raw singleton queue pages without consuming incomplete ancestry.**
-On a complete ordinary singleton scan, a pinned or otherwise ineligible
-historical object can block the whole batch. If the batch is incomplete,
-keep its canonical root births and every historical reclaim index; the
-index still nominates its pages on retry. Try dropping only the exact
-verified immutable reclaim pages already outside the selected/held graph,
-alongside the existing independent file candidates. Keep the mirror,
-format, reserve, admission and signed filesystem manifest unchanged.
-Require Linux loop selection and cold retry from the preserved indexes,
-then the unchanged pinned mixed Strict and Writeback capacity and recovery.
+**Not shipped — retire only verified obsolete singleton queue pages.**
+The private `4468a3f58f` build kept historical canonical roots and old
+indexes when it could not retire every nominated pair. It could omit
+obsolete reclaim pages independently after authenticating the exact pair.
+No format, reserve, signed manifest, or mirror behavior changed.
+
+A focused Pool test on a fresh 4 MiB Linux loop retired an exact queue
+page and an independent file pair while keeping the pinned pair, old
+index, and all canonical root births. Reopening kept the remaining
+bytes exact; lifting the pin let a second scan retire the outstanding
+pairs and prune the old roots. Rocq checked the abstract omission and
+retained-nomination rules, not the Rust implementation or device I/O.
+Loop test log SHA-256:
+`f5cc3a320b127fb51525a1c1ae01c859ce10ad3c64c6b7e7b145e35d6b2231f3`.
+
+The unchanged 256 MiB mixed gate on VM 104 stopped at 243,807,017 bytes
+and 173 complete files on the first copy in both profiles: the same 22
+paths and 13,550,549 bytes short of the reference. On copy two Strict
+accepted 180,953,207 bytes and Writeback accepted 184,548,476, each with
+44 paths shorter than its own first copy. Both checked all 434 opens and
+verified exact accepted bytes, EOFs and metadata on all 231 paths after
+fsync, foreground owner loss, and fresh read-only loop import. The second
+copy runs did not use an identical schedule. Do not ship this change as
+a refill fix. The cost of the live dependency closure and sustained
+mixed replacement remain open. Strict and Writeback logs (SHA-256):
+`6388e04cc444bcf8f047e30493d6a56669439a03a8d6354a8ebc2c97b6881bd0`,
+`ed1ed719143926e0da4ecf06d987cd749fe518f82bd96b15c8f203d01ddf9e96`.
 
 **Not shipped — search interior raw successor windows.**
 The private Store fallback tried interior windows between nonmovable records

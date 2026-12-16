@@ -1845,6 +1845,14 @@ replayable replies disabled until the whole cycle works on a real carrier.
 
 ### Keep nomination indexes until the full batch can retire
 
+**Rejected for mixed refill.** The private partial-retirement build
+recovered exact accepted content in both mounted profiles, but the
+unchanged first-copy floor still missed by 13,550,549 bytes. Keeping
+nomination history protects retries; it does not free enough space
+to restore mixed capacity. Do not advance this strategy by
+widening the retirement or placement search.
+
+
 For an ordinary singleton, a full semantic scan can authorize retiring
 an obsolete immutable reclaim page without removing the canonical roots
 or old index that led to it. Recovery reads only the selected index. A
