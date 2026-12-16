@@ -7965,6 +7965,81 @@ fn check_filesystem_destroy_target_feature_access(live: bool) {
 }
 
 #[test]
+fn offline_filesystem_destroy_refuses_an_unreadable_feature_pointer() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_dataset_feature_flags::FeatureFlags;
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{PoolRuntime, filesystem_object_key};
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureFlagValueV1, FeatureName};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-feature-pointer");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let victim = format!("{}/victim", pool.name);
+    json(ctl().args(["filesystem", "create", &victim, "--devices"]).arg(&pool.member));
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let inspect = || PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options).unwrap();
+    let (root, key, bytes, receipt) = {
+        let mut runtime = PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options).unwrap();
+        let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        let root = *runtime.dataset_root(id).unwrap();
+        let key = filesystem_object_key(id, tidefs_local_filesystem::feature_flags_roots_object_key());
+        let pool = runtime.pool_mut();
+        let mut flags = FeatureFlags::new();
+        flags.insert_unchecked_for_test(
+            FeatureName::from_str("com.example:future_dataset_feature").unwrap(),
+            FeatureClass::Incompat, FeatureFlagValueV1::Enabled,
+        );
+        let bytes = flags.stage_next_for_dataset(pool, *id.as_bytes(), &Default::default()).unwrap().encode();
+        pool.sync_all().unwrap();
+        pool.put(DeviceIoClass::Data, key, &bytes).unwrap();
+        pool.sync_all().unwrap();
+        let (current, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        assert_eq!(current, bytes);
+        (root, key, bytes, receipt)
+    };
+    let offset = record_payload_offset(&pool.member, &key.as_bytes32(), &bytes);
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[bytes[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let strict_error = inspect().pool().get_with_current_receipt(DeviceIoClass::Data, key)
+        .unwrap_err().to_string();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let destroy = || ctl().args(["filesystem", "destroy", &victim, "--force", "--devices"])
+        .arg(&pool.member).arg("--json").output().unwrap();
+    let refused = destroy();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(inotify::Reader::new(&watch, &mut buffer).next(), Err(rustix::io::Errno::WOULDBLOCK));
+    // Restore the exact record before asserting, even on an unfixed CLI.
+    raw.write_all_at(&bytes[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report["error"].as_str().unwrap().contains(&strict_error), "{report}");
+    assert!(no_write, "refused destroy wrote to the Pool member");
+    {
+        let runtime = inspect();
+        assert_eq!(runtime.dataset_catalog().lookup("victim").unwrap(), root.dataset_id);
+        assert_eq!(runtime.dataset_root(root.dataset_id), Some(&root));
+        let (current, observed) = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        assert_eq!(current, bytes);
+        assert_eq!(observed, receipt);
+    }
+    let intact = destroy();
+    assert_eq!(intact.status.code(), Some(1), "{intact:?}");
+    let report: Value = serde_json::from_slice(&intact.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report["error"].as_str().unwrap().contains("unknown incompat features"), "{report}");
+}
+
+#[test]
 fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use tidefs_dataset_catalog::SyncGuarantee;

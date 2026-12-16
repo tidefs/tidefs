@@ -6903,13 +6903,15 @@ refuse unknown incompatible and read-only-compatible target flags, with or
 without `--force`, without writing the member. An unknown compatible flag
 does not block destroy. The retained roots and flag pointers survived reopen,
 and the mounted root's file stayed readable. Space reclamation is unchanged.
+Destroy also refuses if the selected feature pointer cannot be read. On a
+file-backed singleton, corrupting that pointer had let `--force` remove the
+dataset. The strict check now refuses without member writes. Restoring the
+pointer recovers the exact receipt and the original incompatibility refusal.
 
 **Taken — snajpagent a013, recover space after destroying a named filesystem.**
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
-Also own the detached destroy check for an unreadable target feature pointer.
-The serving path may treat unreadable bytes as absent; destroy must not.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
