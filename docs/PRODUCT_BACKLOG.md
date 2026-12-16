@@ -21836,8 +21836,12 @@ split a changed group into standalone maps without rebirthing intact
 siblings. It reused exact historical receipts on both fixtures. The
 [native unlink trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#unlink-from-grouped-pages-on-the-native-linux-mount)
 passed both survivor shapes, exact cold recovery, and damaged prepared
-map refusal on Linux 7.3.8. Replacement groups for ordinary edits,
-grouped replacement rename, and ordinary writer admission remain open.
+map refusal on Linux 7.3.8. The [ordinary writer trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#pack-new-small-maps-before-the-pool-quote)
+cut the 48-file quote to 101–105 objects and admitted all eight waves
+under the wider QA-only queue allowance. With the stock 64 KiB guard,
+all packed waves still took the separate publication path. Replacement
+groups for single-file edits, grouped replacement rename, and mounted
+recovery of writer-produced pages remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

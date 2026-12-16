@@ -636,3 +636,60 @@ change improves latency. The writer still does not form groups.
 | Linux test output | `51ee09e0cffed9d4761c2201b69ac5858a1b1f48454cd549fe0abea9d58b6b57` |
 | Vacant-placement checkpoint test | `526f4feba449a941a931dff2ab4ee0c8a160bc81` |
 | Linux output with vacancy case | `0742b32b96890aae5e3549b2d7d36ad4e700a3922b64bcd9f39ac7256c9234eb` |
+
+### Pack new small maps before the Pool quote
+
+The ordinary singleton writer now packs maps that already need a new
+record. Each page covers one fixed inode range and holds at most 16 rows
+and 4 KiB. It leaves clean standalone maps and unchanged pages in place.
+The staged transaction records new births and page identities only after
+the Pool selects its root.
+
+Six focused Linux tests passed. One ordinary file-backed commit packed
+18 maps into two pages. A directory-only commit on the same live owner
+kept both page receipts and every map's birth. Checks also covered cold
+reopen, filesystem growth, unlink, exported rebake, and full and
+incremental receive. Receive used pages produced by the writer; an
+altered incremental page failed without changing the selected target.
+
+The mounted trial used the same `tidefsctl` binary for both policies on
+Linux 7.0.0-44. Each arm imported a fresh test Pool, ran eight waves of
+16 KiB writes, synced every file, exported, and checked every file after
+read-only reopen. Both arms used the previous 128 KiB **QA-only** reclaim
+queue allowance. They kept the Pool object, framed-byte, and receipt
+limits unchanged. Both widths left one map alone at an inode-range edge.
+
+| Files per wave | Packing | Maps per wave (pages + standalone) | Pool objects | Combined checkpoints | Median first `fsync()` |
+| --- | --- | --- | ---: | ---: | ---: |
+| 32 | off | 0 + 32 | 100–104 | 8/8 | 73 ms |
+| 32 | on | 2 + 1 | 71–75 | 8/8 | 88 ms |
+| 48 | off | 0 + 48 | 144–149 | 0/8 | 136 ms |
+| 48 | on | 3 + 1 | 101–105 | 8/8 | 85 ms |
+
+With packing, the 48-file quote consumed 144,748–180,003 framed bytes.
+The unpacked seventh wave reached preflight with only 66 receipt
+numbers left. These were independent Pool histories: packing changed
+prior receipt consumption as well as the current object count.
+
+At the stock 64 KiB queue-copy limit, both packed widths reopened
+byte-exact. All 16 waves exceeded the queue-copy limit before the
+combined Pool quote and used the existing separate publication path.
+Packing does not fix that gate. The instrumented timing moved in
+opposite directions at the two widths. Do not treat it as a production
+speedup or a comparison with OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Ordinary writer | `7df38a37bc9ace2c51e04ee87c900d2a2e6925e6` |
+| Focused Linux executable | `cd2379981d9c80bd069baed3a0c8f7f92cd0c34d3e995fd8e638af4e4f6e1a0b` |
+| Focused Linux log | `0065c175e720e12eb49b9f213a5a2946841b1ec34f068732f83eb6f36ea44e16` |
+| Instrumented writer | `d21f344cb4f0e7ea42218862276a339f3ca55b1d` |
+| Mounted CLI | `be9c539cf4bc1d83fa8c18ee2c1fea48881d6c4b1238e44644fc8a97be1b8c66` |
+| Mounted runner | `29546a813687955851d9b280af3289a3d3e99b043dbbd03ba2b4348358fc84c9` |
+| Paired quote log | `3d63e31fa363543de9b5b0d1e96301eb67b2bf566098fb043d0cfc4afb392595` |
+| Stock-limit log | `882fd4efa18c719bb99d1373b69456eb8cd8079ae783ec9747df7e543952441b` |
+
+The prototype stays off `master`. Before enabling the format, qualify
+writer-generated pages under mounted failure and recovery, native
+replacement rename, and the complete named profile under production
+limits. Compare the full durable cycle with matched OpenZFS.
