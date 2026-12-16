@@ -864,6 +864,10 @@ impl DatasetReplacementHandle {
         self.page_cache.try_lock().ok().map(|cache| cache.sample())
     }
 
+    pub(crate) fn read_cache_sample_available(&self) -> bool {
+        self.page_cache.try_lock().is_ok()
+    }
+
     pub(crate) fn getattr_cache_stats(&self) -> Option<crate::getattr_cache::GetattrSample> {
         self.getattr_cache.try_lock().ok().map(|cache| cache.sample())
     }
@@ -38030,9 +38034,11 @@ mod tests {
             let _guard = fixture.adapter.getattr_cache.lock().unwrap();
             assert!(handle.getattr_cache_stats().is_none());
             assert!(handle.read_cache_stats().is_some());
+            assert!(handle.read_cache_sample_available());
         }
         let _guard = fixture.adapter.page_cache.lock().unwrap();
         assert!(handle.read_cache_stats().is_none());
+        assert!(!handle.read_cache_sample_available());
         assert!(handle.getattr_cache_stats().is_some());
     }
 

@@ -1035,6 +1035,18 @@ impl MountedCacheReport {
         }
     }
 
+    fn sample_read(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
+        if self.reads.is_some() {
+            self.include_read(mount.read_cache_stats());
+        } else if mount.read_cache_sample_available() {
+            // The aggregate is already unavailable. Count the lock result
+            // without walking the residency and history we would discard.
+            self.read_sampling.sampled_mounts += 1;
+        } else {
+            self.read_sampling.unavailable_mounts += 1;
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn include_retired_attrs(&mut self, retired: Option<GetattrActivity>) {
         self.attr_sampling.retired_activity_complete = retired.is_some();
@@ -1065,7 +1077,7 @@ impl MountedCacheReport {
             self.kernel_directory_cache.plus_child_retention_mounts += usize::from(policy.plus_child_retention);
         }
         // Sample remaining caches even after a refusal to report coverage.
-        self.include_read(mount.read_cache_stats());
+        self.sample_read(mount);
         self.include_attr(mount.getattr_cache_stats());
     }
 }
@@ -1121,7 +1133,7 @@ impl SecondaryFilesystemMounts {
         };
         report.include_retired_reads(self.retired.reads);
         for mount in &self.mounts {
-            report.include_read(mount.dataset_replacement.read_cache_stats());
+            report.sample_read(&mount.dataset_replacement);
         }
         Some(report)
     }
@@ -4292,7 +4304,7 @@ impl LiveOwnerAdmin {
         match self {
             Self::Fuse { dataset_replacement, .. } => {
                 let mut report = MountedCacheReport::empty();
-                report.include_read(dataset_replacement.read_cache_stats());
+                report.sample_read(dataset_replacement);
                 Some(report)
             }
             #[cfg(feature = "block-volume")]
@@ -5691,6 +5703,21 @@ mod tests {
         assert_eq!(cache["activity"], serde_json::Value::Null);
         assert_eq!(cache["retained_bytes"], 220);
         assert_eq!(cache["buffered_manifest_bytes"], 220);
+
+        let mount = adapter.dataset_replacement_handle();
+        let mut report = MountedCacheReport::empty();
+        report.sample_read(&mount);
+        report.sample_read(&mount);
+        drop(_cache);
+        report.sample_read(&mount);
+        assert!(report.reads.is_none());
+        assert_eq!(json!(report.read_sampling), json!({
+            "sampled_mounts": 1, "unavailable_mounts": 2, "retired_activity_complete": true,
+        }));
+        let mut next = MountedCacheReport::empty();
+        next.sample_read(&mount);
+        assert!(next.reads.is_some());
+        assert_eq!(next.read_sampling.sampled_mounts, 1);
     }
 
     #[cfg(target_os = "linux")]

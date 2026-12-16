@@ -1800,8 +1800,14 @@ or governor returns `owner_busy`. A missing live mount sample leaves
 activity, residency, and history totals null. A missing retired sample
 only leaves the activity since import null. No stale or partial sum
 takes its place. A standalone block owner does not have
-this mounted read-cache surface. Leave the existing full status path
-and the foreground data path unchanged.
+this mounted read-cache surface.
+
+For both status paths, once a live read-cache table cannot be sampled,
+probe the remaining read-cache locks without walking their tables.
+Count each success or refusal as before. The earlier failure still
+prevents reporting any aggregate. Missing retirement alone does not
+trigger this shortcut because complete live gauges remain useful. Keep
+GETATTR coverage, the governor snapshot, and foreground reads unchanged.
 
 Test the distinction by holding the data turn, the cache lock, and the
 registry in turn. On disposable writable mounts, compare availability

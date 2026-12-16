@@ -243,3 +243,24 @@ Proof.
 Qed.
 
 Print Assumptions getattr_gauge_survives_missing_retirement.
+
+(* After a missing live sample, later locks contribute only coverage.
+   Replace each successful observation in that suffix with a marker. *)
+Definition coverage_only (mounts : list (option nat)) : list (option nat) :=
+  map (option_map (fun _ => 0)) mounts.
+
+Theorem coverage_only_preserves_mount_counts mounts :
+  sampled_mounts (coverage_only mounts) = sampled_mounts mounts /\
+  unavailable_mounts (coverage_only mounts) = unavailable_mounts mounts.
+Proof.
+  induction mounts as [|[sample|] rest IH]; simpl; [auto| |];
+    destruct IH as [Sampled Unavailable]; now rewrite Sampled, Unavailable.
+Qed.
+
+Theorem coverage_only_after_failure_keeps_total_unavailable mounts retired :
+  pool_cache_activity (None :: coverage_only mounts) retired =
+  pool_cache_activity (None :: mounts) retired.
+Proof. reflexivity. Qed.
+
+Print Assumptions coverage_only_preserves_mount_counts.
+Print Assumptions coverage_only_after_failure_keeps_total_unavailable.

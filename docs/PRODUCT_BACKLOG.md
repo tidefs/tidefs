@@ -33306,8 +33306,11 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
-**Taken — session 1550, skip discarded payload snapshots after a missed live sample.**
-Count each remaining mount without scanning residency and history.
+**Skip discarded payload snapshots after a missed live sample.**
+The [status coverage rule](cache-authority-model.md#read-mounted-cache-stats-without-a-pool-data-turn)
+keeps counting each mount after the first failed read-cache sample but
+skips the remaining residency and history walks. Missing retirement
+alone still permits complete live gauges.
 
 **Measure the mounted read-cache table walk under its lock.**
 The [snapshot diagnostic](../validation/owner-cache-scan/README.md#measure-the-mounted-cache-snapshot-under-its-lock)
