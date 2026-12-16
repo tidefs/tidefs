@@ -36780,6 +36780,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, offline install of one integrated `master` revision.**
+Pin a clean `master` commit after the producer and recent product changes.
+Run the shared producer and disconnected installer for that exact revision.
+Do not inherit previous fault or performance passes, and do not sign for
+release. This slice owns the package identity and installation baseline.
+
 The manual Release Candidate Nix job now builds the default runtime, both
 native modules and their pinned kernel, and exports an unsigned installer
 payload using the same producer as the pilot instructions. It also retains
