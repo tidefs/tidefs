@@ -6901,6 +6901,9 @@ and the mounted root's file stayed readable. Space reclamation is unchanged.
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
+Also own the ordinary filesystem queue's nomination rule: preserve selected
+non-decrement rows in the local drain and checkpoint paths. This does not
+change queue page turnover, append credit, or physical placement.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
