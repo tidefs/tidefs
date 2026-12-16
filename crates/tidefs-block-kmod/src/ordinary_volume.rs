@@ -109,7 +109,7 @@ pub(super) fn inspect(
     let mut extents = KVVec::new();
     let mut backings = KVVec::new();
     let Some((key, digest)) = volume.map else {
-        return Ok(Verified { volume: *volume, extents, backings, usage: Usage::default() });
+        return Ok(Verified { volume: *volume, extents, backings, clean_read_only, usage: Usage::default() });
     };
     let mut remaining = MAX_GRAPH_BYTES;
     let mut visits = 0;
@@ -184,7 +184,7 @@ pub(super) fn inspect(
         bytes: MAX_GRAPH_BYTES - remaining,
         visits,
     };
-    Ok(Verified { volume: *volume, extents, backings, usage })
+    Ok(Verified { volume: *volume, extents, backings, clean_read_only, usage })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -204,7 +204,42 @@ pub(super) struct Verified {
     pub(super) volume: Volume,
     pub(super) extents: KVVec<Extent>,
     backings: KVVec<Backing>,
+    clean_read_only: bool,
     pub(super) usage: Usage,
+}
+
+impl Verified {
+    // This output is private scratch. Only the block worker can publish
+    // it, after every intersected extent (and the request layout) succeeds.
+    fn stage_read(&self, member: &Member, byte: u64, out: &mut [u8]) -> Result<()> {
+        let stop = byte.checked_add(out.len() as u64)
+            .filter(|&end| end <= self.volume.capacity)
+            .ok_or(code::EINVAL)?;
+        if byte % u64::from(BLOCK) != 0 || out.len() % BLOCK as usize != 0 || out.is_empty() {
+            return Err(code::EINVAL);
+        }
+        let first = self.extents.partition_point(|extent| extent.end <= byte);
+        let mut next = byte;
+        for extent in &self.extents[first..] {
+            if extent.start >= stop {
+                break;
+            }
+            let start = next.max(extent.start);
+            let end = stop.min(extent.end);
+            out[(next - byte) as usize..(start - byte) as usize].fill(0);
+            let payload = self.backings[extent.backing].read(member)?;
+            let from = extent.offset + (start - extent.start) as usize;
+            let count = (end - start) as usize;
+            out[(start - byte) as usize..(end - byte) as usize]
+                .copy_from_slice(payload.get(from..from + count).ok_or(code::EIO)?);
+            next = end;
+            if next == stop {
+                return Ok(());
+            }
+        }
+        out[(next - byte) as usize..].fill(0);
+        Ok(())
+    }
 }
 
 struct State {
@@ -301,27 +336,7 @@ impl State {
                 return Ok(());
             }
         }
-        let n = self
-            .graph
-            .extents
-            .partition_point(|extent| extent.end <= byte);
-        let Some(extent) = self
-            .graph
-            .extents
-            .get(n)
-            .filter(|extent| extent.start <= byte)
-        else {
-            out.fill(0);
-            return Ok(());
-        };
-        let payload = self.graph.backings[extent.backing].read(&self.member)?;
-        let start = extent.offset + (byte - extent.start) as usize;
-        out.copy_from_slice(
-            payload
-                .get(start..start + BLOCK as usize)
-                .ok_or(code::EIO)?,
-        );
-        Ok(())
+        self.graph.stage_read(&self.member, byte, out)
     }
 }
 
@@ -336,6 +351,7 @@ unsafe extern "C" {
         bytes: u64,
         physical: u32,
         write: bool,
+        clean_read_only: bool,
     ) -> *mut c_void;
     fn tidefs_rw_disk_del(disk: *mut c_void);
 }
@@ -373,6 +389,7 @@ impl Disk {
             None => None,
         };
         let (bytes, physical) = (graph.volume.capacity, graph.volume.physical);
+        let clean_read_only = graph.clean_read_only;
         let mut state = KBox::new(
             State {
                 member,
@@ -383,7 +400,7 @@ impl Disk {
         )?;
         let raw = (&mut *state as *mut State).cast();
         // SAFETY: Box allocation remains stable until C drains the workqueue.
-        let disk = from_err_ptr(unsafe { tidefs_ordinary_disk_add(raw, bytes, physical, write) })?;
+        let disk = from_err_ptr(unsafe { tidefs_ordinary_disk_add(raw, bytes, physical, write, clean_read_only) })?;
         Ok(Self {
             disk: NonNull::new(disk).ok_or(code::EIO)?,
             _state: state,
@@ -415,4 +432,21 @@ unsafe extern "C" fn tidefs_ordinary_operate(
         _ => Err(unsupported()),
     }
     .map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_stage_read(
+    state: *const c_void,
+    byte: u64,
+    buf: *mut u8,
+    len: usize,
+) -> i32 {
+    // SAFETY: the ordered worker lends a live registration and `len`
+    // initialized bytes of disjoint private scratch, within its read limit.
+    let (state, out) = unsafe { (&*state.cast::<State>(), core::slice::from_raw_parts_mut(buf, len)) };
+    if !state.graph.clean_read_only || state.writer.is_some() {
+        return unsupported().to_errno();
+    }
+    state.graph.stage_read(&state.member, byte, out)
+        .map_or_else(|e| e.to_errno(), |()| 0)
 }

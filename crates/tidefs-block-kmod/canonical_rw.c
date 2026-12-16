@@ -18,6 +18,7 @@
 #include "cluster_mailbox.h"
 
 #define TIDEFS_SECTOR 4096
+#define TIDEFS_READ_LIMIT (128 * 1024)
 /* Private, no-pointer native admin command, also used by tidefsctl. */
 #define TIDEFS_IOC_CHECKPOINT _IO(0x7f, 0x22)
 
@@ -33,6 +34,7 @@ struct tidefs_rw_disk {
 	bool read_only;
 	bool ordinary;
 	bool clustered;
+	u8 *read_staging;
 	u8 buffer[TIDEFS_SECTOR];
 };
 
@@ -54,9 +56,10 @@ void tidefs_rw_release(struct file *file);
 int tidefs_rw_sync(struct file *file);
 int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, bool write);
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity);
-struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write);
+struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write, bool clean_read_only);
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw);
 int tidefs_ordinary_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
+int tidefs_ordinary_stage_read(const void *state, u64 offset, u8 *bytes, size_t count);
 int tidefs_rw_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
 
 bool tidefs_rw_requested(void)
@@ -215,6 +218,40 @@ bool tidefs_copy(struct request *rq, u8 *buf, bool gather)
 	return done == TIDEFS_SECTOR;
 }
 
+static int tidefs_range_read(struct tidefs_rw_disk *rw, struct request *rq,
+			     u64 offset, unsigned int bytes)
+{
+	struct req_iterator it;
+	struct bio_vec bv;
+	unsigned int done = 0;
+	int err;
+
+	if (!bytes || bytes > TIDEFS_READ_LIMIT || bytes % TIDEFS_SECTOR)
+		return -EINVAL;
+	/* Validate the whole destination before publishing even its first
+	 * segment. The request belongs to this worker until completion.
+	 */
+	rq_for_each_segment(bv, rq, it) {
+		if (bv.bv_len > bytes - done)
+			return -EIO;
+		done += bv.bv_len;
+	}
+	if (done != bytes)
+		return -EIO;
+	err = tidefs_ordinary_stage_read(rw->state, offset, rw->read_staging, bytes);
+	if (err)
+		return err;
+	done = 0;
+	rq_for_each_segment(bv, rq, it) {
+		void *data = kmap_local_page(bv.bv_page);
+
+		memcpy(data + bv.bv_offset, rw->read_staging + done, bv.bv_len);
+		kunmap_local(data);
+		done += bv.bv_len;
+	}
+	return 0;
+}
+
 static int tidefs_operate(struct tidefs_rw_disk *rw, unsigned int op, u64 offset)
 {
 	if (rw->ordinary)
@@ -247,7 +284,13 @@ static void tidefs_rw_run(struct work_struct *work)
 		    (rq->cmd_flags & (REQ_PREFLUSH | REQ_FUA)))
 			goto done;
 		err = -EINVAL;
-		if (blk_rq_bytes(rq) != TIDEFS_SECTOR || sector > U64_MAX / 512)
+		if (sector > U64_MAX / 512)
+			goto done;
+		if (rw->read_staging) {
+			err = tidefs_range_read(rw, rq, sector * 512, blk_rq_bytes(rq));
+			goto done;
+		}
+		if (blk_rq_bytes(rq) != TIDEFS_SECTOR)
 			goto done;
 		err = tidefs_operate(rw, 0, sector * 512);
 		if (!err && !tidefs_copy(rq, rw->buffer, false))
@@ -383,12 +426,13 @@ static const struct blk_mq_ops tidefs_rw_mq_ops = {
 };
 
 static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
-					    u32 physical, bool read_only, bool ordinary, bool clustered)
+					    u32 physical, bool read_only, bool ordinary, bool clustered,
+					    bool clean_read_only)
 {
 	struct queue_limits limits = {
 		.logical_block_size = TIDEFS_SECTOR,
 		.physical_block_size = physical,
-		.max_hw_sectors = TIDEFS_SECTOR / 512,
+		.max_hw_sectors = (clean_read_only ? TIDEFS_READ_LIMIT : TIDEFS_SECTOR) / 512,
 		.features = read_only ? 0 : BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA,
 	};
 	struct tidefs_rw_disk *rw;
@@ -401,6 +445,13 @@ static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
 	rw->read_only = read_only;
 	rw->ordinary = ordinary;
 	rw->clustered = clustered;
+	if (clean_read_only) {
+		rw->read_staging = kvzalloc(TIDEFS_READ_LIMIT, GFP_KERNEL);
+		if (!rw->read_staging) {
+			err = -ENOMEM;
+			goto alloc_failed;
+		}
+	}
 	rw->workqueue = alloc_ordered_workqueue(clustered ? "tidefs-cluster" :
 					       ordinary ? "tidefs-ordinary" : "tidefs-canonical",
 					       clustered ? 0 : WQ_MEM_RECLAIM);
@@ -440,23 +491,24 @@ clean_tags:
 clean_worker:
 	destroy_workqueue(rw->workqueue);
 alloc_failed:
+	kvfree(rw->read_staging);
 	kfree(rw);
 	return ERR_PTR(err);
 }
 
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
 {
-	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false, false, false);
+	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false, false, false, false);
 }
 
-struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write)
+struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write, bool clean_read_only)
 {
-	return tidefs_disk_add(state, capacity, physical, !write, true, false);
+	return tidefs_disk_add(state, capacity, physical, !write, true, false, clean_read_only);
 }
 
 struct tidefs_rw_disk *tidefs_cluster_disk_add(u64 capacity)
 {
-	return tidefs_disk_add(NULL, capacity, TIDEFS_SECTOR, false, false, true);
+	return tidefs_disk_add(NULL, capacity, TIDEFS_SECTOR, false, false, true, false);
 }
 
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw)
@@ -465,5 +517,6 @@ void tidefs_rw_disk_del(struct tidefs_rw_disk *rw)
 	destroy_workqueue(rw->workqueue);
 	put_disk(rw->disk);
 	blk_mq_free_tag_set(&rw->tags);
+	kvfree(rw->read_staging);
 	kfree(rw);
 }
