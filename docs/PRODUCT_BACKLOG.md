@@ -37020,9 +37020,12 @@ plain regular-file mirror, and neither reader completes while the
 fallback selector write is held. Cold same-candidate retry now completes
 on both sides of that selector barrier with either member missing. See
 [the matched holds and selector cuts](../validation/missing-mirror-rebuild/README.md#root-preparation-and-fallback-selector-cuts).
-Rerun the exact installed package, add cuts during repair itself, and
-measure sustained paced reads at equivalent durability. Raw media still
-uses the serialized path for recovery reads. Namespace writes stay refused until writable
+The [offline install and matched FUSE runs](../validation/offline-transfer/README.md#offline-verified-d485cb1ea)
+confirm the holds, cuts and raw capacity sweep, but paced reads regress.
+Fix the read that queues behind the owner just before the view is armed,
+and avoid reloading the entire namespace for each unchanged fallback
+rotation. Keep selector exclusion; add cuts during repair itself. Raw
+media still uses the serialized path for recovery reads. Namespace writes stay refused until writable
 reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
 on the still-mounted live file. The joined-roster receipt check now keeps

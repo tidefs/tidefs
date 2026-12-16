@@ -1692,3 +1692,56 @@ is not the installed binary and does not qualify any installed row. See
 [the hold fixture](../missing-mirror-rebuild/README.md#foreground-reads-during-rebuild).
 Its evidence manifest (`rebuild-phase-baseline/checks.sha256`) hashes to
 `fe26036052c841364c19264a18c18de1aa77f3ee6cdb3284d51b5ca4c89eae07`.
+
+
+### Offline verified d485cb1ea
+
+Revision `d485cb1ea2f551a7b7a94192413999b849e50183`, tree
+`c791290f930378ab4938b611b1e8926235828532`, built the exact workspace and
+native outputs without a source overlay. The disconnected receiver started
+with an empty store and imported 42 paths from the QA-signed bundle. It
+refused unsigned and wrong-revision bundles before import. Native module
+vermagic matched Linux 7.3.8, and a fresh export of the installed workspace
+closure matched the producer byte for byte. The QA key does not qualify
+production signing or an independent rebuild.
+
+The exact installed CLI on the authorized Linux 7.0.0-44 guest passed the
+blank, receipt-prefix, selector-before and selector-after FUSE owner cuts.
+Each retry kept the pending replacement GUID and preserved the live file,
+retained snapshot and a new durable write after cold import. All 20
+loop-backed near-full rows passed. This does not substitute for a power cut.
+In matched holds using both installed CLIs, `86a8e9fb4` stalled both readers
+through receipt, live-root and fallback-root preparation; `d485cb1ea`
+completed 125 direct reads and a fresh lookup/open/read in each. Neither
+reader completed during the held fallback selector write; both returned
+exact bytes after release.
+
+The paced gate is still red. On the same guest, with the same warm-up,
+16 KiB direct reads, a 2 ms offered period, 128 MiB regular-file members
+and a retained 8 MiB snapshot, the longest read in each of three loaded
+runs was **422–433 ms** on `86a8e9fb4` and **544–545 ms** on `d485cb1ea`.
+Request-to-first-durable-write moved from **874–875 ms** to **1025–1027 ms**.
+This comparison is between two integrated bundles, not an isolated patch
+benchmark or parity result. A separate trace on the installed `d485cb1ea`
+binary captured the slow read entering during the ~12 ms construction of
+the first detached view. It missed admission and returned only after the
+owner released the rebuild turn. Four fallback re-arms separately spent
+~25 ms each authenticating and loading the mounted namespace again. The
+trace distinguishes these windows from the selector writes; the hold
+results alone do not account for the regression.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `bundle.sha256` | `eddd1e7ce4266c5cf907cda3d0f8d465889dfb3f682e8797c8628751c663952a` |
+| Disconnected install `checks.sha256` | `dbce43a9009d2606dd3b6a33ca37f0e203bceeb46bcd6593897440a5348cc2c0` |
+| `installed-mirror/checks.sha256` | `dd7f95460c2e08f39540deaae0f16d0d4ff6d91cbbe7f5bf03ae8015280a663f` |
+| `loop-capacity-sweep/checks.sha256` | `a1cb9a2448c778078a92c1dea57d1090f3b2e46a4c69233c5a4db6797e470e2a` |
+| Matched baseline `previous/checks.sha256` | `99b9f224988f7fc20127c0d678d0b5380c182ed087c6e24b1fafc80c9817781c` |
+| Matched revision `selected/checks.sha256` | `4e0e3325ce36489a14f38da21cbee8e5e25ec26f1f61d113f2ed6fb7ff681307` |
+| Installed uprobe trace `checks.sha256` | `26d9522f12438aa7127063fbf5725cc989d162ba3624f24c64dcabcf744d5520` |
+
+An earlier matched hold attempt placed its interposer on a no-exec archive;
+its hooks could not load and those holds are not evidence. The reported
+matched retry built and loaded the same interposer from executable private
+scratch. All installed tests used their respective selected bundle; no
+replacement CLI was linked or substituted. This is not M1–M7 acceptance.
