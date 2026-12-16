@@ -208,9 +208,22 @@ def run(args):
                     with attached('live') as dev:
                         seed(dev, first, guard)
                         check_volume(dev, expected(first, guard))
-                        row = measure(dev, payload, member=member if args.split else None)
-                        check_volume(dev, expected(payload[-1], guard))
                         old = (Path('/sys/class/block', dev.name, 'diskseq')).read_text()
+                        if args.split:
+                            before_export = member_io(member)
+                        row = measure(dev, payload, member=member if args.split else None)
+                        stop = time.perf_counter_ns()
+                    # Start immediately after the timed writes and end when the
+                    # volume and Pool are withdrawn. A live oracle here would
+                    # let deferred work settle outside this interval.
+                    row['drain_and_export_ns'] = time.perf_counter_ns() - stop
+                    row['iops_through_export'] = row['ops'] / (
+                        row['ops'] / row['iops'] + row['drain_and_export_ns'] / 1e9)
+                    if args.split:
+                        after_export = member_io(member)
+                        row['member_io_through_export'] = {
+                            k: after_export[k] - before_export[k] for k in before_export
+                        }
                     with attached('reopen') as dev:
                         new = (Path('/sys/class/block', dev.name, 'diskseq')).read_text()
                         assert old != new, dev
@@ -220,9 +233,9 @@ def run(args):
             print(json.dumps(row), flush=True)
             result.setdefault(arm, []).append(row)
     for arm, runs in result.items():
-        medians = {k: statistics.median(r[k] for r in runs) for k in ('iops', 'p95_ms', 'steal_pct')}
+        medians = {k: statistics.median(r[k] for r in runs) for k in ('iops', 'p95_ms', 'steal_pct', 'iops_through_export', 'drain_and_export_ns')}
         span = {k: round(max(abs(r[k] / medians[k] - 1) for r in runs) * 100, 2)
-                for k in ('iops', 'p95_ms')}
+                for k in ('iops', 'p95_ms', 'iops_through_export')}
         print(json.dumps(dict(summary=arm, medians=medians, max_deviation_pct=span)), flush=True)
 
 

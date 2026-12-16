@@ -54849,6 +54849,15 @@ selector-only change for parity. Compare a cheaper durable transaction
 through its required fold and export, retaining exact cold recovery.
 Some arms exceeded 5% variation; this is not a release-speed result.
 
+The [repeat including drain and export](../validation/standalone-zvol-read/README.md#charge-drain-and-export-on-220dd99e46)
+reopened all 16 arms byte-exact. The batch remained at 1,067–1,100 IOPS
+versus 3,220–3,406. Including withdrawal took TideFS to 278 IOPS versus
+2,166–2,244 for zvol on this short 192-operation batch. The roughly
+half-second TideFS withdrawal is separate from the per-sync gap and is
+not all attributable to storage work. A different acknowledgement path
+must pay for any work it defers and preserve recovery of the verified
+predecessor when only a new obligation has reached media.
+
 **Installed — a read-only named ublk volume opens after a proven split reservation.**
 The default Nix install from `tidefs/tidefs@a82246bcf` served all 8 MiB of
 the persisted `access.readonly=on` volume on Linux `7.0.0-44-generic`.

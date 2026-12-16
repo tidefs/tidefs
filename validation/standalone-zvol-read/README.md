@@ -435,8 +435,12 @@ The timed phase does one aligned direct 4 KiB in-place overwrite and one
 successful `fsync` per operation; timing excludes import and readback.
 OpenZFS uses `ashift=12`, 4 KiB zvol blocks, `sync=standard`, checksums on,
 and no deduplication or compression. TideFS uses the installed named
-attachment of a real FUSE owner. Exact readback before and after a clean
-reopen covers the updated block, the untouched guard, and all holes.
+attachment of a real FUSE owner. Exact readback checks the initial image
+on the live device and the final image after clean withdrawal and fresh
+attachment, including the updated block, untouched guard, and all holes.
+The runner reports the overwrite batch both alone and with all work
+through detach and export. It does not insert a live read between the
+last sync and withdrawal. `--split` counts lower I/O for both intervals.
 
 | Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 |
 | --- | ---: | ---: |
@@ -654,3 +658,34 @@ for one acknowledged overwrite, including any fold and drain it defers.
 | `6030b4865e054f4db6d99aae0360f459988f52f4d4999985c5fad65cba9a0e80` | `storage-opt.log` |
 | `0f44f4637c274daf5ec561c173ce7d5f4d02a9cfa5514a9a8ea152611540aac5` | Member trace archive |
 | `6743fa22179490499b7de93abf3135d1d9957f56fa96f90c68c22afe9c49d35c` | Instrumented phase archive |
+
+### Charge drain and export on `220dd99e46`
+
+On VM 104, Linux `7.0.0-44-generic`, OpenZFS userspace `2.4.1-1`,
+and kernel module `2.4.1-1ubuntu5.1`, both profiles completed four
+alternating 192-overwrite pairs using the same build settings as the
+optimized-storage-crates run above. Every fresh attachment verified the
+same 8 MiB final image. This is orderly recovery, not a cut test.
+
+| Profile and carrier | Batch median IOPS / p95 | Median IOPS through export | Median drain and export |
+| --- | ---: | ---: | ---: |
+| Strict ublk | 1,067 / 1.028 ms | 278 | 510.0 ms |
+| Strict zvol | 3,220 / 0.351 ms | 2,166 | 29.0 ms |
+| Writeback ublk | 1,100 / 1.007 ms | 278 | 516.4 ms |
+| Writeback zvol | 3,406 / 0.329 ms | 2,244 | 28.3 ms |
+
+Each TideFS batch issued 384 member flushes and wrote 4,820,992 bytes,
+versus 192 flushes and 1,572,864 bytes for zvol. With export included,
+TideFS issued 393 flushes and wrote 4,845,568 bytes; zvol issued 200
+flushes and wrote about 3.01 MB. These are loop completions. The roughly
+half-second TideFS withdrawal is an observed interval including control
+operations, not a measurement of storage fold time alone. Its impact on
+throughput is specific to this short batch. Variation exceeded 5% in both
+reference profiles and in the TideFS Writeback p95. This run does not
+qualify parity or small changes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `7c52e2290a85edf699ba8602659f044e9bcbfc25b40f5fdea1dd6c2f0ae95ba0` |
+| Strict log | `e9042f17a4cb588b2e144ffba4ff06b39aceeda3134f3a346e711c52c7b0da07` |
+| Writeback log | `0441577c3b98ad92176f80c602ced3412021cc00ed9bfcb2057d13cefd5e9447` |
