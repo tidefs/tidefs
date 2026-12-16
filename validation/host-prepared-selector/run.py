@@ -31,6 +31,8 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-small-map-prefix-append': 'release', 'park-small-map-prefix-barrier': 'release',
                'park-small-map-prefix-barrier-cut': 'release',
                'park-small-map-host-prepare': 'release',
+               'park-small-map-host-prepare-barrier': 'release',
+               'park-small-map-host-prepare-bad-readback': 'release',
                'park-small-map-host-prepare-owner-loss': 'release',
                'park-small-map-host-prepare-worker-loss': 'release',
                'park-small-map-release': 'release', 'park-small-map-witness': 'early-loss',
@@ -38,10 +40,12 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
 small_map_case = mode.startswith('park-small-map-')
 owner_read_case = mode.startswith('park-small-map-read-')
 hosted_prepare = mode.startswith('park-small-map-host-prepare')
+hosted_barrier = mode == 'park-small-map-host-prepare-barrier'
+hosted_bad = mode == 'park-small-map-host-prepare-bad-readback'
 hosted_owner_loss = mode == 'park-small-map-host-prepare-owner-loss'
 hosted_worker_loss = mode == 'park-small-map-host-prepare-worker-loss'
-prefix_cut = mode == 'park-small-map-prefix-barrier-cut' or hosted_owner_loss or hosted_worker_loss
-prefix_stage = 'append' if hosted_prepare else (mode.removeprefix('park-small-map-prefix-').removesuffix('-cut')
+prefix_cut = mode == 'park-small-map-prefix-barrier-cut' or hosted_owner_loss or hosted_worker_loss or hosted_bad
+prefix_stage = ('barrier' if hosted_barrier else 'append') if hosted_prepare else (mode.removeprefix('park-small-map-prefix-').removesuffix('-cut')
                                                if mode.startswith('park-small-map-prefix-') else None)
 read_bad = mode == 'park-small-map-read-bad'
 claim_case = mode.startswith('park-claim-')
@@ -150,6 +154,11 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
                 if hosted_prepare:
                     env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
+                    if hosted_bad:
+                        env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
+                                   TIDEFS_TEST_CORRUPT_PREFIX_READBACK=str(prefix_release),
+                                   TIDEFS_TEST_PREFIX_READBACK_FAULT_LOG=str(root / 'bad-prefix-readback'),
+                                   TIDEFS_TEST_SELECTOR_MEMBER=str(disk))
                 elif prefix_stage == 'append':
                     env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
                                TIDEFS_TEST_OWNER_PREFIX_ARM=str(prefix_arm),
@@ -231,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         try:
             (os.fdatasync if mode == 'park-data' else os.fsync)(fd)
         except OSError as error:
-            if hosted_worker_loss:
+            if hosted_worker_loss or hosted_bad:
                 if error.errno != errno.EIO:
                     os._exit(15)
                 try:
@@ -278,7 +287,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
                 time.sleep(.15)
             env.update(TIDEFS_TEST_HOST_READ_PEER=str(peer_disk), TIDEFS_TEST_HOST_READ_PEER_LOG=str(peer_log))
-        if hosted_prepare:
+        if hosted_barrier:
+            env['TIDEFS_EXPERIMENT_HOLD_MAPPING_BARRIER'] = str(root)
+        elif hosted_prepare:
             env.update(TIDEFS_TEST_OWNER_PREFIX_ARM=str(prefix_arm),
                        TIDEFS_TEST_OWNER_PREFIX_HELD=str(prefix_held),
                        TIDEFS_TEST_OWNER_PREFIX_RELEASE=str(prefix_release))
@@ -441,7 +452,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 assert where.startswith('tidefs-write-') == hosted_prepare, where
                 print(f'{where} held before {count}-byte prepared append', flush=True)
             else:
-                print('held after append and tail check, before prepare fdatasync', flush=True)
+                where = prefix_held.read_text().strip()
+                assert where.startswith('tidefs-write-') == hosted_prepare, where
+                print(f'{where} held after append and tail check, before prepare fdatasync', flush=True)
             assert not reached.exists() and choices()[:2] == prior[:2]
             assert choices()[2] != prior[0], 'prepare witness was not written'
             same_pid, same_source = start_page_probe(read_fd)
@@ -457,13 +470,21 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     # The child inherited the edited writable descriptor.
                     # Wait after selection; exit can block in FUSE_FLUSH.
                     os.close(peer_source)
-                ready = bool(select.select([same_source], [], [], .25)[0])
-                if ready or read_trace.exists():
-                    result = os.read(same_source, 8192) if ready else b''
-                    detail = 'exact' if result == read_bytes[8192:12288] else repr(result[:32])
-                    raise AssertionError((prefix_stage, ready, len(result), detail, read_trace.read_text() if read_trace.exists() else 'no worker reads'))
-                assert not reached.exists() and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
-                print('same-Pool read had no kernel reply or shared READ transfer under owner hold', flush=True)
+                if hosted_prepare:
+                    assert select.select([same_source], [], [], 3)[0], 'same Pool did not answer during hosted prepare'
+                    assert os.read(same_source, 8192) == read_bytes[8192:12288]
+                    assert [tuple(map(int, row.split()[1:])) for row in read_trace.read_text().splitlines()] == [(96, 96), (4096, 4096)]
+                    assert not reached.exists() and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
+                    assert choices()[:2] == prior[:2] and not prefix_release.exists()
+                    print('same-Pool read completed exact shared READ transfers while prepare and original fsync were parked', flush=True)
+                else:
+                    ready = bool(select.select([same_source], [], [], .25)[0])
+                    if ready or read_trace.exists():
+                        result = os.read(same_source, 8192) if ready else b''
+                        detail = 'exact' if result == read_bytes[8192:12288] else repr(result[:32])
+                        raise AssertionError((prefix_stage, ready, len(result), detail, read_trace.read_text() if read_trace.exists() else 'no worker reads'))
+                    assert not reached.exists() and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
+                    print('same-Pool read had no kernel reply or shared READ transfer under owner hold', flush=True)
                 if prefix_cut:
                     witness_only = choices()
                     if hosted_worker_loss:
@@ -472,6 +493,12 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                         assert os.waitstatus_to_exitcode(os.waitpid(sync_pid, 0)[1]) == 14
                         sync_pid = None
                         print('prepare worker loss returned EIO and fenced retry', flush=True)
+                    elif hosted_bad:
+                        prefix_release.touch(exist_ok=False)
+                        until((root / 'bad-prefix-readback').is_file)
+                        assert os.waitstatus_to_exitcode(os.waitpid(sync_pid, 0)[1]) == 14
+                        sync_pid = None
+                        print('corrupt owner readback after host prepare returned EIO and fenced retry', flush=True)
                     owner.kill()
                     assert owner.wait(timeout=6) == -signal.SIGKILL
                     if mounted():
@@ -508,10 +535,14 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     raise SystemExit(0)
                 prefix_release.touch(exist_ok=False)
                 until(reached.is_file)
-                assert select.select([same_source], [], [], 3)[0], 'same read did not resume after prepare'
-                assert os.read(same_source, 8192) == read_bytes[8192:12288]
-                assert [tuple(map(int, row.split()[1:])) for row in read_trace.read_text().splitlines()] == [(96, 96), (4096, 4096)]
-                print('same queued read used shared READ after prepare, while selector and fsync were still parked', flush=True)
+                if hosted_prepare:
+                    assert os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
+                    print('same original fsync rearmed on host selector after owner verified prefix', flush=True)
+                else:
+                    assert select.select([same_source], [], [], 3)[0], 'same read did not resume after prepare'
+                    assert os.read(same_source, 8192) == read_bytes[8192:12288]
+                    assert [tuple(map(int, row.split()[1:])) for row in read_trace.read_text().splitlines()] == [(96, 96), (4096, 4096)]
+                    print('same queued read used shared READ after prepare, while selector and fsync were still parked', flush=True)
             finally:
                 os.close(same_source)
         until(reached.is_file)

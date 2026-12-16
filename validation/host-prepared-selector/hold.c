@@ -106,6 +106,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             if (!strcmp(fault, "corrupt")) ((unsigned char *)buf)[(size_t)n / 2] ^= 0x80;
         }
     }
+    const char *bad_prefix = getenv("TIDEFS_TEST_CORRUPT_PREFIX_READBACK");
+    if (bad_prefix && n >= 140000 && n <= 256 * 1024 && !access(bad_prefix, F_OK) &&
+            member_matches(fd, getenv("TIDEFS_TEST_SELECTOR_MEMBER"))) {
+        int mark = open(getenv("TIDEFS_TEST_PREFIX_READBACK_FAULT_LOG"), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (mark < 0 || close(mark)) _exit(199);
+        ((unsigned char *)buf)[(size_t)n / 2] ^= 0x80;
+    }
     const char *owner_trace = getenv("TIDEFS_TEST_HOST_UNIT_OWNER_LOG");
     const char *target_file = getenv("TIDEFS_TEST_HOST_UNIT_OWNER_TARGET");
     char owner_member[PATH_MAX];
