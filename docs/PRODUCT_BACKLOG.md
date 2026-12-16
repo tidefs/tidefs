@@ -22033,7 +22033,9 @@ A [signed prefix fixture](../validation/performance/hosted-singleton/HOST-SELECT
 funded the mapping and filesystem checkpoint in one append. The
 [mounted combined checkpoint](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#use-one-shared-checkpoint-for-the-mounted-mapping)
 removed one flush per edit, but did not improve the sync tail. Keep the
-prototype off master and measure the remaining synchronous work. Bounded
+prototype off master. The [phase and read-count trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-retained-reads-from-checkpoint-and-selector-time)
+removed one redundant read, but the append and barrier still held the
+owner. Test a bounded handoff under a forced member hold. Bounded
 large-file replay, grant conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**

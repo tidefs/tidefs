@@ -5142,9 +5142,12 @@ The [mounted combined checkpoint](../../validation/performance/hosted-singleton/
 now carries the mapping, allocation, and reclaim work to the existing
 host WRITE selector. It removed a flush per edit without improving the
 matched sync tail. Keep it as an experimental correctness control.
-Before changing the carrier again, separate owner preparation and exact
-readback time from member barriers and worker handoff. A tentative
-layout must not escape on refusal; cold reopen is only a trial fence.
+The [phase and read-count trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-retained-reads-from-checkpoint-and-selector-time)
+removed one full retained read. The prepared append and barrier still
+held the owner longer than the duplicate read. Separate that hold from
+worker queueing and owner wakeup, then test bounded progress while
+preserving checked-prefix selection. A tentative layout must not escape
+on refusal; cold reopen is only a trial fence.
 
 #### Remove truncated mappings before publishing the new size
 

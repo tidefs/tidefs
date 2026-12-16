@@ -1506,6 +1506,69 @@ another worker authority to publish.
 | Worker loss with both normal copies visible | `9a2500d71d150616333cdd60f773796fd85b9a2802ea5ae0e9b2333e839b9b19` |
 | Owner loss with delegated claim | `ded813461de472f15dd477c2fb2712124a7f3ba0be9654a7f3e4d9cc872c6ba5` |
 
+#### Separate retained reads from checkpoint and selector time
+
+The owner read the same retained 128 KiB chunk twice while constructing
+its birth. The first read supplied the placement receipt; the second
+checked the chunk. The trial uses the receipt, checksum, and decoded
+identity from one checked read. The signer still independently verifies
+the retained row. Neither the mapping format nor the selector changed.
+
+A mounted delay fixture charged 50 ms for each full-frame owner read.
+The retained chunk went from three physical reads to two, including the
+signer's read. The edited chunk still took one read. The measured birth
+phase fell from 102.54 ms to 51.57 ms. A separate fixture corrupted the
+retained read before selection. `fsync()` returned `EIO` without a
+selector handoff, and cold read-only import returned the exact old file.
+The successful arms also checked the retained snapshot and disjoint
+READ progress while the existing host WRITE worker was parked.
+
+Six rotated rounds compared the same binary and receipt-window policy
+on fresh disposable media. Each arm performed 12 aligned 4 KiB edits;
+all 18 cold-reopen checks passed. Values are medians across the rounds.
+Each run's p95 is its largest of 12 sync samples.
+
+| Arm | `fsync` median / p95 (ms) | Through export (s) | Flushes through export |
+| --- | ---: | ---: | ---: |
+| Combined checkpoint | 53.64 / 213.12 | 1.554 | 29–30 |
+| Combined checkpoint, one checked read | 48.32 / 216.62 | 1.317 | 29 |
+| OpenZFS | 11.51 / 97.49 | 0.973 | 22 |
+
+| Mounted interval, median (ms) | Control | One checked read |
+| --- | ---: | ---: |
+| Retained chunk for birth | 1.78 | 0.85 |
+| Materialize and prepare inode sync | 5.80 | 3.96 |
+| Sign and stage filesystem | 1.28 | 1.31 |
+| Plan reclaim queue | 4.23 | 4.32 |
+| Raw batch preparation and readback | 14.84 | 16.16 |
+| Append and prepare barrier, inside raw batch | 10.22 | 10.91 |
+| Exact raw-prefix readback, inside raw batch | 0.79 | 0.78 |
+| Verify birth and post selector | 0.15 | 0.14 |
+| Selector post to owner collection | 8.18 | 7.05 |
+| Install selected root and mounted commit tail | 0.16 | 0.15 |
+
+These wall intervals include guest scheduling and may overlap or nest.
+They do not sum to `fsync()` latency. The retained-read median fell in
+all six pairs. Guest steal ranged from 160 to 729 ticks on the control
+and 240 to 667 on the candidate during each active phase. The sync tail
+did not improve, and the measurements do not separate worker queueing,
+member barrier time, and owner wakeup inside selector completion. Keep
+the trial off master. Test whether a bounded handoff can release the
+owner during the prepared append and barrier; use separate hold points
+for append, barrier, and selector completion, and measure ordinary
+same-Pool and cross-Pool progress. Keep selection dependent on exact
+prefix readback and the original predecessor.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture branch | `d18bf34a1f27130eb706f566316f7f8b47e13ccc` |
+| Mounted CLI | `cc36e267613144a4d257a412a7b34df195e6add6ccfbc1009e8a46628b004c39` |
+| Eighteen matched arms | `fe50b2065ed151b7caecc3a4e78eafaa9ae13551ebe3096bbae0498aeef8193c` |
+| Delayed owner reads, control | `2c8752ee99390e73fc6951941f0d067f5a2da043ab5d3a5cfe98425c70d513ac` |
+| Delayed owner reads, one checked read | `44195c003c13af67e1f75a17456662e64a4bdb3cc7fdb710672b1e4b98235490` |
+| Corrupt retained read and cold reopen | `dc1241150a44d599c784deb1ccdff0b9f00163b3623061775d76554ca0c65580` |
+| Linux filesystem regressions | `dce5cf2b021fad6d16bc1722c0958845b5a89b3abc43c838d172ccd415eb9552` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
