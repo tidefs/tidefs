@@ -6667,6 +6667,17 @@ impl Pool {
             });
         }
 
+        // A directly attached single raw member scans this record and selects
+        // the canonical checkpoint by receipt, not by the store's private
+        // commit-group log. The ordinary append barrier still precedes the
+        // *first* write of the successor receipt, even on a failed publication.
+        let verify_checkpoint_prepare = durability == ReceiptPublicationDurability::Immediate
+            && key == Self::canonical_root_key()
+            && self.devices.len() == 1
+            && indices == [0]
+            && target_indices.as_slice() == [(0, 0)]
+            && self.devices[0].has_single_raw_receipt_slot()
+            && self.devices[0].store().has_synchronous_record_appends();
         let previous_payloads = match durability {
             ReceiptPublicationDurability::Immediate => {
                 let mut previous = Vec::with_capacity(target_indices.len());
@@ -6684,6 +6695,17 @@ impl Pool {
         let mut last_object = None;
         for (target_pos, idx) in target_indices {
             let result = match durability {
+                ReceiptPublicationDurability::Immediate if verify_checkpoint_prepare => {
+                    self.devices[idx].put_prepublication(key, payload).and_then(|object| {
+                        if self.devices[idx].get(key)?.as_deref() == Some(payload) {
+                            Ok(object)
+                        } else {
+                            Err(StoreError::InvalidOptions {
+                                reason: "canonical root prepare did not persist the exact payload",
+                            })
+                        }
+                    })
+                }
                 ReceiptPublicationDurability::Immediate => self.devices[idx].put(key, payload),
                 ReceiptPublicationDurability::PreflightedAbsentBatch => {
                     match precomputed_checksum {
@@ -24947,6 +24969,61 @@ mod tests {
             reopened.get(IoClass::Data, guard).unwrap().as_deref(),
             Some(&b"prior"[..])
         );
+    }
+
+    #[test]
+    fn single_raw_checkpoint_uses_receipt_without_private_commit_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let predecessor = b"checkpoint A";
+        let successor = b"checkpoint B";
+        pool.put_with_receipt(IoClass::Data, key, predecessor).unwrap();
+        pool.sync_all().unwrap();
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, successor).unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_primary_store().committed_root_u64(), None);
+        drop(pool);
+
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((successor.to_vec(), receipt))
+        );
+        // The exception must not remove commits for ordinary raw writes.
+        pool.put(IoClass::Data, ObjectKey::from_name(b"ordinary"), b"object")
+            .unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.raw_primary_store().committed_root_u64().is_some());
+    }
+
+    #[test]
+    fn single_raw_checkpoint_does_not_publish_receipt_for_nonmatching_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        // The fault changes payload bytes before calculating the raw record
+        // checksum, so successful record verification alone cannot catch it.
+        pool.raw_primary_store_mut().enable_fault_injection(crate::FaultInjectionConfig {
+            byte_corruption_probability: 1.0,
+            ..crate::FaultInjectionConfig::off()
+        });
+        assert!(matches!(
+            pool.put_with_receipt(IoClass::Data, key, b"checkpoint with damaged body"),
+            Err(StoreError::InvalidOptions {
+                reason: "canonical root prepare did not persist the exact payload",
+            })
+        ));
+        drop(pool);
+
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
     }
 
     #[test]
