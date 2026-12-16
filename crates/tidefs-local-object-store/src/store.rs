@@ -334,8 +334,9 @@ mod host_selector;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use host_selector::run_host_selector;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use host_selector::held_selector_test_listener;
+#[cfg(all(target_os = "linux", any(test, feature = "root-sync-fault")))]
+#[doc(hidden)]
+pub use host_selector::held_selector_test_listener;
 use blake3;
 mod raw_receipt_wire;
 #[cfg(all(test, target_os = "linux"))]

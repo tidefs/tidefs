@@ -222,8 +222,10 @@ fn listen_private(directory: &Path) -> io::Result<OwnedFd> {
     Ok(listener)
 }
 
-#[cfg(test)]
-pub(crate) fn held_selector_test_listener(directory: &Path) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+/// Hold one real provider request until a root-only fixture releases it.
+#[cfg(any(test, feature = "root-sync-fault"))]
+#[doc(hidden)]
+pub fn held_selector_test_listener(directory: &Path) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let listener = listen_private(directory).unwrap();
     let (release, held) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {

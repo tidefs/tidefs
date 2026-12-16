@@ -11787,13 +11787,23 @@ impl Pool {
         }
     }
 
+    /// Compatibility wait for a caller without a receiver poll loop.
+    /// A wakeup is not a verified publication.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn wait_posted_shared_checkpoint_ready(&mut self) -> Result<()> {
+        if self.posted_shared_checkpoint.is_none() {
+            return Err(StoreError::InvalidOptions { reason: "no posted shared checkpoint" });
+        }
+        self.devices[0].store_mut().wait_posted_receipt_selection_ready().inspect_err(|_| {
+            self.abandon_posted_shared_checkpoint();
+        })
+    }
+
     #[cfg(target_os = "linux")]
     fn join_posted_shared_checkpoint(&mut self) -> Result<()> {
         loop {
-            if let Err(error) = self.devices[0].store_mut().wait_posted_receipt_selection_ready() {
-                self.abandon_posted_shared_checkpoint();
-                return Err(error);
-            }
+            self.wait_posted_shared_checkpoint_ready()?;
             if self.try_finish_posted_shared_checkpoint()? {
                 return Ok(());
             }
