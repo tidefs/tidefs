@@ -190,7 +190,7 @@ def run(area):
                         assert owner.wait(timeout=10) == 99
                     else:
                         assert damaged is not None
-                        with member.open('r+b', buffering=0) as disk:
+                        with open(dev, 'r+b', buffering=0) as disk:
                             offset = damaged['offset']
                             byte = os.pread(disk.fileno(), 1, offset)
                             assert len(byte) == 1
