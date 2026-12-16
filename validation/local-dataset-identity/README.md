@@ -547,6 +547,23 @@ arm finished retirement or reached the offer before `ENOSPC`, so its
 higher p95 cannot be attributed to the checkpoint. The paced gate remains
 unmet. CLI SHA-256: `3d6c39ebf9078c32dec68df9a0815f685d0afa2a7538ea670c1a4b7d21aedde0`.
 
+The private continuation build at `1139d8bba6` gave ordinary reclaim a
+turn between successful retirement batches without backing off for an
+empty yield. Both paced pairs completed all 128 chunks before refill:
+
+| First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) | Reuse checkpoint time (ms) |
+| --- | ---: | ---: | ---: |
+| Destroy | 87 / 106 | 131.428 / 190.764 | 583.586 |
+| Keep | 87 / 106 | 132.864 / 156.442 | 405.638 |
+
+The reuse checkpoint raised append credit by about 16 MiB in each destroy
+arm, and the control, successor and paced files stayed exact. The capacity
+gate passed in both orders, but p95 was higher in both. The traces show
+both the cursor batches and the retaining checkpoint holding the owner;
+this comparison does not isolate their separate latency effects. Do not
+enable the continuation on this evidence.
+CLI SHA-256: `4cc30327ce5d841a2b3cfc48f190d29ba66ece64666712efc01c31adab83b4a9`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

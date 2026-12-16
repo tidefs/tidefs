@@ -1828,6 +1828,27 @@ the worker gets funded publication turns before widening the checkpoint
 budget or changing the allocator. The trial does not close the ownership
 and incompatible-writer requirements.
 
+Test a continuation after a successful selected prefix. Keep one bounded
+prefix per owner acquisition and yield to the ordinary reclaim lane and
+foreground before the next prefix. That deliberate yield is not an empty
+poll: if the ordinary lane has nothing runnable, use the existing short
+planning wait rather than the ordinary half-second backoff. Rotate to the
+next retired ID, wrapping in the same lookup when necessary. Do not retry
+quickly on a dirty owner, refused funding, or an unsuccessful selection.
+This changes dispatch, not reservation, verification, or on-disk authority.
+If the paced pairs still cannot reach reusable space, or if continuing
+causes a repeatable foreground p95 regression, do not increase its priority
+or let it run on the foreground commit path.
+
+The [continuation comparison](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+passed capacity in both orders but worsened foreground p95 in both. The
+retaining checkpoint held the owner for 406–584 ms under paced writes,
+compared with 30.5 ms in the earlier idle trial. Do not shorten the
+schedule further. The next comparison needs to separate the cost of the
+selected cursor batches from the cost of verifying and installing the
+inventory. Keep verification and selection intact; a shorter turn must
+not let a changed predecessor authorize reuse.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
