@@ -63981,6 +63981,14 @@ SHA-256: `3378fef1381071f45d789fda0ae14cb90f205f5a709ac6db84cc9cb55d22637d`,
 Mounted console archive SHA-256:
 `3cda4e258922d82f50782f19d4b4661cbe29a653843661413fad19af5faf744e`.
 
+**Taken — session three, smaller authenticated backing records for named local volume reads.**
+Compare a 16 KiB Pool payload ceiling for new local-volume commits
+against the existing 64 KiB ceiling on the native block and ublk paths.
+Preserve the full-record verifier, clustered apply, and current recovery
+and publication boundaries. Test warm reads, append funding, wide writes,
+exact cold reopen and retained views before accepting a new ceiling. This
+does not take native write barriers or mounted metadata grouping.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
