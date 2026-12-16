@@ -200,3 +200,25 @@ layout, crash recovery, or performance.
 | Focused Linux tests | `5872cb1a2c8f883f5233033d3d2b3fae42333f3a0f04a7f4bbe7613d7b515169` |
 | Linux test binary | `ef19270bd189ca43f23edc53f371ce66ab4f4469eb81a37343c926aa55b479b2` |
 | Guest kernel | Linux `7.0.0-44-generic` |
+
+
+### Share the page parser across both carriers
+
+The next prototype shares one parser for the page framing and embedded
+counts. It borrows each member from the page without copying or
+allocating. Userspace still decodes and checks that member's canonical
+map. The native growth and fold planners use the members to price the
+locator frontier. They refuse a grouped target instead of replacing its
+whole edge. The native unlink planner also refuses a grouped target.
+Those native paths need a module build and mounted tests.
+
+The 16 focused userspace tests passed again on Linux. The shared parser
+also built without the Rust standard library for x86-64 Linux. The guest
+had no prepared Rust kernel build tree, so this run did not build or
+load the native module. No writer emitted a grouped map.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Shared framing and native planner prototype | `0f999d201827a2bed564c29f01dfbebd9b193bdf` |
+| Focused Linux tests | `f46dc018b6aea11ec43abd24d6b76d29065134c4a5cae11f7adbb13c00010cca` |
+| Freestanding parser build | `ce650828d05850afc135d4a680d1e2299332aaf768490ed2a6f5696a0f577985` |
