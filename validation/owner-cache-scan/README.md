@@ -801,6 +801,56 @@ speed change or justify moving residency accounting onto the read path.
 To test the cost of the table walk, measure the cache-lock interval
 rather than inferring it from end-to-end CLI time.
 
+### Measure the mounted cache snapshot under its lock
+
+Use a diagnostic build to time the read-cache snapshot independently of
+CLI startup, owner response handling, and serialization. In a separate
+worktree, replace the body of `DatasetReplacementHandle::read_cache_stats`
+in `apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs`
+with this code. Build with `cargo build --locked --release -p tidefsctl`.
+Do not install this diagnostic build for normal use.
+
+```rust
+let cache = self.page_cache.try_lock().ok()?;
+let started = std::time::Instant::now();
+let sample = cache.sample();
+let elapsed = started.elapsed();
+drop(cache);
+eprintln!("tidefs-cache-sample-lock {}", elapsed.as_nanos());
+Some(sample)
+```
+
+Run `python3 -B validation/owner-cache-scan/cache_sample_lock.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). Set the soft file
+descriptor limit to at least 4,096. The fixture warms 32 and 1,024
+8 KiB files on separate writable Pools. It checks the occupancy, charge,
+and counters at every poll. It issues one cache-only request at a time
+and alternates which Pool goes first. Each request must match one new
+marker in the owner log. No foreground reader runs during polling.
+
+Two runs on Linux `7.0.0-44-generic` used the release runtime from
+`tidefs/tidefs@4ff15bc8df` with only the diagnostic edit above. Each run
+checked 64 samples per occupancy and all 1,056 files after fresh
+read-only import. The table reports wall time. The snapshot interval
+starts after acquiring the lock and stops before releasing it. It
+includes scheduling delays during the sample, but excludes logging
+and the lock operations themselves.
+
+| Run | Resident files | Snapshot p50 (µs) | Snapshot p95 (µs) | Snapshot max (µs) | Client p50 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 32 | 17.8 | 27.5 | 2,719.9 | 130.2 |
+| First | 1,024 | 154.2 | 6,652.3 | 70,673.3 | 123.1 |
+| Repeat | 32 | 12.6 | 32.4 | 3,760.8 | 110.5 |
+| Repeat | 1,024 | 119.9 | 1,210.6 | 6,955.3 | 111.5 |
+
+Full occupancy raised the median snapshot cost, but it did not raise
+median client time in either run. The longest full-table snapshot was
+70.7 ms in the first run and 7.0 ms in the repeat. These are elapsed
+intervals, not CPU time or delays measured at a reader. This result
+alone does not justify adding residency accounting to every cache hit.
+If the tail remains a concern, measure a reader waiting for this lock
+while a full-table snapshot runs.
+
 ### Check cache status across dataset mounts
 
 Run the lifecycle check in a [private mount namespace](#run-the-workload).

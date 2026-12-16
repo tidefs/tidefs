@@ -33302,8 +33302,12 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
-**Taken — session 1550, measure the mounted read-cache table walk under the cache lock.**
-Separate the snapshot interval from CLI time at sparse and full occupancy.
+**Measure the mounted read-cache table walk under its lock.**
+The [snapshot diagnostic](../validation/owner-cache-scan/README.md#measure-the-mounted-cache-snapshot-under-its-lock)
+found median snapshot intervals of 13–18 µs with 32 resident files
+and 120–154 µs with 1,024. Full-table tail times varied between runs.
+Keep the current accounting until a comparison measures the effect
+on foreground reads.
 
 **Compare cache-only polling at full owner-cache occupancy.**
 The [mounted polling comparison](../validation/owner-cache-scan/README.md#compare-cache-only-polling-at-full-owner-cache-occupancy)
