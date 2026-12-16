@@ -33265,6 +33265,9 @@ kept the child charge and counted two hits through an open descriptor
 while the path was gone. After the owner closed the carrier, the charge
 disappeared and both hits remained in the Pool totals.
 
+**Taken — session 1550, preserve live read-cache gauges after incomplete retirement.**
+Keep lifetime activity unavailable when any required sample is missing.
+
 **Cache-only status keeps activity after the last unmount.**
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts)
 confirmed that detach drops residency and charge without losing activity
