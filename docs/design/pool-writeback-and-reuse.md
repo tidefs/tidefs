@@ -1794,6 +1794,17 @@ waiting for funded cursor selection and for the allocator to reuse space
 that the worker has already retired. Measure these boundaries on the same
 paced fixture before increasing the wave or changing foreground policy.
 
+The [timed pairs](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+put most discovery time between turns, not inside reads. They also show
+that finishing the retirement cursor does not by itself increase append
+credit. The reuse gain arrived during the write-pressure phase, after
+observed maintenance checkpoints. Keep the durable cursor and physical
+reuse as distinct outcomes. Before a further worker change, compare
+keeping this best-effort schedule with an explicit bounded handoff from
+selected retirement to the existing reuse path. Do not equate reported
+retirement bytes with write credit, change shared placement geometry, or
+relax the requirement to exclude incompatible writers before recovery.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

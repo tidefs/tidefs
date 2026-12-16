@@ -506,6 +506,29 @@ paced capacity gate still failed in one order. The p95 differences do not
 establish a repeatable regression or equivalence. The worker remains
 private. CLI SHA-256: `3dab305d4c4420265b4cd068d36a6108e5f24e97880384545303907452234622`.
 
+The private timing build `94d1ce598c` logged discovery, handoff and
+checkpoint events. The fixture at `de91699e0b` timestamped the pacing
+window and each successful refill sync on the same host clock. Both
+paced owner-loss pairs passed capacity in this diagnostic run:
+
+| First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) | Plan selected | Chunks retired before refill |
+| --- | ---: | ---: | ---: | ---: |
+| Destroy | 87 / 103 | 145.750 / 152.560 | 18.489 s | 128 / 128 |
+| Keep | 87 / 97 | 200.961 / 192.243 | 23.451 s | 80 / 128 |
+
+Times are relative to the start of the paced window. Discovery took 22
+read turns per destroy arm, but read and verification time summed to only
+168 and 135 ms respectively. The eight successful cursor batches in the
+first pair took 483 ms in total, excluding waits between turns. Each
+successful cursor batch reduced immediate append credit by 30,622 bytes.
+The first observed maintenance checkpoint was during refill, at 50.980
+and 52.850 s, before each destroy arm synced its 88th MiB. This orders the
+events; it does not isolate which checkpoint made the space reusable.
+The control, successor and paced files stayed exact. The extra logging
+and the earlier failing paced pair rule out using this run as release
+qualification.
+CLI SHA-256: `60dec91d1c8a22e1fa30bd54b59d43c9b01177481c326aa70d3ca6db117c5cd7`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
