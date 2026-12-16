@@ -9468,6 +9468,9 @@ impl FuseVfsAdapter {
     }
 
     fn check_open_allowed(&self, ino: u64, open_flags: u32) -> Result<(), Errno> {
+        if !open_flags_require_exclusive_creation(open_flags) {
+            return Ok(());
+        }
         self.file_handles
             .lock()
             .unwrap()
@@ -23138,6 +23141,38 @@ mod tests {
             table.check_open_allowed(42, (libc::O_CREAT | libc::O_RDWR) as u32),
             Ok(())
         );
+    }
+
+    #[test]
+    fn open_guard_checks_ordinary_permission_without_the_handle_table() {
+        let fixture = adapter_fixture();
+        let ctx = root_ctx();
+        let inode = {
+            let engine = fixture.adapter.engine.lock().unwrap();
+            let root = engine.get_root_inode(&ctx).unwrap();
+            let (attr, fh) = engine.create(root, b"no-access", 0o600, libc::O_RDWR as u32, &ctx).unwrap();
+            engine.release(&fh).unwrap();
+            attr.inode_id.get()
+        };
+        let opened = fixture.adapter.dispatch_open_entry(&ctx, inode, libc::O_RDONLY as u32).unwrap();
+        assert_eq!(fixture.adapter.dispatch_open_entry(
+            &ctx, inode, (libc::O_CREAT | libc::O_EXCL | libc::O_RDWR) as u32,
+        ), Err(Errno::EBUSY));
+
+        std::thread::scope(|scope| {
+            let held = fixture.adapter.file_handles.lock().unwrap();
+            let adapter = &fixture.adapter;
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let other = access_ctx(2000, 3000, &[]);
+                let _ = tx.send(adapter.dispatch_open_entry(&other, inode, libc::O_RDONLY as u32));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            assert_eq!(result, Ok(Err(Errno::EACCES)), "ordinary permission check waited for the handle table");
+        });
+        let mut adapter = fixture.adapter;
+        adapter.dispatch_release(inode, opened.adapter_fh, 0, None, false).unwrap();
     }
 
     #[test]

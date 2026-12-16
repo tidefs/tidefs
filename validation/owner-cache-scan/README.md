@@ -812,6 +812,15 @@ root and its read-only replacement each still sent eight owner reads.
 The changed bytes matched after fresh read-only import. This validates
 request elimination and authority selection, not throughput.
 
+The adapter test for the exclusive-open guard holds the handle table
+lock during an ordinary open of a file the caller cannot read. The
+old adapter waited for the lock; the new adapter returned `EACCES`
+while the lock was still held. An exclusive open of an already-open
+inode still returned `EBUSY`. The mounted remount check kept the same
+cache activity on read-only and writable imports, and recovered the
+changed data after reimport. This verifies one fewer lock acquisition;
+it does not measure reopen latency.
+
 ### Time warm reopens after read-only remount
 
 Run `python3 -B validation/owner-cache-scan/fixed_remount_timing.py PREVIOUS FIXED SCRATCH`

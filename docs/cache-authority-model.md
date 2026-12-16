@@ -706,6 +706,16 @@ and that a higher generation still invalidates it. The model in
 `MmapRegistrationRetirement.v` checks this state substitution, not
 Linux mmap lifetime or notification delivery.
 
+### Check exclusive flags before locking the open table
+
+Only an open carrying both `O_CREAT` and `O_EXCL` can be refused by the
+adapter's existing-handle check. Test those flags before taking the
+handle-table lock. Exclusive opens still reject a matching handle at
+the same point. Ordinary opens proceed to live inode and ACL checks
+without waiting for a table they do not need yet. Successful opens
+still register under the existing lock before replying. This does not
+cache authorization or change the page retention decision.
+
 ### Rule out orphan cleanup before searching unrelated handles
 
 At `tidefs/tidefs@b2d67c0f1`, a warm reopen can avoid both an owner

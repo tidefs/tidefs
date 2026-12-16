@@ -211,3 +211,11 @@ Proof.
 Qed.
 
 Print Assumptions hole_copy_updates_only_open_destination.
+
+(* The adapter need not inspect the handle table for ordinary opens. *)
+Definition exclusive_refused (create exclusive already_open : bool) : bool :=
+  if create then if exclusive then already_open else false else false.
+
+Theorem skip_ordinary_open_guard create exclusive already_open :
+  exclusive_refused create exclusive already_open = (create && exclusive && already_open)%bool.
+Proof. now destruct create, exclusive. Qed.

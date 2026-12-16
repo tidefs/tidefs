@@ -33507,8 +33507,11 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
-**Taken — session 1550, skip the exclusive-open lock on ordinary opens.**
-Keep exclusive-create rejection, permission checks, and handle registration unchanged.
+**Check exclusive open flags before locking the handle table.**
+The adapter checks ordinary permissions without waiting for a handle
+lock used only by the exclusive-create guard. Exclusive opens still
+reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
+confirmed unchanged read-cache activity and exact bytes.
 
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)
