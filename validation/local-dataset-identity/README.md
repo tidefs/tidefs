@@ -704,6 +704,29 @@ successor and paced files. These are scheduling observations, not results
 for whole-pair inventory selection; the next comparison needs the same
 pending prefix at pressure in both modes.
 
+The matched mounted replay started both paths from SHA-256-identical
+copies of the saved 128 MiB image, with cursor 96/128 and 561,264 bytes of
+append credit. It used the same `99795463ea` CLI, disabled early reuse in
+both modes, paced twelve 4 KiB file syncs, then refilled with 64 KiB files
+until `ENOSPC`. All twelve syncs succeeded in each run. Cold read-only
+mounts verified the existing control and refill witness and every new
+synced file without changing the copies. All writable mounts preserved
+the same-name successor witness. The source image's hash was unchanged.
+
+| Run order | Handoff / inventory refill (MiB) | Handoff / inventory paced p95 (ms) | Handoff / inventory first cursor step (ms) |
+| --- | ---: | ---: | ---: |
+| Inventory first | 3.375 / 2.500 | 1,739 / 926 | 820 / 922 |
+| Handoff first | 2.750 / 3.000 | 988 / 915 | 1,042 / 1,419 |
+
+The first inventory step advanced 16 entries and left 1,743,509 bytes of
+credit in both runs; the first handoff step left 530,642 bytes. Each mode
+completed the final 16 entries in only one order, and ordinary maintenance
+continued in all four runs. For twelve samples the reported p95 is the
+maximum. This stress replay tests one nearly exhausted layout, not the
+120-sync product gate. The repeatable immediate credit gain did not produce
+a repeatable refill gain or a shorter first cursor step. Do not replace the
+ordinary handoff with this inventory path.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

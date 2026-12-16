@@ -1909,9 +1909,14 @@ left more append credit. Reversing the run order reproduced the credit,
 not the timing advantage. Before choosing it, compare owner hold time and
 refill on the mounted path. The first pressure-gated trial made no
 inventory attempt: one arm had no plan, and the other exhausted its plan
-via the ordinary handoff before pressure. Use the same pending cursor and
-pressure in both modes for the next comparison. Keep the ordinary handoff
-on a clean refusal.
+via the ordinary handoff before pressure. A matched mounted comparison
+from an identical pending cursor did exercise selection. It reproduced
+the immediate credit gain but not a refill gain in both orders, and the
+first cursor step held the owner longer than the ordinary handoff in both.
+Keep the existing handoff. Do not select an inventory per small prefix
+for a transient credit increase. The remaining destroy work is to account
+for the births this worker cannot yet nominate, not to charge them to an
+inventory that happens to fit.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
