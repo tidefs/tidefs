@@ -166,6 +166,20 @@ Proof. apply Bool.andb_true_iff. Qed.
 
 Print Assumptions diagnostic_root_read_requires_feature_agreement_and_support.
 
+(* Only a verified copy of the selected member and topology can contradict
+   its persistent incompatibility word. A torn copy supplies no evidence. *)
+Definition redundant_feature_conflict verified same_authority equal_incompat :=
+  andb verified (andb same_authority (negb equal_incompat)).
+
+Theorem verified_redundant_incompat_disagreement_refuses :
+  redundant_feature_conflict true true false = true.
+Proof. reflexivity. Qed.
+
+Theorem torn_or_unrelated_copy_cannot_refuse_features verified authority equal_incompat :
+  verified = false \/ authority = false ->
+  redundant_feature_conflict verified authority equal_incompat = false.
+Proof. intros [-> | ->]; [reflexivity | now destruct verified]. Qed.
+
 (* A failed selection contributes no evidence and leaves the other Pool
    results in place. Input identity must already be unambiguous. *)
 Section DiagnosticPoolFailures.

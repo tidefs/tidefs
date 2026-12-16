@@ -1373,7 +1373,8 @@ pub struct SelectedDeviceLayout {
 }
 
 impl SelectedLabels {
-    /// Two selected member feature tuples that differ, if any.
+    /// Two differing feature tuples: selected members or redundant copies of
+    /// one selected member that disagree on persistent incompatibility.
     pub fn conflicting_features(&self) -> Option<[SelectedLabelFeatures; 2]> {
         self.conflicting_features
     }
@@ -1399,6 +1400,16 @@ pub struct SelectedLabelFeatures {
     pub ro_compat: u64,
     /// Compatible feature word.
     pub compat: u64,
+}
+
+impl From<&PoolLabelV1> for SelectedLabelFeatures {
+    fn from(label: &PoolLabelV1) -> Self {
+        Self {
+            incompat: label.features_incompat,
+            ro_compat: label.features_ro_compat,
+            compat: label.features_compat,
+        }
+    }
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -1701,11 +1712,22 @@ fn select_scanned_labels_with(
             if let Some(copy) = &mut copy {
                 selected_member(&info.device_path, &copy.label);
                 offsets.insert(info.device_path.clone(), copy.label_offset);
-                let words = SelectedLabelFeatures {
-                    incompat: copy.label.features_incompat,
-                    ro_compat: copy.label.features_ro_compat,
-                    compat: copy.label.features_compat,
-                };
+                let words = SelectedLabelFeatures::from(&copy.label);
+                // The selected copy still supplies the view. Report a conflict
+                // if its peer describes the same authority with a different
+                // wire requirement. The admin-offline bit is member state.
+                if conflicting_features.is_none() {
+                    if let Some(other) = copies.iter().find(|other| {
+                        copy.same_topology_authority(other)
+                            && copy.label.device_guid == other.label.device_guid
+                            && copy.label.device_index == other.label.device_index
+                            && (words.incompat ^ other.label.features_incompat)
+                                & !features::DEVICE_ADMIN_OFFLINE_INCOMPAT != 0
+                    }) {
+                        conflicting_features =
+                            Some([words, SelectedLabelFeatures::from(&other.label)]);
+                    }
+                }
                 let first = *first_features.get_or_insert(words);
                 if words != first && conflicting_features.is_none() {
                     conflicting_features = Some([first, words]);

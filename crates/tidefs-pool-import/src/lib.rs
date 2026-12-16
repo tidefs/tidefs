@@ -3073,7 +3073,7 @@ pub fn verify_selected_filesystem_label_features(
     verify_filesystem_label_transform(features.incompat)
 }
 
-/// Check that the selected labels advertise the same three feature words.
+/// Check agreement across the selected labels and their verified redundant copies.
 pub fn verify_selected_label_feature_agreement(
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), ImportError> {
@@ -3748,6 +3748,7 @@ impl PoolImport {
             }) {
                 return Err(ImportError::BadPoolState { state: "DESTROYED".into() });
             }
+            verify_selected_label_feature_agreement(&selected)?;
             for member in &self.devices {
                 if selected.offsets.get(&member.device_path) != Some(&member.label_offset) {
                     return Err(ImportError::Assembly {
