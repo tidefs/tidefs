@@ -141,6 +141,22 @@ impl<'a> Retirement<'a> {
             return Ok(false);
         }
         let bytes = read_edge(objects, edge, super::growth_map::MAX_BYTES)?;
+        use crate::extent_map_group_wire as group;
+        if bytes.starts_with(group::MAGIC) {
+            if key != extent_key(id, &bytes) {
+                return Err(dirty());
+            }
+            group::visit(&bytes, dirty, |member| {
+                if member.birth > tx {
+                    return Err(dirty());
+                }
+                if member.inode == self.inode {
+                    return Err(unsupported());
+                }
+                Ok(())
+            })?;
+            return Ok(false);
+        }
         if u64_at(&bytes, 8)? != self.inode {
             return Ok(false);
         }
