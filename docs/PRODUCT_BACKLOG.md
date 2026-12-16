@@ -21625,6 +21625,11 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, uninstrumented grouped file seal comparison.**
+Compare the existing pinned candidate, its unchanged control and
+OpenZFS with explicit per-file syncs on matched disposable media.
+This claim covers validation only.
+
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
 reused the Pool seal for 47 additional chunks per 48-file commit. All
