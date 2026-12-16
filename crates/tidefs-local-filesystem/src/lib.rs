@@ -3063,6 +3063,7 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> Result<()> {
         let owner = &mut self.owner;
         if !owner.store.pool().has_complete_raw_protection_mirror() {
+            eprintln!("QA nomination entry mirror=false");
             return Ok(());
         }
         let open_reads = self.open_reads;
@@ -3073,9 +3074,14 @@ impl SharedPoolOwnerGuard<'_> {
                 open_reads.lock().unwrap().fill(None);
             })?;
         }
-        if !owner.store.has_mounted_raw_checkpoint_work()
-            || owner.mounted_mutation_quiescence_failure().is_some()
-        {
+        let due = owner.store.has_mounted_raw_checkpoint_work();
+        eprintln!("QA nomination entry mirror=true due={due} debt={} credit={:?}",
+            owner.reclaim_queue_depth(), owner.store.pool().raw_data_append_credit());
+        if !due {
+            return Ok(());
+        }
+        if let Some(reason) = owner.mounted_mutation_quiescence_failure() {
+            eprintln!("QA nomination quiescence={reason}");
             return Ok(());
         }
         for _ in 0..8 {
@@ -3083,6 +3089,7 @@ impl SharedPoolOwnerGuard<'_> {
                 16, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
                 || { open_reads.lock().unwrap().fill(None); },
             )?;
+            eprintln!("QA nomination turn {turn:?}");
             if !turn.preparing { break; }
         }
         Ok(())
@@ -9768,12 +9775,30 @@ impl PoolDatasetOwner {
         let limit = limit.min(LOCAL_RECLAIM_BATCH);
         let max_visits = (limit * 4).min(LOCAL_RECLAIM_BATCH);
         let after = self.filesystem.mounted_reclaim_cursor;
-        let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
-        let (batch, visited) = queue.scan_batch_matching(after, max_visits, limit, ordinary);
-        if after.is_some() && visited.is_none() && limit != 0 {
-            // No rows were visited, so wrap without spending another budget.
-            return queue.scan_batch_matching(None, max_visits, limit, ordinary);
-        }
+        let bounded = std::env::var_os("TIDEFS_QA_NOMINATION_CONTROL").is_none();
+        let mut visits = 0;
+        let mut ordinary = |entry: &ReclaimQueueEntry| {
+            visits += 1;
+            entry.family != ReclaimQueueFamily::FilesystemMetadata
+        };
+        let (batch, visited) = if bounded {
+            let first = queue.scan_batch_matching(after, max_visits, limit, &mut ordinary);
+            if after.is_some() && first.1.is_none() && limit != 0 {
+                queue.scan_batch_matching(None, max_visits, limit, &mut ordinary)
+            } else {
+                first
+            }
+        } else {
+            let first = queue.dequeue_batch_matching(after.as_ref(), limit, &mut ordinary);
+            let batch = if after.is_some() && first.is_empty() {
+                queue.dequeue_batch_matching(None, limit, &mut ordinary)
+            } else {
+                first
+            };
+            let visited = batch.last().map(|(key, _)| *key);
+            (batch, visited)
+        };
+        eprintln!("QA nomination scan bounded={bounded} debt={} visits={visits} matches={} limit={max_visits}", queue.len(), batch.len());
         (batch, visited)
     }
 
