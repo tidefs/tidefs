@@ -32934,9 +32934,12 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, measure the value of the owner cache on warm return.**
-Compare a reserved and bypassed owner cache after the same cold scan,
-with and without Linux page-drop advice. Keep the product path unchanged.
+**The owner cache shortened the FUSE interval when Linux dropped its pages.**
+In the [reserved and bypassed comparison](../validation/owner-cache-scan/README.md#compare-owner-cache-admission-with-and-without-page-drop-advice),
+the median FUSE request interval was 0.46 ms reserved and 1.36 ms
+bypassed. The noisy application timings did not show a median win.
+Without page-drop advice, return reads did not reach either owner.
+The reserved cache still recorded 381 scan evictions in each trial.
 
 **Runnable wait was a small part of the measured warm reads.**
 In the [scheduler trace](../validation/owner-cache-scan/README.md#distinguish-scheduler-delay-from-blocked-time),

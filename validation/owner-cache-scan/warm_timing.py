@@ -75,12 +75,14 @@ def capture(path):
         (path / 'tracing_on').write_text('0\n')
 
 
-def fuse_intervals(trace, app, events):
+def fuse_intervals(trace, app, events=None, *, allow_page_hits=False):
+    if events is None:
+        events = trace_events(trace)
     entries = re.search(r'entries-in-buffer/entries-written: (\d+)/(\d+)', trace)
     assert entries and entries[1] == entries[2], 'trace data lost'
     starts = [(trace_ns(t), (c, req)) for t, c, req in SEND.findall(trace)]
-    assert len(starts) == len(app) and len({key for _, key in starts}) == len(app), starts
-    assert len({key[0] for _, key in starts}) == 1, starts
+    assert len({key for _, key in starts}) == len(starts), starts
+    assert len({key[0] for _, key in starts}) <= 1, starts
     keys = {key for _, key in starts}
     ends = {}
     for actor, t, event, details in events:
@@ -92,13 +94,24 @@ def fuse_intervals(trace, app, events):
             assert key not in ends and int(length) == WIDTH + 16 and error == '0', (key, length, error)
             ends[key] = t, actor
     assert ends.keys() == keys, (len(ends), len(keys))
-    pairs = []
-    for (begin, end), (send, key) in zip(app, sorted(starts)):
+    pairs = [None] * len(app)
+    boundaries = [begin - 999 for begin, _ in app]
+    for send, key in starts:
+        index = bisect_right(boundaries, send) - 1
+        assert index >= 0 and pairs[index] is None, (send, key)
+        begin, end = app[index]
         finish, actor = ends[key]
         # Some kernels round the trace clock down to microseconds.
-        assert begin - 999 <= send <= finish <= end, (begin, send, finish, end)
-        pairs.append((max(begin, send), finish, actor))
+        assert max(begin, send) <= finish <= end, (begin, send, finish, end)
+        pairs[index] = (max(begin, send), finish, actor)
+    assert allow_page_hits or all(pair is not None for pair in pairs), 'missing FUSE READ'
     return pairs
+
+
+def trace_events(trace):
+    return [(int(tid), trace_ns(t), name, details)
+            for line in trace.splitlines() if (match := TRACE_LINE.match(line))
+            for tid, t, name, details in (match.groups(),)]
 
 
 def schedule_events(events, tids):
@@ -177,11 +190,12 @@ def scheduled_reads(events, app, pairs, reader, daemon):
             for name, samples in groups.items()}
 
 
-def read_pass(fds, want, indices):
+def read_pass(fds, want, indices, *, drop_pages=True):
     times = []
     for index in indices:
         fd = fds[index]
-        os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+        if drop_pages:
+            os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
         start = monotonic_ns()
         got = os.pread(fd, WIDTH, 0)
         end = monotonic_ns()
@@ -237,9 +251,7 @@ def measure(pool, root, path, round_index, traced, schedule):
                       application=application, owner_probe_sum_ns=probe_ns)
         if traced:
             trace = (path / 'trace').read_text()
-            events = [(int(tid), trace_ns(t), name, details)
-                      for line in trace.splitlines() if (match := TRACE_LINE.match(line))
-                      for tid, t, name, details in (match.groups(),)]
+            events = trace_events(trace)
             pairs = fuse_intervals(trace, app, events)
             result.update(fuse=summary(finish - send for send, finish, _ in pairs),
                           outside_fuse=summary(end - start - (finish - send)

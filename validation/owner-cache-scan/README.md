@@ -215,6 +215,54 @@ scheduling. The low guest runnable share does not explain the larger
 blocked intervals.
 
 
+## Compare owner cache admission with and without page-drop advice
+
+Use the same disposable guest and tracefs setup as the warm timing
+fixture. The comparison rotates four cases. It exports the Pool before
+switching the host RAM policy in its private `/run`.
+
+```sh
+python3 -B validation/owner-cache-scan/cache_treatment.py TIDEFSCTL SCRATCH --rounds 4
+```
+
+Each trial imports the same writable Pool afresh, reads the 127 hot
+files three times, scans 381 cold files once, and times the return to
+the hot set. In the page-drop cases, the reader advises Linux to drop
+the file's clean pages before each read. The other cases omit this
+advice in all phases. The fixture checks the owner admission and bytes
+and matches FUSE requests to return reads. It counts owner activity
+and charged bytes between phases.
+
+Four rounds on `tidefs/tidefs@0c4f748185` and Linux `7.0.0-44-generic`
+checked 2,032 timed return reads and 508 files after read-only reimport.
+Times are medians of four per-trial percentiles. FUSE request counts
+cover all four return passes in each case.
+
+| Owner cache | Page-drop advice | Return FUSE requests | Application p50 / p95 | FUSE interval p50 / p95 |
+| --- | --- | ---: | ---: | ---: |
+| Reserved | Yes | 508 | 1.99 / 22.34 ms | 0.46 / 6.17 ms |
+| Bypassed | Yes | 508 | 1.84 / 27.78 ms | 1.36 / 20.11 ms |
+| Reserved | No | 0 | 0.24 / 1.84 ms | None |
+| Bypassed | No | 0 | 0.30 / 2.20 ms | None |
+
+With page-drop advice, all 508 reserved return reads hit the owner and
+all cold fills bypassed. Reserving the cache shortened the median
+FUSE interval in three of four rounds. Application p50 varied across
+rounds and the reserved aggregate p50 was higher than the bypassed
+p50. This run does not establish an end-to-end speedup. Host RAM
+admission also changes other cache budgets, so it does not isolate a
+single copy or lookup. The comparison does not control lower-layer
+page residency or measure cold-media latency.
+
+Without page-drop advice, neither case sent a FUSE read on return.
+The reserved owner saw the first warm pass fill 127 files and no owner
+hits on the next two passes. It made 381 fills and evictions during
+the cold scan. Its charge stayed at 16,657,680 bytes, so charged bytes
+alone did not reveal the turnover. This trial did not drop the Linux
+pages after the scan to test whether those evictions would affect a
+later read.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
