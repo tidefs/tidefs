@@ -133,6 +133,22 @@ pub(crate) struct RawCheckpointAttempt {
     request: Option<[u8; 32]>,
 }
 
+/// Scheduling policy for moving a small, fully retained raw inventory.
+#[derive(Clone, Copy)]
+pub enum RawRepack {
+    Idle,
+    FinishLargeRelease,
+}
+
+impl RawRepack {
+    fn minimum_gain(self) -> u64 {
+        match self {
+            Self::Idle => raw_span::TARGET,
+            Self::FinishLargeRelease => raw_span::ALIGN,
+        }
+    }
+}
+
 /// A tentative inventory under the caller's exclusive Pool ownership.
 /// Geometry alone never authorizes omission. The Pool checks the exact
 /// pairs listed here before installing; offline callers nominate none.
@@ -11017,25 +11033,29 @@ impl LocalObjectStore {
         })
     }
 
-    /// A fragmented checkpoint can strand large released ranges even at
-    /// idle. This constant-work hint deliberately ignores internal rows;
-    /// the planner bounds the exact framed set before moving any of them.
-    pub(crate) fn raw_idle_consolidation_due(&self) -> bool {
-        self.raw_idle_window_is_fragmented() && self.stats_live_bytes <= raw_span::TARGET
+    /// Repacking may recover a useful suffix even if the selected window
+    /// already spans most of the member. Use the planner's minimum gain as
+    /// the cheap impossibility check; the exact framed set and disjoint
+    /// staging still have to fit before any copies or selector writes.
+    pub(crate) fn raw_idle_consolidation_due(&self, repack: RawRepack) -> bool {
+        self.raw_span.is_some_and(|span| {
+            span.epoch() != 0 && span.held_workspace().is_none()
+                && self.capacity_bytes().saturating_sub(span.end - span.start) >= repack.minimum_gain()
+        }) && self.stats_live_bytes <= raw_span::TARGET
             && !self.raw_read_pins_active()
             && self.raw_checkpoint_authority_ready()
             && self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent)
     }
 
-    pub(crate) fn consolidate_idle_raw_window(&mut self) -> Result<u64> {
-        if !self.raw_idle_consolidation_due() {
+    pub(crate) fn consolidate_idle_raw_window(&mut self, repack: RawRepack) -> Result<u64> {
+        if !self.raw_idle_consolidation_due(repack) {
             return Ok(0);
         }
         let Some(attempt) = self.record_raw_checkpoint_attempt(None, true) else {
             return Ok(0);
         };
         let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], true)? else {
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(repack))? else {
             return Ok(0);
         };
         self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
@@ -11281,7 +11301,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, false)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, None)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11329,7 +11349,7 @@ impl LocalObjectStore {
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
-            verified_rebuild_receipts, grant_demand, &[], false)
+            verified_rebuild_receipts, grant_demand, &[], None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11345,7 +11365,7 @@ impl LocalObjectStore {
         verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
         unpublished: &[(ObjectLocation, Option<ObjectLocation>)],
-        consolidate: bool,
+        repack: Option<RawRepack>,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -11493,7 +11513,7 @@ impl LocalObjectStore {
         )?;
         // A repack may move a tiny survivor set, not just copy one tiny
         // fragment of a largely live member. Include receipts and histories.
-        let consolidation_floor = if consolidate {
+        let consolidation_floor = if let Some(repack) = repack {
             let exact = projected.values().flatten().try_fold(0_u64, |sum, record| {
                 sum.checked_add(Self::checked_record_total_len_u64(record.payload_len))
                     .filter(|&bytes| bytes <= raw_span::TARGET)
@@ -11501,7 +11521,7 @@ impl LocalObjectStore {
             if exact.is_none() {
                 return Ok(None);
             }
-            Some((active.end - active.start).saturating_add(raw_span::TARGET))
+            Some((active.end - active.start).saturating_add(repack.minimum_gain()))
         } else {
             None
         };
@@ -11528,7 +11548,7 @@ impl LocalObjectStore {
         });
         let mut copies = Vec::new();
         // A direct successor that pays this write needs no live record copies.
-        if online && (consolidate || required.is_none_or(|width| direct < width || direct <= minimum)) {
+        if online && (repack.is_some() || required.is_none_or(|width| direct < width || direct <= minimum)) {
             let retained = projected.iter().flat_map(|(key, records)| {
                 let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
                 let exact = &exact;
@@ -11562,7 +11582,7 @@ impl LocalObjectStore {
             };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
                 raw_span::plan_relocation(
-                    limit, &staging, retained, bytes, minimum, direct, empty || consolidate,
+                    limit, &staging, retained, bytes, minimum, direct, empty || repack.is_some(),
                     pressure_floor, required.is_some(),
                 )
             });

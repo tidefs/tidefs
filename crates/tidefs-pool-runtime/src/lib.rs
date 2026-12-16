@@ -39,7 +39,7 @@ pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementC
 pub use ingest_startup::{IngestGraphRead, IngestStreamExtent, IngestStreamTarget};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
-    ObjectKey, PlacementReceipt, StoreError, StoreOptions,
+    ObjectKey, PlacementReceipt, RawRepack, StoreError, StoreOptions,
 };
 
 mod ingest_startup;
@@ -3695,9 +3695,9 @@ impl PoolRuntime {
             || (!self.raw_mirror_checkpoint_waits_for_payload_claims() && self.mounted_mirror_near_scan_limit())
     }
 
-    pub fn has_raw_idle_consolidation_work(&self) -> bool {
+    pub fn has_raw_idle_consolidation_work(&self, repack: RawRepack) -> bool {
         self.may_drain_mounted_volume() && self.pending_payload.total() == 0
-            && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due()
+            && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due(repack)
     }
 
     pub fn has_idle_named_volume_retirement_work(&self) -> bool {
@@ -3719,13 +3719,13 @@ impl PoolRuntime {
         Ok(bytes)
     }
 
-    pub fn consolidate_raw_idle_window(&mut self) -> Result<u64> {
-        if !self.has_raw_idle_consolidation_work() {
+    pub fn consolidate_raw_idle_window(&mut self, repack: RawRepack) -> Result<u64> {
+        if !self.has_raw_idle_consolidation_work(repack) {
             return Ok(0);
         }
         self.ensure_publishable()?;
         let expected = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
-        Ok(self.pool.consolidate_idle_raw_window(expected)?)
+        Ok(self.pool.consolidate_idle_raw_window(expected, repack)?)
     }
 
     /// Only a new named write can offer an early mounted singleton turn.
@@ -3885,7 +3885,7 @@ impl PoolRuntime {
         }
         if self.checkpoint_idle_named_volume_retirement()? == 0 {
             self.checkpoint_standalone_raw_retirement()?;
-            self.consolidate_raw_idle_window()?;
+            self.consolidate_raw_idle_window(RawRepack::Idle)?;
         }
         Ok(())
     }

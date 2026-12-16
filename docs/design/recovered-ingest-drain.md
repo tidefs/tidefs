@@ -1912,6 +1912,47 @@ tree recovered all 231 paths exactly after owner loss, but still left
 staging does not ensure a usable successor, and the same live graph
 still has to coexist with it.
 
+### Reuse a large, already-synced truncate
+
+A singleton with one nearly full file can recover most or all of its
+space after idle maintenance. Immediate refill can instead advance the
+active root before retirement and consolidation expose that space. This
+is different from mixed copy, where the live graph can leave no initial
+space above the reserve.
+
+At the successful file sync boundary, use the existing bounded reclaim
+slices for a large queue behind an empty inode on a raw singleton. The
+first turn may still start in the exhausted initial serial span. The
+owner must have no dirty mutation, held claims or file grants. Continue only while the verified walk or handoff makes progress;
+stop on a clean refusal or fence further writes on uncertain publication.
+Keep the selected truncate, protection walk, queue batch rules, and
+read-pin checks unchanged. There is no new credit until Store verifies
+its selector. Ordinary small sync, reservations, and mirrors keep their
+current scheduling. Reject if both profiles cannot immediately refill
+the entire old length and recover exact bytes, identity, ACL and guard,
+or if a retained view loses data. This does not claim `generic/077`.
+
+When the retirement leaves a small authenticated survivor set, the idle
+repack may still matter even if the selected window spans most of the
+member. Skip it only when the member has less headroom than the minimum
+accepted gain. The exact window must still fund that gain, with the same
+copy bound, retained lifetimes, disjoint staging and readback. A snapshot
+may prevent the gain; its mere presence neither grants nor blocks reuse.
+
+When a user-addressable snapshot retains data, a queue can still contain
+protected rows after unprotected extents are retired. Allow the same
+non-retiring repack to check its fit while those rows remain. Otherwise
+prefer ordinary retirement before repacking, so the first repack does not
+carry still-reclaimable records into another inventory. Retention is only
+an ordering hint. The Store's exact live-set limit, reader pin checks and
+successor verification apply to either order without exception.
+
+Finishing an already-retired large release can justify a small repack
+that idle maintenance alone would not schedule: moving the same bounded
+survivor set to recover a few final allocation quanta. Require at least
+one aligned quantum of additional window and no decrease in current
+append room. Ordinary idle still requires its usual material gain.
+
 ### Let the selected file mapping own plain singleton body placement
 
 The existing path pays for a body and its separate placement receipt, then

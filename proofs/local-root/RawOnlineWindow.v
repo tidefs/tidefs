@@ -76,3 +76,28 @@ Theorem selected_retirement_retries_with_same_reserve hold old new reserve claim
 Proof. simpl. apply Nat.leb_le. Qed.
 Print Assumptions unselected_retirement_cannot_pay_refused_claim.
 Print Assumptions selected_retirement_retries_with_same_reserve.
+
+(* The member limit bounds every candidate window. If the required gain
+   cannot fit under that limit, no placement search can meet the floor. *)
+Theorem idle_repack_headroom_necessary limit old new gain :
+  new <= limit -> old + gain <= new -> gain <= limit - old.
+Proof. lia. Qed.
+Print Assumptions idle_repack_headroom_necessary.
+
+(* A final bounded repack can require only one allocation quantum,
+   without making a prepared range spendable or waiving the reserve. *)
+Theorem final_repack_keeps_old_credit_until_selected old new quantum reserve :
+  consolidate Refused 0 old new quantum reserve = old - reserve.
+Proof. unfold consolidate. destruct (_ && _ && _); reflexivity. Qed.
+
+Theorem final_repack_rejects_non_growing_successor old new quantum reserve :
+  0 < quantum -> new <= old ->
+  consolidate Verified 0 old new quantum reserve = old - reserve.
+Proof.
+  intros Positive NoGain. unfold consolidate. simpl Nat.eqb.
+  destruct (0 <? quantum); simpl; try reflexivity.
+  assert (old + quantum <=? new = false) by (apply Nat.leb_gt; lia).
+  now rewrite H.
+Qed.
+Print Assumptions final_repack_keeps_old_credit_until_selected.
+Print Assumptions final_repack_rejects_non_growing_successor.

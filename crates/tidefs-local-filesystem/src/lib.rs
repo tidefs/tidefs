@@ -405,7 +405,7 @@ use tidefs_local_object_store::{
     device_layout::DeviceMediaClass, CompressionConfig, CrashInjectionPoint, DeviceBacking,
     DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, EncryptionConfig, IntegrityDigest64,
     IoClass, LocalObjectStore, ObjectKey, ObjectLocation, Pool, PoolConfig, PoolProperties,
-    PoolRedundancyPolicy, StoreEncryptionKey, StoreError, StoreOptions, SuspectLogStats,
+    PoolRedundancyPolicy, RawRepack, StoreEncryptionKey, StoreError, StoreOptions, SuspectLogStats,
     DEFAULT_MAX_SEGMENT_BYTES, FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME, RECORD_OVERHEAD_BYTES,
 };
 use tidefs_orphan_index::OrphanIndex;
@@ -2508,6 +2508,7 @@ enum IdleReclaimTrigger {
     Ordinary,
     MountedScheduler,
     BeforeVolumeWrite,
+    AfterSyncedTruncate { queued_repack: bool },
 }
 
 /// One mounted maintenance slice. Planning does not delete any objects.
@@ -3230,6 +3231,64 @@ impl SharedPoolOwnerGuard<'_> {
         Ok(())
     }
 
+    /// The caller has already made the truncate durable. Service a large
+    /// reclaim backlog before a refill can consume the fragmented window.
+    fn serve_synced_truncate_reclaim(&mut self, inode: InodeId) -> bool {
+        let owner = &mut self.owner;
+        if !owner.idle_reclaim
+            || owner.reclaim_queue_depth() < LOCAL_RECLAIM_BATCH
+            || !owner.store.has_quiescent_raw_singleton_without_file_grants()
+            || !owner.get_inode_by_id(inode).is_some_and(|record| {
+                record.kind() == NodeKind::File && record.size == 0 && record.nlink != 0
+            })
+        {
+            return false;
+        }
+        let open_reads = self.open_reads;
+        let started = Instant::now();
+        // The large release may need to leave the serial tail before it
+        // can hand off both halves of the old extent queue and consolidate.
+        // The small non-retiring repack remains safe with a retained view.
+        // Its queue may never empty, so offer it before an ineffective
+        // retirement turn can spend the shared checkpoint attempt.
+        let retained_view = owner.filesystem.state.snapshots.values()
+            .any(crate::snapshot::snapshot_record_retains_data);
+        let mut queued_repack = retained_view;
+        // Each successful publication can invalidate the walk, so count
+        // preparation turns as well as retirements against this limit.
+        for _ in 0..24 {
+            let remaining = Duration::from_secs(1).saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            let cursor = owner.filesystem.mounted_reclaim_cursor;
+            let checkpoint = owner.filesystem.checkpoint_reclaim_cursor;
+            let Ok(turn) = owner.idle_reclaim_slice_with_barrier(
+                LOCAL_RECLAIM_BATCH, 256, 4096, remaining,
+                IdleReclaimTrigger::AfterSyncedTruncate { queued_repack },
+                || open_reads.lock().unwrap().fill(None),
+            ) else {
+                // The sync already completed; the worker retains its fence.
+                break;
+            };
+            if !turn.preparing && turn.entries_drained == 0 && turn.checkpoint_bytes == 0 {
+                // Prefer to finish retiring ordinary extents. A stalled or
+                // entirely protected batch can then offer one repack that
+                // retains every live birth, before a fresh mutation arrives.
+                if !queued_repack && owner.store.has_raw_idle_consolidation_work(RawRepack::FinishLargeRelease) {
+                    queued_repack = true;
+                } else if cursor == owner.filesystem.mounted_reclaim_cursor
+                    && checkpoint == owner.filesystem.checkpoint_reclaim_cursor
+                {
+                    break;
+                }
+            } else {
+                queued_repack = retained_view;
+            }
+        }
+        true
+    }
+
     /// Run one checkpoint handoff at a clean file durability boundary.
     /// A mounted writer can consume the whole tail without ever leaving
     /// the idle worker a turn on an unchanged root.
@@ -3773,7 +3832,7 @@ impl SharedPoolDatasetOwner {
         drop(turn);
         if result.is_err() {
             self.open_file_reads.lock().unwrap().fill(None);
-        } else if synchronized_file {
+        } else if synchronized_file && !inode.is_some_and(|inode| owner.serve_synced_truncate_reclaim(inode)) {
             owner.serve_raw_file_checkpoint();
         }
         result
@@ -9271,7 +9330,9 @@ impl PoolDatasetOwner {
                 || self.has_raw_checkpoint_work_for(trigger)
                 || (matches!(trigger, IdleReclaimTrigger::MountedScheduler)
                     && (self.store.has_idle_named_volume_retirement_work()
-                        || self.store.has_raw_idle_consolidation_work()))
+                        || self.store.has_raw_idle_consolidation_work(RawRepack::Idle)))
+                || (matches!(trigger, IdleReclaimTrigger::AfterSyncedTruncate { .. })
+                    && self.store.has_raw_idle_consolidation_work(RawRepack::FinishLargeRelease))
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -9355,7 +9416,18 @@ impl PoolDatasetOwner {
         let queue_pending = self.reclaim_queue_depth() != 0;
         let idle_singleton = !queue_pending && matches!(trigger, IdleReclaimTrigger::MountedScheduler);
         let retire_named_volume = idle_singleton && self.store.has_idle_named_volume_retirement_work();
-        let consolidate = idle_singleton && self.store.has_raw_idle_consolidation_work();
+        let truncate_repack = matches!(trigger, IdleReclaimTrigger::AfterSyncedTruncate { queued_repack }
+            if !queue_pending || queued_repack);
+        let repack = if truncate_repack {
+            Some(if queue_pending && self.filesystem.state.snapshots.values()
+                .any(crate::snapshot::snapshot_record_retains_data) {
+                RawRepack::Idle
+            } else {
+                RawRepack::FinishLargeRelease
+            })
+        } else {
+            idle_singleton.then_some(RawRepack::Idle)
+        }.filter(|&repack| self.store.has_raw_idle_consolidation_work(repack));
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
         let checkpoint_due = self.has_raw_checkpoint_work_for(trigger)
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
@@ -9365,16 +9437,18 @@ impl PoolDatasetOwner {
             .as_ref()
             .filter(|plan| plan.pool_generation == generation)
             .map(|plan| Arc::clone(&plan.keys));
-        if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
-            && (checkpoint_due || retire_named_volume || consolidate)
-            && (authority.is_some() || !file_retirement || !queue_pending)
+        // Consolidation preserves the complete inventory. A queue whose
+        // remaining rows are protected by a snapshot need not be empty.
+        if repack.is_some() || (!(queue_pending && self.filesystem.idle_reclaim_turn_owed)
+            && (checkpoint_due || retire_named_volume)
+            && (authority.is_some() || !file_retirement || !queue_pending))
         {
             let keyspace = self.object_keyspace();
             let queue_key = keyspace.scope(filesystem_reclaim_queue_object_key());
             let previous_cursor = self.filesystem.checkpoint_reclaim_cursor;
             let mut candidates = Vec::new();
             let mut extent_candidates = BTreeSet::new();
-            if file_retirement {
+            if file_retirement && repack.is_none() {
                 if let Some(protected) = &authority {
                     let mut entries = self.filesystem.reclaim_queue.lock().unwrap().dequeue_batch(
                         self.filesystem.checkpoint_reclaim_cursor.as_ref(),
@@ -9408,8 +9482,8 @@ impl PoolDatasetOwner {
             before_mutation();
             let checkpoint = if retire_named_volume {
                 self.store.checkpoint_idle_named_volume_retirement().map(|bytes| (bytes, Vec::new()))
-            } else if consolidate {
-                self.store.consolidate_raw_idle_window().map(|bytes| (bytes, Vec::new()))
+            } else if let Some(repack) = repack {
+                self.store.consolidate_raw_idle_window(repack).map(|bytes| (bytes, Vec::new()))
             } else {
                 self.store.checkpoint_mounted_raw_retirement(
                     Some(queue_key),
@@ -9489,8 +9563,8 @@ impl PoolDatasetOwner {
             }
         };
         let remaining = max_visits - entries_checked;
-        if matches!(trigger, IdleReclaimTrigger::MountedScheduler) && singleton
-            && !checkpoint_due && !self.store.has_mounted_volume_reclaim_work() && remaining != 0
+        if matches!(trigger, IdleReclaimTrigger::MountedScheduler | IdleReclaimTrigger::AfterSyncedTruncate { .. })
+            && singleton && !checkpoint_due && !self.store.has_mounted_volume_reclaim_work() && remaining != 0
         {
             // A complete walk may spend the rest of its current owner turn.
             // Only allow the small retirement batch, never a checkpoint here.

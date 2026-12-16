@@ -55,7 +55,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::{data_append_credit, RawMutationGate};
+use crate::store::{data_append_credit, RawMutationGate, RawRepack};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -19511,22 +19511,22 @@ impl Pool {
         self.has_single_raw_checkpoint_inventory() && self.devices[0].store().raw_idle_window_is_fragmented()
     }
 
-    pub fn raw_idle_consolidation_due(&self) -> bool {
+    pub fn raw_idle_consolidation_due(&self, repack: RawRepack) -> bool {
         self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
-            && self.pending_deletions.is_empty() && self.devices[0].store().raw_idle_consolidation_due()
+            && self.pending_deletions.is_empty() && self.devices[0].store().raw_idle_consolidation_due(repack)
     }
 
     /// Keep every selected physical lifetime. Only the Store's verified
     /// inventory switch can make the larger append window writable.
-    pub fn consolidate_idle_raw_window(&mut self, expected_root: [u8; 32]) -> Result<u64> {
-        if !self.raw_idle_consolidation_due()
+    pub fn consolidate_idle_raw_window(&mut self, expected_root: [u8; 32], repack: RawRepack) -> Result<u64> {
+        if !self.raw_idle_consolidation_due(repack)
             || self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
                 digest32(bytes) == expected_root
             })?.is_none()
         {
             return Ok(0);
         }
-        self.devices[0].store_mut().consolidate_idle_raw_window()
+        self.devices[0].store_mut().consolidate_idle_raw_window(repack)
     }
 
     /// A full writable mirror can attempt the existing scan before canonical
