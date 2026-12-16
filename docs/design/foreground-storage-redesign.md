@@ -5199,6 +5199,14 @@ preparation work, but its inherited references cannot replace a fresh
 check of selected media before a file-sync reply. Measure the actual
 verified frames and bound selected bytes before another layout trial.
 
+The [record-size control](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#check-whether-smaller-records-improve-first-sync)
+reduced member writes with the same first-sync work still in the path.
+The [borrowed leaf trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-paired-plain-leaves-without-copying-them)
+did not show a repeatable latency gain. Require the candidate to bound
+both payload and mapping work per edit, rather than choosing a smaller
+grain for an entire file. Account for the exact publication and reuse
+work in the [complete overwrite cycle](#specify-the-complete-overwrite-and-reuse-cycle).
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

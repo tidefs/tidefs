@@ -1902,6 +1902,62 @@ files. This is a process-cut check, not a power-loss qualification.
 | Three-round trace with per-checkpoint counts | `3d1e26ebee81b67ca3c14411292c7860fbd011f227060828b8192a3dad9d6dc9` |
 | Mounted damage refusal | `80320bede67bfff592b4d97c72efd354ec999bed4a76a08dc1069fea4edf11ab` |
 
+#### Check whether smaller records improve first sync
+
+Four rotated rounds compared fresh TideFS files created with 128, 32, or
+4 KiB records against OpenZFS with 128 KiB records. Each run seeded 12
+256 KiB files and an original snapshot. Each group issued two aligned
+4 KiB overwrites, then synced both files. TideFS used the same mounted
+binary and ordinary content writer with shared selector handoff at all
+three widths. This control did not use the two-row mapping fast path.
+The cold reader did not set a grain override. All 16 runs verified exact
+file and snapshot bytes.
+
+| Arm | Active member writes (KiB) | Active flushes | First `fsync()` median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| TideFS, 128 KiB | 1,852 | 26 | 282.01 / 545.78 |
+| TideFS, 32 KiB | 722 | 26 | 301.06 / 548.06 |
+| TideFS, 4 KiB | 586 | 26 | 359.58 / 598.82 |
+| OpenZFS | 704 | 13 | 14.60 / 173.86 |
+
+Byte counts and first-sync statistics are medians across the four runs
+per arm. OpenZFS led the first-sync median in each round. The 4 KiB
+layout wrote less than OpenZFS but left the publication count unchanged
+and did not beat the 128 KiB TideFS median in any round. This tests newly
+created layouts, not conversion or space reuse on existing files. Guest
+CPU steal varied.
+
+#### Verify paired plain leaves without copying them
+
+The owner still checks the retained leaf when it binds its placement and
+again when it signs the candidate. A trial verifies the plain frame's
+checksum, identity and length from its existing buffer. It also checks
+the planned new leaf without copying the decoded payload. Other encodings
+keep the original decoder. Neither observation nor barrier changed.
+
+In four untraced rounds the variant beat the original first-sync median
+and p95 in three rounds. The medians across runs fell from 315.27 to
+208.08 ms and from 523.67 to 422.44 ms, respectively. In three traced
+rounds the variant lost each first-sync median comparison. Median thread
+CPU for the birth check and signer verification did not fall in the
+traced rounds. Keep the variant off `master`; the two sets do not establish
+a repeatable speedup. All 14 runs verified exact file and snapshot bytes.
+
+In a mounted fault run, corrupting the bytes returned by the retained-leaf
+read made the original `fsync()` return `EIO` before selector handoff.
+The selector was unchanged, and cold reopen returned the exact predecessor.
+A focused raw-member test also checked the selected and unselected cases
+with both verification paths. These checks do not qualify power-loss recovery.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Prototype and fixture | `9bd83b11b4c457c14bd6d96e9d8bc14653277270` |
+| Four matched record-size rounds | `abd57bd30dbe9413212eb4c9d111a9c088b12b814e4c6ee5bff4a584fd613e0d` |
+| Four untraced leaf-verification rounds | `359f0adad6e31a79803416c26a59c14fb8f2c7e9a1797791150f7d54ed3b80ba` |
+| Three traced leaf-verification rounds | `5c0bafb4955e7ab00b711b7324b2fe5fbbcfa20b4f8e2027b79477116f168a1f` |
+| Mounted retained-leaf refusal | `55b13eb14bebc9ca94c104ff80a40a09878c360f7fa55ca9418d077fb6fa551d` |
+| Focused Linux tests | `22712647fec00509b48828098ff1202430a1ee67b24b6ffb4116764f40bcb948` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

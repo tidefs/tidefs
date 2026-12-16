@@ -22095,11 +22095,12 @@ or meet the OpenZFS target. Keep these prototypes off `master`. Queue overload,
 bounded large-file replay, grant conversion, and power-loss recovery
 remain open.
 
-**Taken — snajpagent, verify plain leaves without copying them in the hosted mapping trial.**
-Keep both retained-leaf observations, receipt checks, the existing mapping
-format, and both publication barriers. Compare the mounted pair against
-its original verifier and test damaged retained bytes. This does not
-claim the new-format overwrite, redo, or stock allocation paths.
+**Measured — less data written did not make first sync faster.**
+[Smaller ordinary file records](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#check-whether-smaller-records-improve-first-sync)
+cut member writes without reducing the flush count or improving the
+first-sync median. The [copy-free verifier trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-paired-plain-leaves-without-copying-them)
+kept the retained-leaf damage check but did not show a repeatable speedup.
+Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
