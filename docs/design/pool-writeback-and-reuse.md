@@ -1973,6 +1973,14 @@ for a transient credit increase. The remaining destroy work is to account
 for the births this worker cannot yet nominate, not to charge them to an
 inventory that happens to fit.
 
+The [copy-sync control](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+separates the first retirement barrier from the cost of copying its member.
+Syncing the copy before import cut the first cursor step from about one
+second to under 50 ms in both orders. The slowest foreground file still
+took about one second, after that cursor step had finished. Settle the
+copy before comparing paths, and time the first foreground operation
+separately before attributing its latency to retirement.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

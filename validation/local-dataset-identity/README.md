@@ -798,6 +798,24 @@ maximum. This stress replay tests one nearly exhausted layout, not the
 a repeatable refill gain or a shorter first cursor step. Do not replace the
 ordinary handoff with this inventory path.
 
+A follow-up at private revision `6076eeeb67` ran the ordinary handoff in
+both arms, varying only whether the copied member was fsynced before
+import. All runs started at offset 96 with 561,264 bytes of append credit.
+
+| Run order | Fresh / pre-synced first retirement sync (ms) | Fresh / pre-synced first cursor step (ms) | Fresh / pre-synced paced p95 (ms) | Fresh / pre-synced refill (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh first | 786 / 3 | 958 / 46 | 1,001 / 1,080 | 5.125 / 3.375 |
+| Pre-synced first | 996 / 5 | 1,044 / 49 | 1,148 / 935 | 3.313 / 2.813 |
+
+The setup fsync took 1.63 and 1.09 seconds. The first cursor step completed
+before mount detection in all four runs. The first foreground file was the
+slowest of twelve in every run; its measured interval did not overlap any
+timed retirement or maintenance checkpoint. Pre-syncing the copy removes
+a fixture-dependent cost from the first retirement measurement, but does
+not remove the foreground tail or improve refill. Cold read-only checks
+and the same-name successor witness passed in every run. Use pre-synced
+copies in subsequent matched replays; this is not the 120-sync gate.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
