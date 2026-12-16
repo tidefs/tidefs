@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Split confirmed warm FUSE read hits at daemon receive and reply."""
+
+import argparse
+from collections import defaultdict
+from contextlib import ExitStack, nullcontext
+import importlib.util
+import json
+import os
+from pathlib import Path
+import random
+import re
+import tempfile
+
+from concurrent_warm import cpu_steal, seed, tide_mount
+from warm_timing import capture, read_pass, sample, scan, summary, tracer, WIDTH
+
+spec = importlib.util.spec_from_file_location('warm_xattr_stages', Path(__file__).resolve().parents[1]
+                                               / 'local-read-progress' / 'warm-xattr-stages.py')
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+FILES = 32
+
+
+def attribute(raw, calls, caller, channel_fds, kernel_warm):
+    sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
+    events = stage.EVENT.findall(raw)
+    assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
+    sends, ends = [], {}
+    reads, writes = defaultdict(list), defaultdict(list)
+    for tid, sec, frac, name, extra in events:
+        stamp = int(sec) * 10**9 + int(frac.ljust(9, '0'))
+        if name in ('fuse_request_send', 'fuse_request_end'):
+            request = stage.REQUEST.fullmatch(extra.strip())
+            assert request, extra
+            key = request[1], request[2]
+            if name == 'fuse_request_send':
+                sent = re.fullmatch(r'opcode 15 \(FUSE_READ\) len (\d+)', request[3])
+                assert int(tid) == caller and sent, extra
+                sends.append((stamp, key, int(sent[1])))
+            else:
+                assert key not in ends, key
+                ends[key] = stamp, tid, request[3]
+        elif name in ('sys_exit_read', 'sys_read'):
+            result = stage.RESULT.search(extra)
+            assert result, extra
+            reads[tid, int(result[1], 16)].append(stamp)
+        elif name in ('sys_enter_writev', 'sys_writev'):
+            fd = stage.FD.search(extra)
+            assert fd and int(fd[1], 0) in channel_fds, extra
+            writes[tid].append(stamp)
+        else:
+            raise AssertionError(name)
+    if kernel_warm:
+        assert not sends, sends[:4]
+        return dict(requests=0)
+    keys = {key for _, key, _ in sends}
+    assert len(sends) == len(keys) == len(calls)
+    assert len({key[0] for key in keys}) == 1
+    samples = defaultdict(list)
+    for (sent, key, length), (start, stop) in zip(sends, calls, strict=True):
+        end, tid, result = ends[key]
+        assert result == f'len {WIDTH + 16} error 0', result
+        received, = stage.in_window(reads[tid, length], sent, end)
+        reply, = stage.in_window(writes[tid], received, end)
+        assert start - 999 <= sent <= received <= reply <= end <= stop + 999, (key, start, sent, received, reply, end, stop)
+        samples['before_send'].append(max(0, sent - start))
+        samples['send_to_daemon'].append(received - sent)
+        samples['daemon_receive_to_reply'].append(reply - received)
+        samples['reply_to_completion'].append(end - reply)
+        samples['completion_to_return'].append(max(0, stop - end))
+    return dict(requests=len(sends), stages={name: summary(values) for name, values in samples.items()})
+
+
+def measure(pool, bodies, round_index):
+    with tide_mount(pool, f'measure-{round_index}') as root, ExitStack() as stack:
+        fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
+               for i in range(len(bodies))]
+        for fd in fds:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        order = list(range(len(bodies)))
+        random.Random(round_index).shuffle(order)
+        read_pass(fds, bodies, order)
+        read_pass(fds, bodies, order)
+        with tracer(False) as trace:
+            events = trace / 'events'
+            caller = os.getpid()
+            channels = stage.trace_filters(events, pool, caller)
+            (events / 'sched/sched_switch/enable').write_text('0\n')
+            (events / 'fuse/fuse_request_send/filter').write_text(f'common_pid == {caller} && opcode == 15\n')
+            (trace / 'buffer_size_kb').write_text('512\n')
+            for traced in (False, True) if round_index % 2 == 0 else (True, False):
+                for kernel_warm in (False, True):
+                    before, charge = sample(pool)
+                    stolen, ticks = cpu_steal()['cpu']
+                    with capture(trace) if traced else nullcontext():
+                        calls = read_pass(fds, bodies, order, drop_pages=not kernel_warm)
+                    stolen_after, ticks_after = cpu_steal()['cpu']
+                    raw = (trace / 'trace').read_text() if traced else None
+                    after, final_charge = sample(pool)
+                    delta = {key: after[key] - before[key] for key in before}
+                    expected_hits = 0 if kernel_warm else len(calls)
+                    assert delta['hits'] == expected_hits and delta['hit_bytes'] == expected_hits * WIDTH, delta
+                    assert not any(delta[k] for k in ('misses', 'fills', 'evictions')), delta
+                    assert final_charge == charge > 0, (final_charge, charge)
+                    row = dict(round=round_index, traced=traced, kernel_warm=kernel_warm,
+                               reads=len(calls), application=summary(end - start for start, end in calls),
+                               owner_probe_sum_ns=delta['hit_probe_ns'],
+                               guest_steal_ticks=stolen_after - stolen, guest_cpu_ticks=ticks_after - ticks)
+                    if traced:
+                        row.update(attribute(raw, calls, caller, channels, kernel_warm))
+                    print(json.dumps(row), flush=True)
+
+
+def run(cli, scratch, rounds):
+    scan.require_private_runtime()
+    scan.configure('one')
+    bodies = [scan.data(i) for i in range(FILES)]
+    with tempfile.TemporaryDirectory(prefix='warm-read-delivery-', dir=scratch) as root:
+        pool = scan.Pool(cli, Path(root) / 'pool', b's')
+        try:
+            pool.seed()
+            with tide_mount(pool, 'seed-files') as mounted:
+                seed(mounted, bodies)
+            for seq in range(rounds):
+                measure(pool, bodies, seq)
+            with tide_mount(pool, 'verify', '--read-only') as mounted:
+                for i, body in enumerate(bodies):
+                    assert (mounted / f'entry-{i}').read_bytes() == body
+        finally:
+            pool.close()
+    print(json.dumps(dict(verified_files=len(bodies))), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tidefs', type=Path)
+    parser.add_argument('scratch', type=Path)
+    parser.add_argument('--rounds', choices=range(1, 9), type=int, default=6)
+    args = parser.parse_args()
+    assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)

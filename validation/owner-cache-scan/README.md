@@ -316,6 +316,45 @@ include kernel work and scheduling. This trace does not divide those
 costs or measure the owner probe's own p95.
 
 
+### Separate warm read delivery from daemon processing
+
+Run `python3 -B validation/owner-cache-scan/warm_read_delivery.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload) with tracefs available.
+The fixture alternates traced and untraced passes on 32 warm 128 KiB
+files. It drops Linux pages for the owner-hit pass and leaves them in
+place for the kernel-hit control. The trace matches the FUSE request and
+reply by connection and request ID. It requires one daemon `read` of the
+request's length and one `writev` on a FUSE descriptor from the reply
+thread in that interval. The kernel-hit control must issue no FUSE reads.
+
+Two six-round batches on Linux `7.0.0-44-generic` used the build tested
+for `tidefs/tidefs@596efe42de`. Across both batches, 768 reads hit the
+owner, 768 hit Linux pages, and 384 owner hits matched the traced
+boundaries. Each batch verified all 32 files after read-only reimport.
+There were no owner-cache misses, fills, or evictions during timing.
+
+Times are medians of the six round percentiles in each batch, in µs.
+The share columns divide summed stage time by summed traced owner-hit
+`pread` time in the same batch. Do not add percentiles across stages.
+
+| Traced owner-hit interval | First p50 / p95 | Repeat p50 / p95 | First / repeat share |
+| --- | ---: | ---: | ---: |
+| `pread` start to FUSE send | 82 / 116 | 84 / 195 | 8.1% / 9.0% |
+| FUSE send to daemon receive | 134 / 897 | 151 / 252 | 28.0% / 16.4% |
+| Daemon receive to reply submission | 183 / 224 | 178 / 325 | 23.7% / 17.7% |
+| Reply submission to FUSE completion | 37 / 54 | 36 / 56 | 2.6% / 3.3% |
+| FUSE completion to `pread` return | 204 / 779 | 165 / 283 | 37.5% / 53.5% |
+
+Traced owner-hit `pread` p50 was 648 and 653 µs; untraced p50 was
+640 and 663 µs. The untraced Linux-page control was 163 and 240 µs.
+The traced owner-hit passes lost 5–37% of guest-wide CPU ticks to steal.
+The intervals include scheduling and do not identify how much kernel
+CPU, daemon CPU, or host scheduling each used. About 76–82% of summed
+traced read time fell outside the daemon receive-to-reply interval.
+This points away from cache lookup as the first target for closing the
+warm-read gap. It does not show a speedup or qualify an OpenZFS or Ceph
+comparison.
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`

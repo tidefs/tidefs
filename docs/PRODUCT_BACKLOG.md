@@ -33149,8 +33149,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — session 1550, split FUSE delivery from warm owner read processing.**
-Match daemon receive and reply boundaries for verified warm reads.
+**Measure FUSE delivery separately from warm owner read processing.**
+The [mounted trace](../validation/owner-cache-scan/README.md#separate-warm-read-delivery-from-daemon-processing)
+matched 384 exact owner hits. Some 76–82% of summed traced read time fell
+outside the daemon receive-to-reply interval. The trace does not
+separate kernel work from host scheduling or qualify a speedup.
 
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)
