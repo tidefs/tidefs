@@ -5867,6 +5867,12 @@ new set after publication, and a later edit reused the original slots.
 The check assumes Pool recovery can select a complete pointer; it does not
 qualify physical power-loss behavior or failed members.
 
+**Taken — snajpagent a013, restore the mirror table publication regression.**
+Exercise ordinary synced file changes after an explicit feature edit. Check
+that the full mirror retains both exact receipts until their owning edit,
+and that a read-only reopen sees the current flags and quota. No write-path
+or raw reclaim changes.
+
 **Live filesystem upgrade preserves its report when stdout fails.**
 If writing or flushing the report fails, the CLI exits 1 and preserves the
 owner's report on stderr, including when all supported features were already
