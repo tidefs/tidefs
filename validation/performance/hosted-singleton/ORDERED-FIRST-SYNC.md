@@ -40,15 +40,8 @@ or contention under concurrent clients.
 
 The wide waves entered the combined checkpoint decision, then took its
 fallback. At that seam, `stage_filesystem_checkpoint` bounds the queue
-copy to 64 KiB of encoded debt and 256 newly obsolete entries. The trace
-establishes the fallback, but does not measure which bound declined.
-The fallback seals metadata before publishing the root and reclaim
-update. Increasing the bounds without an exact work and byte budget
-could just move the owner stall. Record the declined budget and price
-both paths. Then test a bounded way to carry more of the existing seal
-into one publication. Require exact predecessor and successor recovery,
-full roster barrier and readback, the same mutation refusal, and matched
-first-sync and full-wave timing before promoting a runtime change.
+copy to 64 KiB of encoded debt and 256 newly obsolete entries. The
+follow-up below distinguishes that gate from the Pool decision.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -59,4 +52,52 @@ first-sync and full-wave timing before promoting a runtime change.
 | Detailed binary and fixture manifest | `806c44a15ba74dd0532d6265d6489ab9617f5872306185a08c57cbd04570b503` |
 | Coarse run | `343ee6753d2cc2aa67b28b09750173f270110a59e06a20833640fd2d9a9c2ce5` |
 | Detailed run | `54a7f04068c8ed31267e564055771b529ff6717706834484a21868ef6d5681fc` |
+| Guest kernel | Linux `7.0.0-44-generic` |
+
+
+## Existing reclaim debt triggers the split
+
+A mounted follow-up observed the queue size at the decision itself.
+It ran eight waves per width, with fresh 512 MiB singleton loop members
+and 16 KiB writes to precreated files. Every wave synced and closed each
+file. All four runs exported and reopened read-only with exact names
+and bytes. The queue size here is the encoded size estimate for the
+whole live queue before adding the current wave's obsolete keys. It is
+not a measurement of new bytes written to the member.
+
+| Files per wave | Existing queue bytes, min–max | Newly obsolete entries | Combined Pool publications |
+| --- | ---: | ---: | ---: |
+| 2 | 3,404–4,874 | 6 | 8/8 |
+| 16 | 30,788–36,374 | 20 | 8/8 |
+| 32 | 69,848–80,138 | 36 | 0/8; filesystem declined |
+| 48 | 114,284–129,278 | 52 | 0/8; filesystem declined |
+
+A second comparison alternated two stock and two wider-limit runs at
+48 files per wave, using the same instrumented executable. The wider
+arm raised only the ordinary filesystem queue-copy limit to 128 KiB.
+It left the 256-entry bound, Pool admission, receipt funding, and
+publication order unchanged. Each arm saw the same queue size on each
+wave. Both stock runs took the early filesystem split in all 16 waves.
+All 16 wider waves passed that gate, but none qualified for combined
+publication at the Pool layer. They used the fallback inside checkpoint
+selection. All four runs reopened byte-exact.
+
+First-file sync run medians were 130.0 and 134.8 ms under the stock
+limit, versus 176.6 and 283.5 ms under the wider limit. These were traced
+runs, not an uninstrumented performance gate. They show no benefit for
+this limit change. The Pool can refuse combined publication for reasons
+including receipt-generation capacity, object count, framed bytes, or
+member append credit. The trace did not identify which one applied.
+Keep both limits unchanged. Attribute the exact Pool refusal, then test
+whether the same ordered seal can use less work or credit. Do not trade
+away predecessor recovery, member readback, or bounded custody.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged budget probe | `d8fdd91696556b57263c22115e1d6a08b978a30d` |
+| Test-only wider limit | `d5c56108bbe0ff7ff06e83258153425c9b2fe7c5` |
+| Mounted runners | `1c766cfe769161173e6326ca292fff813081b1b8` |
+| Width sweep | `1d9cc93beca5516b9fed89c1bee49ccdd437a9079f3fc2b6a8d9f1f8315e8619` |
+| Limit comparison | `0df400a391ca9a89744c045923972d15291fda90121e3ad10d0250a7b83008db` |
+| Limit binary and runner manifest | `0aee3234cd92ca82c364ea44b47d77abbf2b0be4e37e12924988407c92aa8f16` |
 | Guest kernel | Linux `7.0.0-44-generic` |
