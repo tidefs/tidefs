@@ -119,8 +119,7 @@ groupedold|groupedunlink|groupedfault|groupedrepair|groupednew|groupeddamaged)
             signal M3:ordinary-grouped-unlink-ack
             while :; do $bb sleep 1; done;;
         groupedfault)
-            if $bb rm /native/file0 >/unlink-fault 2>&1; then exit 90; fi
-            $bb grep -F 'Structure needs cleaning' /unlink-fault
+            /bin/check-cross groupedfault /native 0
             signal M3:ordinary-grouped-unlink-fenced
             while :; do $bb sleep 1; done;;
         groupedrepair|groupednew) [ ! -e /native/file0 ];;

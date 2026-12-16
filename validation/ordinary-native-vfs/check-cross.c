@@ -241,6 +241,15 @@ int main(int argc, char **argv)
 {
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
     if ((argc != 4 && argc != 5) || chdir(argv[2])) return 2;
+    if (!strcmp(argv[1], "groupedfault")) {
+        int dir = open(".", O_RDONLY | O_DIRECTORY);
+        expect(dir >= 0);
+        int rc = unlinkat(dir, "file0", 0), err = rc ? errno : 0;
+        fprintf(stderr, "M3:grouped-unlink rc=%d errno=%d\n", rc, err);
+        expect(rc == -1 && err == EIO);
+        expect(fsync(dir) == -1 && errno == EIO);
+        return close(dir) != 0;
+    }
     int replace = !strcmp(argv[3], "1"), victim = -1;
     int link = argc == 5;
     int unlink = link && (!strcmp(argv[4], "unlinksame") || !strcmp(argv[4], "unlinkcross"));
