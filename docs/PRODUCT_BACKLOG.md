@@ -32954,6 +32954,11 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, check cache-only status during detached FUSE drain.**
+Check charges and lifetime counters through a retained descriptor, a
+refused close, and final retirement, without treating path visibility
+as cache custody.
+
 **Cache-only status keeps activity after the last unmount.**
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts)
 confirmed that detach drops residency and charge without losing activity
