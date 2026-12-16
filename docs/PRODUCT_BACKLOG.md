@@ -60090,12 +60090,15 @@ without another edit or member rewrite; successors read exact bytes after
 all three voters restarted. If the confirmation reply is also lost, the
 successor remains fenced. This does not recover an edit after holder death.
 
-**Taken — session three, recover a killed clustered FUSE writer.**
-Use an exact durable Linux FUSE lifetime binding and ranked quorum
-recall to close a stopped holder's grant without retrying its unknown
-edit. Verify recovery with an acknowledged prefix and a lost edit reply,
-including a live-owner refusal and cold voters. Do not recover guest or
-kernel holders from a local process lock or add a per-edit durability wait.
+**Fixed — recover a killed clustered Linux FUSE writer.**
+`filesystem-recover-return --stopped-fuse` uses the original holder's
+locked recovery record and committed recall. On the [mounted VM
+fixture](../validation/clustered-filesystem/README.md#recover-a-killed-linux-fuse-writer),
+it released the exact grant and let a successor read the committed edit
+after all three voters restarted. It refused a live owner, unavailable
+quorum, or a wrong or damaged binding. No edit was replayed. A cut before
+the record becomes durable can still strand an unused grant. This does
+not recover guest, card, or native kernel attachments.
 
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.

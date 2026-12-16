@@ -2881,6 +2881,38 @@ path, Linux channel shutdown, or media persistence.
 | Candidate CLI | `88ccaa00db9542e34bd76b4ce7acbc4907630ca0eb52185ddc796fe2a19d896a` |
 | Linux matrix | `34838b2c20d33566a5aae8ba876c82f9cf9e47f4abe20e4f8cd68fffd71b9083` |
 
+#### Recover a killed Linux FUSE writer
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --overwrite --reply-cut abandon --crash-pending-mount
+```
+
+The fixture syncs an overwrite, loses the reply to a second committed
+overwrite, and checks that recovery refuses the still-live holder. It
+kills the holder with `SIGKILL`, verifies that the attached mount returns
+`ENOTCONN`, and unmounts it separately. With the voters stopped, recovery
+cannot commit recall or create a checkpoint. After all three voters
+restart, recovery rejects the wrong grant, wrong seed, and a damaged
+binding. The old command without `--stopped-fuse` still refuses without
+a drain checkpoint.
+
+On VM 104 (Linux `7.0.0-44-generic`), the committed edit was at index 6
+and the exact release at index 9. Recovery kept the edit history and
+member bytes unchanged. A retry returned the same release index; the
+successor mounted and read the exact bytes. Existing drained-receipt
+replay, normal mount and handback, live repair on signal, and the
+unprivileged FUSE helper paths also passed. This is a holder and voter
+process-cut test, not a power-loss test. The Rocq model checks that a
+late edit cannot modify the root after committed recall; Linux channel
+ownership, the state-file lock and sync, TLS, and Raft are separate
+implementation boundaries.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `6be32d401cb699f8b4e56cbae37a92e31291972f7943798caa1962df148c218f` |
+| Linux matrix | `550a53ad28ce0317a070214bc0d1e2b943e92f5cd83b2af12cf9b8490ae91a5b` |
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:

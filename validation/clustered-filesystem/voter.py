@@ -301,6 +301,8 @@ def main():
                    help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--signal-stop', action='store_true',
                    help='send SIGTERM to an attached holder instead of unmounting it')
+    p.add_argument('--crash-pending-mount', action='store_true',
+                   help='kill the FUSE writer with a lost edit reply; recover after all voters restart')
     p.add_argument('--move-pending-mount', action='store_true',
                    help='move the mount parent before stopping with an unresolved overwrite')
     p.add_argument('--stop-after-canceled-receive', action='store_true',
@@ -563,6 +565,8 @@ def main():
                              or args.reply_cut not in (None, 'stop', 'abandon')
                              or (args.reply_cut is None and (args.overwrite or args.resize or args.rename_preflight))):
         p.error('--signal-stop requires a separate --mounted run or --mounted --reply-cut stop/abandon')
+    if args.crash_pending_mount and not (args.overwrite and args.reply_cut == 'abandon' and not args.signal_stop):
+        p.error('--crash-pending-mount needs --mounted --overwrite --reply-cut abandon')
     if args.move_pending_mount and not (args.overwrite and args.signal_stop and args.reply_cut == 'abandon'):
         p.error('--move-pending-mount needs --mounted --overwrite --signal-stop --reply-cut abandon')
     if args.stop_during_edit and (not args.mounted or args.signal_stop or waiter or cut_leader
@@ -4228,6 +4232,77 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                         'committed mutation was not published by all members')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 check_size_warning(log)
+                if args.crash_pending_mount:
+                    recover = ['cluster', 'filesystem-recover-return', '--grant', '1',
+                               '--stopped-fuse', *holder_options(1)]
+                    def refusal(command, code, message):
+                        result = lab.run(*command, check=False)
+                        require(result.returncode == code and not result.stdout and message in result.stderr,
+                                f'wrong recovery refusal: {result.returncode} {result.stderr!r}')
+                    refusal(recover, 1, b'needs exclusive custody')
+                    for s in SLOTS:
+                        check_retry_commands(journal(s), commands)
+                    old_mount = mount_identity(mount)
+                    opened.close()
+                    directory.close()
+                    client.kill()
+                    require(client.wait(timeout=10) == -signal.SIGKILL, 'holder did not die by SIGKILL')
+                    require_disconnected(mount, old_mount)
+                    original_state = args.work / 'holder-1'
+                    require(not list(original_state.glob('*.returned')), 'killed writer left a drain checkpoint')
+                    sp.run(['umount', mount], timeout=10, check=True)
+                    stop()
+                    refusal(recover, 2, b'recall unconfirmed')
+                    require(not list(original_state.glob('*.returned')), 'no quorum still produced a checkpoint')
+                    for s in SLOTS:
+                        start('crashed-holder-cold', s)
+                    wait_for(lambda: ready(0), 'no fresh majority after holder and voter loss')
+                    # The existing drained-return path cannot mint a drain.
+                    refusal([arg for arg in recover if arg != '--stopped-fuse'],
+                            1, b'no valid checkpoint for grant 1')
+                    wrong_grant = recover.copy()
+                    wrong_grant[wrong_grant.index('--grant') + 1] = '2'
+                    refusal(wrong_grant, 1, b'invalid Linux FUSE writer binding')
+                    wrong_seed = recover.copy()
+                    wrong_seed[wrong_seed.index('--root') + 1] = '01' * 32
+                    refusal(wrong_seed, 1, b'invalid Linux FUSE writer binding')
+                    arm, = original_state.glob('*.linux-fuse-writer')
+                    raw = arm.read_bytes()
+                    try:
+                        arm.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+                        refusal(recover, 1, b'invalid Linux FUSE writer binding')
+                    finally:
+                        arm.write_bytes(raw)
+                    for s in SLOTS:
+                        check_retry_commands(journal(s), commands)
+                    result = lab.run(*recover)
+                    returned = re.fullmatch(rb'return confirmed: holder [a-f0-9]+ incarnation 1 grant 1 '
+                                            rb'committed at index ([0-9]+) \(voter [123]\)\n', result.stdout)
+                    require(returned is not None, f'missing exact recovery receipt: {result.stdout!r}')
+                    release_index = int(returned[1])
+                    def release_settled():
+                        return all(boundary(s)['committed']['index'] >= release_index for s in SLOTS)
+                    wait_for(release_settled, 'recovered release did not settle')
+                    rows = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+                    old_owner = bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1)
+                    require(rows[:-2] == commands and rows[-1][1] == release_index
+                            and [p[:6] for _, _, p in rows[-2:]] == [b'TDLG\x01\x05', b'TDLG\x01\x06']
+                            and all(p[48:80] == old_owner for _, _, p in rows[-2:]),
+                            'crash recovery changed edit history or returned a different grant')
+                    for s in SLOTS:
+                        check_retry_commands(journal(s), rows)
+                        require(fingerprint(seeded[s][1][0]) == fingerprints[s], 'recovery rewrote a member')
+                    replay = lab.run(*recover)
+                    require(f'committed at index {release_index} '.encode() in replay.stdout,
+                            f'crash recovery did not replay the exact release: {replay.stdout!r}')
+                    successor, holder2, log2 = start_mount(2)
+                    mounted.append((successor, holder2, log2))
+                    require((successor / dest).read_bytes() == expected, 'successor did not read the committed edit')
+                    sp.run(['umount', successor], timeout=10, check=True)
+                    require(holder2.wait(timeout=15) == 0, f'successor handback failed: {log2.read_text()}')
+                    print(f'killed writer: original receipt absent; saved edit {index}; returned grant 1 at '
+                          f'{release_index}; successor read exact bytes; unsafe recovery refused', flush=True)
+                    return
                 if args.reply_cut in ('stop', 'abandon'):
                     opened.close()
                     directory.close()
