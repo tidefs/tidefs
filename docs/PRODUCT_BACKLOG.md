@@ -36892,6 +36892,14 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — session b851, retry a refused unmount in the raw-loop lifecycle gate.**
+`validation/loop-lifecycle-overlap/run.py` stopped before the adjacent
+replacement on installed `86a8e9fb4` when the live owner refused unmount
+before detach. The unchanged rerun passed. Retry only the explicit
+structured pre-detach refusal while the original mount remains in place;
+keep other failures and lifecycle assertions strict. The separate busy
+unmount gate still requires the live owner to refuse before detach.
+
 **Taken — session b851, foreground reads during local mirror rebuild.**
 The installed `220dd99e4` bundle reproduces a copy-long read stall. The
 [foreground fixture](../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
