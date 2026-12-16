@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
 import errno
+import fcntl
 import hashlib
 import mmap
 import os
@@ -17,8 +18,11 @@ import time
 bin_dir, scratch = map(Path, sys.argv[1:3])
 write_workers, read_workers = map(int, sys.argv[3:5])
 assert len(sys.argv) in (5, 6)
-prefix = sys.argv[5:] == ['prefix']
+saturation = sys.argv[5:] == ['saturation']
+custody = sys.argv[5:] == ['queued-custody']
+prefix = saturation or custody or sys.argv[5:] == ['prefix']
 assert prefix or len(sys.argv) == 5
+assert not (saturation or custody) or (write_workers, read_workers) == (1, 2)
 assert (write_workers, read_workers) in (((1, 2), (2, 1), (2, 2)) if prefix else ((1, 0), (2, 1), (2, 2)))
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -65,7 +69,7 @@ class Pool:
         self.mountpoint.mkdir()
         image = self.root / 'member'
         with image.open('xb') as f:
-            os.posix_fallocate(f.fileno(), 0, 512 << 20)
+            os.posix_fallocate(f.fileno(), 0, (96 if saturation else 512) << 20)
             os.fsync(f.fileno())
         self.disk = Path(command('losetup', '--find', '--show', image))
         dev = self.disk.stat().st_rdev
@@ -93,12 +97,16 @@ class Pool:
             assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
             time.sleep(.15)
 
-    def mount(self, endpoint=None):
-        args = [cli, 'pool', 'import', self.name, '--foreground', '--devices', self.disk,
+    def import_args(self):
+        return [cli, 'pool', 'import', self.name, '--foreground', '--devices', self.disk,
                 '--mountpoint', self.mountpoint, '-o', 'noatime']
+
+    def mount(self, endpoint=None, *, read_only=True):
+        args = self.import_args()
         env = os.environ.copy()
         if endpoint is None:
-            args.append('--read-only')
+            if read_only:
+                args.append('--read-only')
         else:
             env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint),
                        TIDEFS_EXPERIMENT_PARK_SELECTOR='1', TIDEFS_EXPERIMENT_HOST_READ=str(endpoint))
@@ -308,17 +316,151 @@ def verify_shared_prefix(a, b, writer, reader, trace, group):
     assert (appends[0][0][3] == appends[1][0][3]) == (write_workers == 1)
 
 
+def sync_error(future):
+    try:
+        future.result(timeout=3)
+    except OSError as error:
+        return error.errno
+    raise AssertionError('expected fsync refusal')
+
+
+def start_held_prefix(pool, group):
+    future = group.submit(os.fsync, pool.write_fd)
+    until(lambda: pool.beacon_write.is_file() or future.done())
+    assert pool.beacon_write.is_file(), future.result()
+    assert pool.choices()[:2] == pool.previous[:2]
+    return future
+
+
+def verify_queued_custody(a, b, writer, trace, group):
+    sync_a = start_held_prefix(a, group)
+    sync_b = group.submit(os.fsync, b.write_fd)
+    until(lambda: sync_b.done() or live_posts(b.owner))
+    assert not sync_b.done() and b.choices() == b.previous and not events(trace, 'P', 'B')
+    line, = (line for line in (b.root / 'live.log').read_text().splitlines() if 'pool uuid:' in line)
+    claim = Path('/run/tidefs/import') / line.split()[-1]
+    with claim.open('rb') as exact_claim:
+        def available():
+            try:
+                fcntl.flock(exact_claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(exact_claim, fcntl.LOCK_UN)
+            return True
+
+        stop(b.owner)
+        assert b.owner.returncode == -9 and not b.beacon_write.exists()
+        assert not available() and b.choices() == b.previous
+        replacement = b.root / 'replacement'
+        replacement.mkdir()
+        args = [cli, 'pool', 'import', b.name, '--foreground', '--devices', b.disk,
+                '--mountpoint', replacement, '-o', 'noatime', '--read-only']
+        start = time.monotonic()
+        attempt = sp.run(args, capture_output=True, text=True, timeout=8)
+        assert attempt.returncode and 'still has delegated member I/O in flight' in attempt.stderr, attempt.stderr
+        assert not mounted(replacement) and not available() and b.choices() == b.previous
+        print(f'dead queued owner B retained exact import custody; replacement refused in {time.monotonic() - start:.3f}s', flush=True)
+        a.release_write.touch(exist_ok=False)
+        until(b.beacon_write.is_file, timeout=12)
+        assert b.choices()[:2] == b.previous[:2] and b.choices()[2] != b.previous[2]
+        assert all(int(row[2]) == writer.pid for row in events(trace, 'P', 'B'))
+        assert not available()
+        b.release_write.touch(exist_ok=False)
+        until(available, timeout=12)
+        print('queued B prefix became terminal and released its exact import claim', flush=True)
+
+    try:
+        sync_a.result(timeout=10)
+    except OSError as error:
+        assert error.errno == errno.EIO and a.choices()[:2] == a.previous[:2]
+        a.cleanup()
+        a_should_recover = a.before
+    else:
+        a.seal()
+        a.export()
+        a_should_recover = a.dirty
+    assert writer.poll() is None and not events(trace, 'W', 'B')
+    b.cleanup()
+    assert sync_error(sync_b) in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
+    verify_cold(a, a_should_recover, stopped=a_should_recover == a.before)
+    verify_cold(b, b.before, stopped=True)
+    print('exact cold files and snapshots after queued owner death', flush=True)
+
+
+def verify_cold(pool, body, *, stopped=False):
+    pool.mount()
+    assert sorted(p.name for p in pool.mountpoint.iterdir()) == ['committed', 'dirty']
+    assert (pool.mountpoint / 'committed').read_bytes() == pool.clean
+    assert (pool.mountpoint / 'dirty').read_bytes() == body
+    pool.export()
+    if stopped:
+        # Read-only recovery preserves the ACTIVE labels. Reopen normally
+        # and export before using the offline snapshot inspector.
+        pool.mount(read_only=False)
+        assert (pool.mountpoint / 'dirty').read_bytes() == body
+        assert (pool.mountpoint / 'committed').read_bytes() == pool.clean
+        pool.export()
+    pool.verify_snapshot()
+
+
+def verify_write_saturation(pools, writer, reader, trace, group):
+    a, b = pools[:2]
+    sync_a = start_held_prefix(a, group)
+    attempts = {}
+    for pool in pools[1:]:
+        future = group.submit(os.fsync, pool.write_fd)
+        until(lambda: future.done() or live_posts(pool.owner))
+        assert pool.choices() == pool.previous
+        if future.done():
+            refused = pool
+            failure = sync_error(future)
+            break
+        attempts[pool] = future
+    else:
+        raise AssertionError('no refusal observed with one blocked worker and ten other mounted Pools')
+    assert len(attempts) == 9 and refused is pools[-1] and failure == errno.EIO
+    assert not live_posts(refused.owner) and not sync_a.done()
+    print(f'WRITE saturation: 1 running, {len(attempts)} queued, {refused.slot} fsync errno={failure}', flush=True)
+
+    b.check_page(group.submit(b.read_page))
+    rows = events(trace, 'R', 'B')
+    assert [row[5:7] for row in rows] == [['96', '96'], ['4096', '4096']], rows
+    assert all(int(row[2]) == reader.pid for row in rows)
+    assert not sync_a.done() and not any(f.done() for f in attempts.values())
+    print('host READ returned exact disjoint bytes while WRITE was full', flush=True)
+
+    a.release_write.touch(exist_ok=False)
+    until(b.beacon_write.is_file)
+    b.release_write.touch(exist_ok=False)
+    for pool, future in [(a, sync_a), *attempts.items()]:
+        future.result(timeout=10)
+        pool.seal()
+    assert writer.poll() is None and refused.choices() == refused.previous
+    assert sync_error(group.submit(os.fsync, refused.write_fd)) == errno.EIO
+    assert refused.choices() == refused.previous
+    print(f'{refused.slot} retry after the queue drained: EIO, no selection', flush=True)
+    refused.cleanup()
+    for pool in pools:
+        if pool is not refused:
+            pool.export()
+        verify_cold(pool, pool.before if pool is refused else pool.dirty, stopped=pool is refused)
+    print(f'exact cold files and snapshots for all {len(pools)} Pools', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.ExitStack() as lifetime:
     root = Path(area)
-    a = Pool(root, 'A', lifetime)
-    lifetime.callback(a.cleanup)
-    b = Pool(root, 'B', lifetime)
-    lifetime.callback(b.cleanup)
+    pools = []
+    for slot in 'ABCDEFGHIJK' if saturation else 'AB':
+        pool = Pool(root, slot, lifetime)
+        lifetime.callback(pool.cleanup)
+        pools.append(pool)
+    a, b = pools[:2]
     endpoint = root / 'service'
     endpoint.mkdir(mode=0o700)
     arm = root / 'arm'
     trace = root / 'transfers'
     env = dict(os.environ, LD_PRELOAD=str(bin_dir / 'hold.so'),
+               TIDEFS_TEST_COHORT_HOLD_LOOPS='4500' if custody else '1200' if saturation else '800',
                TIDEFS_TEST_COHORT_A=str(a.disk), TIDEFS_TEST_COHORT_B=str(b.disk),
                TIDEFS_TEST_COHORT_TRACE=str(trace), TIDEFS_TEST_COHORT_ARM=str(arm),
                TIDEFS_TEST_COHORT_A_WRITE=str(a.beacon_write), TIDEFS_TEST_COHORT_B_WRITE=str(b.beacon_write),
@@ -335,13 +477,15 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         lifetime.callback(stop, reader)
         until(lambda: (endpoint / 'read').is_socket())
     try:
-        for pool in (a, b):
+        for pool in pools:
             pool.mount(endpoint)
             pool.seed()
+        for pool in pools:
             pool.open_edit()
         if prefix:
-            for pool in (a, b):
+            for pool in pools:
                 pool.stage_edit()
+            for pool in (a, b):
                 pool.open_read()
                 pool.warm_read()
         if prefix:
@@ -351,11 +495,17 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         assert a.owner.pid != b.owner.pid and a.disk.stat().st_rdev != b.disk.stat().st_rdev
         print(f'owners A={a.owner.pid} B={b.owner.pid}; shared WRITE={writer.pid}/{write_workers}; '
               f'READ={reader.pid if reader else "off"}/{read_workers}', flush=True)
-        for pool in (a, b):
+        for pool in pools:
             until(lambda: not live_posts(pool.owner))
-        group = ThreadPoolExecutor(max_workers=4)
+        group = ThreadPoolExecutor(max_workers=len(pools) + 2)
         try:
             arm.touch(exist_ok=False)
+            if saturation:
+                verify_write_saturation(pools, writer, reader, trace, group)
+                sys.exit(0)
+            if custody:
+                verify_queued_custody(a, b, writer, trace, group)
+                sys.exit(0)
             if prefix:
                 verify_shared_prefix(a, b, writer, reader, trace, group)
             else:
@@ -446,8 +596,8 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
             for pool in (a, b):
                 pool.verify_snapshot()
         print('both Pools recovered their own exact namespace and file bytes' + (' and retained snapshots' if prefix else ''), flush=True)
-    except BaseException:
-        for pool in (a, b):
+    except Exception:
+        for pool in pools:
             for log in pool.root.glob('*.log'):
                 print(f'{pool.slot} {log.name}:\n{log.read_text()}', file=sys.stderr)
         raise

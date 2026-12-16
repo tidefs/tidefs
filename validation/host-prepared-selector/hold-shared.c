@@ -28,7 +28,10 @@ static void hold(const char *ready_key, const char *release_key)
     const char *ready = getenv(ready_key), *release = getenv(release_key);
     int marker = ready ? open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : -1;
     if (marker < 0 || !release || close(marker)) _exit(191);
-    for (int i = 0; i < 800; i++) {
+    const char *limit = getenv("TIDEFS_TEST_COHORT_HOLD_LOOPS");
+    const int loops = limit ? atoi(limit) : 800;
+    if (loops < 1 || loops > 6000) _exit(190);
+    for (int i = 0; i < loops; i++) {
         if (!access(release, F_OK)) return;
         usleep(10000);
     }
