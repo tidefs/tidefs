@@ -15,14 +15,15 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert arm in ('t128', 't16', 't4', 'z128', 'manifest', 'pages', 'reuse', 'zlocal') and 1 <= count <= 16
-locality = arm in ('manifest', 'pages', 'reuse', 'zlocal')
+assert arm in ('t128', 't16', 't4', 'z128', 'manifest', 'pages', 'reuse', 'zlocal', 'buffered-control', 'buffered-pages', 'zbuffered') and 1 <= count <= 16
+locality = arm in ('manifest', 'pages', 'reuse', 'zlocal', 'buffered-control', 'buffered-pages', 'zbuffered')
 assert not locality or count >= 2
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not any(k.startswith(('TIDEFS_TEST_', 'TIDEFS_QA_', 'TIDEFS_EXPERIMENT_')) for k in os.environ)
 cli = bins / 'tidefsctl'
-zfs = arm in ('z128', 'zlocal')
+zfs = arm in ('z128', 'zlocal', 'zbuffered')
+buffered = arm in ('buffered-control', 'buffered-pages', 'zbuffered')
 page_size = 4096
 size = 256 << 10
 chunk_size = size // 2
@@ -124,8 +125,10 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             argv += ['--read-only']
         if hosted:
             child_env.update(TIDEFS_EXPERIMENT_HOST_READ=str(endpoint), TIDEFS_EXPERIMENT_HOST_READ_MANIFEST='1')
-            if arm == 'pages':
+            if arm in ('pages', 'buffered-pages'):
                 child_env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
+            if arm == 'buffered-pages':
+                child_env['TIDEFS_EXPERIMENT_HOST_BUFFERED_READ'] = '1'
             elif arm == 'reuse':
                 child_env['TIDEFS_EXPERIMENT_HOST_READ_PAGE_REUSE'] = '1'
         with log.open('ab') as out:
@@ -232,13 +235,19 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             steal = guest_steal_ticks()
             cpu = user_cpu()
             begin = start_phase()
+            discards = []
             for offset in order:
+                if buffered:
+                    start = time.monotonic_ns()
+                    os.posix_fadvise(fd, offset, page_size, os.POSIX_FADV_DONTNEED)
+                    discards.append(time.monotonic_ns() - start)
                 start = time.monotonic_ns()
                 n = os.preadv(fd, (page,), offset)
                 timing.append(time.monotonic_ns() - start)
                 assert n == page_size and page[:] == expected[offset:offset+page_size], offset
             measured = phase(begin)
             return dict(**measured, samples=len(timing), median_p95_ns=median_p95(timing),
+                        discard_median_p95_ns=median_p95(discards) if discards else None,
                         process_cpu_s={key: t - cpu[key] for key, t in user_cpu().items()},
                         guest_steal_ticks=guest_steal_ticks() - steal)
 
@@ -258,8 +267,12 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                 profiles.reverse()
             for i, (label, order) in enumerate(profiles):
                 path = f'f{i:03}'
-                fd = os.open(mountpoint / path, os.O_RDONLY | os.O_DIRECT)
+                start = time.monotonic_ns()
+                fd = os.open(mountpoint / path, os.O_RDONLY | (0 if buffered else os.O_DIRECT))
+                reads[label + '_open_ns'] = time.monotonic_ns() - start
                 try:
+                    if buffered:
+                        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
                     with mmap.mmap(-1, page_size) as page:
                         # Isolate mount/manifest setup from the repeated stream.
                         reads[label + '_first'] = read_pages(fd, page, order[:1], second[path])
