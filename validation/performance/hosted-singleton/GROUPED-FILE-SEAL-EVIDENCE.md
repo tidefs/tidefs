@@ -37,10 +37,9 @@ other files. The cut was a process loss, not a power cut.
 
 Four traced runs per arm establish fewer repeated checks, not a latency
 improvement. The ranges overlap, and timing for the earlier 12-file
-pair also varied. Keep the runtime off `master`. Compare uninstrumented
-commits and sustained throughput against the unchanged path and matched
-OpenZFS. This work does not route any request through a shared host lane
-or address serial file closes.
+pair also varied. The uninstrumented comparison below did not show a
+benefit. This work does not route requests through a shared host lane or
+address serial file closes.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -80,3 +79,44 @@ carrier. It does not cover persistent media damage or a power cut.
 | CLI and fixture manifest | `873a38da326c56187ed01964362732fb1dc4a392cf627aa904c7e069af6b2a89` |
 | Mounted fault matrix | `5384673e58e4a7322c1f7df333a04f4487e83049d372d3de79940af34e0b35de` |
 | Guest kernel | Linux `7.0.0-44-generic` |
+
+
+## Compare uninstrumented write and sync waves
+
+The candidate did not clear the performance gate. On the same Linux guest,
+three interleaved runs per arm used fresh 512 MiB loop members on the same
+scratch filesystem. Each run precreated and synced 576 empty files. The
+timed phase wrote 12 waves of 48 files at 16 KiB per file. The runner kept
+all 48 handles open, synced each file in order, closed the handles, and
+synced the directory after the last wave. It checked the names and all
+9 MiB after clean export and read-only reopen in all nine runs.
+
+Both TideFS CLI builds used the same locked release profile. The candidate
+adds only the grouped evidence patch and its raw regression. OpenZFS used
+4 KiB sectors, 128 KiB records, `sync=standard`, and BLAKE3 checksums. All
+arms disabled atime, compression, and deduplication for this test.
+
+| Arm | Write through directory sync, median (s) | Range (s) | First file sync per wave, median of run medians (ms) | Export median (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged TideFS | 3.63 | 3.44–8.25 | 106.0 | 0.178 |
+| Group evidence | 5.94 | 4.53–6.59 | 249.9 | 0.136 |
+| OpenZFS | 7.95 | 7.66–9.82 | 7.0 | 0.406 |
+
+The run times varied. The candidate saved checks in the traced fixture,
+but the uninstrumented comparison showed no repeatable speedup. The
+TideFS first sync can commit grouped buffers; OpenZFS does not need to
+pay the same work at that point. The whole wave still syncs each file on
+both systems. A shorter full batch on this fixture does not establish
+OpenZFS parity for sync latency, sustained writes, or other media.
+Keep the patch off `master`. Attribute the first-sync wait to the ordered
+commit phases before spending more work on this verification cache.
+
+| Evidence | Revision, version, or SHA-256 |
+| --- | --- |
+| Unchanged TideFS | `1062ccb312efefd36f4ae8b1b7f10320ca1f3cd9` |
+| Candidate | `a51eb41b203cf94fa342fc98bbaf703e9c29ab65` |
+| Matched fixture | `fad1723adb7ed18f95cebb53f75d9bc1127727dd` |
+| CLI and fixture manifest | `78f17c15ee5a61f6fa335bfed90c51c6ec5ae3f184146bb408e0d7ffa5876547` |
+| Nine-run series | `bb65d27f288c88f4f053d642239f348afda84c7f2d239eb4c323bf1cb4026979` |
+| Guest kernel | Linux `7.0.0-44-generic` |
+| OpenZFS user tools / kernel module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |

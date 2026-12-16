@@ -21633,19 +21633,15 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, uninstrumented grouped file seal comparison.**
-Compare the existing pinned candidate, its unchanged control and
-OpenZFS with explicit per-file syncs on matched disposable media.
-This claim covers validation only.
-
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
-reused the Pool seal for 47 additional chunks per 48-file commit. All
-eight process cuts after successful file sync recovered exact bytes.
-In a separate mounted fault pair, bad grouped leaf readback returned
-`EIO`, fenced later mutations, and preserved all three selector records
-and the exact predecessor. Keep the candidate off `master`: sync timings
-overlapped, and there is no uninstrumented matched OpenZFS result.
+reused the Pool seal for 47 additional chunks per 48-file commit. The
+fault test preserved all three selector records and the exact predecessor.
+In the uninstrumented comparison, the candidate took 5.94 s versus 3.63 s
+for unchanged TideFS to write and sync 576 files. OpenZFS took 7.95 s
+for the whole batch but returned the first sync in each wave much sooner.
+All nine runs reopened byte-exact. Keep the candidate off `master` and
+prioritize the work on the ordered commit path that holds up the first sync.
 
 **Where the small-file placement batch spends time.** On a QA-only build
 from `d688dc0d`, every 67th eligible one-member data batch timed placement,
