@@ -36813,12 +36813,26 @@ After the userspace runs, test the exact installed kernel and its native VFS
 and block modules for lost replies, minority fences and stable handback.
 This does not claim standalone clustered ublk or physical independence.
 
-**Taken — session b851, clustered userspace carrier recovery on `1e5f9d063`.**
-Repeat the local release candidate's signed install into an empty store and
-run clustered FUSE, virtiofs and vhost-user-blk with host ublk handback.
-Check lost committed replies, minority refusal and exact successor readback.
-This slice excludes standalone clustered ublk, native carriers, physical
-fencing and performance.
+**Eight clustered userspace rows passed on `1e5f9d063`.** Each carrier
+used the QA-signed bundle from an empty disconnected store. Mounted FUSE
+lost its second committed reply when the leader VM was killed on the same
+TLS connection. The three reopened members verified exactly two edits and
+returned the grant. A minority rejected reads, writes and both barriers.
+The virtiofs guest passed attach, retry and recall. When a committed reply
+was lost and the guest stopped, voters refused a new writer rather than
+reusing its unresolved grant.
+
+The vhost-user-blk guest lost a committed reply when a separate voter VM
+was killed. After retry, host ublk read both guest blocks and the hole,
+synced a third direct write and returned ownership. A fresh guest verified
+all three blocks and the hole. In a separate minority run, a guest write
+returned `EIO` and the healed majority retained the faulted grant.
+
+Evidence is under `m7-b851-offline-producer.KnyERm/m5-userspace`;
+`results.sha256` SHA-256:
+`3332ca0f62750e93871f37304c0804e04ecfff85f8ee617f7942397f5980594f`.
+The voter VMs share one physical host. These checks do not qualify
+standalone clustered ublk, physical fencing or performance.
 
 The clustered native block and VFS histories ran against the same
 QA-signed `d265928c6` runtime as the host and guest runs. Both lanes
