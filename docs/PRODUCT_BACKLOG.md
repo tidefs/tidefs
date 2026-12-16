@@ -37438,6 +37438,13 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
+**Taken — session b851, installed recovery after the native directory change.**
+Build the CLI and both native modules from one `master` tree, authenticate
+and install the package in an empty disconnected store, then run the
+installed FUSE/ublk crash and native handoff gates and the existing emulated
+NVMe cold-boot rehearsal. This does not claim the physical cut or change
+format, fencing, or the timed carrier workloads.
+
 **Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
 accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`
 bundle after rejecting the eight negative controls. The installed binaries
