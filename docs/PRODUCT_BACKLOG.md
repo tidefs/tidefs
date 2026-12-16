@@ -7091,6 +7091,11 @@ kept the detached root and queue, and the same-named replacement retained
 its exact bytes. Private commits `70a4c3310d` and `76bd757555` cover the fix
 and regression. Production reclaim and Store placement are unchanged.
 
+**Taken — snajpagent a013, check the receipt frontier at detached completion.**
+On the private singleton, test whether clearing detached custody with an
+empty pending index can revive live, previously settled receipts on reopen.
+Keep production publication and append geometry unchanged.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
