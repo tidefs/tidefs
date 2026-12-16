@@ -1555,6 +1555,20 @@ both KVM mirror-rebuild cuts: before publishing the replacement and after
 sealing a receipt prefix. Recovery selected the same replacement GUID and
 verified the retained bytes. These runs did not use an FPGA board.
 
+The same package passed the FUSE and ublk owner-loss, native block recovery,
+and native VFS histories, plus all six disposable loop-device lifecycle
+histories. All seven guest histories passed with cold host readback: arm64
+virtiofs named write, in-flight reset and pinned-worker replacement; and
+x86-64 vhost-user-blk named write, in-flight reset, barrier failure and
+selector failure.
+
+The packaged Linux kernel and a physical-test initramfs were staged and
+checked against the offline installation. To run the four physical boots,
+follow [the bench procedure](../power-cut/PHYSICAL.md). Staging did not
+touch a physical test device. The test still needs an approved scratch
+NVMe, an independent console recorder, and a controller that can cut power
+to the test machine and device.
+
 | Evidence | SHA-256 |
 | --- | --- |
 | `bundle/manifest` | `cafa43e6215a21ef33e22c0f92fa47e45fb3b9073fa5be697b8823b826a65276` |
@@ -1564,6 +1578,10 @@ verified the retained bytes. These runs did not use an FPGA board.
 | `recovery/checks.sha256` | `ea945834ccb373f0b95371888ce9be538cbfeeec713953f8a27fda4c769d5235` |
 | `correspondence/checks.sha256` | `878d2a3dd3db7569e9f479f691145f9176cdaffeab637b15669019d46846c06b` |
 | `mirror-rebuild/checks.sha256` | `5103717fd3671f85f8c8f46e6c5be4a2be3d172d5a0508cb5e92ca1144c2d641` |
+| `host-retry/checks.sha256` | `24a020f5f3bac73757526f86949fbea7393f95a20976778fba489d79ec0dda48` |
+| `device-lifecycle/checks.sha256` | `8bb5304f1caa97971a7d13d321802c8adad160028ffd7e2c46cfbdf1d2022255` |
+| `m4-guests/checks.sha256` | `e0b0d8f06e0cdbbf014d960956a194fcd31c1909311ed951c0652cff3faa87be` |
+| `physical-boot-stage/checks.sha256` (staging only) | `9d94b0e3e25829d58ed5372a6ede4b974aa1fb3a37c82562b3cbfac625f5e312` |
 
 The bundle and verifier are on the VM102 QA archive volume described above,
 under `exact-candidate-8152fcb.j99uoP`. No QA private key is in the archive.
