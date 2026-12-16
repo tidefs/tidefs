@@ -513,7 +513,15 @@ fn load_filesystem_feature_access(
     operation: &'static str,
 ) -> Result<(FeatureFlags, bool)> {
     let roots_key = FilesystemObjectKeyspace::new(dataset).feature_flags_roots();
-    let flags = match read_feature_flags_root_record(pool, roots_key)? {
+    check_filesystem_feature_access(pool, read_feature_flags_root_record(pool, roots_key)?, operation)
+}
+
+fn check_filesystem_feature_access(
+    pool: &Pool,
+    roots: Option<tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1>,
+    operation: &'static str,
+) -> Result<(FeatureFlags, bool)> {
+    let flags = match roots {
         Some(roots) if !roots.is_empty() => {
             FeatureFlags::load(pool, &roots).map_err(map_feature_flags_load_error)?
         }
@@ -861,8 +869,13 @@ pub fn check_detached_filesystem_destroy(
             reason: "filesystem destroy requires an active filesystem",
         });
     }
-    let (_, feature_read_only) =
-        load_filesystem_feature_access(runtime.pool(), dataset_id, "destroy filesystem")?;
+    let keys = FilesystemObjectKeyspace::new(dataset_id);
+    let pool = runtime.pool();
+    // Serving reads can return None when a selected placement is unreadable.
+    // Only the strict read can establish absence before removing the dataset.
+    let feature_roots = pool.get_with_current_receipt(DeviceIoClass::Data, keys.feature_flags_roots())?;
+    let feature_roots = feature_roots.as_ref().map(|(bytes, _)| decode_feature_flags_root_record(bytes)).transpose()?;
+    let (_, feature_read_only) = check_filesystem_feature_access(pool, feature_roots, "destroy filesystem")?;
     if feature_read_only {
         return Err(FileSystemError::Unsupported {
             operation: "destroy filesystem",
@@ -883,8 +896,6 @@ pub fn check_detached_filesystem_destroy(
     }
     let has_zero_link_inode = state.inodes.values().any(|inode| inode.nlink == 0);
     drop(state);
-    let keys = FilesystemObjectKeyspace::new(dataset_id);
-    let pool = runtime.pool();
     let raw = pool.raw_primary_store();
     let orphan = keys.orphan_index();
     let dataset = *dataset_id.as_bytes();

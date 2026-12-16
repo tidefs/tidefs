@@ -59,6 +59,24 @@ Proof.
     intuition discriminate.
 Qed.
 
+(* A verified absent pointer supplies the empty feature set. An unreadable
+   pointer supplies no access decision, even if a serving read can fall back. *)
+Inductive FeaturePointerObservation :=
+| FeaturePointerAbsent
+| FeaturePointerUnreadable
+| FeaturePointerChecked (writable : bool).
+
+Definition destroy_feature_access pointer :=
+  match pointer with
+  | FeaturePointerAbsent => Some true
+  | FeaturePointerUnreadable => None
+  | FeaturePointerChecked writable => Some writable
+  end.
+
+Theorem unreadable_feature_pointer_never_admits_destroy :
+  admits_destroy_feature_access (destroy_feature_access FeaturePointerUnreadable) = false.
+Proof. reflexivity. Qed.
+
 (* A mounted owner supplies the exclusive claim, not authentication for a
    different detached filesystem selected through the shared catalog. *)
 Theorem live_owner_still_requires_detached_authentication quiet leaf admitted recovered :
