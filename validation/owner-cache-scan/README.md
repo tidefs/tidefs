@@ -755,6 +755,52 @@ that control. These timings do not establish an effect on foreground
 reads or qualify a read-speed improvement. The observed status rates
 were about 1 to 3 calls per second, not a sustained 10 calls per second.
 
+### Compare cache-only polling at full owner-cache occupancy
+
+Run `python3 -B validation/owner-cache-scan/dense_status_poll.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). Set the soft file
+descriptor limit to at least 4,096. Allow time for setup and reimport:
+each complete four-round run took about 10 minutes on the test guest.
+
+Two writable Pools retain 32 and 1,024 whole files of 8 KiB. Each arm
+reads the same 32 hot files through held descriptors after advising
+Linux to drop their clean pages. Rotate the Pools and alternate polling
+order across four rounds. The poller launches one cache-only CLI at a
+time, aiming for 100 ms between starts but waiting for slower replies.
+The control does not poll during the read batch.
+
+Two complete runs on Linux `7.0.0-44-generic` with the release runtime
+from `tidefs/tidefs@29868f8430` checked 24,576 exact owner-cache hits and
+2,112 files after fresh read-only import. The cache charges stayed at
+265,040 and 8,480,784 bytes. No measured batch missed, filled, evicted,
+or invalidated an entry. One earlier attempt reached its harness time
+limit and does not contribute to these results.
+
+The table gives medians across the four rounds of each run and counts
+status calls that overlapped the timed batch. Read p95 measures `pread`;
+throughput includes discard advice and byte checks. Status time includes
+CLI startup, so it does not measure hold time for the cache lock.
+
+| Run | Resident files | Polling | Reads/s | Read p95 (ms) | Complete / busy / partial |
+| --- | ---: | --- | ---: | ---: | ---: |
+| First | 32 | Off | 258.0 | 11.152 | — |
+| First | 32 | On | 537.9 | 6.708 | 25 / 0 / 0 |
+| First | 1,024 | Off | 264.8 | 10.198 | — |
+| First | 1,024 | On | 398.0 | 6.588 | 32 / 0 / 0 |
+| Repeat | 32 | Off | 184.4 | 17.705 | — |
+| Repeat | 32 | On | 271.0 | 9.128 | 28 / 0 / 3 |
+| Repeat | 1,024 | Off | 199.7 | 15.649 | — |
+| Repeat | 1,024 | On | 222.8 | 12.365 | 33 / 0 / 1 |
+
+At full occupancy, 65 of 66 overlapping status calls returned complete
+samples; the other marked its sample partial. No call returned busy.
+Polling coincided with higher median throughput in both runs. Guest
+CPU steal ranged from 36.5% to 49.5%, and the poller did not sustain
+10 calls per second. This comparison does not isolate a causal read
+speed change or justify moving residency accounting onto the read path.
+To test the cost of the table walk, measure the cache-lock interval
+rather than inferring it from end-to-end CLI time.
+
 ### Check cache status across dataset mounts
 
 Run the lifecycle check in a [private mount namespace](#run-the-workload).
