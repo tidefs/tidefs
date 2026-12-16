@@ -49215,6 +49215,19 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
+**Taken — session three, stage a funded raw successor beside retained ranges.**
+The ordinary scattered packer anchors the successor at the member edges
+or the largest predecessor-free gaps. Those are destination candidates,
+not necessarily useful successor starts: a retired serial prefix is not
+predecessor-free, even when it would accept appends after selection. Try
+interior anchors at the edges of retained nonmovable ranges when the
+existing search cannot fund a required append. Keep the existing copy
+and search bounds, verified retirement, dedicated staging and durable
+selector rules. Check actual ordinary raw selection and cold reopen on
+a Linux loop, then the pinned Strict/Writeback mixed floor and replacement
+without changing their runner. This does not claim paired mapping, write
+admission, manifest construction or an expanded relocation budget.
+
 **Not shipped — prepare writes on exhausted successor windows.** The private
 `7d5f57c2ca` build asked for the existing verified retirement path on a
 zero-length file when the selected raw window had no ordinary Data credit,
