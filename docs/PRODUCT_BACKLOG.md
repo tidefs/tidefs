@@ -21617,10 +21617,13 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, reuse checked grouped file receipts.**
-Check the already-admitted file drain for repeated leaf verification
-after the complete Pool placement seal. Keep per-file close batching,
-mapped receipt encoding, and the raw member barrier out of scope.
+**Not shipped — reuse checked evidence from grouped file drains.**
+The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
+reused the Pool seal for 47 additional chunks per 48-file commit. All
+eight process cuts after successful file sync recovered exact bytes.
+Sync timings overlapped. Keep the candidate off `master` until a
+matched run establishes the benefit and fault tests cover the grouped
+carrier. The ordered barrier and independent file-close path did not change.
 
 **Where the small-file placement batch spends time.** On a QA-only build
 from `d688dc0d`, every 67th eligible one-member data batch timed placement,
