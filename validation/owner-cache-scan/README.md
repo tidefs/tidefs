@@ -853,6 +853,37 @@ round. The request counts verify the fix; the timing spread prevents
 using the median ratio as a qualified speedup. This workload does not
 meet the OpenZFS performance target and does not include CephFS.
 
+### Attribute warm fixed reopen stages
+
+Run `python3 -B validation/owner-cache-scan/fixed_reopen_stages.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The fixture warms
+32 files on the same read-only Pool after a managed root remount. In
+each of six rounds it reads the files through new opens and through
+held descriptors, with and without tracing. The fixture checks each
+128 KiB read and verifies all 32 files after fresh read-only import.
+
+The trace matches request sends and completions by FUSE connection and
+request ID. It counts only the overlap of synchronous requests with
+the caller's syscall and reports `RELEASE` separately. The trace stays
+on briefly after the timed calls to observe final `RELEASE` replies.
+The script does not add that interval to syscall time or CPU steal.
+
+On Linux `7.0.0-44-generic` with the build tested for
+`tidefs/tidefs@8e6545a9b7`, the owner reported no new payload activity
+across 768 measured reads. During 192 traced reopens, Linux issued
+192 `OPEN`, 31 `GETATTR`, and 30 `LOOKUP` requests inside `open(2)`.
+It sent no `READ` or `FLUSH`. All 192 `RELEASE` replies came after
+`close(2)` returned. The 192 traced reads on held descriptors sent no
+FUSE requests.
+
+Median round p50 for traced `open(2)` was 1,046 µs, versus 228 µs for
+`pread(2)` and 24 µs for `close(2)`. The matched FUSE intervals covered
+28–84% of summed `open(2)` time per round. Time outside those intervals
+includes host scheduling and kernel work that this trace cannot
+separate. Asynchronous release can still consume owner capacity. This
+isolates remaining operations after payload reads move into Linux;
+it does not quantify a speedup or qualify performance against a reference.
+
 ### Retire a buffered manifest when the root carrier joins
 
 Run `python3 -B validation/owner-cache-scan/manifest_detach.py TIDEFSCTL SCRATCH`
