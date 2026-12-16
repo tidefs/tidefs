@@ -63919,6 +63919,12 @@ SHA-256: `eba221dc5f32525830ef119e201de9fc4a5b52bd3d1fdf49d0c9a5e1a2527b22`,
 Mounted runner log SHA-256:
 `0299fcf89cf30a930455ff5da9dfd0fa35e138bd2e31c167a50e8ebc2c151fc2`.
 
+**Taken — session three, fresh frame workspace for clean native block reads.**
+Remove per-record allocation and initialization from the ordered read
+worker. Preserve whole-record verification and no partial reply when a
+lower read fails. Compare the fitting and overflowing working sets and
+the same-kernel zvol. No changes to mounted or writable admission.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
