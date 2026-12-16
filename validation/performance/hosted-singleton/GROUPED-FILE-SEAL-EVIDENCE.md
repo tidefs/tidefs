@@ -108,8 +108,9 @@ TideFS first sync can commit grouped buffers; OpenZFS does not need to
 pay the same work at that point. The whole wave still syncs each file on
 both systems. A shorter full batch on this fixture does not establish
 OpenZFS parity for sync latency, sustained writes, or other media.
-Keep the patch off `master`. Attribute the first-sync wait to the ordered
-commit phases before spending more work on this verification cache.
+Keep the patch off `master`. The [ordered sync trace](ORDERED-FIRST-SYNC.md)
+separates root publication from the final barrier and explains where to
+investigate next.
 
 | Evidence | Revision, version, or SHA-256 |
 | --- | --- |

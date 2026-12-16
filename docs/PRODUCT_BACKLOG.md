@@ -21641,10 +21641,14 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, attribute the ordered first-file sync.**
-Time the installed call path on disposable media from the mounted file
-flush through root selection and the final acknowledgement barrier.
-This covers measurement only, not storage or sync semantics.
+**Measured — first-file sync waits on root publication.**
+The [mounted trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
+compared 2-file and 48-file waves. The wide waves used the split
+publication path: median root persistence took 146 ms in the detailed
+trace, against 211 ms for the first `fsync()`. The final file barrier
+and observed owner lock acquisition were both below 0.1 ms. Investigate
+why the bounded combined checkpoint declines before proposing a wider
+budget or a change to selection order.
 
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
