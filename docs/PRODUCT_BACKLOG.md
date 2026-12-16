@@ -36498,10 +36498,14 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — session b851, mirror-rebuild cuts on `220dd99e4`.**
-After the first two-cut replay, boot the signed bundle's kernel and repeat
-blank and durable-prefix replacement. Compare the interrupted images and
-cold readback; electrical cuts remain untested.
+**Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
+kernel reopened after a blank replacement and a separate durable-prefix
+cut. It refused the wrong target, resumed the same replacement and
+read back the live and snapshot data exactly. The retained cut images
+and fixture outputs are indexed by `mirror-rebuild/checks.sha256` under
+`m7-b851-integrated-offline.uTP3bj`, SHA-256
+`e404d7b0e3befe9825eb87cb5cfbc8074b204e50edab940fb874ba74a79a8d5d`.
+These are VM cuts, not electrical interruptions.
 
 **Both mirror rebuild cuts passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty, disconnected Nix store. On packaged
@@ -36752,10 +36756,13 @@ Evidence is under `m7-b851-integrated-offline.uTP3bj/host-retry`, with
 `checks.sha256` SHA-256
 `5d08fa7992d80d6e1020442e0e76cc41cb96242075b01bfbd2540a52a94b9fd7`.
 
-**Taken — session b851, device lifecycle on `220dd99e4`.**
-After the host handoffs, run the supervised replacement and rebuild
-matrix with real loop devices, FUSE and ublk. This does not cover new
-read-only inventory work or performance.
+**Device lifecycle passed on `220dd99e4`.** Packaged Linux ran each
+of six supervised replacement/rebuild cases on loop devices and the
+full matrix twice with ublk enabled. Refusal checks preserved the member
+images and cold FUSE and ublk readback matched. The
+`device-lifecycle/checks.sha256` under `m7-b851-integrated-offline.uTP3bj`
+hashes to `a1b76986722dc1c9a7af824152e20105519c0fa4d43a595dec0908f9b2a5530a`.
+This does not qualify near-full rebuild performance.
 
 **Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty disconnected Nix store. On packaged
@@ -37781,11 +37788,15 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
-**Taken — session b851, same-bundle local guest handback on `220dd99e4`.**
-After M2 replay and the host lifecycle/handoff rows, reinstall the same
-bundle and replay the seven named/reset local guest rows with pinned guest
-inputs. Stop at an earlier failed prerequisite rather than carry a pass
-forward. Clustered handback and performance are separate.
+**Seven local guest rows passed on `220dd99e4`.** The disconnected
+bundle passed three ARM64 virtiofs histories, including held-write reset
+and successor use of scrubbed RAM, and four x86 vhost-user-blk histories.
+Fenced handback recovered acknowledged bytes through FUSE and ublk; the
+block barrier and selector failure rows returned `EIO` and recovered the
+expected state. The original guest fixtures ran without overlays. The
+`m4-guests/checks.sha256` under `m7-b851-integrated-offline.uTP3bj`
+hashes to `27f768887f0ddd307f0c39a3f5877c4bb99ee1e9b6a3a5ea78d7958d1e2cc6dd`.
+These are local guest histories, not performance or cluster acceptance.
 
 **Seven local guest rows passed on `1e5f9d063`.** The QA-signed candidate
 installed into an empty disconnected store. The named virtiofs fixture
