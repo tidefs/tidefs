@@ -198,6 +198,7 @@ fn read_serial(
         if next > end
             || (sealed.len() as u64) >= end.saturating_sub(DATA_START) / raw_span_wire::TARGET
         {
+            pr_info!("ordinary member: selected serial span exceeds native replay budget (next offset {}, limit {})\n", next, end);
             return Err(unsupported());
         }
         start.get_or_insert(next);

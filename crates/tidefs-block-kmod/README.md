@@ -79,9 +79,16 @@ exec 9<&-
 
 A successful attach exposes `/dev/tidefs` read-only with 4 KiB logical
 sectors. To release the member, close users of `/dev/tidefs` and unload
-`tidefs_block_kmod`. The module only admits clean, exported, uncompressed
-singleton data in the bounded initial Store span. It refuses live deletion
-journals, checkpoint recovery and clustered members without attempting repair.
+`tidefs_block_kmod`. The module admits only supported clean, exported,
+uncompressed singleton layouts. Before the Store selects an inventory,
+native serial replay is limited to 16 MiB from the start of the Store
+record area, including descriptor gaps. This is a replay limit, not a
+volume size limit. If the selected serial history exceeds it, attach fails
+with `EOPNOTSUPP`; the kernel log names the replay limit. Use ordinary
+`tidefsctl block attach` to reopen that volume instead. A clean ublk detach
+alone does not shorten the selected history.
+
+The native read-only path does not repair the member.
 
 ## Reopen a closed canonical volume read-only
 
