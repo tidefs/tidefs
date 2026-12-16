@@ -33036,6 +33036,10 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, measure task CPU on warm owner-cache hits.**
+Compare short and full-file hits with the same warm set. Separate reader
+and TideFS daemon CPU from elapsed read time.
+
 **Measure vCPU placement on the one-reader warm comparison.**
 [Separate client and owner placement](../validation/owner-cache-scan/README.md#check-vcpu-placement-for-one-warm-reader)
 did not improve TideFS throughput or p95 in four paired rounds. The
