@@ -296,3 +296,38 @@ CLI SHA-256: `76d43e3608ef30d9351dd714d23d07fbdc1a2674d2d3ad97547d2794b1819a6e`.
 checks the reserve and when additional credit can be spent. It does not
 prove the Rust implementation or carrier I/O. This is a process-loss test,
 not physical power loss, mixed-tree replacement, or an OpenZFS comparison.
+
+## Refill after a synced zero truncate
+
+Use the same loop-backed FUSE test with `--truncate` (requires `setfacl`).
+It fills one linked inode, sets a POSIX ACL before writing, syncs the
+file, then truncates it to zero and syncs it again. Without waiting for
+idle or making an admin request, it refills that inode to ENOSPC. The
+refill must reach the first synced length. After killing the owner, a
+fresh read-only mount checks the entire refill, inode identity, mode,
+UID/GID, link count, ACL and an unrelated guard file.
+
+Run both Strict and Writeback. Repeat with `--truncate --retain` to hold
+the first 4 MiB in a snapshot. That arm allows the retained payload plus
+1 MiB of overhead and checks every snapshot byte after reopen. Add
+`--cut-after-truncate` to that arm to verify zero EOF and the ACL on a
+fresh read-only mount before reopening writable for refill. These are
+owner-process loss checks, not power-loss or mixed-tree copy tests.
+
+VM 104, runtime `8ad412fcb4`: three fresh runs per profile and arm, all
+18 passed. First fill was 257,425,408 bytes throughout. Plain refilled
+257,425,408 bytes; retained and cut refilled 252,968,960–253,100,032 bytes.
+Measured truncate `fsync` was 448–519 ms, including bounded reclaim;
+this is not an OpenZFS comparison. Both unlink regressions refilled
+257,556,480 bytes. Standalone and FUSE-owned ublk refilled 253,231,104
+bytes after a synced discard and owner loss, with exact cold reads.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, source tree `3ad0c71ebed9c23f5db28bcf7580c5cab9b78be0` | `dc988be4539594875bd011b640b3f329173c746f624201f9ed67324bb5047f66` |
+| Mounted truncate transcript | `ce35bef919e4df94adf2c8d6d165962270c4cfe298b43c1a893f4c71cd78f74c` |
+| Unlink and block discard transcript | `c1a051739e40fe627cc07ee2528913fd56dbfe24fc725cf4de6a9472617cc4e8` |
+| Rocq compile and kernel check of RawOnlineWindow, RawCheckpointWindow and RawRelocationStaging | `aaa54ad993b2260c64d1ba73bfa31cc9d1197c9da417b3667a2d3af499d8899c` |
+
+Later upstream changes were documentation only. Rocq checks the model's
+space, selection and staging properties, not the Rust worker or member I/O.
