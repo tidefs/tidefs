@@ -87,35 +87,17 @@ synced refill bytes and all retained witnesses. A staged failure must not
 select the successor. This does not resolve a mounted write that needs its
 payload and signed root selected together.
 
-## Keep the mounted singleton ancestry scan reachable
+## The mounted singleton refill is not bound by ancestry count
 
-Ordinary raw singleton metadata now selects a full root when it cannot
-publish a supported authenticated intent. The pinned 256 MiB first-fill
-regression reproduces on both profiles at that cutover. The byte trigger
-for inventory turnover is independent of root and receipt birth count;
-therefore reaching byte pressure need not leave a complete ancestry scan
-within its existing cap. This is a hypothesis, not a measured explanation
-for the shorter first fill. Count births at actual Pool scans and at the
-first data refusal before attributing the regression to this boundary.
-
-If the cap is the limiting resource, share the existing birth-window
-turn used by the standalone singleton and mounted mirror, through the
-same mounted quiescence and read-pin gate. The Pool prices the physical
-turn; Runtime retains typed root, snapshot and release protection; the
-filesystem retains its own reachability and debt. A hint cannot omit a
-row, advance a selector, or spend a held payload claim. Preserve the cap,
-retry bound, fallback for independent file work, exact verification, and
-recovery reserve. Do not recover room by turning synchronous metadata
-replies into deferred writes, widening the scan, or lowering the byte
-trigger for every append. None of those bounds the complete named scan.
-
-On small members an early scan can consume I/O without opening a larger
-window; at scale pinned readers and heartbeat-sized writer turns can
-prevent an early scan from completing at all. Reject on repeated futile
-scans or a smaller first fill. The real gate includes both pinned profiles
-and the six-pass 256 MiB FUSE/ublk workload with exact cold recovery and
-an advancing sibling. A passing capacity run still needs comparable
-member writes and fsync p95 against OpenZFS at equal durability.
+The pinned 256 MiB first-fill loss coincides with the authenticated intent
+cutover, but the newer full-root publications did not exhaust the ancestry
+scan. In the traced failing runs the largest root and receipt histories
+scanned were 286 in Strict and 282 in Writeback, below the common 1,024
+limit. Do not extend the standalone birth-driven trigger to this path as a
+refill fix. Preserve authenticated selection, the recovery reserve, and
+current file, volume, snapshot, and read-pin protection. A replacement
+must restore first fill and sustain refill on both mounted profiles with
+an active named sibling and exact cold recovery.
 
 ## Fund a native write before rollover
 
