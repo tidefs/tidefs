@@ -19,6 +19,7 @@ use kernel::{
 // Limits apply even to correctly authenticated graphs. A small raw prefix
 // can otherwise encode a much larger traversal by sharing objects.
 const MAX_GRAPH_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REFERENCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EXTENTS: usize = 16384;
 const MAX_VISITS: usize = 4096;
 
@@ -60,13 +61,14 @@ struct Allocation {
 }
 
 // Entries never outlive this leaf's walk under one held Member and one
-// Objects authority. Cache the admitted identity, not any payload bytes.
+// Objects authority. Slices of one admitted allocation share its backing.
 #[inline(never)]
 fn admit_span(
     objects: &Objects<'_>,
     span: Span,
     seen: &mut Option<RBTree<[u8; 32], Allocation>>,
     remaining: &mut usize,
+    reference_budget: &mut Option<usize>,
     backings: &mut KVVec<Backing>,
 ) -> Result<usize> {
     let Reference { key, digest } = span.reference;
@@ -87,7 +89,16 @@ fn admit_span(
     budget(remaining, length)?;
     let index = backings.len();
     let backing = if let Some(seen) = seen {
-        let (_, checked) = object.select(objects.member, length)?;
+        let admitted = object.select(objects.member, length)?;
+        let had_budget = reference_budget.is_some();
+        let checked = admitted.keep_reference(reference_budget);
+        if had_budget && reference_budget.is_none() {
+            for previous in backings.iter_mut() {
+                if let Backing::Selected(previous) = previous {
+                    previous.discard_reference();
+                }
+            }
+        }
         drop(seen.insert(RBTreeNode::new(
             key,
             Allocation { digest, length, backing: index },
@@ -117,6 +128,7 @@ pub(super) fn inspect(
         return Ok(Verified { volume: *volume, extents, backings, clean_read_only, usage: Usage::default() });
     };
     let mut remaining = MAX_GRAPH_BYTES;
+    let mut reference_budget = clean_read_only.then_some(MAX_REFERENCE_BYTES);
     let mut visits = 0;
     let mut pending = KVVec::new();
     pending.push(
@@ -170,7 +182,9 @@ pub(super) fn inspect(
                 if end > volume.capacity || extents.len() == MAX_EXTENTS {
                     return Err(unsupported());
                 }
-                let backing = admit_span(objects, span, &mut seen, &mut remaining, &mut backings)?;
+                let backing = admit_span(
+                    objects, span, &mut seen, &mut remaining, &mut reference_budget, &mut backings,
+                )?;
                 extents.push(
                     Extent {
                         start,

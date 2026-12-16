@@ -1499,6 +1499,44 @@ rule. It assumes decoded descriptor geometry and the receipt/root/next
 birth equality that candidate verification must establish. It does not
 check the kernel decoder, authenticate payloads or simulate barriers.
 
+#### Verify a repeated native block read against admitted bytes
+
+A clean 4 KiB direct read from a 64 KiB backing checks all 64 KiB on
+`bfcdeaddf7`. Batching and vector hashing still left this workload at
+48.5% of the matched zvol's IOPS. Use a retained admission-time reference
+instead of recomputing the digest on a small fitting working set. Read
+the entire exact frame on every request as before, compare the envelope
+and body, and return a slice only from the newly read bytes. In particular,
+a change outside the caller's slice still rejects the entire request.
+A retained reference is not a cache from which to service a read, nor is
+it evidence of physical readback, freshness outside the Linux provider,
+or a substitute for scrub.
+
+Ordinary clean, read-only block admission already authenticates each
+selected backing and holds its member until queue drain. Retain at most
+4 MiB per exported disk, charging each owned allocation before keeping
+it. If the set does not fit, release every reference and use the
+existing full-frame digest path. There is no miss eviction policy, late
+allocation, shared cache or authority promotion. Larger disks, writable
+and unsettled opens, native VFS, and the on-disk layout keep their
+existing contract. On small systems this trades up to 4 MiB of RAM and
+another read of memory for repeated hashing; the cap prevents allocating
+in proportion to a large volume but does not reduce cold lower I/O.
+At high queue depth the existing ordered per-volume worker remains the
+serialization point.
+
+Compare the exact warm workload on native block and the same-kernel zvol
+at both request sizes, and compare the non-fitting fragmented volume
+against the old code. After exercising a fitting volume, damage a body
+outside the requested slice and then the record envelope with the same
+registration held; no bytes may be returned before exact restoration.
+Cold damage and a live cap-miss failure must also refuse. If the fitting
+4 KiB case still misses substantially, or the cap-miss path regresses,
+do not keep expanding a retained mirror. Revisit the authenticated unit
+and cost of acquiring a fresh backing record. A read of independently
+verified smaller units is not equivalent to this particular full-record
+corruption contract without an explicit redesign.
+
 #### Keep destroyed filesystem data owned until reclaim finishes
 
 Linux FUSE reproduced the gap using `1f1fca2a3` plus the detached-root

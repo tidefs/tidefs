@@ -242,16 +242,50 @@ pub(crate) struct SelectedObject {
     len: usize,
     digest: [u8; 32],
     envelope: RecordEnvelope,
+    reference: Option<KVVec<u8>>,
+}
+
+pub(crate) struct AdmittedObject {
+    body: KVVec<u8>,
+    checked: KBox<SelectedObject>,
+}
+
+impl AdmittedObject {
+    #[allow(dead_code)] // Only the VFS inspects the admitted body layout here.
+    pub(crate) fn into_parts(self) -> (KVVec<u8>, KBox<SelectedObject>) {
+        (self.body, self.checked)
+    }
+
+    #[allow(dead_code)] // Only clean block admission retains comparison bytes.
+    pub(crate) fn keep_reference(mut self, remaining: &mut Option<usize>) -> KBox<SelectedObject> {
+        if let Some(left) = remaining {
+            let charge = self.body.capacity().next_multiple_of(kernel::page::PAGE_SIZE);
+            *remaining = left.checked_sub(charge);
+            if remaining.is_some() {
+                self.checked.reference = Some(self.body);
+            }
+        }
+        self.checked
+    }
 }
 
 impl SelectedObject {
+    #[allow(dead_code)] // Only block admission can retain comparison bytes.
+    pub(crate) fn discard_reference(&mut self) {
+        self.reference = None;
+    }
+
     #[inline(never)]
     pub(crate) fn with_body<T>(
         &self, member: &Member, with: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T> {
         let (frame, body) = self.envelope.selected_frame(member, self.range, self.len)?;
         let body = &frame[body];
-        if *blake3::hash_with_leaf_batches(body, read_leaves).as_bytes() != self.digest {
+        let exact = match &self.reference {
+            Some(reference) => body == reference.as_slice(),
+            None => *blake3::hash_with_leaf_batches(body, read_leaves).as_bytes() == self.digest,
+        };
+        if !exact {
             return Err(corrupt(self.range.payload_offset, "selected object body changed"));
         }
         with(body)
@@ -299,13 +333,13 @@ impl Object {
     #[inline(never)]
     pub(crate) fn select(
         &self, member: &Member, max: usize,
-    ) -> Result<(KVVec<u8>, KBox<SelectedObject>)> {
+    ) -> Result<AdmittedObject> {
         let (body, envelope) = read_checked_envelope(member, self.record, self.range, max)?;
         self.verify_body(&body)?;
         let checked = KBox::new(SelectedObject {
-            range: self.range, len: body.len(), digest: self.digest, envelope,
+            range: self.range, len: body.len(), digest: self.digest, envelope, reference: None,
         }, GFP_KERNEL)?;
-        Ok((body, checked))
+        Ok(AdmittedObject { body, checked })
     }
 
     fn verify_body(&self, body: &[u8]) -> Result<()> {
