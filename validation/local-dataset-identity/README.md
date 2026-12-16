@@ -607,6 +607,18 @@ pending receipts. The old inode was gone; its manifest and superblock still
 authenticated, and the same-named replacement stayed exact. No refill was
 measured.
 
+Read-only inspection at `d9816a0dae` accounted for four signed historical
+rows in each of four saved Linux images. Before inode retirement, five
+covered receipts named the historical attempt: its four signed rows and
+the manifest itself. After retirement, the queued inode had neither a
+current receipt nor raw slots or a remaining handoff. Two other historical
+rows (an inode and a directory record) were still authenticated by the
+selected transaction. The old superblock and manifest remained queued.
+The probe found no unexplained covered receipt in these fixtures and all
+four member hashes stayed unchanged. A remaining receipt from an older
+attempt is not necessarily a dependent of the old manifest. This comparison
+does not establish that signed rows exhaust the attempt's births in general.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux

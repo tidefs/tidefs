@@ -7162,10 +7162,13 @@ once pending writes were prioritized. The old manifest and superblock stayed
 readable. Private commits `9e0d4510d3`, `b55096fcc9`, and `2a90de8825` do not
 enable completion or change production behavior.
 
-**Taken — snajpagent a013, account for live dependents of the historical envelope.**
-On the saved Linux images after historical inode retirement, reconcile the
-exact historical receipt group against the selected graph and queue. Check
-what a bounded historical manifest walk can and cannot prove. No deletion.
+**An attempted-root receipt count overstates historical manifest debt.**
+In both saved Linux images after inode retirement, two of four covered
+receipts for the old attempt were still authenticated by the selected
+transaction. The other two were the old manifest and superblock. The old
+manifest's queued inode row was strictly absent. The read-only probe
+`d9816a0dae` found the same roles in both arms. This small fixture does not
+prove that a manifest walk accounts for every birth; no deletion changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
