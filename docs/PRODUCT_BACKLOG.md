@@ -33363,6 +33363,9 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
+**Taken — session 1550, measure the sparse hole-punch cache walk.**
+Compare a large range with a small resident set on the local FUSE carrier.
+
 **Check owner cache invalidation through a hard link.**
 The [mounted hole-punch check](../validation/owner-cache-scan/README.md#check-owner-cache-invalidation-through-a-hard-link)
 confirmed that both names share one owner copy. A punch through the
