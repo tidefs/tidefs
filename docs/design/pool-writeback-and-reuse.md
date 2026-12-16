@@ -1585,6 +1585,12 @@ refused or interrupted final selection as well as a completed one: reopen
 must keep the old custody or find no revived birth, and neither outcome may
 change the replacement. The current worker does not select completion.
 
+The private read-only reopen check at `dc3e6b0bff` counts covered receipt
+slots during existing singleton validation, separately from pending ones.
+It adds no scan and keeps only one count per observed frontier. It does not
+validate graph coverage or handoff completion and provides no mutable proof
+that a writer can use to drop custody.
+
 Compared with precomputing the entire graph, this keeps extra destroy work
 independent of file count beyond the existing admission checks, at the cost of
 delaying reuse until the worker reaches a funded cut. Cheap systems need a
