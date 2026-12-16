@@ -16025,9 +16025,31 @@ fixtures. The intervening upstream changes were documentation and unrelated
 owner-cache validation scripts. This is not a package receipt for the exact
 landed tree.
 
-Still open: held directory cursors, recall and verified settlement with
-an unresolved edit, fenced re-admission, and the full M5 operations and
-performance gates. Nested VMs on one physical host do not supply independent
+Native recall previously stalled while the mount was idle: a distinct writer
+received a quorum ticket but the original mount never detached. The reactor
+fix (`f0baad667`) waits for endpoint, recall and signal readiness on
+the same runtime. Guest b851 tested locked source `b37a64cd8` with native
+and workspace builds, four existing VM rows, and two new recall rows.
+All six passed with runtime manifest
+`7c8bfa2a40cd54ac822bb3333e32628a860c0fd7bc5da1d652962bd3ed9f8364`.
+The landing retained independent upstream local cache and native block changes;
+those paths are not used by the measured quorum mount and were not requalified.
+
+* Close before the drain deadline: detached directory sync failed; closing the
+  descriptor allowed a committed return and exact FUSE successor readback.
+  VM evidence: `89a4a56527ecf6e7478589cfb73a22371481634f488d71445ce916722152c4a5`.
+* Hold past the deadline: the kernel refused drain; the queued writer withdrew
+  without mounting. Even after close, a fresh identity saw the original
+  recalled grant still held. VM evidence:
+  `3f258130ee257f577b11b3436a539f0a31bb7c2fabd58699ed363ecd1fac72c3`.
+
+Each recall row cold-reopened three members with exactly one rename at index 3.
+Coq 8.20.1 checked the delegation suite and existing close/drain properties with
+only the temporary standard-library import mapping. Proof log:
+`88d7fe129ccca675d73086506c322c2a255e774b1d43686c14c54f87e11a5454`.
+
+Still open: held directory cursors, verified settlement with an unresolved
+edit, fenced re-admission, and the full M5 operations and performance gates. Nested VMs on one physical host do not supply independent
 fencing or release acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
