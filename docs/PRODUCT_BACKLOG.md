@@ -21641,6 +21641,11 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, diagnose the combined checkpoint budget.**
+Observe the actual queue bytes and obsolete-key count at the mounted
+checkpoint admission seam. This claim covers validation, not a change
+to the mapped reclaim format or checkpoint policy.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 compared 2-file and 48-file waves. The wide waves used the split
