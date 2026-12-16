@@ -15,8 +15,8 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert arm in ('t128', 't16', 't4', 'z128', 'manifest', 'pages', 'zlocal') and 1 <= count <= 16
-locality = arm in ('manifest', 'pages', 'zlocal')
+assert arm in ('t128', 't16', 't4', 'z128', 'manifest', 'pages', 'reuse', 'zlocal') and 1 <= count <= 16
+locality = arm in ('manifest', 'pages', 'reuse', 'zlocal')
 assert not locality or count >= 2
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -126,6 +126,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             child_env.update(TIDEFS_EXPERIMENT_HOST_READ=str(endpoint), TIDEFS_EXPERIMENT_HOST_READ_MANIFEST='1')
             if arm == 'pages':
                 child_env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
+            elif arm == 'reuse':
+                child_env['TIDEFS_EXPERIMENT_HOST_READ_PAGE_REUSE'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
