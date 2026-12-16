@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Disposable raw carrier fixture, not a filesystem format or allocator.
 
-use super::{decode_strict_receipt, verify_detached_payload, IoClass, ObjectKey, Pool, PoolRedundancyPolicy};
+use super::{decode_strict_receipt, placement_receipt_object_key, verify_detached_payload, IoClass, ObjectKey, Pool, PoolRedundancyPolicy};
+use crate::store::{RawReadLease, RawReadSource};
 use crate::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties, StoreOptions};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
@@ -21,7 +22,7 @@ const EOF: usize = 65 * CHUNK + TAIL;
 const BASE: usize = 32;
 const RIGHT: usize = 65;
 const EDIT: usize = BASE + 1;
-const TAG: &[u8; 8] = b"TESTFCOW";
+const TAG: &[u8; 8] = b"TESTSTBL";
 type Checked<T> = Result<T, &'static str>;
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
@@ -36,7 +37,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 struct Reference {
     key: ObjectKey,
     digest: [u8; 32],
-    offset: u64,
+    receipt_sequence: u64,
     sequence: u64,
     receipt_generation: u64,
     checksum: u64,
@@ -49,7 +50,7 @@ impl Reference {
         Ok(Self {
             key: ObjectKey::from_bytes32(bytes[..32].try_into().unwrap()),
             digest: bytes[32..64].try_into().unwrap(),
-            offset: u64_at(bytes, 64), sequence: u64_at(bytes, 72),
+            receipt_sequence: u64_at(bytes, 64), sequence: u64_at(bytes, 72),
             receipt_generation: u64_at(bytes, 80), checksum: u64_at(bytes, 88), size: u32_at(bytes, 96),
         })
     }
@@ -57,7 +58,7 @@ impl Reference {
     fn write(self, bytes: &mut [u8]) {
         bytes[..32].copy_from_slice(self.key.as_bytes());
         bytes[32..64].copy_from_slice(&self.digest);
-        for (i, bits) in [self.offset, self.sequence, self.receipt_generation, self.checksum].into_iter().enumerate() {
+        for (i, bits) in [self.receipt_sequence, self.sequence, self.receipt_generation, self.checksum].into_iter().enumerate() {
             bytes[64 + 8 * i..72 + 8 * i].copy_from_slice(&bits.to_le_bytes());
         }
         bytes[96..100].copy_from_slice(&self.size.to_le_bytes());
@@ -138,29 +139,41 @@ struct Visits { // Single-attempt positioned frame bounds; selector readback is 
     ranges: u64,
 }
 
-fn load(pool: &Pool, domain: Domain, row: Reference, size: usize, visits: &mut Visits) -> Checked<Vec<u8>> {
+fn pin(pool: &Pool) -> Checked<(RawReadSource, RawReadLease)> {
+    let source = pool.raw_primary_store().raw_read_source().map_err(|_| "open raw source")?
+        .ok_or("raw source unavailable")?;
+    let lease = source.pin_shared().ok_or("raw generation not available")?;
+    Ok((source, lease))
+}
+
+fn load(pool: &Pool, pinned: &(RawReadSource, RawReadLease), domain: Domain, row: Reference, size: usize,
+    visits: &mut Visits,
+) -> Checked<Vec<u8>> {
     if row.size as usize != size { return Err("wrong framed payload length"); }
     let birth = pool.raw_receipt_identity(IoClass::Data, row.key).ok_or("selected birth missing")?;
     if birth.member != domain.member || birth.topology != domain.topology
-        || birth.payload.record_offset != row.offset || birth.payload.sequence != row.sequence
+        || birth.receipt.sequence != row.receipt_sequence || birth.payload.sequence != row.sequence
         || birth.payload.payload_checksum.0 != row.checksum || birth.payload.payload_len != size as u64
         || birth.receipt.payload_len > 4096
     { return Err("selected birth changed"); }
-    let store = pool.raw_primary_store();
+    let (source, lease) = pinned;
+    if source.receipt_pair(row.key, placement_receipt_object_key(row.key)) != Some((birth.payload, birth.receipt)) {
+        return Err("pinned inventory changed");
+    }
     for location in [birth.receipt, birth.payload] {
-        let (ranges, bytes) = store.raw_frame_read_bound(location);
+        let (ranges, bytes) = lease.frame_read_bound(location);
         visits.ranges += ranges;
         visits.bytes += bytes;
     }
     visits.objects.push(row.key);
-    let receipt_bytes = store.read_raw_plain_frame_once(birth.receipt).map_err(|_| "receipt frame")?
+    let receipt_bytes = lease.read_plain_frame_once(birth.receipt).map_err(|_| "receipt frame")?
         .ok_or("encoded receipt")?;
     let receipt = decode_strict_receipt(&receipt_bytes, row.key).map_err(|_| "receipt identity")?;
     if receipt.generation != row.receipt_generation || receipt.payload_digest != row.digest
         || receipt.epoch != domain.topology || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
         || !matches!(receipt.targets.as_slice(), [t] if t.device_guid == domain.member && t.stored_digest == row.digest)
     { return Err("selected receipt changed"); }
-    let bytes = store.read_raw_plain_frame_once(birth.payload).map_err(|_| "selected payload frame")?
+    let bytes = lease.read_plain_frame_once(birth.payload).map_err(|_| "selected payload frame")?
         .ok_or("encoded payload")?;
     verify_detached_payload(&bytes, &receipt).map_err(|_| "selected payload digest")?;
     Ok(bytes)
@@ -191,12 +204,13 @@ fn read(pool: &Pool, root: &[u8], chunk: usize, visits: &mut Visits) -> Checked<
     let start = chunk.checked_mul(CHUNK).ok_or("offset overflow")?;
     let len = size.saturating_sub(start).min(CHUNK);
     if len == 0 { return Ok(Vec::new()); }
+    let pinned = pin(pool)?;
     let leaf_no = chunk / FANOUT;
-    let parent = load(pool, domain, Reference::decode(&root[HEADER..])?, PAGE, visits)?;
+    let parent = load(pool, &pinned, domain, Reference::decode(&root[HEADER..])?, PAGE, visits)?;
     let Some(leaf) = entry(domain, &parent, 1, 0, leaf_no)? else { return Ok(vec![0; len]); };
-    let bytes = load(pool, domain, leaf, PAGE, visits)?;
+    let bytes = load(pool, &pinned, domain, leaf, PAGE, visits)?;
     let Some(data) = entry(domain, &bytes, 0, leaf_no * FANOUT, chunk % FANOUT)? else { return Ok(vec![0; len]); };
-    load(pool, domain, data, len, visits)
+    load(pool, &pinned, domain, data, len, visits)
 }
 
 fn config(dir: &Path) -> PoolConfig {
@@ -219,10 +233,10 @@ fn stage(pool: &mut Pool, objects: &[(ObjectKey, &[u8])]) -> Vec<Reference> {
         let (actual, receipt) = pool.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
         assert_eq!(actual, expected);
         let birth = pool.raw_receipt_identity(IoClass::Data, key).unwrap();
-        let row = Reference { key, digest: receipt.payload_digest, offset: birth.payload.record_offset,
+        let row = Reference { key, digest: receipt.payload_digest, receipt_sequence: birth.receipt.sequence,
             sequence: birth.payload.sequence, receipt_generation: receipt.generation,
             checksum: birth.payload.payload_checksum.0, size: u32::try_from(expected.len()).unwrap() };
-        assert_eq!(load(pool, Domain::current(pool).unwrap(), row, expected.len(), &mut Visits::default()).unwrap(), expected);
+        assert_eq!(load(pool, &pin(pool).unwrap(), Domain::current(pool).unwrap(), row, expected.len(), &mut Visits::default()).unwrap(), expected);
         row
     }).collect()
 }
@@ -399,7 +413,7 @@ fn exercise(cut: Option<usize>) {
     expect(&pool, &root, RIGHT + 1, &[], &[]);
     // Even a receipt-valid leaf cannot serve another ordinal's range.
     let mut wrong_slot = Visits::default();
-    let same_leaf = load(&pool, domain, pages[1], PAGE, &mut wrong_slot).unwrap();
+    let same_leaf = load(&pool, &pin(&pool).unwrap(), domain, pages[1], PAGE, &mut wrong_slot).unwrap();
     assert_eq!(entry(domain, &same_leaf, 0, BASE, 1), Err("page identity or range"));
     // An explicitly retained old file root still has its exact data path.
     expect(&pool, &old_root, EDIT, &old_data, &[old_top.key, pages[0].key, data[0].key]);
@@ -426,16 +440,105 @@ fn exercise(cut: Option<usize>) {
     assert_eq!(selected_root(&pool).unwrap(), new_root);
     expect(&pool, &new_root, RIGHT, &tail, &[replacement.key, pages[1].key, data[2].key]);
     if cut.is_none() {
+        expect(&pool, &new_root, EDIT, &new_data, &[replacement.key, left.key, newest.key]);
         drop(pool);
         let mut pool = open();
+        let previous = pool.raw_primary_store().location_of(left.key).unwrap();
+        let before = pool.raw_primary_store().span_slots_for_test();
+        let (source, lease) = pin(&pool).unwrap();
+        assert_eq!(pool.raw_primary_store_mut().try_relocate_indexed_record_for_test(left.key), None);
+        assert_eq!(pool.raw_primary_store().span_slots_for_test(), before);
+        assert_eq!(pool.raw_primary_store().location_of(left.key), Some(previous));
+        drop(lease);
         let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(left.key);
-        assert_eq!(moved.sequence, left.sequence);
-        assert_ne!(moved.record_offset, left.offset);
+        let after = pool.raw_primary_store().span_slots_for_test();
+        assert_eq!(moved.sequence, previous.sequence);
+        assert_ne!(moved.record_offset, previous.record_offset);
+        assert_ne!(before, after);
+        assert!(source.pin_shared().is_none());
+        eprintln!("a live raw pin refuses relocation; a prior source cannot repin after relocation");
+        drop(source);
+        drop(pool);
+
+        let restore = |slots: &crate::store::TestRawSpanSlots| {
+            for (at, bytes) in slots { media.write_all_at(bytes, *at).unwrap(); }
+            media.sync_data().unwrap();
+        };
+        let check_replay = |want_offset| {
+            let pool = read_only();
+            assert_eq!(selected_root(&pool).unwrap(), new_root);
+            let indexed = pool.raw_primary_store().location_of(left.key).unwrap();
+            assert_eq!(indexed.record_offset, want_offset);
+            assert_eq!(indexed.sequence, left.sequence);
+            let visits = expect(&pool, &new_root, EDIT, &new_data, &[replacement.key, left.key, newest.key]);
+            assert_eq!(visits, v);
+            expect(&pool, &new_root, RIGHT, &tail, &[replacement.key, pages[1].key, data[2].key]);
+        };
+        check_replay(moved.record_offset);
+        eprintln!("selected inventory resolves the same stable leaf at its new offset with identical read bounds");
+        restore(&before);
+        check_replay(previous.record_offset);
+        eprintln!("unselected relocated copy is not followed");
+        let mut torn = after;
+        assert_eq!(after[0].1, after[1].1);
+        torn[0].1[torn[0].1.len() / 2] ^= 0x80;
+        restore(&torn);
+        check_replay(moved.record_offset);
+        eprintln!("one torn inventory selector: follow the authenticated mate");
+        torn[1].1[torn[1].1.len() / 2] ^= 0x80;
+        restore(&torn);
+        assert!(Pool::open_read_only_existing(cfg.clone(), props.clone(), &opts).is_err());
+        restore(&after);
+        eprintln!("two torn inventory selectors: import refuses");
+
+        let pool = read_only();
+        let mut byte = [0];
+        media.read_exact_at(&mut byte, moved.payload_offset).unwrap();
+        media.write_all_at(&[byte[0] ^ 1], moved.payload_offset).unwrap();
+        media.sync_data().unwrap();
+        assert_eq!(read(&pool, &new_root, EDIT, &mut Visits::default()), Err("selected payload frame"));
+        expect(&pool, &new_root, RIGHT, &tail, &[replacement.key, pages[1].key, data[2].key]);
+        media.write_all_at(&byte, moved.payload_offset).unwrap();
+        media.sync_data().unwrap();
+        drop(pool);
+
+        // The raw receipt is a separate immutable frame. Neither frame's
+        // old offset is an input to the selected file reference.
+        let mut pool = open();
+        let receipt_key = placement_receipt_object_key(left.key);
+        let receipt_before = pool.raw_primary_store().location_of(receipt_key).unwrap();
+        let receipt_after = pool.raw_primary_store_mut().relocate_indexed_root_for_test(receipt_key);
+        assert_eq!(receipt_before.sequence, receipt_after.sequence);
+        assert_ne!(receipt_before.record_offset, receipt_after.record_offset);
+        drop(pool);
+        check_replay(moved.record_offset);
+        let pool = read_only();
+        assert_eq!(pool.raw_primary_store().location_of(receipt_key), Some(receipt_after));
+        let mut wrong_digest = left;
+        wrong_digest.digest[0] ^= 0x80;
+        assert_eq!(load(&pool, &pin(&pool).unwrap(), domain, wrong_digest, PAGE, &mut Visits::default()),
+            Err("selected receipt changed"));
+        drop(pool);
+        eprintln!("independent receipt move preserves exact reads; mismatched expected digest is refused");
+
+        let mut pool = open();
+        pool.put(IoClass::Data, left.key, &new_leaf).unwrap();
+        pool.sync_all().unwrap();
+        let birth = pool.raw_receipt_identity(IoClass::Data, left.key).unwrap();
+        let (identical, receipt) = pool.get_with_current_receipt(IoClass::Data, left.key).unwrap().unwrap();
+        assert_eq!(identical, new_leaf);
+        assert_eq!(receipt.payload_digest, left.digest);
+        assert_ne!(birth.payload.sequence, left.sequence);
+        assert_ne!(birth.receipt.sequence, left.receipt_sequence);
+        assert_ne!(receipt.generation, left.receipt_generation);
         drop(pool);
         let pool = read_only();
         assert_eq!(selected_root(&pool).unwrap(), new_root);
         assert_eq!(read(&pool, &new_root, EDIT, &mut Visits::default()), Err("selected birth changed"));
         expect(&pool, &new_root, RIGHT, &tail, &[replacement.key, pages[1].key, data[2].key]);
-        eprintln!("real raw checkpoint moved the selected leaf: old offset rejected, sibling unchanged");
+        // Isolate the generation check from the changed raw frame births.
+        let row = Reference { sequence: birth.payload.sequence, receipt_sequence: birth.receipt.sequence, ..left };
+        assert_eq!(load(&pool, &pin(&pool).unwrap(), domain, row, PAGE, &mut Visits::default()), Err("selected receipt changed"));
+        eprintln!("relocated damage, same-key same-bytes rewrite, and isolated stale receipt generation all rejected");
     }
 }

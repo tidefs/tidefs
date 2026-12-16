@@ -50,3 +50,33 @@ Print Assumptions staging_does_not_change_the_selected_path.
 Print Assumptions selected_replacement_changes_exactly_its_slot.
 Print Assumptions selected_replacement_preserves_other_paths.
 Print Assumptions preserving_sequence_does_not_authorize_an_old_offset.
+
+(* The selected inventory supplies the location. The reference supplies
+   both immutable frame births and the expected receipt generation/digest. *)
+Record stable_birth := Birth {
+  named_key : nat;
+  payload_sequence : nat;
+  receipt_sequence : nat;
+  receipt_generation : nat;
+  payload_digest : nat;
+}.
+
+Definition stable_birth_eq (a b : stable_birth) : {a = b} + {a <> b}.
+Proof. decide equality; apply Nat.eq_dec. Defined.
+
+Definition resolve_current (want : stable_birth) (entry : option (stable_birth * nat)) :=
+  match entry with
+  | Some (observed, offset) => if stable_birth_eq want observed then Some offset else None
+  | None => None
+  end.
+
+Theorem same_birth_resolves_at_selected_offset birth offset :
+  resolve_current birth (Some (birth, offset)) = Some offset.
+Proof. unfold resolve_current. destruct (stable_birth_eq birth birth); congruence. Qed.
+
+Theorem a_new_birth_cannot_serve_an_old_reference wanted indexed offset :
+  wanted <> indexed -> resolve_current wanted (Some (indexed, offset)) = None.
+Proof. unfold resolve_current. destruct (stable_birth_eq wanted indexed); congruence. Qed.
+
+Print Assumptions same_birth_resolves_at_selected_offset.
+Print Assumptions a_new_birth_cannot_serve_an_old_reference.

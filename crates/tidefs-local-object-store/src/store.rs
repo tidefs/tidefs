@@ -13948,6 +13948,11 @@ impl LocalObjectStore {
 
     #[cfg(test)]
     pub(crate) fn relocate_indexed_root_for_test(&mut self, root: ObjectKey) -> ObjectLocation {
+        self.try_relocate_indexed_record_for_test(root).expect("forced relocation refused")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_relocate_indexed_record_for_test(&mut self, root: ObjectKey) -> Option<ObjectLocation> {
         // Force one legal copy geometry, then exercise the actual install,
         // readback, selector and inventory replay rather than editing the index.
         let active = self.raw_span.unwrap();
@@ -13981,8 +13986,7 @@ impl LocalObjectStore {
             epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         };
-        assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
-        to
+        (self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0).then_some(to)
     }
 
     pub(crate) fn raw_replacement_selection_digest(&self) -> Option<[u8; 32]> {
