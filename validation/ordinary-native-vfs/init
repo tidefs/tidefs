@@ -81,15 +81,25 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
-groupedold|groupedunlink|groupedfault|groupedrepair|groupednew)
+groupedold|groupedunlink|groupedfault|groupedrepair|groupednew|groupeddamaged)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     count=$($bb sed -n 's/.* tidefs_grouped_count=\([23]\).*/\1/p' /proc/cmdline)
     case "$count" in 2|3) ;; *) exit 2 ;; esac
     [ "$($bb cat /sys/block/vda/size)" = 196608 ]
     $bb insmod /vfs.ko
     access=read-only
-    case "$phase" in groupedunlink|groupedfault|groupedrepair) access=range-writes;; esac
+    case "$phase" in groupedunlink|groupedfault|groupedrepair|groupeddamaged) access=range-writes;; esac
     tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+    if [ "$phase" = groupeddamaged ]; then
+        $bb dmesg -n 1
+        if tidefsctl filesystem mount "$target" /native --owner kernel "--$access" >/refusal 2>&1; then exit 90; fi
+        $bb grep -Ei 'Structure needs cleaning|Bad message' /refusal
+        ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+        $bb dmesg | $bb grep -F 'payload checksum mismatch'
+        tidefsctl pool export "$p" --owner kernel
+        echo "M3:ordinary-named-$phase-verified"
+        exit 0
+    fi
     tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
     $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
     group_file() {

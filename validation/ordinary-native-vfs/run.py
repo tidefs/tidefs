@@ -2130,8 +2130,9 @@ def grouped_unlink(seed_directory):
 
     def same_media(path, phase, label, count):
         before = digest(path)
-        boot(path, 'inline', phase, label, extra=f'tidefs_grouped_count={count}')
+        output = boot(path, 'inline', phase, label, extra=f'tidefs_grouped_count={count}')
         assert digest(path) == before
+        return output
 
     for count in (2, 3):
         seed = seed_directory / f'members-{count}' / 'member.img'
@@ -2175,6 +2176,18 @@ def grouped_unlink(seed_directory):
             if arm == 'prepared':
                 assert staged[:2] == old[:2]
                 same_media(disk, 'groupedold', f'{label}-read-old', count)
+                damaged = work / f'{label}-damaged.raw'
+                assert not damaged.exists() and not damaged.is_symlink()
+                sp.run(['cp', '--sparse=always', disk, damaged], check=True)
+                # Target the map body named in the witness's own manifest.
+                with damaged.open('r+b') as f:
+                    offset = replacement[0] + len(replacement[2]) - 1
+                    assert os.pread(f.fileno(), 1, offset) == replacement[2][-1:]
+                    assert os.pwrite(f.fileno(), bytes([replacement[2][-1] ^ 0x80]), offset) == 1
+                    os.fsync(f.fileno())
+                refused = same_media(damaged, 'groupeddamaged', f'{label}-reject-damage', count)
+                assert f'payload checksum mismatch at {replacement[0]}' in refused
+                assert selectors(damaged) == staged
                 boot(disk, 'inline', 'groupedrepair', f'{label}-repair',
                      extra=f'tidefs_grouped_count={count}')
             assert selectors(disk) == [successor] * 3
