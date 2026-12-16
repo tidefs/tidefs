@@ -36707,13 +36707,31 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, unsigned offline candidate from the Nix lane.**
-The manual Release Candidate Nix job omits `tidefsBlockKmod` and does
-not export the exact package the disconnected installer consumes. Build
-and export the same four signed-install roots using a shared producer.
-Exercise QA signing and a fresh disconnected receiver on an authorized
-Linux guest; leave official signing, publication and acceptance outside
-the workflow. This slice does not own hardware, performance or proof gates.
+The manual Release Candidate Nix job now builds the default runtime, both
+native modules and their pinned kernel, and exports an unsigned installer
+payload using the same producer as the pilot instructions. It also retains
+the standalone FUSE and ublk builds. The evidence index names the producing
+attempt's artifact even when a partial rerun reuses its Nix job.
+
+On December 16, 2026, guest b851 built exact source `1e5f9d063` without an
+overlay and ran the producer from a clean shallow checkout. It exported all
+four expected roots. A disconnected empty store refused the unsigned bundle
+and the QA-signed bundle with an unselected revision before import. With the
+correct revision it installed and verified all 42 paths and both native
+modules' Linux 7.3.8 release strings. Coq checked `SignedTransfer`; the
+receiver's import and publication gates did not change. The workflow index
+was exercised locally for success, failure and a partial rerun.
+
+| Evidence under `m7-b851-offline-producer.KnyERm` | SHA-256 |
+| --- | --- |
+| `bundle/transfer.nix-export.zst` | `9d4a9983135b5f192e05ec856e50e763bd756b23faebfcec07a2510a0d9219ec` |
+| `bundle.sha256` | `ae446ffdc92e33baa05ffd1fa07da5e81eafcd5b069e5da3f15a0ee81d5e1b3e` |
+| `checks.sha256` | `9c03d2b2a07575ceb66f1c5dc39c19ed5c577ef23d3ea5f7ff04940302fe30f4` |
+
+The producer and workflow files landed unchanged as `914fc58bc`; that merge
+base includes later product changes, so the QA receipt is for `1e5f9d063`
+only. This run did not dispatch the hosted workflow or qualify an official
+signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
