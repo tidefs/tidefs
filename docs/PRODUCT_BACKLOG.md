@@ -36674,11 +36674,24 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
-**Taken — session b851, real-loop device lifecycle on the CI producer's package.**
-Boot packaged Linux from `1e5f9d063` after a disconnected install and run
-the supervised replacement and rebuild matrix with mounted FUSE and ublk.
-Check image equality on refusal and exact data after cold import. This does
-not cover physical power loss or replacement throughput.
+**Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
+candidate installed into an empty disconnected Nix store. On packaged
+Linux 7.3.8, the unchanged fixture passed all six real-loop replacement and
+rebuild cases individually and twice as a complete matrix with ublk enabled.
+It compared full member images at refusals and verified cold FUSE and ublk
+bytes after adjacent replacement. The rebuild retry refused an overlapping
+remap, then completed with the original replacement GUID after restoring
+the disjoint mapping. Coq checked `LoopCreateRanges` and `OperatorLifecycle`.
+
+The initial staging attempt tried to add the baseline pause already present
+in this revision and stopped before boot. The successful run used the
+archived fixture unchanged, without reapplying the pause. The harness
+required all eight individual and matrix exit records, not just guest
+shutdown. Evidence is under
+`m7-b851-offline-producer.KnyERm/device-lifecycle`; `checks.sha256` SHA-256:
+`2f40951d663eaeab9db738fc6cbc63c2a762237a4a038c64cfa8621219473185`.
+This covers supervised lifecycle on virtual media, not physical power loss
+or replacement throughput.
 
 **Ordinary named host handoffs passed on the same installed M2 package.**
 Reimported the signed `tidefs/tidefs@67e854024` transfer into an empty
