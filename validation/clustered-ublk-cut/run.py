@@ -260,7 +260,7 @@ def stage(opts, report, tmp):
     operator = (opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or
                 opts.credential_preflight or opts.source_pipe_full or learner)
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
-                     'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
+                     'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue or opts.writer_reboot_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
@@ -360,7 +360,7 @@ def stage(opts, report, tmp):
                   '--role', role, '--days', '4')
             shutil.copyfile(offline / name / 'leaf.der', certs / f'{name}.der')
 
-    if opts.return_reissue or opts.reader_return_reissue:
+    if opts.return_reissue or opts.reader_return_reissue or opts.writer_reboot_reissue:
         offline = certs / 'offline'
         request = 'r2' if opts.reader_return_reissue else 'w1'
         for name, signer, role in (('return-current', request, 'holder'),
@@ -461,7 +461,7 @@ def stage(opts, report, tmp):
             for name in ('current', 'wrong-key', 'wrong-role', 'wrong-ca'):
                 shutil.copyfile(certs / f'ticket-{name}.der', role / f'cert/ticket-{name}.der')
             shutil.copyfile(certs / 'w2.der', role / 'cert/ticket-expired.der')
-        if (opts.return_reissue and slot == 4) or (opts.reader_return_reissue and slot == 6):
+        if ((opts.return_reissue or opts.writer_reboot_reissue) and slot == 4) or (opts.reader_return_reissue and slot == 6):
             for name in ('return-current', 'return-other-key', 'return-other-role'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
         if opts.source_return_reissue and slot == SOURCE_SLOT:
@@ -494,6 +494,7 @@ def stage(opts, report, tmp):
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'writer_reboot_recovery={int(opts.writer_reboot_recovery)}\n'
+                                      f'writer_reboot_reissue={int(opts.writer_reboot_reissue)}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'rxe_driver={opts.rxe_driver}\n'
                                       f'measure_read={int(opts.measure_read and slot == 6)}\n'
@@ -1277,7 +1278,7 @@ def minority_write(lab, votes, leader, elected):
     print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
 
 
-def writer_machine_cut(lab, votes, leader):
+def writer_machine_cut(lab, votes, leader, expiry_window):
     def grant(slot):
         status, = [json.loads(line) for line in lab.lines[slot] if line.startswith('{')]
         require(status['status'] == 'confirmed' and status['source'] == 'quorum' and
@@ -1313,7 +1314,7 @@ def writer_machine_cut(lab, votes, leader):
     print('HOST: SIGKILL QEMU writer while the grant and Linux opener were held', flush=True)
     before_restart = probe(5, original)
     if lab.opts.writer_reboot_recovery:
-        writer_reboot_recovery(lab, votes, leader, original)
+        writer_reboot_recovery(lab, votes, leader, original, expiry_window)
         return
     for slot in votes:
         lab.take_down(slot, cut=True)
@@ -1331,11 +1332,14 @@ def writer_machine_cut(lab, votes, leader):
           flush=True)
 
 
-def writer_reboot_recovery(lab, votes, leader, original):
+def writer_reboot_recovery(lab, votes, leader, original, expiry_window):
     require(lab.has(4, 'CUT-REBOOTED-WRITER-SAME-BOOT-REFUSED'), 'missing same-kernel negative')
     serial = original['grants'][0]['serial']
     for slot in votes:
         lab.take_down(slot, cut=True)
+    if lab.opts.writer_reboot_reissue:
+        require(expiry_window is not None, 'missing isolated holder expiry window')
+        lab.guest_expiry_window = expiry_window
     lab.spawn(votes[0], 'reopen')
     lab.wait('single original voter reopens', lambda: lab.has(votes[0], 'holder service on'), 90)
     lab.spawn(4, 'recover-rebooted-writer', journal=str(serial))
@@ -1345,6 +1349,9 @@ def writer_reboot_recovery(lab, votes, leader, original):
         lab.spawn(slot, 'reopen')
     lab.wait('existing voters reelect from unchanged disks', lambda: leader() and
              all(lab.has(slot, 'holder service on') for slot in votes), 120, holders=(4,))
+    if lab.opts.writer_reboot_reissue:
+        require(all(lab.has(slot, 'CUT-EXPIRY-CLOCK ') for slot in (*votes, 4)),
+                'voters and recovering holder did not pass the expiry window')
     lab.vm[4].stdin.write(b'RECOVER-WRITER\n')
     lab.vm[4].stdin.flush()
     lab.wait('rebooted original writer confirms the saved return twice', lambda: 4 not in lab.vm, 90, holders=(4,))
@@ -1353,8 +1360,11 @@ def writer_reboot_recovery(lab, votes, leader, original):
     missed, = [m.group(1) for line in lab.lines[4]
                if (m := re.search(rf'grant {serial} committed at index (\d+).*could not deliver', line))]
     require(lab.has(4, 'CUT-REBOOTED-WRITER-ORDINARY-REFUSED') and
-            lab.has(4, 'CUT-REBOOTED-WRITER-RETURNED') and indices == [missed, missed],
+            lab.has(4, 'CUT-REBOOTED-WRITER-RETURNED') and indices == [missed] * (3 if lab.opts.writer_reboot_reissue else 2),
             'missing exact repeated return receipt')
+    if lab.opts.writer_reboot_reissue:
+        require(lab.has(4, 'CUT-REBOOTED-WRITER-EXPIRED-LEAF-REFUSED'),
+                'missing expired leaf and reissue identity refusals')
     lab.spawn(6, 'write-after-recovery')
     lab.wait('distinct writer reads the old bytes and syncs new bytes', lambda: 6 not in lab.vm, 90, holders=(6,))
     check_successor(lab, 6, 'write-after-recovery', lab.opts.blocks)
@@ -3251,7 +3261,7 @@ def run(opts, tmp, expiry_window):
             writer_host_refusal(lab, leader)
             return
         if opts.writer_machine_cut:
-            writer_machine_cut(lab, votes, leader)
+            writer_machine_cut(lab, votes, leader, expiry_window)
             return
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
@@ -4553,6 +4563,8 @@ def main():
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
     parser.add_argument('--writer-reboot-recovery', action='store_true',
                         help='with --writer-machine-cut, reboot the original holder and require exact return and successor')
+    parser.add_argument('--writer-reboot-reissue', action='store_true',
+                        help='expire the original writer leaf before rebooted recovery')
     parser.add_argument('--live-writer-pipe-full', action='store_true',
                         help='with --writer-handoff, fill writer stderr after syncing data')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
@@ -4828,6 +4840,8 @@ def main():
             '--live-writer-pipe-full requires --writer-handoff')
     require(not opts.planned_recall_stdout_full or opts.planned_recall,
             '--planned-recall-stdout-full requires --planned-recall')
+    require(not opts.writer_reboot_reissue or opts.writer_reboot_recovery,
+            '--writer-reboot-reissue requires --writer-reboot-recovery')
     require(not opts.writer_reboot_recovery or opts.writer_machine_cut,
             '--writer-reboot-recovery requires --writer-machine-cut')
     if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
@@ -4840,7 +4854,7 @@ def main():
         if selected == 'planned_recall':
             allowed.add('planned_recall_stdout_full')
         if selected == 'writer_machine_cut':
-            allowed.add('writer_reboot_recovery')
+            allowed.update({'writer_reboot_recovery', 'writer_reboot_reissue'})
         if selected == 'writer_handoff':
             allowed.add('live_writer_pipe_full')
         conflicting = {name for name, value in vars(opts).items()

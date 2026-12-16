@@ -3296,6 +3296,38 @@ kernel cannot resume; it does not prove Linux, Rust, or physical media.
 | Rebooted holder console | `3349bbd03dafc417a9a81cd3f9872f99d37c169c7b63b2aee985eb62be348f6b` |
 | Prior unused-grant regression log | `1480f7ddc9da9f8a3b133020b94ad42ee211cee0a0f0bb06a425f5cf86329dd4` |
 
+### Recover with an expired original writer certificate
+
+Add `--writer-reboot-reissue` to the same run. The controller advances only
+the restarted guests into the interval after the original writer leaf
+expires and before the other certificates expire. Recovery refuses the
+expired leaf and wrong-key and wrong-role reissues. A current client-only
+leaf from the original request fails with one voter and leaves no saved
+return. The command still refuses a wrong serial and a damaged local arm.
+
+After quorum returned, the ordinary command refused without a saved drain.
+The reboot mode returned grant 1 at index 8. The first report failed on
+`/dev/full`; two reboot-mode retries and one ordinary checkpoint replay
+reported that same index. No recovery command opened a block device. A
+distinct writer read both old blocks, synced a third, and verified all three
+before returning. The unexpired reboot row and the original direct, queued,
+and spent-arm regressions passed on the same CLI. These were guest kernel
+cuts, not physical power loss. The expiry row is for an admitted writer;
+pre-admission regressions use an unexpired leaf.
+
+`ReleaseReceipt.v` checks the predicates for recall and checkpointing.
+The voter authenticates and recalls the exact expired writer; it does not
+attest that the original Linux node rebooted. Local custody remains a
+prerequisite for the managed command to save the drain.
+
+| Artifact | SHA-256 or tested tree |
+| --- | --- |
+| Optimized CLI | `ec4b5bfc3f8bb77cd8c302cf13af37fc4e9fed672ac7eadc60b70657cdc3df94` |
+| VM build tree | `6515566853ca7a0b7f28b0ead754c102db12edc3` |
+| Runtime diff | `a597c88cb57f2ac81966071366c741d35012a6473b1c14afa7afcb6976732ffa` |
+| Expired holder console | `c2d37a2744fedbefc9000ab62c0e5a8cb21825fb53a3704dd0723eb9909ce90d` |
+| Unexpired controls | `044b00bf57953a509574194be1478121d0a66f656b2728d86ec14acc56aff187` |
+
 ## Check Linux zeroout and discard admission
 
 Run `--linux-zeroout --blocks 2 --member-mib 192` without `--rxe-root` or

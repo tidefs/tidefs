@@ -1128,8 +1128,26 @@ recover-rebooted-writer)
     grant=
     for arg in $(cat /proc/cmdline); do case "$arg" in tfs_journal=*) grant=${arg#*=};; esac; done
     [ "$grant" -gt 0 ] || fail 'missing original grant serial'
+    return_leaf=
     reboot_return() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
-        --holder "$writer_holder" --private-key /cert/writer.key --rebooted-ublk "$@"; }
+        --holder "$writer_holder" --private-key /cert/writer.key --rebooted-ublk \
+        ${return_leaf:+--holder-certificate "$return_leaf"} "$@"; }
+    if [ "$writer_reboot_reissue" = 1 ]; then
+        rc=0
+        reboot_return --state-dir /state/private --grant "$grant" >/wrong.log 2>&1 || rc=$?
+        [ "$rc" = 1 ] && grep -iq 'expired' /wrong.log || { cat /wrong.log; fail 'original writer leaf remained valid'; }
+        cat /wrong.log
+        for credential in return-other-key return-other-role; do
+            rc=0
+            return_leaf=/cert/$credential.der reboot_return --state-dir /state/private --grant "$grant" \
+                >/wrong.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'does not match the enrolled holder identity' /wrong.log ||
+                { cat /wrong.log; fail "wrong stopped writer reissue: $credential"; }
+            cat /wrong.log
+        done
+        return_leaf=/cert/return-current.der
+        echo CUT-REBOOTED-WRITER-EXPIRED-LEAF-REFUSED
+    fi
     no_device() {
         [ ! -e /sys/class/block/ublkb0 ] || fail 'recovery opened a new block device'
     }
@@ -1155,6 +1173,7 @@ recover-rebooted-writer)
     rc=0
     tidefsctl cluster volume-recover-return --deployment /deployment.toml --holder "$writer_holder" \
         --private-key /cert/writer.key --state-dir /state/private --grant "$grant" \
+        ${return_leaf:+--holder-certificate "$return_leaf"} \
         >/ordinary.log 2>&1 || rc=$?
     [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint' /ordinary.log ||
         { cat /ordinary.log; fail 'ordinary recovery saw a drain that was never saved'; }
@@ -1167,6 +1186,12 @@ recover-rebooted-writer)
         reboot_return --state-dir /state/private --grant "$grant" || fail 'replay exact reboot return'
         no_device
     done
+    if [ "$writer_reboot_reissue" = 1 ]; then
+        tidefsctl cluster volume-recover-return --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --state-dir /state/private --grant "$grant" \
+            --holder-certificate "$return_leaf" || fail 'saved checkpoint no longer matches original enrollment'
+        no_device
+    fi
     echo CUT-REBOOTED-WRITER-RETURNED
     poweroff -f
     ;;
