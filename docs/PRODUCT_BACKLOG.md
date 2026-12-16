@@ -22035,8 +22035,11 @@ funded the mapping and filesystem checkpoint in one append. The
 removed one flush per edit, but did not improve the sync tail. Keep the
 prototype off master. The [phase and read-count trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-retained-reads-from-checkpoint-and-selector-time)
 removed one redundant read, but the append and barrier still held the
-owner. Test a bounded handoff under a forced member hold. Bounded
-large-file replay, grant conversion, and power-loss recovery remain open.
+owner. [Mounted holds](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#the-same-pool-read-stalls-before-selector-handoff)
+confirmed that a disjoint same-Pool read cannot reach host READ during
+prepare. Prototype a bounded append handoff to host WRITE and keep
+selection behind owner readback. Bounded large-file replay, grant
+conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

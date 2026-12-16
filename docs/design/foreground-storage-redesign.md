@@ -5144,10 +5144,35 @@ host WRITE selector. It removed a flush per edit without improving the
 matched sync tail. Keep it as an experimental correctness control.
 The [phase and read-count trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-retained-reads-from-checkpoint-and-selector-time)
 removed one full retained read. The prepared append and barrier still
-held the owner longer than the duplicate read. Separate that hold from
-worker queueing and owner wakeup, then test bounded progress while
-preserving checked-prefix selection. A tentative layout must not escape
-on refusal; cold reopen is only a trial fence.
+held the owner longer than the duplicate read. The
+[separate mounted holds](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#the-same-pool-read-stalls-before-selector-handoff)
+showed that neither the append nor its prepare barrier can stall under the
+current owner without delaying a disjoint same-mount read. That read
+proceeded once the owner posted selection.
+
+Prototype the handoff in two stages:
+
+1. The owner reserves the exact frontier, freezes the bounded coalesced
+   prefix and witness plan, and submits them to the existing host WRITE
+   queue. The worker holds delegated import custody and can write only the
+   prepared ranges and sync that member. It cannot name a new root in the
+   normal selector copies. Account for queued bytes as well as running jobs.
+2. The owner collects the prepare result and checks the original
+   predecessor, member, frontier, witness, and prefix from media. Only
+   then may it post the existing normal-selector request. The native
+   receiver must poll the new completion source under the same original
+   sync reply and deadline; an fd from the prepare stage cannot stand in
+   for the selector completion fd.
+
+A refusal before transfer must preserve accepted dirty work. Unknown
+execution must fence mutation and retain delegated custody until member
+I/O is terminal. A late status cannot grant a retry or advance selection.
+The abstract `PostedMappingPrefix.v` model on the experiment branch
+checks these ordering rules given trusted inputs. It does not prove the
+transport or implementation. Gate the prototype on same-mount reads
+under both holds, cross-Pool capacity, exact recovery at each boundary,
+and a matched run against OpenZFS. Cold reopen remains a trial fence for
+tentative layout failures, not a production retry contract.
 
 #### Remove truncated mappings before publishing the new size
 

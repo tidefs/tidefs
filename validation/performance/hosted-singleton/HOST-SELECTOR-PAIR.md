@@ -1569,6 +1569,42 @@ prefix readback and the original predecessor.
 | Corrupt retained read and cold reopen | `dc1241150a44d599c784deb1ccdff0b9f00163b3623061775d76554ca0c65580` |
 | Linux filesystem regressions | `dce5cf2b021fad6d16bc1722c0958845b5a89b3abc43c838d172ccd415eb9552` |
 
+#### The same-Pool read stalls before selector handoff
+
+The host WRITE worker currently receives only the normal selector writes.
+The Pool owner stages the raw prefix, writes its disjoint witness and the
+coalesced append, checks the tail, issues the prepare barrier, and reads
+back the witness and prefix before posting the selector. The native FUSE
+receiver cannot park the sync reply until that call returns.
+
+Two mounted tests held the same experimental `fsync()` at different
+boundaries. One held the positioned 148,128-byte append before the write.
+The other held the owner after the append and tail check, just before
+`fdatasync`. In both tests the normal selector copies still named the
+predecessor. A disjoint 4 KiB direct read on the same mount returned no
+reply and issued no observed host READ transfer during the hold. After
+release, the queued read returned exact bytes through host READ while
+selection and the original sync reply were still parked. A direct read
+on a second Pool returned exact bytes during each prepare hold, but the
+fixture observed no shared READ transfer for that second Pool. This shows
+independent Pool progress, not shared capacity for that read shape.
+
+Both release tests recovered the exact successor and the retained
+snapshot. A third test killed the Pool owner at the pre-barrier hold.
+There was no selector handoff, the normal copies stayed unchanged, and
+cold read-only import returned the exact predecessor. These tests hold
+calls at the described boundaries; they do not model power loss or
+measure throughput.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime, fixtures, and proposed state model | `d352eab1f9d9ca0d5891985c18f21694c6fd178d` |
+| Mounted CLI | `ce194e7a1f392fe0968cda8c4b02f85cda6e9da64855da260d23ed115b67eeaa` |
+| Hold before positioned append | `0dcbe4ddbdbea1d658ce1bfd94d91d5f01befbd0658e867e06bb8631b1c9c1ff` |
+| Hold before prepare `fdatasync` | `87f5890e21fa8770e04490f71b870a92969fcd8f8a406b75b21c856e439bfd68` |
+| Owner loss before prepare `fdatasync` | `9703a051511c51107852b040a4ead2f5aa94928d82fb4d45b53bfec9def88349` |
+| Rocq 9.3.0 compile and check log | `7d54591589cdab3d9b81c0844ce9f81eea1f918451fb34f76a2665d89ad7e1e3` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
