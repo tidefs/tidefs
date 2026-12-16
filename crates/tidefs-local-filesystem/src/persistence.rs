@@ -839,6 +839,7 @@ fn stage_filesystem_checkpoint<'q>(
             FilesystemCommitBoundary::TransactionObjectsWritten,
         )?;
     } else {
+        let _span = crate::ordered_sync_probe::span("root-seal-metadata");
         persist_staged_transaction_metadata(runtime.pool_mut(), &entries)?;
     }
     let mut updates = Vec::with_capacity(snapshot_roots.len().saturating_add(1));
@@ -882,6 +883,7 @@ fn stage_filesystem_checkpoint<'q>(
                 ));
             }
         };
+        let plan = crate::ordered_sync_probe::span("root-fallback-queue-plan");
         let mut queue = queue.lock().unwrap();
         if try_combined || try_protected_rollback {
             // Bound the tentative queue copy and encoding separately from
@@ -934,8 +936,15 @@ fn stage_filesystem_checkpoint<'q>(
             }
             // No bounded candidate to couple. Keep the existing metadata
             // path without adding partial rollback payload debt.
-            runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
+            drop(plan);
+            {
+                let _span = crate::ordered_sync_probe::span("root-fallback-seal-metadata");
+                runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
+            }
+        } else {
+            drop(plan);
         }
+        let _span = crate::ordered_sync_probe::span("root-fallback-reclaim-plan");
         enqueue(&mut queue);
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
@@ -959,9 +968,12 @@ fn stage_filesystem_checkpoint<'q>(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
-        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
-    )?;
+    {
+        let _span = crate::ordered_sync_probe::span("root-fallback-publish");
+        runtime.publish_metadata_with_roots_and_reclaim(
+            &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+        )?;
+    }
     Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
