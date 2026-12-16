@@ -60068,6 +60068,13 @@ sync recovered the write exactly once. The mount refused an append
 and a new holder read the expected bytes after restart. The cause of
 the original delay remains unknown.
 
+**Taken — session three, confirm a dispatched clustered FUSE edit at stop.**
+After the Linux FUSE channel closes, try to confirm only the original
+pending edit while the holder is still alive. Return the grant only after
+an exact terminal quorum decision. Check restored quorum and persistent
+reply loss on real mounts; do not infer drain after process death or
+change kernel and guest stop behavior.
+
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.
 After [lost replies](../validation/clustered-filesystem/README.md#unmount-with-an-unresolved-edit),
