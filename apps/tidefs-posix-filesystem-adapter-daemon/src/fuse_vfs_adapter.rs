@@ -8781,47 +8781,41 @@ impl FuseVfsAdapter {
         let kernel_only = self.local_read_retention == LocalReadRetention::OfflineSnapshot;
         #[cfg(not(target_os = "linux"))]
         let kernel_only = false;
-        let (keep_cache, buffered_writer, release_read_open_flags) = {
-            let fht = self.file_handles.lock().unwrap();
-            match fht.handles.get(&fh) {
-                Some(handle) => (
-                    (!kernel_only && (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0)
-                        || self.retains_local_buffered_read(
-                            handle.engine_handle.open_flags,
-                            handle.fuse_open_flags,
-                        ),
-                    handle.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
-                        && self.may_retain_on_writer_close(handle.engine_handle.open_flags),
-                    Some(handle.engine_handle.open_flags),
-                ),
-                None => (false, false, None),
+        let (handle, efh, is_last_close, last_unlinked) = {
+            let mut table = self.file_handles.lock().unwrap();
+            let handle = table.handles.get(&fh).copied();
+            match table.remove(ino, fh, lock_owner.unwrap_or(0)) {
+                Ok(efh) => match table.dec_open_ref(ino) {
+                    Some(OpenInodeRefs { count: 0, unlinked }) => (handle, Some(efh), true, unlinked),
+                    _ => (handle, Some(efh), false, false),
+                },
+                // An unknown writeback handle may trigger reconciliation,
+                // but cannot consume a real reference or pending unlink.
+                Err(Errno::EBADF) if self.writeback_cache_enabled => {
+                    (handle, None, table.open_ref_count(ino) == 0, false)
+                }
+                Err(errno) => return Err(errno),
             }
         };
-
-        let efh = match self.remove_file_handle(ino, fh, lock_owner.unwrap_or(0)) {
-            Ok(efh) => Some(efh),
-            Err(Errno::EBADF) if self.writeback_cache_enabled => None,
-            Err(errno) => return Err(errno),
+        let (keep_cache, buffered_writer, release_read_open_flags) = match handle {
+            Some(handle) => (
+                (!kernel_only && (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0)
+                    || self.retains_local_buffered_read(
+                        handle.engine_handle.open_flags,
+                        handle.fuse_open_flags,
+                    ),
+                handle.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
+                    && self.may_retain_on_writer_close(handle.engine_handle.open_flags),
+                Some(handle.engine_handle.open_flags),
+            ),
+            None => (false, false, None),
         };
         self.poll_registrations
             .lock()
             .unwrap()
             .remove_for_file_handle(ino, fh);
 
-        // An unknown writeback handle may trigger reconciliation, but it
-        // must not consume a registered reference or a pending unlink.
         let removed_registered_handle = efh.is_some();
-        let (is_last_close, last_unlinked) = {
-            let mut fht = self.file_handles.lock().unwrap();
-            if removed_registered_handle {
-                match fht.dec_open_ref(ino) {
-                    Some(OpenInodeRefs { count: 0, unlinked }) => (true, unlinked),
-                    _ => (false, false),
-                }
-            } else {
-                (fht.open_ref_count(ino) == 0, false)
-            }
-        };
         let clean_writer = buffered_writer && removed_registered_handle && !last_unlinked
             && release_error.is_none() && !self.inode_has_dirty_owners(ino);
         if !keep_cache && !last_unlinked && !clean_writer {
@@ -9658,6 +9652,7 @@ impl FuseVfsAdapter {
             .resolve(ino, fh, lock_owner)
     }
 
+    #[cfg(test)]
     fn remove_file_handle(
         &self,
         ino: u64,

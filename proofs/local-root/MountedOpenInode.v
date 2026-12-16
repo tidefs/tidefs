@@ -233,3 +233,17 @@ Theorem publish_keeps_unlink_obligation handles refs unlinked unnamed :
   let '(_, _, pending) := publish_open handles refs unlinked unnamed in
   pending = true <-> unlinked = true \/ unnamed = true.
 Proof. destruct unlinked, unnamed; simpl; intuition discriminate. Qed.
+
+(* One adapter-table transition. Validation occurs before changing either
+   table; the engine's release and flushing are outside this model. *)
+Definition retire_handle (valid : bool) (refs : nat) (unlinked : bool) :=
+  if valid then (Nat.pred refs, (Nat.eqb refs 1 && unlinked)%bool)
+  else (refs, false).
+
+Theorem unknown_release_preserves_open_refs refs unlinked :
+  retire_handle false refs unlinked = (refs, false).
+Proof. reflexivity. Qed.
+
+Theorem release_fences_only_last_unlinked_ref refs unlinked :
+  snd (retire_handle true refs unlinked) = true <-> refs = 1 /\ unlinked = true.
+Proof. destruct refs as [|[|rest]], unlinked; simpl; intuition discriminate. Qed.

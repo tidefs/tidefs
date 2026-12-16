@@ -728,6 +728,17 @@ permission checks, and last-close rules unchanged. This changes only
 publication within the adapter table, not ordering across the engine
 and adapter tables.
 
+### Retire a handle with its inode reference
+
+Take one handle-table lock on `RELEASE` after any requested flush.
+Capture its existing cache flags, validate and remove the handle, then
+consume its inode reference before releasing the table lock. A refused
+or unknown handle cannot consume a reference. Keep the existing
+writeback fallback, including its no-reference check. Only a removed
+last reference can carry a pending unlink. Drop the table lock before
+poll cleanup, cache invalidation, and engine release. This does not
+move the durability boundary or change either close policy.
+
 ### Rule out orphan cleanup before searching unrelated handles
 
 At `tidefs/tidefs@b2d67c0f1`, a warm reopen can avoid both an owner

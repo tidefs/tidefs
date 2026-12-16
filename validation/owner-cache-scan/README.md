@@ -915,6 +915,14 @@ adapter has one reference when it emits the open event, without holding
 the table lock during that event. Separate tests check unnamed-file
 cleanup and unchanged cache flags. This does not measure open latency.
 
+Repeat the unlink check after combining the release-side table updates.
+The last old reader still returns the unlinked inode's bytes. The reused
+name and its bytes survive reimport. The writable close fixture also
+preserves retention for clean and synced overwrite closes, and forces a
+refill after resize or uncertain dirty close. Adapter tests check that an
+unknown writeback handle cannot consume a live inode reference. These
+checks do not time the release path.
+
 ### Retire mmap invalidation rows at last close
 
 The adapter regression opens the same inode twice, closes one handle,
