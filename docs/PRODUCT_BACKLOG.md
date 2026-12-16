@@ -36904,6 +36904,13 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, clustered replay on `220dd99e4`.**
+After the local guest rows, reinstall the same QA bundle for the clustered
+FUSE, native VFS and block, virtiofs and vhost-user-blk recovery fixtures.
+Check lost committed replies, minority refusal, cold journals and host
+handback. This does not claim standalone clustered ublk or independent
+physical failure domains.
+
 **Three-voter virtiofs recovery passed on `1e5f9d063`.** The archived
 fixture used the QA-signed package from an empty disconnected store. A
 held guest descriptor returned `EIO` after two voter VMs were cut. The
