@@ -5064,10 +5064,13 @@ The [raw copy-on-write fixture](../../validation/performance/hosted-singleton/HO
 checked one changed path, sibling reuse, and exact reopen at the receipt
 selector's process cuts. It also exposed a limit of persisting an offset:
 a raw checkpoint moved a selected leaf while preserving its raw sequence.
-The old file reference failed and the sibling still read. Test a stable
-object birth resolved by the selected Pool inventory before adding a
-mounted carrier. Keep an exact physical pin for each dispatched read;
-resolving through the inventory must not authorize old or changed bytes.
+The old file reference failed and the sibling still read. The
+[stable-reference fixture](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#resolve-stable-mapping-references-through-the-selected-inventory)
+kept the same file root through separate leaf and receipt moves. The
+selected inventory supplied the addresses under one raw generation pin.
+A same-key rewrite did not satisfy the old reference. Use this separation
+for the next mounted trial. Bound inventory lookup and replay, and keep
+the exact physical pin through dispatch and completion.
 
 #### Remove truncated mappings before publishing the new size
 

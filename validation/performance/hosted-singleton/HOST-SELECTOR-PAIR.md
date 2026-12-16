@@ -1017,6 +1017,49 @@ or payload and must bound lookup and replay work.
 | Linux reopen, corruption, and relocation log | `85adcfa92fcc592388ae6f575c3dff3dc4b079dd4d80b4dcc3de22c0ff1b15c2` |
 | Rocq compile and kernel check | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+#### Resolve stable mapping references through the selected inventory
+
+A file reference can name two immutable record sequences instead of a
+physical offset. The raw fixture binds the object key, payload and receipt
+sequences, receipt generation, digest, and length. It resolves the pair
+through the selected Pool inventory and holds one raw generation pin for
+the path. The file map still owns the range and expected bytes. The Pool
+inventory alone supplies the current addresses.
+
+The fixture used the real checkpoint path to relocate the leaf and then
+its receipt independently. The same file root returned the exact changed
+chunk and the unchanged sibling tail after each move. The positioned
+read bounds stayed at nine ranges and 140,135 bytes for the full chunk,
+and eight ranges and 9,134 bytes for the tail. These are planner bounds
+excluding Pool open, the canonical root read, and selector recovery.
+
+A held raw pin refused relocation. After it drained and relocation
+completed, the old source could not pin again. Restoring the previous
+inventory selector left the staged copy unselected. With one damaged
+selector, reopen used the authenticated mate; with both damaged, import
+refused. These selector cases used deliberate media edits. The separate
+canonical root process cuts again recovered the exact predecessor with
+zero new normal copies and the exact successor with one or two.
+
+A same-key rewrite of identical bytes changed both record sequences
+and the receipt generation. The old file reference refused it. Separate
+checks refused an incorrect digest, a stale receipt generation, and
+corruption at the relocated address. The proof models identity matching
+against an already selected inventory entry. It does not derive selector
+recovery or model kernel cache behavior.
+
+Keep this test-only. It does not price rebuilding the Pool inventory,
+prove bounded replay on a large file, or exercise mounted publication,
+reservations, or power loss. Next, bind one real filesystem range update
+to the same selected root and allocation authority before measuring
+mounted performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stable-reference fixture and scoped model | `db08d56a7fcf21f93b5d76cfb08cb8c4d84e8112` |
+| Linux relocation, reopen, and process-cut log | `5acbc94b04aee6c91dfdf51de0d1f58ea5e8d924bf8f91bc71845fe1e7977e9f` |
+| Rocq compile and kernel check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
