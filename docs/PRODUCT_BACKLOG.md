@@ -22025,11 +22025,12 @@ sealed actual mapping tiers with physical credit and exact recovery. A
 [serial mounted trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#keep-the-serial-mounted-stable-root-as-a-correctness-control)
 selected a two-row stable root and recovered exact live and snapshot
 bytes. The [combined seal trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-the-stable-leaf-and-mapping-in-one-append)
-removed one dependency barrier and kept exact recovery. It still issued
-more flushes and had a worse sync tail than shared-WRITE TideFS. Keep it
-off master. Next isolate receipt renewal and test funding the checkpoint
-in the same append. Bounded large-file replay, grant conversion, and
-power-loss recovery remain open.
+removed one dependency barrier and kept exact recovery. The
+[receipt-window trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#fund-receipt-renewal-once-for-the-mounted-mapping-burst)
+avoided a second renewal and matched the flat shared-WRITE flush count.
+Keep the prototype off master while the OpenZFS latency gap remains.
+Next test funding the checkpoint in the same append. Bounded large-file
+replay, grant conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

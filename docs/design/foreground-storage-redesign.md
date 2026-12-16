@@ -5123,6 +5123,14 @@ flat control. Price receipt renewal independently and test including the
 filesystem checkpoint dependencies in the funded append. Preserve the
 separate ordered selection barrier.
 
+The [receipt-window trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#fund-receipt-renewal-once-for-the-mounted-mapping-burst)
+priced the marker separately and used the ordinary bounded generation
+window. The widened marker kept the same readback and reopen rules. It
+removed the second renewal path from the matched workload and brought
+flush counts back to the flat shared-WRITE control. OpenZFS still had a
+substantial latency lead. Preserve the measured receipt policy while
+isolating checkpoint preparation and selection in the next comparison.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

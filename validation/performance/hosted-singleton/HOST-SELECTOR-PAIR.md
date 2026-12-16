@@ -1367,6 +1367,61 @@ Do not infer larger-layout, migration, or power-loss readiness.
 | Worker loss with both normal copies visible | `6905f8531f1e55e86a09195d683b66c0723fec28f49693e8e62758417c16b735` |
 | Owner loss with delegated claim | `dd537d13910bee79bb3f803b481e35efee823042e0ef0d1215029bd973097473` |
 
+#### Fund receipt renewal once for the mounted mapping burst
+
+The Pool owner prices a 288-byte receipt high-water marker separately from
+its leaf, mapping and checkpoint claim. The claim is 134,411 append units
+for this file shape. If the current receipt range fits the operation, the
+owner leaves the marker alone. Otherwise it seals the marker before any
+new receipt can use that range. The wider arm uses the ordinary 4,096-value
+reservation policy after the required last generation, with the funded
+marker path and the same selector protocol as the narrow arm.
+
+The raw tests refused a one-byte-short write budget and protected capacity
+one byte short. A successful marker seal cost one positioned write and one
+data barrier. Reopen started above the widened ceiling without changing
+the selected root. An injected readback error fenced mutation. The scoped
+Coq model checks the ceiling arithmetic, not device persistence.
+
+All four mounted fault and release cases recovered exact live and
+snapshot bytes. The old reader refused the trial format. The disjoint
+direct read completed while the selector was held. These were process cuts.
+
+Five rotated rounds compared one aligned 4 KiB edit and `fsync()` on each
+of 12 files. Each arm checked exact live and snapshot bytes after reopen.
+The two stable arms used the same binary and one dependency seal per file;
+the setting changed only the funded receipt-renewal policy. Statistics
+are medians across the five runs; the per-run p95 is its maximum.
+
+| Arm | Funded marker barriers / ordinary renewals per run | `fsync` median / p95 (ms) | Through export (s) | Flushes before / through export |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS inline | 0 / 1 | 54.81 / 237.30 | 1.478 | 38 / 42 |
+| TideFS shared WRITE enabled | 0 / 1 | 49.08 / 210.38 | 1.253 | 38 / 42 |
+| TideFS stable, exact renewal | 1 / 1 | 55.65 / 210.29 | 1.383 | 41 / 45 |
+| TideFS stable, reservation window | 1 / 0 | 35.49 / 206.02 | 1.091 | 37 / 41 |
+| OpenZFS | n/a | 5.75 / 26.65 | 0.280 | 14 / 22 |
+
+Both stable arms paid one funded renewal on the first edit. The narrow
+arm then also used the ordinary renewal path; the wider arm avoided it.
+Loop flushes through export fell from 45 to 41–42 in all five pairs. These
+counts include downstream effects; they do not assign each flush to a
+specific write. The wider arm reached the shared-WRITE flush count, but
+its measured sync tail ranged from 36 to 535 ms under varying guest
+scheduling. Keep the prototype off master. Test whether one funded append
+can also cover the filesystem checkpoint before the ordered selection,
+and measure which work is still on the synchronous path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime, fixtures and scoped model | `f0b51eee95fe62433b49084d90a38f2fc4ec6cb5` |
+| Mounted CLI | `32709ac4758ca6c90b0fa31d4103be0a5d58b075478e2fcd34e2cda9d31de124` |
+| Twenty-five matched arms | `3c4923184af01b88013ecf7b6da9db3b4013f982d2f7d96cee04c1ae726c2391` |
+| Raw budget, fault and recovery tests | `e0551e163daa1eea6f9c730e848e998ff605e4fda0d02949f13022f8ad3c1c73` |
+| Clean release and old reader refusal | `05c571f36597621e5006de7c327e3d8e2678ff5245a84568c813a5d311b79746` |
+| Witness-only cut | `49045d362da125159f611bb9b94b536caa5c220745cf16bb95ca6203cd02cb02` |
+| Worker loss with both normal copies visible | `65e7b81679674a51a460a003edcc7c3328193d4cdeb753b0e6added309c213e3` |
+| Owner loss with delegated claim | `0d3aad4963388e550b52e579a2a1c10ac140cb97718b1161ef200dfe53951447` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
