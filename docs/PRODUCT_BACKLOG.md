@@ -36802,6 +36802,13 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, clustered userspace carrier recovery on `1e5f9d063`.**
+Repeat the local release candidate's signed install into an empty store and
+run clustered FUSE, virtiofs and vhost-user-blk with host ublk handback.
+Check lost committed replies, minority refusal and exact successor readback.
+This slice excludes standalone clustered ublk, native carriers, physical
+fencing and performance.
+
 The clustered native block and VFS histories ran against the same
 QA-signed `d265928c6` runtime as the host and guest runs. Both lanes
 installed the bundle into an empty, disconnected Nix store.
