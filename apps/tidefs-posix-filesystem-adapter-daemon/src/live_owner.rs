@@ -1849,8 +1849,6 @@ fn handle_client(
     shutdown: &Arc<AtomicBool>,
 ) {
     let deadline = Instant::now() + LIVE_OWNER_REQUEST_TIMEOUT;
-    #[cfg(feature = "block-volume")]
-    let disconnect_monitor = stream.try_clone().ok();
     let mut reader = BufReader::new(RequestReader { stream: &stream, deadline });
     let mut line = Vec::new();
     let response = match (&mut reader)
@@ -1876,7 +1874,7 @@ fn handle_client(
                 #[cfg(feature = "block-volume")]
                 block_export,
                 #[cfg(feature = "block-volume")]
-                disconnect_monitor,
+                Some(&stream),
                 export_completion,
                 shutdown,
             ),
@@ -1989,7 +1987,7 @@ fn dispatch_request(
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
-    #[cfg(feature = "block-volume")] disconnect_monitor: Option<UnixStream>,
+    #[cfg(feature = "block-volume")] attach_stream: Option<&UnixStream>,
     export_completion: &PoolExportCompletion,
     shutdown: &Arc<AtomicBool>,
 ) -> LivePoolAdminResponse {
@@ -2435,7 +2433,7 @@ fn dispatch_request(
             manifest,
             admin,
             block_export,
-            disconnect_monitor,
+            attach_stream,
             shutdown,
         ),
         #[cfg(feature = "block-volume")]
@@ -3398,7 +3396,7 @@ fn block_attach(
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
     block_export: &SharedBlockExport,
-    disconnect_monitor: Option<UnixStream>,
+    attach_stream: Option<&UnixStream>,
     owner_shutdown: &Arc<AtomicBool>,
 ) -> LivePoolAdminResponse {
     let (volume, nr_hw_queues, queue_depth, drain_deadline_secs) =
@@ -3465,12 +3463,14 @@ fn block_attach(
     // Pool owner's shutdown. A busy disk must keep serving its openers.
     let client_disconnected = Arc::new(AtomicBool::new(false));
     let disconnect_stop = Arc::new(AtomicBool::new(false));
-    let disconnect_join = disconnect_monitor.map(|stream| {
-        monitor_client_disconnect(
-            stream,
+    let disconnect_join = attach_stream.and_then(|stream| {
+        let reader = stream.try_clone().ok()?;
+        let monitor = monitor_client_disconnect(
+            reader,
             Arc::clone(&disconnect_stop),
             Arc::clone(&client_disconnected),
-        )
+        );
+        Some((stream, monitor))
     });
 
     let result = run_attached_ublk_device(
@@ -3486,9 +3486,8 @@ fn block_attach(
     );
     // Release the dataset pin before notifying a waiter or admitting a replacement.
     drop(backend);
-    disconnect_stop.store(true, Ordering::Release);
-    if let Some(join) = disconnect_join {
-        let _ = join.join();
+    if let Some((stream, monitor)) = disconnect_join {
+        stop_client_disconnect_monitor(stream, &disconnect_stop, monitor);
     }
     let (completion, response) = match result {
         Ok(_) => (Some(Ok(())), LivePoolAdminResponse::ok_text(format!(
@@ -3517,27 +3516,28 @@ fn monitor_client_disconnect(
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
         let mut byte = [0_u8; 1];
         while !stop.load(Ordering::Acquire) {
-            match stream.read(&mut byte) {
-                Ok(0) => {
-                    client_disconnected.store(true, Ordering::Release);
-                    break;
-                }
-                Ok(_) => {
-                    client_disconnected.store(true, Ordering::Release);
-                    break;
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => {
-                    client_disconnected.store(true, Ordering::Release);
-                    break;
-                }
+            let observed = stream.read(&mut byte);
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            if !matches!(observed, Err(error) if matches!(error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
+            {
+                client_disconnected.store(true, Ordering::Release);
+                break;
             }
         }
     })
+}
+
+#[cfg(feature = "block-volume")]
+fn stop_client_disconnect_monitor(stream: &UnixStream, stop: &AtomicBool, join: JoinHandle<()>) {
+    // The carrier is already closed. Wake only the read half of the same
+    // socket; the accepted attach client still owns its terminal reply.
+    stop.store(true, Ordering::Release);
+    let _ = stream.shutdown(std::net::Shutdown::Read);
+    // The read timeout still bounds the join if shutdown fails.
+    let _ = join.join();
 }
 
 #[cfg(feature = "block-volume")]

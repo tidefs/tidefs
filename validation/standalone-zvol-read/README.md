@@ -689,3 +689,37 @@ qualify parity or small changes.
 | CLI | `7c52e2290a85edf699ba8602659f044e9bcbfc25b40f5fdea1dd6c2f0ae95ba0` |
 | Strict log | `e9042f17a4cb588b2e144ffba4ff06b39aceeda3134f3a346e711c52c7b0da07` |
 | Writeback log | `0441577c3b98ad92176f80c602ced3412021cc00ed9bfcb2057d13cefd5e9447` |
+
+### Wake the attach client reader
+
+The live owner used to join the attach socket reader after the block
+carrier had already closed. The reader might still be waiting on its
+200 ms timeout. The owner now marks the monitor cancelled and wakes only
+the read half of that connection before joining. The same socket's write
+half delivers the terminal `block attach` reply. Peer loss while the
+carrier is serving still requests kernel safe stop.
+
+On VM 104 (Linux `7.0.0-44-generic`), compare `5cc6285f0b` with only the
+live-owner change, using the same optimized CLI settings as above. Each
+of three alternating pairs used a fresh 256 MiB loop member, an ordinary
+FUSE owner, and an 8 MiB ublk volume. Each arm checked busy detach with a
+Linux opener and made three timed repeat detaches after a synced 4 KiB
+overwrite. A separate row killed the attach client with the block device
+still open, wrote and synced on the same disk, then closed the opener. It
+required automatic retirement and verified every byte on fresh attachment.
+All six arms passed; successful detaches also returned a clean terminal
+attach reply and removed the ublk device.
+
+| Build | Median repeat detach in each arm (ms) |
+| --- | ---: |
+| Stock | 386.4; 386.0; 389.2 |
+| Read-side wake | 221.3; 219.6; 214.9 |
+
+Detach plus export and process exit still takes hundreds of milliseconds
+on this guest. The repeat write rows issued five lower flushes through
+withdrawal in both builds. This is a teardown comparison, not a second
+OpenZFS bracket, a cut, or a qualification of durable overwrite speed.
+
+CLI SHA-256 (stock): `e180a7dd969122fd20d1f31fc7321f482baa6d6d05ad98cd169cd82693bd8b9b`.
+CLI SHA-256 (candidate): `25dae2ee702cbf87b29dab43d75f21741c2ed96ef10a3a6f0b441da942ca76f2`.
+Paired log SHA-256: `95157da5b287ffb1533749da1ae522baf9a00f516bb7cf6d0c24862168a11358`.

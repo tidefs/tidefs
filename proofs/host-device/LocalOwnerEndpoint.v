@@ -87,3 +87,37 @@ Proof. constructor. Qed.
 
 Print Assumptions no_late_request_dispatch.
 Print Assumptions drain_preserves_admitted_reply.
+
+(* The accepted attach stream is also the reply stream. After the carrier
+   has returned, cancel the read monitor before joining it. A read-side
+   wake can look like EOF; it does not supply a new stop request, and the
+   write half still serves the accepted reply. The OS supplies read-wake
+   and write-half preservation for shutdown(Read) on the connected socket. *)
+Inductive AttachRead := ReadTimeout | PeerInputOrLoss.
+Definition report_disconnect cancelled observed :=
+  match cancelled, observed with
+  | false, PeerInputOrLoss => true
+  | _, _ => false
+  end.
+
+Theorem local_read_wake_is_not_peer_disconnect observed :
+  report_disconnect true observed = false.
+Proof. now destruct observed. Qed.
+
+Theorem uncancelled_monitor_preserves_peer_loss :
+  report_disconnect false PeerInputOrLoss = true.
+Proof. reflexivity. Qed.
+
+Definition cancel_attach_read (s : RequestProgress) : option RequestProgress :=
+  match s with
+  | ReplyReady => Some ReplyReady
+  | _ => None
+  end.
+
+Theorem cancel_read_needs_terminal_carrier_and_preserves_reply before after :
+  cancel_attach_read before = Some after -> before = ReplyReady /\ after = ReplyReady.
+Proof. destruct before; cbn; intro H; inversion H; auto. Qed.
+
+Print Assumptions local_read_wake_is_not_peer_disconnect.
+Print Assumptions uncancelled_monitor_preserves_peer_loss.
+Print Assumptions cancel_read_needs_terminal_carrier_and_preserves_reply.

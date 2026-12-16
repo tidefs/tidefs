@@ -47825,12 +47825,14 @@ the private layout off `master`; the [allocation cutover](design/pool-writeback-
 must preserve the stock fill before claiming the refusal fixed. Evidence:
 `69722230520dbdf9bd052146d0da423e1d042903a5e2bae98f02a08da8fdbed2`.
 
-**Taken — session three, clean withdrawal latency on a mounted local ublk volume.**
-Separate the observed half-second withdrawal into detach, FUSE Pool
-export and process exit on the authorized Linux guest. Remove a proved
-avoidable wait only while preserving busy refusal, durable close and
-exact fresh attachment. This is the runtime path, not the integrated
-bundle lifecycle matrix or the ordered writeback publisher.
+**Delivered — wake the attach socket reader after a local ublk close.**
+The live owner now wakes only the accepted socket's read half after the
+carrier returns. It still joins the reader, retires the attachment, and
+sends the terminal attach reply. In the [matched withdrawal repeat](../validation/standalone-zvol-read/README.md#wake-the-attach-client-reader),
+median detach after a synced overwrite fell from 386 to 220 ms. Busy
+refusal, client-loss safe stop, and exact fresh attachment passed. This
+removes a teardown delay; it does not change write durability or qualify
+OpenZFS parity.
 
 **Taken — session three, close the named ublk small durable-write gap.**
 Use the ordinary raw singleton shared FUSE/ublk owner and matched OpenZFS
