@@ -66,6 +66,8 @@ impl PrefixRequest {
     }
 
     pub(super) fn write_and_seal(self, member: &mut File) -> io::Result<()> {
+        let phase = crate::pool::MappingPhase::start;
+        let check = phase(true, "worker_prefix_validate");
         let access = fcntl_getfl(&*member)?;
         if access & OFlags::ACCMODE != OFlags::RDWR || access.intersects(OFlags::DIRECT) {
             return Err(invalid("prepared prefix requires the buffered read-write member"));
@@ -88,11 +90,17 @@ impl PrefixRequest {
         let tail = end - RECORD_HEADER_LEN as u64;
         self.validate_records(&bytes, tail)?;
         verify_guard(member, self.start)?;
+        drop(check);
+        let write = phase(true, "worker_prefix_write");
         self.selector.write_prepare_witness(member, Path::new("delegated member")).map_err(io::Error::other)?;
         once.write_at(member, &bytes, self.start)?;
         verify_guard(member, tail)?;
+        drop(write);
         LocalObjectStore::hold_prepared_mapping_barrier().map_err(io::Error::other)?;
-        once.sync_data(member)?;
+        {
+            let _barrier = phase(true, "worker_prefix_barrier");
+            once.sync_data(member)?;
+        }
         verify_guard(member, tail)
     }
 

@@ -988,12 +988,31 @@ pub struct RawDependencyBirth {
 /// Opt-in monotonic intervals for the experimental mounted mapping path.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct MappingPhase(Option<(&'static str, std::time::Instant)>);
+pub struct MappingPhase(Option<MappingPhaseStart>);
+
+#[derive(Debug)]
+struct MappingPhaseStart {
+    name: &'static str,
+    wall: std::time::Instant,
+    #[cfg(target_os = "linux")]
+    cpu: (std::thread::ThreadId, i64),
+}
 
 impl MappingPhase {
-    pub fn start(mapping: bool, phase: &'static str) -> Self {
-        Self((mapping && mapping_phase_enabled()).then(|| (phase, std::time::Instant::now())))
+    pub fn start(mapping: bool, name: &'static str) -> Self {
+        Self((mapping && mapping_phase_enabled()).then(|| MappingPhaseStart {
+            name,
+            wall: std::time::Instant::now(),
+            #[cfg(target_os = "linux")]
+            cpu: (std::thread::current().id(), mapping_thread_cpu_ns()),
+        }))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn mapping_thread_cpu_ns() -> i64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    t.tv_sec * 1_000_000_000 + t.tv_nsec as i64
 }
 
 fn mapping_phase_enabled() -> bool {
@@ -1003,9 +1022,14 @@ fn mapping_phase_enabled() -> bool {
 
 impl Drop for MappingPhase {
     fn drop(&mut self) {
-        if let Some((phase, start)) = self.0 {
-            eprintln!("TIDEFS_MAPPING_PHASE {phase} ns={}", start.elapsed().as_nanos());
+        let Some(start) = &self.0 else { return; };
+        let wall = start.wall.elapsed().as_nanos();
+        #[cfg(target_os = "linux")]
+        if start.cpu.0 == std::thread::current().id() {
+            eprintln!("TIDEFS_MAPPING_PHASE {} ns={wall} cpu_ns={}", start.name, mapping_thread_cpu_ns() - start.cpu.1);
+            return;
         }
+        eprintln!("TIDEFS_MAPPING_PHASE {} ns={wall}", start.name);
     }
 }
 
@@ -12249,6 +12273,7 @@ impl Pool {
         let PostedSharedPrepare { root, births, inputs } = *self.posted_shared_prepare.take().expect("posted shared prepare");
         let bytes = root.bytes.len();
         let result = seal.and_then(|_| {
+            let verify = MappingPhase::start(true, "owner_hosted_dependency_readback");
             for (receipt, _, payload, staged) in &inputs {
                 let key = receipt.object_key;
                 if *staged {
@@ -12265,6 +12290,8 @@ impl Pool {
             let [(0, birth)] = root.prepared.as_slice() else { unreachable!("posted singleton"); };
             let birth = *birth;
             self.verify_single_raw_checkpoint(&root.bytes, &root.receipt)?;
+            drop(verify);
+            let _post = MappingPhase::start(true, "owner_hosted_post_selector");
             if !self.devices[0].store().full_sync_only_barriers_raw_member()
                 || !self.post_single_raw_checkpoint_selector(birth, &root.encoded)?
             {

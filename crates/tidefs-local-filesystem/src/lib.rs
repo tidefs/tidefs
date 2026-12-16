@@ -13900,16 +13900,16 @@ impl PoolDatasetOwner {
         let start = (patch.offset % u64::from(base.chunk_size)) as usize;
         let fused = self.fused_mapping_inode == Some(old.inode_id);
         let phase = tidefs_local_object_store::pool::MappingPhase::start;
-        let changed_read = phase(fused, "read_changed_chunk");
+        let changed_read = phase(true, "read_changed_chunk");
         let reader = self.mounted_content_reader();
         let mut bytes = reader.read_chunk(old.inode_id, &base.chunks[index])?.bytes;
         drop(changed_read);
         bytes[start..start + patch.bytes.len()].copy_from_slice(patch.bytes);
-        let retained_read = phase(fused, "read_retained_for_birth");
+        let retained_read = phase(true, "read_retained_for_birth");
         let one_read = fused && std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_ONE_READ").as_deref() == Some(std::ffi::OsStr::new("1"));
         let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index], one_read)?;
         drop(retained_read);
-        let _encode_and_fund = phase(fused, "encode_and_fund_mapping");
+        let encode_and_fund = phase(true, "encode_and_fund_mapping");
         let (leaf_price, map_price, _) = self.small_mapping_price()?;
         let held = self.filesystem.buffered_space.get(&old.inode_id).ok_or(StoreError::NoSpace)?;
         let keyspace = self.object_keyspace();
@@ -13956,6 +13956,8 @@ impl PoolDatasetOwner {
             // never confuse tentative placement with a persisted receipt.
             return Ok(Some(content::ContentWriteOutcome::planned_layout(manifest)));
         }
+        drop(encode_and_fund);
+        let _seal = phase(true, "owner_serial_mapping_seal");
         let selected = self.store.pool().raw_canonical_selection().ok_or(StoreError::NoSpace)?;
         let mut leaf_sequence = 0;
         let Some(pair) = self.store.stage_mounted_mapping_pair(&held.claim, selected, (leaf_key, &leaf),
@@ -20332,6 +20334,8 @@ impl PoolDatasetOwner {
             && !self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
             && self.filesystem.pending_snapshot_root_rewrites.is_empty()
             && checkpoint_retirement_enabled(self.store.pool());
+        let quote_pair = tidefs_local_object_store::pool::MappingPhase::start(quiet && self.filesystem.write_buffers.len() == 2
+            && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR").as_deref() == Some(std::ffi::OsStr::new("1")), "owner_pair_shape");
         let other = if quiet && self.filesystem.write_buffers.len() == 2
             && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR").as_deref() == Some(std::ffi::OsStr::new("1"))
             && self.store.pool().can_plan_shared_mapping_pair()
@@ -20340,6 +20344,7 @@ impl PoolDatasetOwner {
             let peer = self.filesystem.write_buffers.keys().copied().find(|&id| id != inode).expect("two dirty inodes");
             self.accepted_mapping_shape(peer)?.then_some(peer)
         } else { None };
+        drop(quote_pair);
         if quiet && (self.filesystem.write_buffers.len() == 1 || other.is_some()) {
             self.fused_mapping_inode = Some(inode);
         }
@@ -20354,6 +20359,7 @@ impl PoolDatasetOwner {
         let result = prepared.and_then(|prepared| {
             let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
             if let Some(peer) = other {
+                let _peer = tidefs_local_object_store::pool::MappingPhase::start(true, "owner_materialize_peer");
                 if self.fused_mappings.len() != 1 {
                     return Err(FileSystemError::CorruptState { reason: "admitted first mapping did not produce its planned leaf" });
                 }
@@ -20365,7 +20371,9 @@ impl PoolDatasetOwner {
                     return Err(FileSystemError::CorruptState { reason: "admitted second mapping did not produce its planned leaf" });
                 }
             }
+            let staging = tidefs_local_object_store::pool::MappingPhase::start(true, "owner_close_commit_group");
             let state = self.start_mounted_commit()?;
+            drop(staging);
             match state {
                 MountedCommitStart::Complete => self.finish_prepared_inode_sync(prepared)?,
                 MountedCommitStart::Posted => self.posted_inode_sync = Some(prepared),

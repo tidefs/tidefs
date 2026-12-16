@@ -173,7 +173,10 @@ impl PreparedSelectorIo {
 
     #[cfg(target_os = "linux")]
     pub(super) fn write_and_seal(&self, file: &File, path: &Path) -> Result<()> {
+        let write = crate::pool::MappingPhase::start(true, "worker_selector_write");
         let bytes = self.write_normals(file, path)?;
+        drop(write);
+        let _seal = crate::pool::MappingPhase::start(true, "worker_selector_barrier_and_readback");
         seal_normal_writes(file, path, &bytes)
     }
 }

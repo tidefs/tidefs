@@ -9357,6 +9357,7 @@ impl LocalObjectStore {
             if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| !gate.admit_selector()) {
                 return Err(invalid());
             }
+            let _post = crate::pool::MappingPhase::start(true, "owner_hosted_post_prefix");
             let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes, pair)
                 .map_err(|source| io_error("submit hosted mapping prefix", &self.root, source))?;
             self.posted_mapping_prefix = Some(PostedMappingPrefix { pending, span, witness, start, first, end });
@@ -9390,6 +9391,7 @@ impl LocalObjectStore {
             if posted.pending.try_finish().map_err(|source| io_error("collect hosted mapping prefix", &self.root, source))?.is_none() {
                 return Ok(false);
             }
+            let _readback = crate::pool::MappingPhase::start(true, "owner_hosted_prefix_readback");
             let PostedMappingPrefix { span, witness, start, first, end, .. } = self.posted_mapping_prefix.take().ok_or_else(invalid)?;
             span.verify_settled_selectors(&self.current_file, &self.root)?;
             let activation = witness.verify_hosted_prepared(&self.current_file, &self.root)?;
