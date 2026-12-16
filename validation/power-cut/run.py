@@ -1494,7 +1494,7 @@ def mixed_mirror(opts):
                 image.truncate(128 << 20)
         boot(opts, 'mixed-seed:' + order, a, members=roster[1:], cut_when=('M2:mixed-file-volume-acked',))
         marker = {
-            None: 'M2:mixed-root-shard-durable ' if opts.mixed_erasure else 'M2:fuse-root-payload-durable ',
+            None: 'M2:mixed-root-shard-durable ',
             'prepare': 'M2:mixed-all-prepared-before-selector ',
             'select': 'M2:mixed-first-member-selected ',
         }[opts.mixed_receipt]
@@ -1883,6 +1883,10 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
+    # The raw mirror can store the prepare in a different batch from the
+    # root payload. Stop at the selector boundary in both carrier orders.
+    if opts.mixed_mirror and not opts.mixed_erasure and opts.mixed_receipt is None:
+        opts.mixed_receipt = 'prepare'
     if opts.mixed_rename_sync_first and opts.mixed_hold_pressure != 'catalog':
         p.error('--mixed-rename-sync-first requires --mixed-hold-pressure catalog')
     if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):

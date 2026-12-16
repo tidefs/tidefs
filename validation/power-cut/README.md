@@ -2320,10 +2320,10 @@ With both descriptors open, the consumer syncs a sparse file and an 8 MiB
 volume through one imported Pool, then syncs the directory. At that marker
 the host kills QEMU, not just the owner. A fresh kernel verifies both data
 sets and starts a different edit on the file or volume. The host cuts the
-VM again, after that edit's Pool root payload reaches one selected mirror
-member but before its sync returns. A third boot must recover the previous
-contents, sync a different edit to both carriers and export. A fourth boot
-checks all bytes again. This tests guest loss on a healthy mirror, not loss
+VM again after the edit's prepare is durable but before either member
+selects it or the client sees a successful sync. A third boot must recover
+the previous contents, sync a different edit to both carriers and export.
+A fourth boot checks all bytes again. This tests guest loss on a healthy mirror, not loss
 of a member or a physical power failure. The cut hook requires a dynamically
 linked CLI.
 
@@ -2530,8 +2530,9 @@ Console and fixture archive SHA-256:
 
 ### Cut at the receipt decision
 
-Add `--mixed-receipt prepare` to stop after durable prepares on every member,
-but before either member of a mirror can select. Reopen must keep the previous state.
+`--mixed-receipt prepare` names the default cut for a replicated mirror:
+stop after durable prepares on both members but before either member can
+select. Reopen must keep the previous state.
 Use `--mixed-receipt select` to stop after the first selector is durable but
 before a client sync acknowledges. Reopen must finish that exact successor.
 In the file-first selection arm, the runner first damages the other member's

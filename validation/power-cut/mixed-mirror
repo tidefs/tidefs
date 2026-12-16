@@ -136,8 +136,6 @@ if [ "$mode" = interrupt ]; then
         elif [ "$order" = volume-first ] && [ -f /mixed-receipt-witness ]; then
             : > /hold-peer-selection
         fi
-    elif [ ! -f /mixed-erasure ] && [ "$order" = file-first ]; then
-        : > /cut-on-b
     fi
     export LD_PRELOAD=/checkpoint-cut.so
 fi

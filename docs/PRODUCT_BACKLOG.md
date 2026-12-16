@@ -37555,12 +37555,17 @@ unchanged member. Both reruns used `e906da950` runtime binaries; only that
 row's fixture console setup changed. Evidence index SHA-256:
 `626e858615cb9d70b87c7e2e1bed656a214fe630a6d8bdf964b2a27ca47c1c08`.
 
-**Taken — session b851, default mirrored volume-first cut.** The raw
-payload-only cut passed file-first, but the volume-first edit acknowledged
-without hitting that hook. Do not count it as a stopped recovery history.
-Trace the active mirrored volume prepare path and fix or retire the stale
-fixture boundary without weakening the durable predecessor check. This
-claim does not cover the separate wide ublk handoff or timed carrier tests.
+**Default mirror cut now observes durable prepare.** The former
+payload-only hook could miss volume-first and let the edit acknowledge
+before the VM cut. The default now stops before either replicated member
+selects the prepared root. Both orders retained the predecessor, advanced
+both carriers, exported and cold-reopened the successor. The explicit
+prepare/selector and unchanged 2+1 and 3+1 shard cut rows also passed against
+the installed candidate. The existing `MirrorCheckpointPrepare.v` model
+was rechecked with Coq 8.20.1 and `coqchk` (temporary stdlib import mapping).
+Evidence index SHA-256:
+`8c06b9581b6317d4a574428e6edb0bc5122b88294b2e51b4f4dd0de0639eca04`.
+This changes the VM fixture, not the data format or persistence protocol.
 
 **Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
 accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`
