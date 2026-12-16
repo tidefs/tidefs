@@ -22,3 +22,22 @@ Theorem selected_shape_must_fit claim (stable : bool) rows :
   (if stable then fixed_path_bill else flat_bill rows) <= claim ->
   stable = true -> claim = flat_hold rows -> 213 <= rows.
 Proof. intros fits -> ->. now apply fixed_path_fits_flat_hold. Qed.
+
+(* The experiment imposes an upper ceiling after the ordinary Pool check.
+   The existing claims and protected floor are one combined debit here. *)
+Definition funded (limit protected charge : nat) :=
+  charge <= limit - protected.
+
+Theorem one_short_refuses protected charge :
+  0 < charge -> ~ funded (protected + charge - 1) protected charge.
+Proof. unfold funded; lia. Qed.
+
+Theorem exact_limit_accepts protected charge :
+  funded (protected + charge) protected charge.
+Proof. unfold funded; lia. Qed.
+
+Theorem peer_release_recovers_credit other peer charge :
+  0 < peer -> 0 < charge ->
+  ~ funded (other + peer + charge - 1) (other + peer) charge /\
+  funded (other + peer + charge - 1) other charge.
+Proof. unfold funded; lia. Qed.

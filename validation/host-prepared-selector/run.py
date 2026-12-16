@@ -21,7 +21,18 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-range-loss': 'loss', 'park-range-owner-loss': 'owner-loss',
                'park-quote-small': 'release', 'park-quote-large': 'release',
                'park-quote-unaligned': 'release', 'park-quote-witness': 'early-loss',
-               'park-quote-below': 'release', 'park-quote-above': 'release'}
+               'park-quote-below': 'release', 'park-quote-above': 'release',
+               'park-claim-short': 'release', 'park-claim-equal': 'release',
+               'park-claim-flat': 'release', 'park-claim-witness': 'early-loss',
+               'park-claim-reuse': 'release', 'park-claim-late': 'loss'}
+claim_case = mode.startswith('park-claim-')
+claim_reuse = mode == 'park-claim-reuse'
+claim_short = mode == 'park-claim-short' or claim_reuse
+claim_flat = mode == 'park-claim-flat'
+# Seed layout fixes both 2-row ordinary claims at 133,987 units. The
+# bounded test adds a ceiling to the real owner ledger after its actual
+# capacity check, without changing member capacity or bypassing admission.
+claim_ceiling = 133987 + 142393 - (claim_short or claim_flat)
 quote = mode.startswith('park-quote-')
 range_edit = mode in range_cases
 assert os.geteuid() == 0 and (range_edit or mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
@@ -91,6 +102,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     def mount(read_only=False, recovery=False):
         env = os.environ.copy()
         if not read_only and not recovery:
+            if claim_case:
+                env['TIDEFS_EXPERIMENT_MAPPING_ADMISSION'] = f'{"flat" if claim_flat else "fixed"}:{claim_ceiling}'
             if quote:
                 env['TIDEFS_EXPERIMENT_MAPPING_QUOTE'] = '1'
             env['TIDEFS_EXPERIMENT_HOST_SELECTOR'] = str(endpoint)
@@ -170,6 +183,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             until(lambda: (endpoint / 'read').is_socket())
         owner = mount()
         names = ['edited'] if range_edit else [f'f{i:02d}' for i in range(4)]
+        if claim_case:
+            names.append('accepted')
         payloads = {n: hashlib.shake_256(n.encode()).digest(16384) for n in names}
         range_chunks = {'park-quote-below': 212, 'park-quote-above': 213, 'park-quote-large': 256}.get(mode, 2)
         before_edit = hashlib.shake_256(b'committed range predecessor').digest(range_chunks * (128 << 10))
@@ -208,8 +223,32 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             fd = os.open(mnt / n, os.O_RDWR)
             fds.append(fd)
             if range_edit:
-                assert os.pwrite(fd, replacement, edit_at) == len(replacement)
-                payloads[n] = before_edit[:edit_at] + replacement + before_edit[edit_at + len(replacement):]
+                if claim_case and n == 'edited':
+                    # Hold an earlier ordinary claim, without touching the
+                    # disjoint file used by the independent READ probe.
+                    accepted_fd = os.open(mnt / 'accepted', os.O_RDWR)
+                    assert os.pwrite(accepted_fd, b'!', edit_at) == 1
+                    assert os.pread(accepted_fd, 1, edit_at) == b'!'
+                    fds.append(accepted_fd)
+                elif claim_case:
+                    payloads[n] = before_edit[:edit_at] + b'!' + before_edit[edit_at + 1:]
+                    continue
+                if claim_short:
+                    before_refusal = choices()
+                    for _ in range(2):
+                        try:
+                            os.pwrite(fd, replacement, edit_at)
+                        except OSError as exc:
+                            assert exc.errno == errno.ENOSPC, exc
+                        else:
+                            raise AssertionError('unfunded overwrite succeeded')
+                        assert choices() == before_refusal
+                        assert os.pread(fd, len(replacement), edit_at) == before_edit[edit_at:edit_at + len(replacement)]
+                        assert os.pread(accepted_fd, 1, edit_at) == b'!'
+                    payloads[n] = before_edit
+                else:
+                    assert os.pwrite(fd, replacement, edit_at) == len(replacement)
+                    payloads[n] = before_edit[:edit_at] + replacement + before_edit[edit_at + len(replacement):]
             else:
                 assert os.write(fd, payloads[n]) == len(payloads[n])
         read_fd = os.open(mnt / 'committed', os.O_RDONLY | (0 if buffered else os.O_DIRECT)) if check_read else None
@@ -235,8 +274,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         arm.touch(exist_ok=False)
         sync_pid = os.fork()
         if sync_pid == 0:
-            child_sync(fds[0])
+            child_sync(accepted_fd if claim_short else fds[0])
         until(reached.is_file)
+        if claim_case:
+            evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_ADMISSION ')]
+            shape = 'flat' if claim_flat else 'fixed'
+            charged = 133987 if claim_flat else 142393
+            prefix = f'TIDEFS_MAPPING_ADMISSION shape={shape} flat=133987 charge={charged} ceiling={claim_ceiling}'
+            wanted = f'{prefix} accepted={str(not claim_short).lower()}'
+            assert evidence == [wanted] * (2 if claim_short else 1), evidence
+            print(wanted, flush=True)
         if quote:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_QUOTE ')]
             assert len(evidence) == 1, evidence
@@ -398,6 +445,17 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             probe = None
         sync_pid = None
         assert waited and status == 0, status
+        if claim_reuse:
+            # Keep the same owner and the exact same edit and limit. Only
+            # the earlier claim has advanced through the selected root.
+            selected_peer = choices()
+            assert os.pwrite(fds[0], replacement, edit_at) == len(replacement)
+            os.fsync(fds[0])
+            assert choices() != selected_peer
+            payloads['edited'] = before_edit[:edit_at] + replacement + before_edit[edit_at + len(replacement):]
+            evidence = [line for line in owner_log.read_text().splitlines() if line.startswith(prefix)]
+            assert evidence == [wanted, wanted, f'{prefix} accepted=true'], evidence
+            print('same owner accepted the identical previously refused write after the peer checkpoint', flush=True)
         if case == 'release':
             for fd in fds:
                 os.fsync(fd)
@@ -455,7 +513,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             until(lambda: owner.poll() is not None or mounted(), timeout=20)
             assert owner.poll() is None, (root / 'snapshot.log').read_text()
             assert os.statvfs(mnt).f_flag & os.ST_RDONLY
-            assert sorted(p.name for p in mnt.iterdir()) == ['committed', 'edited']
+            assert sorted(p.name for p in mnt.iterdir()) == sorted(names + ['committed'])
+            if claim_case:
+                assert (mnt / 'accepted').read_bytes() == before_edit
             assert (mnt / 'edited').read_bytes() == before_edit
             assert (mnt / 'committed').read_bytes() == read_bytes
             command('umount', '--no-canonicalize', mnt)
