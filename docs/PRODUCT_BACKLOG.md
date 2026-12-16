@@ -63731,11 +63731,34 @@ Matched stock module, fixed module, same CLI, and complete log SHA-256:
 `d1282e83752f76705d22a750845e4707e8f5fc2643577fa8973c01bf542617d0`,
 `54b6d3ed44ac9310cf943b0062ab4566df99bbdf528cacad8557d6bf22731a4e`.
 
-**Taken — session three, clean native block against a same-kernel zvol.**
-Compare the ordinary read-only block device with a 4 KiB zvol on the same
-kernel and warmed sparse 8 MiB data set at 4 KiB and 128 KiB QD1. Verify
-both carriers' data in every sample, alternate order and apply the noise
-bound. Own the native read gap, not the native write or mounted gates.
+**Warm ordinary native reads versus a same-kernel zvol.** VM104 booted
+Ubuntu Linux 7.0.0-44 on both arms with identical QD1 direct I/O, fresh
+128 MiB members, the same seeded 8 MiB data and read-only timed boots.
+OpenZFS 2.4.1-1 (module 2.4.1-1ubuntu5.1) used 4 KiB volblocks,
+compression and dedup off. The TideFS comparison module used temporary
+build-only adaptations for the distro's Rust/block API; it excluded
+clustered registration and is not the pinned Linux 7.3.8 release build.
+
+| Request / arm | IOPS by trial | p95 µs by trial | Median IOPS / p95 µs | Spread IOPS / p95 |
+| --- | --- | --- | ---: | ---: |
+| 4 KiB TideFS | 6051 / 6226 / 6115 | 221.0 / 204.2 / 199.8 | 6115 / 204.2 | 2.86% / 10.37% |
+| 4 KiB zvol | 22280 / 26414 / 22898 | 73.1 / 66.4 / 71.2 | 22898 / 71.2 | 18.05% / 9.36% |
+| 128 KiB TideFS | 3195 / 3232 / 3200 | 414.2 / 410.4 / 407.2 | 3200 / 410.4 | 1.15% / 1.68% |
+| 128 KiB zvol | 4106 / 4536 / 4071 | 323.5 / 319.8 / 321.3 | 4106 / 321.3 | 11.35% / 1.14% |
+
+Every boot verified the seed or all data before timing, every timed
+sample checked returned bytes, and the timed boots did not change
+member checksums. TideFS reached 26.7% and 77.9% of zvol throughput,
+respectively. Several series exceeded the 5% noise cap; this is a
+measured gap, not performance qualification. No write-duration or
+physical power-loss claim follows. Reproduce with
+`validation/ublk-to-native --compare-ordinary-read-zvol`.
+Kernel, test TideFS module, zvol module, log and console archive SHA-256:
+`b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9`,
+`dc9521c536b44f2f3d2f302a86fc676091669c39bc4c813cdd30c1043636d8e6`,
+`7a5c7cd83080df26a7a32f78d850286234ba58ff1e63c7483583b1fb406043ee`,
+`019e228c8fec6ae93c5136f0adc82303eb5546ea3df12e2e541fa68a4fd7a633`,
+`414a48b9d976fa1aa08ecb597713af3f58cb22a4189356cc25fa50ef605d13ad`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire

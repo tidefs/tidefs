@@ -18,6 +18,8 @@ import tempfile
 import time
 
 RAW_CHOICE_BYTES = 216
+RANGE_TIMINGS = r'^M3B:ordinary-range-cost pages=(1|32) reads=2048 elapsed_ns=([1-9]\d*) p95_ns=([1-9]\d*)$'
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -33,7 +35,7 @@ def stage(opts, dst):
                  (opts.module, 'block.ko'), (HERE / 'init', 'init')]
         if opts.ublk is not None:
             files.append((opts.ublk, 'ublk.ko'))
-        if opts.compare_zvol or opts.compare_ordinary_zvol:
+        if opts.compare_zvol or opts.compare_ordinary_zvol or opts.compare_ordinary_read_zvol:
             files.extend(((opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko')))
             (out / 'etc/mtab').symlink_to('/proc/self/mounts')
             for name in ('zpool', 'zfs'):
@@ -111,6 +113,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
+    mode.add_argument('--compare-ordinary-read-zvol', action='store_true',
+                      help='alternate verified warm ordinary native and raw zvol reads')
     mode.add_argument('--compare-ordinary-zvol', action='store_true', help='alternate sustained ordinary native and raw zvol VM cuts')
     p.add_argument('--ordinary-handoff-checkpoint', action='store_true',
                    help='checkpoint before every mixed handoff or fault that explicit checkpoint')
@@ -149,7 +153,7 @@ def main():
     opts = p.parse_args()
     if opts.height_recut and (not opts.profile or set(opts.profile) - set(PENDING_HEIGHT_CUTS)):
         p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
-    if (opts.compare_zvol or opts.compare_ordinary_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
+    if (opts.compare_zvol or opts.compare_ordinary_zvol or opts.compare_ordinary_read_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('zvol comparisons need KVM, --spl, --zfs and --zfs-userspace')
     if opts.ordinary_wide_catalog and opts.profile != ['ordinary-native-mixed-cut']:
         p.error('--ordinary-wide-catalog requires only ordinary-native-mixed-cut')
@@ -196,6 +200,9 @@ def main():
     dst.mkdir(mode=0o700)
     stage(opts, dst)
     opts.boot_image = dst / 'boot.cpio.gz'
+    if opts.compare_ordinary_read_zvol:
+        compare_ordinary_read_zvol(opts, dst)
+        return
     if opts.compare_ordinary_zvol:
         compare_ordinary_zvol(opts, dst)
         return
@@ -255,6 +262,42 @@ def compare_zvol(opts, dst):
             if parts[arm]:
                 for name, spans in zip(('command', 'backing sync'), zip(*parts[arm])):
                     print(f'{arm}: median checkpoint {name} {statistics.median(spans):.3f} ms, trials {list(spans)}')
+
+
+
+def compare_ordinary_read_zvol(opts, dst):
+    samples = {}
+    for trial in range(1, 4):
+        arms = ('native', 'zvol') if trial % 2 else ('zvol', 'native')
+        for arm in arms:
+            out = dst / f'{trial}-{arm}'
+            out.mkdir()
+            disk = out / 'member.raw'
+            with disk.open('xb') as raw:
+                raw.truncate((130 if arm == 'zvol' else 128) * 1024**2)
+            if arm == 'zvol':
+                sp.run(['sfdisk', '--quiet', '--no-reread', '--no-tell-kernel', disk], check=True,
+                       text=True, input='label: gpt\nunit: sectors\n\nstart=2048, size=262144\n')
+            prefix = 'ordinary-native-range' if arm == 'native' else 'ordinary-zvol-range'
+            boot(opts, out, disk, prefix + '-seed')
+            with disk.open('rb') as raw:
+                before = hashlib.file_digest(raw, 'sha256').digest()
+            boot(opts, out, disk, prefix + '-cost')
+            with disk.open('rb') as raw:
+                if hashlib.file_digest(raw, 'sha256').digest() != before:
+                    raise SystemExit(f'read-only timing changed the member: {out}')
+            log = (out / f'{prefix}-cost.console').read_text()
+            for pages, elapsed, p95 in re.findall(RANGE_TIMINGS, log, re.M):
+                samples.setdefault((arm, int(pages)), []).append((2048 * 1e9 / int(elapsed), int(p95) / 1e6))
+            disk.unlink()
+    for pages in (1, 32):
+        for arm in ('native', 'zvol'):
+            values = samples[(arm, pages)]
+            print(f'{arm} {pages * 4} KiB: trials {values}')
+            for unit, rows in zip(('IOPS', 'p95 ms'), zip(*values)):
+                median = statistics.median(rows)
+                print(f'{arm} {pages * 4} KiB: median {median:.4f} {unit}, '
+                      f'spread {(max(rows) - min(rows)) / median:.2%}')
 
 
 
@@ -802,19 +845,18 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             markers.append('M3B:ordinary-split-member-unchanged')
     if profile == 'ordinary-native-split-corrupt':
         markers = ['M3B:ordinary-split-corruption-refused', 'M3B:ordinary-split-member-unchanged', 'M3B:exit=0']
-    if profile.startswith('ordinary-native-range-'):
+    if profile.startswith(('ordinary-native-range-', 'ordinary-zvol-range-')):
         exact = 'M3B:ordinary-range-exact blocks=2048'
         markers = ['M3B:exit=0']
-        if profile != 'ordinary-native-range-seed':
+        if profile.startswith('ordinary-native-range-') and not profile.endswith('-seed'):
             markers += ['M3B:ordinary-range-member-unchanged',
                         f'M3B:ordinary-range-request-limit={4 if opts.ordinary_range_stock else 128}']
         if profile == 'ordinary-native-range-damage':
             markers.append('M3B:ordinary-range-damaged-no-bytes')
         if lines.count(exact) != (2 if profile == 'ordinary-native-range-damage' else 1):
             raise SystemExit(f'incomplete full range data verification; see {console}')
-        if profile == 'ordinary-native-range-cost':
-            samples = [int(m[1]) for line in lines if (m := re.fullmatch(
-                r'M3B:ordinary-range-cost pages=(1|32) reads=2048 elapsed_ns=[1-9]\d* p95_ns=[1-9]\d*', line))]
+        if profile.endswith('-cost'):
+            samples = [int(m[1]) for line in lines if (m := re.fullmatch(RANGE_TIMINGS, line))]
             if samples != [1, 32]:
                 raise SystemExit(f'incomplete range timings; see {console}')
     if profile in ('ordinary-native-read-cost', 'ordinary-native-read-damage'):
@@ -1109,7 +1151,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         inputs = [opts.cli, opts.kernel, opts.module, console]
         if opts.ublk is not None:
             inputs.append(opts.ublk)
-        if opts.compare_zvol or opts.compare_ordinary_zvol:
+        if opts.compare_zvol or opts.compare_ordinary_zvol or opts.compare_ordinary_read_zvol:
             inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
         if profile in ('native-flush-error', 'native-checkpoint-error-cut'):
             inputs.append(opts.dmsetup)

@@ -100,7 +100,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-steady-zvol-cut|steady-zvol-recovery)
+steady-zvol-cut|steady-zvol-recovery|ordinary-zvol-range-seed|ordinary-zvol-range-cost)
     $bb insmod /spl.ko
     $bb insmod /zfs.ko
     [ -c /dev/zfs ]
@@ -108,12 +108,15 @@ steady-zvol-cut|steady-zvol-recovery)
     zp=tidefsbench
     vdev=/dev/vda1
     [ -b "$vdev" ] && [ "$($bb cat /sys/class/block/vda1/size)" = 262144 ]
-    if [ "$mode" = steady-zvol-cut ]; then
+    if [ "$mode" = steady-zvol-cut ] || [ "$mode" = ordinary-zvol-range-seed ]; then
         zpool create -f -m none -o cachefile=none -o ashift=12 "$zp" "$vdev"
         zfs create -s -V 8M -b 4K -o compression=off -o dedup=off -o sync=standard "$zp/data"
         for setting in volsize:8388608 volblocksize:4096 sync:standard compression:off dedup:off; do
             [ "$(zfs get -Hp -o value "${setting%:*}" "$zp/data")" = "${setting#*:}" ]
         done
+    elif [ "$mode" = ordinary-zvol-range-cost ]; then
+        zpool import -d "$vdev" -N -o readonly=on "$zp"
+        [ "$(zpool get -Hp -o value readonly "$zp")" = on ]
     else
         zpool import -d "$vdev" -N "$zp"
     fi
@@ -121,6 +124,17 @@ steady-zvol-cut|steady-zvol-recovery)
     [ "$#" -eq 1 ] && [ -f "$1/size" ] && [ "$($bb cat "$1/size")" = 16384 ]
     zvol=/dev/${1##*/}
     [ -b "$zvol" ]
+    if [ "$mode" = ordinary-zvol-range-seed ]; then
+        indexed-cost ordinary-range-seed "$zvol"
+        indexed-cost ordinary-range-verify "$zvol"
+        zpool export "$zp"
+        exit 0
+    fi
+    if [ "$mode" = ordinary-zvol-range-cost ]; then
+        indexed-cost ordinary-range-cost "$zvol"
+        zpool export "$zp"
+        exit 0
+    fi
     if [ "$mode" = steady-zvol-recovery ]; then
         indexed-cost ordinary-verify-full "$zvol" 12288
         echo M3B:steady-zvol-recovered-after-cut

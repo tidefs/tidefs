@@ -271,6 +271,18 @@ pre-range module to require its 4 KiB queue ceiling and skip the fault
 case, which requires one 128 KiB block request. This is a local matched
 comparison, not an OpenZFS or cold-read benchmark.
 
+Pass `--compare-ordinary-read-zvol --accel kvm --spl SPL --zfs ZFS
+--zfs-userspace ROOT` instead of `--profile` to run the same warm workload
+on native TideFS and an OpenZFS zvol. Both arms use the supplied kernel;
+provide modules built for it. `ROOT` must hold matching `sbin/{zpool,zfs}`
+and any ZFS libraries not supplied by the system in `lib/x86_64-linux-gnu`.
+The runner needs `sfdisk` to create a disposable 128 MiB GPT partition for
+OpenZFS. Each pair starts with fresh members, seeds the same volume data
+and boots a read-only timing arm. It alternates order over three pairs,
+checks both members stayed unchanged, and prints individual IOPS, p95,
+medians and spreads. A successful runner exit means the data checks and
+sampling completed, not that TideFS met the performance target.
+
 Use `--profile ordinary-native-split` to write 160 large allocations in
 one batch, then overwrite alternating pages in a second batch. The real
 ublk export checks all 6,144 blocks, including holes, before releasing the
