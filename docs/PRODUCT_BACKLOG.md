@@ -36922,12 +36922,24 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
-**Taken — session b851, clustered replay on `220dd99e4`.**
-After the local guest rows, reinstall the same QA bundle for the clustered
-FUSE, native VFS and block, virtiofs and vhost-user-blk recovery fixtures.
-Check lost committed replies, minority refusal, cold journals and host
-handback. This does not claim standalone clustered ublk or independent
-physical failure domains.
+**Twenty-five clustered recovery rows passed on `220dd99e4`.** Eight
+userspace rows covered clustered FUSE, virtiofs and vhost-user-blk with
+host ublk handback. Fifteen native VFS and block rows checked minority
+refusal, owner or holder loss, fenced recall, and exact recovery. Two
+additional virtiofs rows checked cold journals after restarting all
+three voters and retry after killing the leader after commit but before
+reply. The same mounted guest recovered without duplicating the edit.
+All rows reinstalled the same QA bundle and used its archived fixtures
+without overlays.
+
+| Evidence under `m7-b851-integrated-offline.uTP3bj` | SHA-256 |
+| --- | --- |
+| `m5-userspace/results.sha256` | `a8718afe100635f8eec14140f34af0bb906a06353968860212ad0b6c3790fd96` |
+| `m5-native/results.sha256` | `dde15c45ff9d500ddd20d4828145a7eb711a3560c6479e66797fd4393035064e` |
+| `m5-virtiofs-voter-vms/checks.sha256` | `035d681233388bd8c27746770588d5da8b98ad910127a0d954e1c689334c4250` |
+
+The voter VMs share one physical host. These tests do not qualify physical
+fencing, standalone clustered ublk or cluster performance.
 
 **Three-voter virtiofs recovery passed on `1e5f9d063`.** The archived
 fixture used the QA-signed package from an empty disconnected store. A
