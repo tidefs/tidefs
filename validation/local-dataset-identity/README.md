@@ -462,6 +462,13 @@ files matched after refill.
 The stock path still misses the 8 MiB gate. The large timing variation
 does not establish a latency baseline for the opt-in worker below.
 
+After the singleton unlink consolidation landed, `0287bbf9e6` still
+synced 98 MiB in every keep and destroy arm on Linux. Both pairs used
+`--owner-loss --idle-seconds 10`, one with `--destroy-first`. The control
+and same-name successor were exact after the fill. The test did not pace
+foreground writes and does not update the earlier latency comparison.
+CLI SHA-256: `0d3fc21a293fb647836bc56aa59d543e49799f352420b1aad9e14b98daea4d30`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
