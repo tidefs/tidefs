@@ -21648,18 +21648,15 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, diagnose the Pool checkpoint quote.**
-Observe the exact Pool refusal in the measured wide mounted waves.
-This covers attribution, not a change to the append or receipt budget.
-
 **Measured — first-file sync waits on root publication.**
-The [mounted trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
+The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
 48-file waves. Existing reclaim debt crossed the 64 KiB queue-copy
-limit in every 32- and 48-file wave. A test-only 128 KiB limit cleared
-that check for 48 files, but the Pool still declined all 16 combined
-attempts. Keep both limits unchanged. Identify the Pool refusal before
-changing how the checkpoint funds or stages its dependencies.
+limit in every 32- and 48-file wave. With a test-only 128 KiB limit,
+all eight 32-file checkpoints combined. The 48-file checkpoints still
+needed 145–149 objects against the Pool's limit of 128, and one also
+needed more reserved receipt generations. Reduce dependency work rather
+than raising the queue or object cap in isolation.
 
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)

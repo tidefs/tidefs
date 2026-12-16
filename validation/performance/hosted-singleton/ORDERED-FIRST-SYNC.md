@@ -85,12 +85,8 @@ selection. All four runs reopened byte-exact.
 First-file sync run medians were 130.0 and 134.8 ms under the stock
 limit, versus 176.6 and 283.5 ms under the wider limit. These were traced
 runs, not an uninstrumented performance gate. They show no benefit for
-this limit change. The Pool can refuse combined publication for reasons
-including receipt-generation capacity, object count, framed bytes, or
-member append credit. The trace did not identify which one applied.
-Keep both limits unchanged. Attribute the exact Pool refusal, then test
-whether the same ordered seal can use less work or credit. Do not trade
-away predecessor recovery, member readback, or bounded custody.
+this limit change. The follow-up below identifies the Pool check that refused the wider
+waves. Keep both limits unchanged.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -100,4 +96,48 @@ away predecessor recovery, member readback, or bounded custody.
 | Width sweep | `1d9cc93beca5516b9fed89c1bee49ccdd437a9079f3fc2b6a8d9f1f8315e8619` |
 | Limit comparison | `0df400a391ca9a89744c045923972d15291fda90121e3ad10d0250a7b83008db` |
 | Limit binary and runner manifest | `0aee3234cd92ca82c364ea44b47d77abbf2b0be4e37e12924988407c92aa8f16` |
+| Guest kernel | Linux `7.0.0-44-generic` |
+
+
+## The Pool object cap refuses the widest waves
+
+A third run set the same test-only 128 KiB filesystem limit and traced
+the Pool's ordinary quote without changing its decisions. The runner
+used fresh 512 MiB singleton loop members and eight waves per width.
+It wrote 16 KiB per file, synced each handle, and compared names and
+bytes after clean export and read-only reopen. All three widths reopened
+exactly. These runs diagnose admission; they do not compare latency.
+
+| Files per wave | Transaction metadata objects | Total quoted objects | Framed bytes per member | Combined checkpoints |
+| --- | ---: | ---: | ---: | ---: |
+| 16 | 34 | 55–56 | 64,117–79,669 | 8/8 |
+| 32 | 66 | 100–104 | 117,722–151,880 | 8/8 |
+| 48 | 98 | 145–149 | Not evaluated | 0/8 |
+
+Every 48-file wave exceeded the 128-object cap before the Pool priced
+framed bytes or member append space. One of the eight waves also needed
+more receipt generations than the existing durable reservation covered.
+The receipt ceiling alone does not explain the other seven refusals.
+The 32-file result shows that the filesystem queue-copy check can be the
+only refusal at a smaller width, but does not show that a larger copy is
+a good default.
+
+The object count includes transaction metadata, new reclaim pages,
+the reclaim index, and both roots. In the 48-file fixture, subtracting
+98 transaction objects and the three fixed objects leaves 44–48 new
+reclaim pages per wave. This accounting follows the pinned singleton
+call path; it is not a measurement of new bytes written to a member.
+Existing page encoding already reuses unchanged content-addressed pages.
+A useful candidate must reduce the number of dependencies or carry a
+bounded presealed set into selection. Keep the selected predecessor and
+its pages reachable until the successor is durable. Check exact member
+readback, owner loss on both sides of selection, and complete receipt
+funding before measuring first-sync and full-wave performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pool quote probe | `12c1c7a2e7a2663ee9267852906f0b8218525c44` |
+| Mounted quote runner | `33c6f2b9d4622cb965880110d22b639dce7ee943` |
+| Binary and runner manifest | `a7479b988feedef1824941d5aaa4d7b5734c39eaac9bacbd8ccb286122f28916` |
+| Mounted quote results | `24565ff11aa750e1136ea83521439d9c2628d6eb0267bce897511b004e7f91d7` |
 | Guest kernel | Linux `7.0.0-44-generic` |
