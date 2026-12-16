@@ -130,6 +130,54 @@ budgets and storage stacks. They do not prove a general lead or a
 memory-normalized advantage.
 
 
+## Locate time on a confirmed warm hit
+
+On a disposable Linux guest, use the same private `/run` as above and
+make tracefs available at `/sys/kernel/tracing`. The fixture creates its
+own trace instance, enables two FUSE events, and removes the instance at
+exit. It leaves the global trace settings alone.
+
+```sh
+python3 -B validation/owner-cache-scan/warm_timing.py TIDEFSCTL SCRATCH --rounds 6
+```
+
+Each trial warms a fresh writable import and reads 381 cold files once.
+It times the next 127 warm reads with tracing off or on, alternating the
+order by round. It checks every read, requires all 127 timed reads to
+hit the owner cache, and checks that the scan neither fills nor evicts.
+The cache charge must stay unchanged. For traced reads, it matches one
+successful FUSE `READ` send/end pair to each `pread` using connection,
+request ID, and the monotonic timestamps. It rejects missing pairs,
+trace loss, short replies, and mismatched intervals.
+
+Six rounds on `tidefs/tidefs@0c4f748185` and Linux `7.0.0-44-generic`
+checked 1,524 timed warm reads, with 762 traced. All 508 files matched
+after read-only reimport. The warm cache charge was 16,657,680 bytes.
+Times below are medians of the six per-trial percentiles.
+
+| Interval | p50 | p95 |
+| --- | ---: | ---: |
+| Application `pread`, untraced | 668 µs | 8705 µs |
+| Application `pread`, traced | 667 µs | 2002 µs |
+| FUSE request send to end | 392 µs | 925 µs |
+| Time in `pread` outside that request interval | 285 µs | 559 µs |
+
+The `hit_probe_ns` counter times from the read dispatcher through handle
+resolution, the cache lock and lookup, and copying the data into the
+reply buffer. It stops before the daemon sends the reply. The counter
+averaged 233 µs per hit without tracing and 196 µs with tracing. In the
+traced trials, the probe accounted for 12.5% of summed `pread` time, the
+FUSE request interval accounted for 51.2% including the probe, and the
+time outside the FUSE interval accounted for 48.8%.
+
+The application median was close with and without tracing, but the
+per-trial p95 varied from 0.71 to 24.63 ms across the two arms. That
+variation does not establish a tracing cost or a tail-latency change.
+The request interval includes queueing and daemon work. The rest can
+include kernel work and scheduling. This trace does not divide those
+costs or measure the owner probe's own p95.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
