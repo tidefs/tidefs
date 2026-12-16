@@ -63666,6 +63666,15 @@ stock module, fixed module, same CLI, and complete VM log SHA-256:
 `c6092c9ef65fadd0fbe4e018b6cedbf8ee539fa0a50102b97f85a2110afa821d`,
 `524926e4240d92b1d849df535b9188e252754bfe9f10f581146bca8a1908a724`.
 
+**Taken — session three, bounded clean native block range reads.**
+Replace the 4 KiB request ceiling only for clean read-only `/dev/tidefs`.
+Authenticate each intersected extent's full fresh record once per
+bounded request, stage the entire result, and scatter it only after the
+last extent succeeds. Check 4 KiB and larger direct reads, holes, late
+corruption, and unchanged media through the installed block device.
+Measure against stock and, on a common kernel, an equivalent zvol;
+keep writable, active-intent and clustered paths outside this change.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
