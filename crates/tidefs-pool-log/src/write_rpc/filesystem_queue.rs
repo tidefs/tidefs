@@ -322,20 +322,10 @@ impl FilesystemQueue<'_> {
         stop: impl std::future::Future<Output = io::Result<()>>,
     ) -> Result<bool, FilesystemSyncError> {
         let start = Instant::now();
-        if self.pending.is_some() {
-            let reply = self
-                .through_election(start, STANDARD_WAIT, async |q| {
-                    q.check_writer()?;
-                    q.edit_once(None).await
-                })
-                .await
-                .map_err(FilesystemSyncError::ConfirmEdit)?;
-            let status = self
-                .accept_pending(reply)
-                .map_err(FilesystemSyncError::ConfirmEdit)?;
-            if status == WriteStatus::NoSpace {
-                on_refused();
-            }
+        if self.confirm_pending(start).await.map_err(FilesystemSyncError::ConfirmEdit)?
+            == Some(WriteStatus::NoSpace)
+        {
+            on_refused();
         }
         tokio::select! {
             biased;
@@ -345,6 +335,26 @@ impl FilesystemQueue<'_> {
             }
         }
         .map_err(FilesystemSyncError::Barrier)
+    }
+
+    async fn confirm_pending(&mut self, start: Instant) -> io::Result<Option<WriteStatus>> {
+        if !self.pending() {
+            return Ok(None);
+        }
+        let reply = self.through_election(start, STANDARD_WAIT, async |q| {
+            q.check_writer()?;
+            q.edit_once(None).await
+        }).await?;
+        self.accept_pending(reply).map(Some)
+    }
+
+    /// Confirm only a previously dispatched edit after the FUSE channel closes.
+    /// A definitive refusal also settles the edit. This does not report a
+    /// successful sync to the old caller or release the grant.
+    pub async fn confirm_stopped_fuse_edit(&mut self) -> io::Result<()> {
+        self.confirm_pending(Instant::now()).await.map(|_| ()).map_err(|error| {
+            self.unresolved_edit().unwrap_or(error)
+        })
     }
 
     /// Retry a retained read only through a likely leader loss. Metadata
@@ -578,6 +588,20 @@ impl FilesystemQueue<'_> {
         Ok(reply.status)
     }
 
+    fn unresolved_edit(&self) -> Option<io::Error> {
+        let pending = self.pending.as_ref()?;
+        let edit = match &pending.edit {
+            PendingEdit::Rename(..) => "rename",
+            PendingEdit::Resize { .. } => "resize",
+            PendingEdit::Overwrite { .. } => "overwrite",
+        };
+        let kind = io::ErrorKind::WouldBlock;
+        Some(io::Error::new(
+            kind,
+            format!("{kind}: {edit} outcome unresolved; writer grant not returned"),
+        ))
+    }
+
     /// Use only after the consumer has stopped. Unknown writes keep the
     /// lifetime pin and never start a return. The holder's return procedure
     /// must confirm a committed release index for this exact grant.
@@ -585,19 +609,8 @@ impl FilesystemQueue<'_> {
         self,
         return_grant: impl AsyncFnOnce(&Client, &Holder, GrantOffer, u64) -> io::Result<u64>,
     ) -> io::Result<u64> {
-        if let Some(pending) = &self.pending {
-            // Report the unresolved operation, not its operands or an
-            // earlier transport error. No grant return has started.
-            let edit = match &pending.edit {
-                PendingEdit::Rename(..) => "rename",
-                PendingEdit::Resize { .. } => "resize",
-                PendingEdit::Overwrite { .. } => "overwrite",
-            };
-            let kind = io::ErrorKind::WouldBlock;
-            return Err(io::Error::new(
-                kind,
-                format!("{kind}: {edit} outcome unresolved; writer grant not returned"),
-            ));
+        if let Some(error) = self.unresolved_edit() {
+            return Err(error);
         }
         self.pin.retire_and_complete().map_err(|_| denied())?;
         return_grant(self.client, self.holder, self.offer, self.voter).await

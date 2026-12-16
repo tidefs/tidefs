@@ -200,9 +200,13 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     &signals,
                 )
             })();
-            // The blocking session has either stopped or failed before it attached.
-            // Return an idle queue in both cases. An unresolved edit still makes
-            // finish_unmounted fail and keeps the reservation pinned.
+            // The blocking session has closed its FUSE channel before we
+            // confirm any saved edit. No new request can enter this queue.
+            let confirmed = if served.is_ok() {
+                rt.block_on(queue.confirm_stopped_fuse_edit())
+            } else {
+                Ok(())
+            };
             let size_warning = report.writes_need_remount.then(|| {
                 if queue.pending() {
                     "file size change unresolved at unmount; writer grant not returned"
@@ -210,7 +214,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     "kernel file size may be stale; writes were blocked until remount"
                 }
             });
-            let returned = rt.block_on(queue.finish_quiesced(return_grant));
+            let returned = confirmed.and_then(|()| rt.block_on(queue.finish_quiesced(return_grant)));
             for message in [
                 report.first_write_failure.as_deref(),
                 report.first_resize_failure.as_deref(),

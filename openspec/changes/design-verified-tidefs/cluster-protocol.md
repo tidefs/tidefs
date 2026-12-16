@@ -125,12 +125,16 @@ process tried each route once and exited after 106 ms. Even after the
 election the next writer could not mount. The holder had stopped using
 the grant, but the voters had no evidence of that.
 
-Keep the queue responsible for retiring the pin. After the consumer
-stops, an unresolved edit must still prevent *any* return attempt. Pass
-the idle queue's client, holder, exact grant and last voter to the same
-bounded return procedure that handles an unused grant during handoff.
-FUSE and the guest adapter share this queue. Neither retries an edit or
-acquires another grant during teardown. The holder can retry a routing
+Keep the queue responsible for retiring the pin. After a normal Linux
+FUSE request-loop stop closes its channel, the live holder can retry only
+the exact saved edit through the existing bounded confirmation used by
+sync. An authenticated success or definitive refusal settles that edit;
+otherwise no return can start. Do not send a new operation, reply to the
+old caller, or make this an additional sync barrier. A failed session
+still uses the existing return gate without this retry. Guest and kernel
+teardown do not retry an edit. Pass the idle queue's client, holder,
+exact grant and last voter to the same bounded return procedure that
+handles an unused grant during handoff. The holder can retry a routing
 failure, keep a drained permit across lost replies, and accept a newer
 recall only for the same grant, with no regression in term or configuration.
 Only an authenticated receipt for that exact return confirms release.

@@ -26,8 +26,13 @@ do not unmount by pathname. The original mount can remain attached but
 disconnected, including at a moved location. Inspect the mount table in
 the holder's mount namespace, identify the disconnected mount, and use
 ordinary `umount` on its verified location. Do not assume the original
-pathname still names that mount. An unresolved edit can still prevent
-return of the writer grant.
+pathname still names that mount.
+
+After ordinary unmount or a stop signal, a live holder with a pending
+edit makes one bounded attempt to confirm that exact edit. It can return
+the grant if quorum confirms success or a definitive refusal. Shutdown
+cannot change the error already reported to the original caller. If the
+decision is still unconfirmed, the holder does not return the grant.
 
 If the mount helper reports a missing device descriptor, check the mount
 table in the same namespace before retrying or reusing the path. In the

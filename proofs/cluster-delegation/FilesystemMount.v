@@ -213,6 +213,44 @@ Theorem pending_channel_stop_cannot_return namespace :
   snd (stop_fuse_channel namespace Pending) = false.
 Proof. reflexivity. Qed.
 
+(* The carrier is already closed before trying the saved edit. The record
+   abstracts the exact request (including grant, sequence and operands).
+   The RPC layer is responsible for authenticating its terminal decision. *)
+Definition stop_retry (channel_open : bool) (pending : option nat) :=
+  if channel_open then None else pending.
+
+Definition may_return_after_stop (channel_open : bool) (pending : option nat)
+                                 (decision : option nat) quorum :=
+  negb channel_open &&
+  match pending, decision with
+  | None, _ => true
+  | Some saved, Some resolved => (saved =? resolved) && quorum
+  | Some _, None => false
+  end.
+
+Theorem stop_retries_only_the_saved_request channel pending request :
+  stop_retry channel pending = Some request -> channel = false /\ pending = Some request.
+Proof. destruct channel; simpl; [discriminate | auto]. Qed.
+
+Theorem stop_returns_pending_only_after_exact_quorum saved channel decision quorum :
+  may_return_after_stop channel (Some saved) decision quorum = true ->
+  channel = false /\ decision = Some saved /\ quorum = true.
+Proof.
+  destruct channel; [discriminate |].
+  destruct decision as [resolved|]; [|discriminate].
+  change ((saved =? resolved) && quorum = true ->
+          false = false /\ Some resolved = Some saved /\ quorum = true).
+  rewrite andb_true_iff, Nat.eqb_eq. intros [-> ->]. auto.
+Qed.
+
+Theorem closed_fuse_pending_decision_allows_return saved :
+  may_return_after_stop false (Some saved) (Some saved) true = true.
+Proof. change ((saved =? saved) && true = true). now rewrite Nat.eqb_refl. Qed.
+
+Theorem idle_closed_fuse_does_not_retry_and_may_return :
+  stop_retry false None = None /\ may_return_after_stop false None None false = true.
+Proof. split; reflexivity. Qed.
+
 (* The helper receives the original Unix pathname bytes. This preserves
    the lookup key, but does not constrain changes to the mount table. *)
 Definition fusermount_unmount_arg (path : list nat) := path.

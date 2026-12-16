@@ -26,6 +26,8 @@ set -- "$@" bind_cover_refuses_attachment_and_permits_idle_return
 set -- "$@" pure_linux_mount_uses_only_supported_target_metadata
 set -- "$@" libfuse3_channel_copy_preserves_device_and_closes_on_exec
 set -- "$@" fusermount_receive_sets_close_on_exec_at_install
+set -- "$@" stop_retries_only_the_saved_request stop_returns_pending_only_after_exact_quorum \
+  closed_fuse_pending_decision_allows_return idle_closed_fuse_does_not_retry_and_may_return
 set -- "$@" native_channel_stop_preserves_namespace native_channel_stop_preserves_return_gate \
   pending_channel_stop_cannot_return
 set -- "$@" fusermount_unmount_uses_original_path
