@@ -1993,6 +1993,15 @@ Next, prove coverage for the exact selected queue pages and legacy
 untagged births independently of the tagged counts. Keep the envelopes
 selected if either check is incomplete or the member inventory has moved.
 
+The closed Linux queue probe verifies page length, digest, and row encoding
+against the selected index. Restoring an absent inode with identical bytes
+but no owner tag left the tagged census unchanged. The queue still named
+that inode, and only the old manifest authenticated it among the two
+checked roots. A complete queue walk is not a settled queue: preserve the
+envelope while any row is unclassified. Before attempting release, account
+for unqueued legacy births separately and revalidate the exact queue page
+and receipt identities under the owner.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

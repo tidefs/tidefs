@@ -7283,6 +7283,17 @@ reopened intact. Private commits `7d7a48837c` and `5d373c64da` cover only
 small inline manifests. A live match does not settle the queue or untagged
 debt, and no envelope was retired.
 
+**The selected queue can retain a historical dependency that tagged counts miss.**
+On each saved Linux image, the read-only probe verified the selected queue
+page and found nine rows: one strictly absent subject, three historical
+envelope records, and five unclassified rows. Skipping the page reported
+incomplete. On a disposable copy, restoring the absent inode's exact bytes
+without an owner tag made the queue report it as historical and untagged.
+The tagged census still matched four receipts with none unresolved. The
+read-only probes preserved the image hashes and modification times. Private
+commits `9e09bf77c6` and `e35818527b` leave retirement unchanged. A future
+handoff must account for unclassified rows and unqueued legacy births.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
