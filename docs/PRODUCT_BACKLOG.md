@@ -33415,6 +33415,10 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
+**Taken — session 1550, compare sparse mapped reads across local carriers.**
+Compare fixed TideFS, OpenZFS, and both CephFS clients using the same
+file offsets and mapping advice. Verify bytes before comparing costs.
+
 **Check mapped reads across an alias hole punch.**
 The [mounted mapping check](../validation/owner-cache-scan/README.md#check-a-live-mapping-after-an-alias-hole-punch)
 read exact zeros from the same mapping after a successful punch, without
