@@ -406,3 +406,31 @@ module or exercised mounted unlink recovery.
 | Focused Linux tests | `0b74eb9897a91590a44b4c0be770ca2a98ed675df78e60d0ea90c28efb0ca791` |
 | Rocq check | `3c345e682dd0c3f1bbb8cbb248f527b4f15ae1694efe2ce55ebe0af029cba68c` |
 | Linux test binary | `54a8b0c1f4143512a8493c3e88122947a2e7e4a8c8358c495fd2357ec5717616` |
+
+
+### Cold-open exact grouped unlink successors from member media
+
+On a disposable file-backed Pool, the fixture staged two signed unlink
+successors. The first reused a standalone survivor and its existing
+receipt. The second staged a smaller group. A cold read-only open saw
+both original names until the fixture selected the successor. After
+selection, it saw only the survivors and verified their bytes, logical
+births, and exact placement receipt. The old page remained on media.
+
+Flipping one byte in each selected replacement made read-only open
+refuse instead of falling back to the predecessor. Restoring the byte
+restored the selected root and receipt. An initial run also caught a
+fixture error: moving the extent row after the superblock broke the
+ordered manifest check. Keeping the original extent-row position fixed
+that fixture, with no change to recovery code.
+
+The grouped unlink, rebake, and receive tests passed. The fixture used
+the userspace Pool publisher. It did not run native unlink, recover a
+native prepared witness, or simulate a power cut.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| File-backed successor fixture | `9341d9e1a3fd88da4c1269e47a57b050784755d0` |
+| Grouped Linux tests | `7f40067f6b5dc58ae2c44d87f3e411e8d69ec137d9227840deecb4b4fcb7afe6` |
+| Initial manifest-order failure | `5059c89c170d8a0ecad461bdde72393d076337ff9bb1e6d14c70cded747d9f77` |
+| Linux test binary | `356dc39749b0c16e1f1ad647c053715df7675eee670413a35107457eb987c59a` |
