@@ -133,6 +133,13 @@ and the pending replacement GUID. The test rejects that live `EIO` even
 when cold recovery passes. A capacity refusal may pass only if reads stay
 exact and the no-commit and cold-recovery checks pass.
 
+The joined-roster check passes the same small-media row: the CLI still
+refuses topology commit for lack of space, but direct reads and a fresh
+read on the current FUSE mount stay exact. A cold survivor verifies the
+same pending GUID and retained bytes. The two existing owner crash cuts
+also pass. See `rebuild-near-full-tip.checks.sha256`, SHA-256
+`6c2d207828bd6b18a251768e5637ea7404e6e1aa284dc1898b67f4a1bb16604f`.
+
 In the same geometric sweep, 17,920 KiB allowed the topology to commit
 but not the first new file write; 18,048 KiB completed the rebuild and
 verified that write through a cold import. These are fixture thresholds,

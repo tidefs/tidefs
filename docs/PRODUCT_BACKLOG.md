@@ -36707,10 +36707,12 @@ the authenticated predecessor available to a fresh open without cloning the
 Pool or widening read authority. Namespace writes stay refused until
 writable reimport. Near-full FUSE now reproduces a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
-on the still-mounted live file. A fresh survivor recovered the exact live
-and retained bytes. Fund publication before modifying selected authority,
-and prove safe refusal and recovery on small media before returning to
-latency tuning. Raw block copy and matched-reference measurements remain open.
+on the still-mounted live file. The joined-roster receipt check now keeps
+that mount readable, with the old durable roster still selected. A fresh
+survivor recovers the exact live and retained bytes and pending GUID. The
+space refusal remains; fund the full root publication before admitting a
+near-full rebuild. Raw block copy and matched-reference measurements remain
+open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

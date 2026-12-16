@@ -210,6 +210,15 @@ selection even though every rebuild receipt verified. The same mount
 returned `EIO`; a fresh survivor import recovered the acknowledged live and
 snapshot bytes and the same pending replacement GUID.
 
+When all receipt pairs verified and the exact missing-member operation is
+still pending against the old durable roster, the mounted owner can use the
+same historical generation check as a cold survivor after the mutation scope
+ends. The current payload and receipt still pass the ordinary strict
+replicated read; the historical receipt must name the same survivor and
+missing peer, and match the current payload's length and digest. The
+historical match is not a selector decision or a new candidate-only read.
+An indeterminate Pool selection does not admit this joined-roster check.
+
 The mounted preparation must fund receipt work and the full root closure
 on each required member, including live, retained and fallback roots and
 publication overhead. Capacity must be measured against the actual append

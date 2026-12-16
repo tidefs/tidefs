@@ -483,3 +483,19 @@ Proof.
   apply Nat.eqb_eq in H. auto.
 Qed.
 End PredecessorPublicationView.
+
+(* A joined but unpublished roster is not the selected namespace view.
+   Refusal can continue the older manifest only after a stable, strictly
+   checked pair and exact history, never through an uncertain selection. *)
+Definition joined_read_scope read_only pending_old stable_pair fenced mutating :=
+  read_only && pending_old && stable_pair && negb fenced && negb mutating.
+
+Theorem joined_read_scope_cannot_authorize_uncertain_or_writable_view
+    read_only pending_old stable_pair fenced mutating :
+  joined_read_scope read_only pending_old stable_pair fenced mutating = true ->
+  read_only = true /\ pending_old = true /\ stable_pair = true /\ fenced = false /\ mutating = false.
+Proof.
+  unfold joined_read_scope. repeat rewrite andb_true_iff.
+  intros [[[[Hr Ho] Hs] Hf] Hm].
+  apply negb_true_iff in Hf. apply negb_true_iff in Hm. auto.
+Qed.

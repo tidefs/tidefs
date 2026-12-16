@@ -14459,23 +14459,53 @@ impl Pool {
 
     /// Check whether a strictly read current receipt still authorizes a
     /// chunk named by an older, authenticated filesystem manifest. Only the
-    /// recovery-only owner reopening the predecessor topology may use this
-    /// bridge: a newer generation alone does not establish payload identity.
+    /// recovery-only owner still using the predecessor roster may use this
+    /// bridge. With a joined candidate, the receipt pairs have changed but
+    /// root reconciliation can stop before it updates the selected manifest.
     pub fn missing_rebuild_preserves_read_generation(
         &self,
         current: &PlacementReceipt,
         expected_generation: u64,
     ) -> Result<bool> {
-        let Some(evidence) = self
-            .predecessor_replacement_resume_evidence()
-            .filter(|evidence| !evidence.old_member_present)
-        else {
-            return Ok(false);
-        };
         let [survivor_index] = self.device_label_indices.as_slice() else {
             return Ok(false);
         };
-        let survivor_guid = self.device_guids[0];
+        let survivor_slot = *survivor_index as usize;
+        let (evidence, survivor_runtime, predecessor_epoch) = if let Some(evidence) = self
+            .predecessor_replacement_resume_evidence()
+            .filter(|evidence| !evidence.old_member_present)
+        {
+            (evidence, 0, self.placement_epoch)
+        } else if let Some(evidence) = self.replacement_evidence.as_ref().filter(|evidence| {
+            self.missing_member_rebuild_only
+                && self.read_only
+                && !self.missing_member_rebuild_active
+                && !self.mutation_requires_reopen()
+                && !self.locked
+                && self.expected_device_count == 2
+                && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
+                && self.devices.len() == 2
+                && self.durable_device_guids.len() == 2
+                && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+                && !evidence.old_member_present
+                && evidence.state == ReplacementRebuildStatusState::Pending
+                && evidence.evidence_stable
+                && self.persisted_label_epoch.and_then(checked_successor_topology_generation) == Some(evidence.topology_epoch)
+                && evidence.pool_guid == self.pool_guid
+                && evidence.device_index != survivor_slot
+                && self.allocation_fenced_device_guid == Some(evidence.old_device_guid)
+                && self.durable_device_guids.get(evidence.device_index) == Some(&evidence.old_device_guid)
+                && self.device_guids.get(evidence.device_index) == Some(&evidence.new_device_guid)
+                && self.placement_epoch == evidence.topology_epoch
+                && self.device_guids.get(survivor_slot).is_some_and(|guid| {
+                    self.durable_device_guids.get(survivor_slot) == Some(guid)
+                })
+        }) {
+            (evidence, survivor_slot, self.persisted_label_epoch.unwrap())
+        } else {
+            return Ok(false);
+        };
+        let survivor_guid = self.device_guids[survivor_runtime];
         let matches_mirror = |receipt: &PlacementReceipt, peer_guid| {
             receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
                 && receipt.targets.len() == 2
@@ -14495,7 +14525,7 @@ impl Pool {
             return Ok(false);
         }
 
-        let store = self.devices[0].store();
+        let store = self.devices[survivor_runtime].store();
         let receipt_key = placement_receipt_object_key(current.object_key);
         for location in store.receipt_evidence_locations(receipt_key)? {
             let bytes = store.get_at_location(location)?;
@@ -14509,7 +14539,7 @@ impl Pool {
             validate_strict_receipt_structure(&predecessor)?;
             self.ensure_receipt_replay_authority(&predecessor)?;
             return Ok(predecessor.object_key == current.object_key
-                && predecessor.epoch <= self.placement_epoch
+                && predecessor.epoch <= predecessor_epoch
                 && matches_mirror(&predecessor, evidence.old_device_guid)
                 && predecessor.payload_len == current.payload_len
                 && predecessor.payload_digest == current.payload_digest);
@@ -24021,11 +24051,13 @@ mod tests {
                 b"authenticated survivor payload B".to_vec(),
             ),
         ];
+        let mut old_generations = Vec::new();
         for (key, payload) in &subjects {
             let (_, receipt) = pool
                 .put_with_receipt(IoClass::Data, *key, payload)
                 .expect("write two-copy receipt subject");
             assert_eq!(receipt.targets.len(), 2);
+            old_generations.push(receipt.generation);
         }
         pool.sync_all().expect("sync predecessor Pool");
         let missing_device_guid = pool.device_guid_for_index(0);
@@ -24109,6 +24141,21 @@ mod tests {
             })
         ));
         recovery.allocation_fenced_device_guid = Some(missing_device_guid);
+
+        // A failed filesystem reconciliation can end the mutation scope with
+        // current receipt pairs but without committing successor topology.
+        recovery.end_missing_member_rebuild_mutation();
+        let (_, receipt) = recovery.get_with_current_receipt(IoClass::Data, *key).unwrap().unwrap();
+        let expected = old_generations[0];
+        assert!(recovery.missing_rebuild_preserves_read_generation(&receipt, expected).unwrap());
+        assert!(!recovery.missing_rebuild_preserves_read_generation(&receipt, old_generations[1]).unwrap());
+        let mut unrelated = receipt.clone();
+        unrelated.payload_digest[0] ^= 1;
+        assert!(!recovery.missing_rebuild_preserves_read_generation(&unrelated, expected).unwrap());
+        recovery.canonical_root_selection_uncertain = true;
+        assert!(!recovery.missing_rebuild_preserves_read_generation(&receipt, expected).unwrap());
+        recovery.canonical_root_selection_uncertain = false;
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
 
         let completed = recovery
             .finish_missing_member_rebuild(missing_device_guid)
