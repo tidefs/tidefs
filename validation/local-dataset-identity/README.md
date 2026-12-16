@@ -573,6 +573,16 @@ Stale queue-page refusal and cold cursor replay also passed with this
 index format. This trial did not measure mounted refill or qualify older
 writer compatibility.
 
+At private revision `ca0f30e665`, an injected prepublication failure during
+the named filesystem's unlink checkpoint preserved the old root and
+byte-exact queue on read-only reopen. An injected error acknowledging the
+written root fenced further writes. In that run, read-only reopen found
+the successor and its matching queue edge. The removed file's descriptor
+was still named by the old manifest in the first case and was queued, not
+named by the successor manifest, in the second. Its exact receipt and the
+sibling file survived both cuts. These are publication fault tests, not
+physical power-loss tests.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
