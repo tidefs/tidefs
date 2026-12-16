@@ -33312,6 +33312,9 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
+**Taken — session 1550, measure warm read waits across live status snapshots.**
+Join cache-lock wait and snapshot intervals on the same live cache.
+
 **Measure the mounted read-cache table walk under its lock.**
 The [snapshot diagnostic](../validation/owner-cache-scan/README.md#measure-the-mounted-cache-snapshot-under-its-lock)
 found median snapshot intervals of 13–18 µs with 32 resident files
