@@ -52,12 +52,20 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     ssize_t n = real(fd, buf, count, offset);
     int saved = errno;
     const char *arm = getenv("TIDEFS_TEST_COHORT_ARM");
+    if (getenv("TIDEFS_TEST_COHORT_PREFIX") && arm && n >= 140000 && n <= 256 * 1024 + 96 && !access(arm, F_OK)) {
+        int slot = member(fd, "tidefs-write-");
+        if (slot >= 0) {
+            record('P', slot, offset, count, n);
+            hold(slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE" : "TIDEFS_TEST_COHORT_B_WRITE",
+                 slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE_RELEASE" : "TIDEFS_TEST_COHORT_B_WRITE_RELEASE");
+        }
+    }
     if (arm && n == 216 && (offset == 282624 || offset == 286720) && !access(arm, F_OK)) {
         int slot = member(fd, "tidefs-write-");
         if (slot >= 0) {
             static atomic_uint copies[2];
             record('W', slot, offset, count, n);
-            if (++copies[slot] == 2) {
+            if (++copies[slot] == 2 && !getenv("TIDEFS_TEST_COHORT_PREFIX")) {
                 hold(slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE" : "TIDEFS_TEST_COHORT_B_WRITE",
                      slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE_RELEASE" : "TIDEFS_TEST_COHORT_B_WRITE_RELEASE");
             }
@@ -76,7 +84,10 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     int slot = member(fd, "tidefs-read-");
     if (slot >= 0) {
         record('R', slot, offset, count, n);
-        if (slot == 0 && n > 8192) hold("TIDEFS_TEST_COHORT_A_READ", "TIDEFS_TEST_COHORT_A_READ_RELEASE");
+        const char *arm = getenv("TIDEFS_TEST_COHORT_ARM");
+        int prefix = getenv("TIDEFS_TEST_COHORT_PREFIX") != NULL;
+        if (slot == 0 && (prefix ? n == 4096 && arm && !access(arm, F_OK) : n > 8192))
+            hold("TIDEFS_TEST_COHORT_A_READ", "TIDEFS_TEST_COHORT_A_READ_RELEASE");
     }
     errno = saved;
     return n;

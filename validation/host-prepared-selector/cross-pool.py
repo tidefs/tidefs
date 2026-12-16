@@ -3,6 +3,7 @@
 """Compare shared capacity on real FUSE reads and raw singleton barriers."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import ctypes
 import errno
 import hashlib
 import mmap
@@ -15,10 +16,14 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 write_workers, read_workers = map(int, sys.argv[3:5])
-assert (write_workers, read_workers) in ((1, 0), (2, 1), (2, 2))
+assert len(sys.argv) in (5, 6)
+prefix = sys.argv[5:] == ['prefix']
+assert prefix or len(sys.argv) == 5
+assert (write_workers, read_workers) in (((1, 2), (2, 1), (2, 2)) if prefix else ((1, 0), (2, 1), (2, 2)))
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 cli = bin_dir / 'tidefsctl'
+edit_at = (128 << 10) + 4096
 
 
 def command(*args):
@@ -76,6 +81,7 @@ class Pool:
         self.release_read = self.root / 'read-release'
         self.clean = hashlib.shake_256(f'{slot}:committed'.encode()).digest(256 << 10)
         self.dirty = hashlib.shake_256(f'{slot}:successor'.encode()).digest(16 << 10)
+        self.before = hashlib.shake_256(f'{slot}:predecessor'.encode()).digest(256 << 10) if prefix else b''
         self.owner = None
         self.read_fd = self.write_fd = None
         for attempt in range(10):
@@ -96,26 +102,54 @@ class Pool:
         else:
             env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint),
                        TIDEFS_EXPERIMENT_PARK_SELECTOR='1', TIDEFS_EXPERIMENT_HOST_READ=str(endpoint))
+            if prefix:
+                env.update(TIDEFS_EXPERIMENT_SMALL_MAP='1', TIDEFS_EXPERIMENT_MAPPING_FUSED='1',
+                           TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW='1', TIDEFS_EXPERIMENT_MAPPING_ONE_READ='1',
+                           TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE='1', TIDEFS_EXPERIMENT_HOST_READ_PAGES='1',
+                           TIDEFS_EXPERIMENT_MAPPING_PHASES='1')
         log = self.root / ('cold.log' if endpoint is None else 'live.log')
-        with log.open('xb') as f:
+        with log.open('ab') as f:
             self.owner = sp.Popen(args, env=env, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
         until(lambda: self.owner.poll() is not None or mounted(self.mountpoint), timeout=12)
         assert self.owner.poll() is None, log.read_text()
 
     def seed(self):
+        if prefix:
+            with (self.mountpoint / 'dirty').open('xb', buffering=0) as f:
+                assert f.write(self.before) == len(self.before)
+                os.fsync(f.fileno())
         with (self.mountpoint / 'committed').open('xb', buffering=0) as f:
             assert f.write(self.clean) == len(self.clean)
             os.fsync(f.fileno())
-        (self.mountpoint / 'dirty').touch(exist_ok=False)
+        if not prefix:
+            (self.mountpoint / 'dirty').touch(exist_ok=False)
         fd = os.open(self.mountpoint, os.O_DIRECTORY | os.O_RDONLY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
+        if prefix:
+            command(cli, 'snapshot', 'create', f'{self.name}@before')
+    def open_edit(self):
         self.write_fd = os.open(self.mountpoint / 'dirty', os.O_RDWR)
-        assert os.write(self.write_fd, self.dirty) == len(self.dirty)
-        self.read_fd = os.open(self.mountpoint / 'committed', os.O_RDONLY | os.O_DIRECT)
+        if not prefix:
+            assert os.write(self.write_fd, self.dirty) == len(self.dirty)
+        if not prefix:
+            self.open_read()
         self.previous = self.choices()
+
+    def open_read(self):
+        self.read_fd = os.open(self.mountpoint / 'committed', os.O_RDONLY | os.O_DIRECT)
+
+    def warm_read(self):
+        with mmap.mmap(-1, 4096) as page:
+            assert os.preadv(self.read_fd, (page,), 4096) == 4096
+            assert bytes(page) == self.clean[4096:8192]
+
+    def stage_edit(self):
+        replacement = self.dirty[:4096]
+        assert os.pwrite(self.write_fd, replacement, edit_at) == len(replacement)
+        self.dirty = self.before[:edit_at] + replacement + self.before[edit_at + len(replacement):]
 
     def choices(self):
         with self.disk.open('rb', buffering=0) as fd:
@@ -123,7 +157,18 @@ class Pool:
 
     def read_page(self):
         with mmap.mmap(-1, 4096) as page:
-            count = os.preadv(self.read_fd, (page,), 8192)
+            if prefix:
+                libc = ctypes.CDLL(None, use_errno=True)
+                read = libc.pread
+                read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
+                read.restype = ctypes.c_ssize_t
+                aligned = ctypes.c_char.from_buffer(page)
+                count = read(self.read_fd, ctypes.addressof(aligned), 4096, 8192)
+                del aligned
+                if count < 0:
+                    raise OSError(ctypes.get_errno(), 'direct probe')
+            else:
+                count = os.preadv(self.read_fd, (page,), 8192)
             return bytes(page[:count])
 
     def check_page(self, future):
@@ -144,6 +189,20 @@ class Pool:
         self.close_fds()
         command(cli, 'pool', 'export', self.name)
         assert self.owner.wait(timeout=12) == 0 and not mounted(self.mountpoint)
+        self.owner = None
+
+    def verify_snapshot(self):
+        log = self.root / 'snapshot.log'
+        with log.open('xb') as f:
+            self.owner = sp.Popen([cli, 'snapshot', 'export', f'{self.name}@before', self.mountpoint,
+                                   '--devices', self.disk], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
+        until(lambda: self.owner.poll() is not None or mounted(self.mountpoint), timeout=12)
+        assert self.owner.poll() is None, log.read_text()
+        assert os.statvfs(self.mountpoint).f_flag & os.ST_RDONLY
+        assert (self.mountpoint / 'dirty').read_bytes() == self.before
+        assert (self.mountpoint / 'committed').read_bytes() == self.clean
+        command('umount', '--no-canonicalize', self.mountpoint)
+        assert self.owner.wait(timeout=12) == 0
         self.owner = None
 
     def cleanup(self):
@@ -183,6 +242,72 @@ def events(trace, lane=None, slot=None):
     return [r for r in rows if (lane is None or lane == r[0]) and (slot is None or slot == r[1])]
 
 
+def verify_shared_prefix(a, b, writer, reader, trace, group):
+    sync_a = group.submit(os.fsync, a.write_fd)
+    until(lambda: a.beacon_write.is_file() or sync_a.done())
+    assert a.beacon_write.is_file(), sync_a.result()
+    a_post, = live_posts(a.owner)
+    assert a.choices()[:2] == a.previous[:2] and a.choices()[2] != a.previous[2]
+    sync_b = group.submit(os.fsync, b.write_fd)
+    b_post, = until(lambda: live_posts(b.owner))
+    assert a_post != b_post
+    if write_workers == 1:
+        pending(sync_b)
+        assert not b.beacon_write.exists() and not events(trace, 'P', 'B')
+        assert b.choices() == b.previous and live_posts(b.owner) == {b_post}
+        print('one WRITE worker: Pool B posted prepare but wrote neither prefix nor witness while A held', flush=True)
+    else:
+        until(b.beacon_write.is_file)
+        assert b.choices()[:2] == b.previous[:2] and b.choices()[2] != b.previous[2]
+        print('two WRITE workers: both Pools reached their prepared append without changing normal selectors', flush=True)
+
+    read_a = group.submit(a.read_page)
+    until(lambda: a.beacon_read.is_file() or read_a.done())
+    assert a.beacon_read.is_file(), read_a.result()[:16]
+    assert not read_a.done() and not sync_a.done() and not sync_b.done()
+    read_b = group.submit(b.read_page)
+    if read_workers == 1:
+        b_read, = until(lambda: live_posts(b.owner) - {b_post})
+        pending(read_b)
+        assert live_posts(b.owner) == {b_post, b_read} and not events(trace, 'R', 'B')
+        print('one READ worker: Pool B posted but made no member read while A held', flush=True)
+    else:
+        b.check_page(read_b)
+        assert not read_a.done()
+        print('two READ workers: Pool B returned exact bytes while A held its READ worker', flush=True)
+    a.release_read.touch(exist_ok=False)
+    a.check_page(read_a)
+    b.check_page(read_b)
+    assert not sync_a.done() and not sync_b.done()
+    reads = [events(trace, 'R', pool.slot) for pool in (a, b)]
+    for rows in reads:
+        assert [row[5:7] for row in rows] == [['96', '96'], ['4096', '4096']], rows
+        assert all(int(row[2]) == reader.pid for row in rows), rows
+    assert (reads[0][1][3] == reads[1][1][3]) == (read_workers == 1)
+
+    if write_workers == 1:
+        a.release_write.touch(exist_ok=False)
+        until(b.beacon_write.is_file)
+        assert not sync_b.done() and b.choices()[:2] == b.previous[:2]
+        b.release_write.touch(exist_ok=False)
+    else:
+        b.release_write.touch(exist_ok=False)
+        sync_b.result(timeout=6)
+        b.seal()
+        assert not sync_a.done() and a.choices()[:2] == a.previous[:2]
+        print('Pool B fsync succeeded while A still held prepare on the same host service', flush=True)
+        a.release_write.touch(exist_ok=False)
+    for pool, fsync in ((a, sync_a), (b, sync_b)):
+        fsync.result(timeout=6)
+        pool.seal()
+        writes = events(trace, 'W', pool.slot)
+        assert len(writes) == 2 and all(int(row[2]) == writer.pid and row[5:7] == ['216', '216'] for row in writes), writes
+    appends = [events(trace, 'P', pool.slot) for pool in (a, b)]
+    for (row,) in appends:
+        assert int(row[2]) == writer.pid and row[5] == row[6], row
+    assert (appends[0][0][3] == appends[1][0][3]) == (write_workers == 1)
+
+
 with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.ExitStack() as lifetime:
     root = Path(area)
     a = Pool(root, 'A', lifetime)
@@ -199,6 +324,8 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
                TIDEFS_TEST_COHORT_A_WRITE=str(a.beacon_write), TIDEFS_TEST_COHORT_B_WRITE=str(b.beacon_write),
                TIDEFS_TEST_COHORT_A_WRITE_RELEASE=str(a.release_write), TIDEFS_TEST_COHORT_B_WRITE_RELEASE=str(b.release_write),
                TIDEFS_TEST_COHORT_A_READ=str(a.beacon_read), TIDEFS_TEST_COHORT_A_READ_RELEASE=str(a.release_read))
+    if prefix:
+        env['TIDEFS_TEST_COHORT_PREFIX'] = '1'
     writer = sp.Popen([bin_dir / 'tidefs-host-selector', endpoint, str(write_workers)], env=env)
     lifetime.callback(stop, writer)
     until(lambda: (endpoint / 'write').is_socket())
@@ -211,6 +338,16 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         for pool in (a, b):
             pool.mount(endpoint)
             pool.seed()
+            pool.open_edit()
+        if prefix:
+            for pool in (a, b):
+                pool.stage_edit()
+                pool.open_read()
+                pool.warm_read()
+        if prefix:
+            for pool in (a, b):
+                assert len(events(trace, 'R', pool.slot)) == 4, events(trace, 'R', pool.slot)
+            trace.unlink()
         assert a.owner.pid != b.owner.pid and a.disk.stat().st_rdev != b.disk.stat().st_rdev
         print(f'owners A={a.owner.pid} B={b.owner.pid}; shared WRITE={writer.pid}/{write_workers}; '
               f'READ={reader.pid if reader else "off"}/{read_workers}', flush=True)
@@ -219,76 +356,79 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         group = ThreadPoolExecutor(max_workers=4)
         try:
             arm.touch(exist_ok=False)
-            sync_a = group.submit(os.fsync, a.write_fd)
-            until(a.beacon_write.is_file)
-            a.seal()
-            a_write, = live_posts(a.owner)
-            sync_b = group.submit(os.fsync, b.write_fd)
-            if write_workers == 1:
-                b_write, = until(lambda: live_posts(b.owner))
-                assert a_write != b_write
-                pending(sync_b)
-                assert live_posts(b.owner) == {b_write}
-                assert not b.beacon_write.exists() and not events(trace, 'W', 'B')
-                assert b.choices()[:2] == b.previous[:2] and not sync_a.done()
-                print('one WRITE worker: Pool B queued on the common socket while A held both copies', flush=True)
-                a.release_write.touch(exist_ok=False)
-            until(b.beacon_write.is_file)
-            b.seal()
-            if read_workers:
-                assert not sync_a.done() and not sync_b.done()
-                print('two WRITE workers: both Pools reached their held selector and neither fsync replied', flush=True)
-                b_write, = live_posts(b.owner)
-                assert b_write != a_write
-                read_a = group.submit(a.read_page)
-                until(a.beacon_read.is_file, timeout=1.5)
-                assert len(events(trace, 'R', 'A')) == 3 and not read_a.done()
-                read_b = group.submit(b.read_page)
-                if read_workers == 1:
-                    b_read, = until(lambda: live_posts(b.owner) - {b_write}, timeout=1)
-                    pending(read_b)
-                    assert live_posts(b.owner) == {b_write, b_read}
-                    assert not events(trace, 'R', 'B') and not read_a.done()
-                    print('one READ worker: Pool B queued on the common socket with no B member read', flush=True)
-                else:
-                    b.check_page(read_b)
-                    assert len(events(trace, 'R', 'B')) == 4 and len(events(trace, 'R', 'A')) == 3
-                    assert not read_a.done()
-                    print('two READ workers: Pool B received exact bytes while A stayed held', flush=True)
-                assert not sync_a.done() and not sync_b.done()
-                assert a.choices() == a.selected and b.choices() == b.selected
-                a.release_read.touch(exist_ok=False)
-                a.check_page(read_a)
-                b.check_page(read_b)
-                assert not sync_a.done() and not sync_b.done()
-                a_reads, b_reads = (events(trace, 'R', pool.slot) for pool in (a, b))
-                for rows in (a_reads, b_reads):
-                    assert len(rows) == 4 and all(int(row[2]) == reader.pid and row[5] == row[6] for row in rows), rows
-                if read_workers == 1:
-                    assert {row[3] for row in a_reads + b_reads} == {a_reads[2][3]}
-                else:
-                    # No B operation ran on A's held worker: B had already replied.
-                    assert a_reads[2][3] not in {row[3] for row in b_reads}
-            if write_workers == 1:
-                sync_a.result(timeout=6)
-                assert not sync_b.done() and b.choices() == b.selected
-                b.release_write.touch(exist_ok=False)
-                sync_b.result(timeout=6)
+            if prefix:
+                verify_shared_prefix(a, b, writer, reader, trace, group)
             else:
-                # Independent publication: let B finish while A remains
-                # held on a different worker in the same WRITE process.
-                b.release_write.touch(exist_ok=False)
-                sync_b.result(timeout=6)
-                assert not sync_a.done() and a.choices() == a.selected
-                print('Pool B fsync succeeded while Pool A still held its WRITE worker', flush=True)
-                a.release_write.touch(exist_ok=False)
-                sync_a.result(timeout=6)
-            first_writes = [events(trace, 'W', pool.slot)[:2] for pool in (a, b)]
-            assert all(len(rows) == 2 and all(int(row[2]) == writer.pid and row[5:7] == ['216', '216'] for row in rows)
-                       for rows in first_writes)
-            write_tids = [{row[3] for row in rows} for rows in first_writes]
-            assert all(len(tids) == 1 for tids in write_tids)
-            assert (write_tids[0] == write_tids[1]) == (write_workers == 1)
+                sync_a = group.submit(os.fsync, a.write_fd)
+                until(a.beacon_write.is_file)
+                a.seal()
+                a_write, = live_posts(a.owner)
+                sync_b = group.submit(os.fsync, b.write_fd)
+                if write_workers == 1:
+                    b_write, = until(lambda: live_posts(b.owner))
+                    assert a_write != b_write
+                    pending(sync_b)
+                    assert live_posts(b.owner) == {b_write}
+                    assert not b.beacon_write.exists() and not events(trace, 'W', 'B')
+                    assert b.choices()[:2] == b.previous[:2] and not sync_a.done()
+                    print('one WRITE worker: Pool B queued on the common socket while A held both copies', flush=True)
+                    a.release_write.touch(exist_ok=False)
+                until(b.beacon_write.is_file)
+                b.seal()
+                if read_workers:
+                    assert not sync_a.done() and not sync_b.done()
+                    print('two WRITE workers: both Pools reached their held selector and neither fsync replied', flush=True)
+                    b_write, = live_posts(b.owner)
+                    assert b_write != a_write
+                    read_a = group.submit(a.read_page)
+                    until(a.beacon_read.is_file, timeout=1.5)
+                    assert len(events(trace, 'R', 'A')) == 3 and not read_a.done()
+                    read_b = group.submit(b.read_page)
+                    if read_workers == 1:
+                        b_read, = until(lambda: live_posts(b.owner) - {b_write}, timeout=1)
+                        pending(read_b)
+                        assert live_posts(b.owner) == {b_write, b_read}
+                        assert not events(trace, 'R', 'B') and not read_a.done()
+                        print('one READ worker: Pool B queued on the common socket with no B member read', flush=True)
+                    else:
+                        b.check_page(read_b)
+                        assert len(events(trace, 'R', 'B')) == 4 and len(events(trace, 'R', 'A')) == 3
+                        assert not read_a.done()
+                        print('two READ workers: Pool B received exact bytes while A stayed held', flush=True)
+                    assert not sync_a.done() and not sync_b.done()
+                    assert a.choices() == a.selected and b.choices() == b.selected
+                    a.release_read.touch(exist_ok=False)
+                    a.check_page(read_a)
+                    b.check_page(read_b)
+                    assert not sync_a.done() and not sync_b.done()
+                    a_reads, b_reads = (events(trace, 'R', pool.slot) for pool in (a, b))
+                    for rows in (a_reads, b_reads):
+                        assert len(rows) == 4 and all(int(row[2]) == reader.pid and row[5] == row[6] for row in rows), rows
+                    if read_workers == 1:
+                        assert {row[3] for row in a_reads + b_reads} == {a_reads[2][3]}
+                    else:
+                        # No B operation ran on A's held worker: B had already replied.
+                        assert a_reads[2][3] not in {row[3] for row in b_reads}
+                if write_workers == 1:
+                    sync_a.result(timeout=6)
+                    assert not sync_b.done() and b.choices() == b.selected
+                    b.release_write.touch(exist_ok=False)
+                    sync_b.result(timeout=6)
+                else:
+                    # Independent publication: let B finish while A remains
+                    # held on a different worker in the same WRITE process.
+                    b.release_write.touch(exist_ok=False)
+                    sync_b.result(timeout=6)
+                    assert not sync_a.done() and a.choices() == a.selected
+                    print('Pool B fsync succeeded while Pool A still held its WRITE worker', flush=True)
+                    a.release_write.touch(exist_ok=False)
+                    sync_a.result(timeout=6)
+                first_writes = [events(trace, 'W', pool.slot)[:2] for pool in (a, b)]
+                assert all(len(rows) == 2 and all(int(row[2]) == writer.pid and row[5:7] == ['216', '216'] for row in rows)
+                           for rows in first_writes)
+                write_tids = [{row[3] for row in rows} for rows in first_writes]
+                assert all(len(tids) == 1 for tids in write_tids)
+                assert (write_tids[0] == write_tids[1]) == (write_workers == 1)
         finally:
             arm.unlink(missing_ok=True)
             for path in (a.release_read, a.release_write, b.release_write):
@@ -302,7 +442,10 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
             assert (pool.mountpoint / 'committed').read_bytes() == pool.clean
             assert (pool.mountpoint / 'dirty').read_bytes() == pool.dirty
             pool.export()
-        print('both Pools recovered their own exact namespace and file bytes', flush=True)
+        if prefix:
+            for pool in (a, b):
+                pool.verify_snapshot()
+        print('both Pools recovered their own exact namespace and file bytes' + (' and retained snapshots' if prefix else ''), flush=True)
     except BaseException:
         for pool in (a, b):
             for log in pool.root.glob('*.log'):
