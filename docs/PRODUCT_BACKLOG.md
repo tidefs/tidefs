@@ -33340,6 +33340,9 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
+**Taken — session 1550, check warmed owner data after a hole punch through a hard link.**
+Check inode identity, exact bytes and miss/refill accounting across both names.
+
 **Compare mapping advice on fixed reads.**
 The [mounted mapping comparison](../validation/owner-cache-scan/README.md#compare-mapping-advice-on-fixed-reads)
 found that `MADV_RANDOM` removed excess sparse reply bytes but raised
