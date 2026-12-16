@@ -37627,10 +37627,22 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
-**Taken — session b851, M4 local guest histories on the CI producer's package.**
-Use an empty disconnected install of `1e5f9d063` to test named virtiofs and
-vhost-user-blk under guest reset and failed publication, with host readback.
-This covers the local guest lifetimes, not quorum or performance gates.
+**Seven local guest rows passed on `1e5f9d063`.** The QA-signed candidate
+installed into an empty disconnected store. The named virtiofs fixture
+checked read-only admission and byte-identical members, then recovered the
+synced file through a cold host FUSE mount after guest loss. Its held-write
+reset passed both host and replacement-guest readback. The pinned virtiofs
+fixture drained the old worker and a replacement guest synced through the
+same scrubbed RAM before pinned FUSE verified the result.
+
+The named vhost-user-blk fixture tested read-only attachments, reset and
+ublk handback on Linux 7.3.8. The held-write reset preserved acknowledged
+bytes on handback. Separate barrier and selector failures returned `EIO` and
+recovered through the expected predecessor or successor path. All seven
+rows returned zero on the archived fixtures without overlays. Evidence is
+under `m7-b851-offline-producer.KnyERm/m4-guests`; `checks.sha256` SHA-256:
+`4dfa7a957d8ee3bec396d2540b041b3f86df047b2d416b3413443844aea96c38`.
+This covers local guest lifetimes, not clustered semantics or performance.
 
 All seven local guest rows passed on the same QA-signed `d265928c6`
 bundle as the host suite, reinstalled into another empty, disconnected
