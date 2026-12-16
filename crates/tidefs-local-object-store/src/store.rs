@@ -329,6 +329,11 @@ mod raw_inventory;
 mod raw_inventory_wire;
 mod raw_member_wire;
 mod raw_receipt_selection;
+#[cfg(target_os = "linux")]
+mod host_selector;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use host_selector::run_host_selector;
 use blake3;
 mod raw_receipt_wire;
 #[cfg(all(test, target_os = "linux"))]
@@ -1243,6 +1248,8 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     prepared_receipt_activation: Option<raw_receipt_selection::PreparedActivation>,
+    #[cfg(target_os = "linux")]
+    host_selector: Option<host_selector::HostSelector>,
     funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
@@ -3708,6 +3715,8 @@ impl LocalObjectStore {
             raw_span: expected_identity.map(|_| active),
             raw_receipt_selection: Some(receipt_selection),
             prepared_receipt_activation: None,
+            #[cfg(target_os = "linux")]
+            host_selector: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -4080,6 +4089,8 @@ impl LocalObjectStore {
             raw_span: None,
             raw_receipt_selection: None,
             prepared_receipt_activation: None,
+            #[cfg(target_os = "linux")]
+            host_selector: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -9912,6 +9923,19 @@ impl LocalObjectStore {
         self.delete_authorized(key, true)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn configure_host_selector(&mut self, directory: PathBuf, import: File) -> Result<()> {
+        let host = host_selector::HostSelector::new(directory, import)
+            .map_err(|error| io_error("configure host prepared selector", &self.root, error))?;
+        self.host_selector = Some(host);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn clear_host_selector(&mut self) {
+        self.host_selector = None;
+    }
+
     fn set_raw_receipt_selection(
         &mut self,
         birth: Option<raw_receipt_selection::ReceiptBirth>,
@@ -9927,6 +9951,11 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
         let result = match activation {
+            #[cfg(target_os = "linux")]
+            Some(activation) if self.host_selector.is_some() => selection.activate_prepared_host(
+                &self.current_file, &self.root, birth, activation,
+                self.host_selector.as_ref().expect("configured host selector"),
+            ),
             Some(activation) => selection.activate_prepared(&self.current_file, &self.root, birth, activation),
             None => selection.activate(&self.current_file, &self.root, birth),
         };

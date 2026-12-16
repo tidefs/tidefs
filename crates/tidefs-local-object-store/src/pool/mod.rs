@@ -19557,6 +19557,26 @@ impl Pool {
                 .is_none()
     }
 
+    /// Configure only the private mounted singleton prepared selector trial.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn configure_host_selector(&mut self, directory: PathBuf, import: std::fs::File) -> Result<()> {
+        self.ensure_writable("configure host prepared selector")?;
+        if !self.has_single_raw_checkpoint_inventory() {
+            return Err(StoreError::InvalidOptions { reason: "host prepared selector requires the exact raw singleton" });
+        }
+        self.devices[0].store_mut().configure_host_selector(directory, import)
+    }
+
+    /// Drop only the owner's copy; an active host job retains its own claim.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn clear_host_selector(&mut self) {
+        for device in &mut self.devices {
+            device.store_mut().clear_host_selector();
+        }
+    }
+
     /// Cheap close-candidate ordering hint, never a proof of absence. The
     /// funded retirement path must strictly check both names under this owner.
     pub fn raw_retirement_slots_empty(&self, key: ObjectKey) -> bool {

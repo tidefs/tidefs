@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One bounded prepared-selector operation on the host WRITE service.
+
+use super::raw_receipt_selection::PreparedSelectorIo;
+use super::raw_receipt_wire::{Choice, LEN};
+use super::BlockStoreIdentity;
+use rustix::net::{
+    accept_with, bind, connect, listen, recv, recvmsg, send, sendmsg, socket_with, AddressFamily,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
+};
+use std::fs::File;
+use std::io::{self, IoSlice, IoSliceMut};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const HEADER: [u8; 4] = *b"TPS1";
+const SIZE: usize = 36 + 2 * LEN;
+const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+pub(super) struct HostSelector {
+    directory: PathBuf,
+    import: File,
+}
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+        return Err(invalid("prepared selector service requires a private root directory"));
+    }
+    Ok(())
+}
+
+fn root_peer(socket: &OwnedFd) -> io::Result<()> {
+    if rustix::net::sockopt::socket_peercred(socket)?.uid.as_raw() == 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "expected a root peer"))
+}
+
+impl HostSelector {
+    pub(super) fn new(directory: PathBuf, import: File) -> io::Result<Self> {
+        private_directory(&directory)?;
+        let meta = directory.join("write").symlink_metadata()?;
+        if !meta.file_type().is_socket() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+            return Err(invalid("prepared selector service requires a private root socket"));
+        }
+        Ok(Self { directory, import })
+    }
+
+    pub(super) fn seal(&self, member: &File, plan: &PreparedSelectorIo) -> io::Result<()> {
+        let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+        connect(&socket, &SocketAddrUnix::new(self.directory.join("write"))?)?;
+        root_peer(&socket)?;
+        let mut frame = [0; SIZE];
+        frame[..4].copy_from_slice(&HEADER);
+        frame[4..20].copy_from_slice(&plan.id.pool_guid);
+        frame[20..36].copy_from_slice(&plan.id.device_guid);
+        frame[36..36 + LEN].copy_from_slice(&plan.predecessor.encode(plan.id));
+        frame[36 + LEN..].copy_from_slice(&plan.next.encode(plan.id));
+        let fds = [member.as_fd(), self.import.as_fd()];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+            return Err(invalid("could not carry the member and import descriptors"));
+        }
+        let sent = sendmsg(&socket, &[IoSlice::new(&frame)], &mut control, SendFlags::NOSIGNAL)?;
+        if sent != frame.len() {
+            return Err(invalid("incomplete prepared selector submission"));
+        }
+        // Temporary synchronous consumer. A lost status after send is
+        // uncertain, not cancellation. The worker holds its import fd.
+        rustix::fs::fcntl_setfl(&socket, rustix::fs::OFlags::empty())?;
+        rustix::net::sockopt::set_socket_timeout(&socket, rustix::net::sockopt::Timeout::Recv,
+            Some(STATUS_TIMEOUT))?;
+        let mut status = [0; 4];
+        let (_, n) = recv(&socket, &mut status[..], RecvFlags::TRUNC)?;
+        if n != status.len() {
+            return Err(invalid("missing or malformed prepared selector completion"));
+        }
+        match i32::from_le_bytes(status) {
+            0 => Ok(()),
+            errno @ 1..=4095 => Err(io::Error::from_raw_os_error(errno)),
+            _ => Err(invalid("invalid prepared selector completion status")),
+        }
+    }
+}
+
+fn take_request(socket: &OwnedFd) -> io::Result<(PreparedSelectorIo, File, File)> {
+    let mut frame = [0; SIZE];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let message = recvmsg(socket, &mut [IoSliceMut::new(&mut frame)], &mut control,
+        RecvFlags::CMSG_CLOEXEC)?;
+    if message.bytes != SIZE || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+        || frame[..4] != HEADER
+    {
+        return Err(invalid("malformed prepared selector request"));
+    }
+    let mut messages = control.drain();
+    let Some(RecvAncillaryMessage::ScmRights(mut fds)) = messages.next() else {
+        return Err(invalid("prepared selector requires member and import custody"));
+    };
+    let member = File::from(fds.next().ok_or_else(|| invalid("missing prepared selector member"))?);
+    let import = File::from(fds.next().ok_or_else(|| invalid("missing prepared selector import claim"))?);
+    if fds.next().is_some() {
+        return Err(invalid("extra prepared selector descriptors"));
+    }
+    drop(fds);
+    if messages.next().is_some() {
+        return Err(invalid("extra prepared selector ancillary data"));
+    }
+    let ty = member.metadata()?.file_type();
+    let access = rustix::fs::fcntl_getfl(&member)?;
+    if (!ty.is_file() && !ty.is_block_device()) || access.intersects(rustix::fs::OFlags::APPEND)
+        || !import.metadata()?.is_file()
+    {
+        return Err(invalid("invalid prepared selector descriptors"));
+    }
+    let id = BlockStoreIdentity {
+        pool_guid: frame[4..20].try_into().expect("fixed Pool field"),
+        device_guid: frame[20..36].try_into().expect("fixed member field"),
+    };
+    let predecessor = Choice::decode(frame[36..36 + LEN].try_into().expect("fixed predecessor field"), id)
+        .ok_or_else(|| invalid("invalid prepared selector predecessor"))?;
+    let next = Choice::decode(frame[36 + LEN..].try_into().expect("fixed successor field"), id)
+        .ok_or_else(|| invalid("invalid prepared selector successor"))?;
+    if next.receipt.is_none() || predecessor.successor(next.receipt) != Some(next) {
+        return Err(invalid("prepared selector is not a canonical receipt successor"));
+    }
+    Ok((PreparedSelectorIo { id, predecessor, next }, member, import))
+}
+
+fn serve(listener: &OwnedFd) -> io::Result<()> {
+    loop {
+        let socket = match accept_with(listener, SocketFlags::CLOEXEC) {
+            Err(rustix::io::Errno::INTR) => continue,
+            outcome => outcome?,
+        };
+        if root_peer(&socket).is_err()
+            || rustix::net::sockopt::set_socket_timeout(&socket, rustix::net::sockopt::Timeout::Recv,
+                Some(REQUEST_TIMEOUT)).is_err()
+        {
+            continue;
+        }
+        let outcome = take_request(&socket).and_then(|(plan, member, import)| {
+            let result = plan.write_and_seal(&member, Path::new("delegated member"));
+            drop((member, import));
+            result.map_err(|error| io::Error::other(error.to_string()))
+        });
+        let status = outcome.map_or_else(|err| err.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), |()| 0);
+        let _ = send(&socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
+    }
+}
+
+/// Run the experimental prepared-selector WRITE service in a private root directory.
+/// It has one bounded host queue and no per-mount workers.
+#[doc(hidden)]
+pub fn run_host_selector(directory: &Path, workers: usize) -> io::Result<()> {
+    private_directory(directory)?;
+    if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
+        return Err(invalid("prepared selector service needs root and 1 to 16 workers"));
+    }
+    let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let path = directory.join("write");
+    bind(&listener, &SocketAddrUnix::new(&path)?)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    listen(&listener, 8)?;
+    let mut threads = Vec::with_capacity(workers);
+    for id in 0..workers {
+        let fd = listener.try_clone()?;
+        threads.push(std::thread::Builder::new().name(format!("tidefs-write-{id}"))
+            .spawn(move || serve(&fd))?);
+    }
+    for thread in threads {
+        thread.join().map_err(|_| io::Error::other("prepared selector worker panicked"))??;
+    }
+    Ok(())
+}
