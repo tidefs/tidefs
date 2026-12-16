@@ -18049,6 +18049,13 @@ impl Pool {
         let successor_already_durable = self.durable_device_guids == self.device_guids
             && self.persisted_label_epoch == Some(evidence.topology_epoch);
         if !successor_already_durable {
+            // Every required member must still admit Data after the closure.
+            // A full recovery reserve cannot fund a normal Data claim. Keep
+            // the predecessor selected and the verified rebuild pending.
+            // This is a lower bound, not a quote for a future write size.
+            if self.raw_data_append_credit()? == Some(0) {
+                return Err(StoreError::NoSpace);
+            }
             let payload = encode_device_replacement_evidence(&evidence)?;
             self.persist_lifecycle_record_on_current_topology(
                 pool_label::PoolLifecycleKindV1::DeviceReplacement,

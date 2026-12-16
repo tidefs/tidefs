@@ -195,6 +195,21 @@ in the `8c4cf41fb` package evidence. Their SHA-256 digests are
 `5eb1fc09c57ad61ff1bd5b542f5a3535719b5e867206a52c04be78faf3f32c9e`
 and `05745e8160fe001c2026975825550cb255a33753cbcd4ea89ac62e5e5aa6ba20`.
 
+A development trace at 17,920 KiB measured 68,920 bytes of raw Data
+credit after rebuilding receipts, 24,586 after reconciling the live root,
+and none after rotating the fallback ring. The first file write needed
+11,281 bytes of append credit. The guard checks that credit after root
+reconciliation and refuses before the first successor label if it is
+zero. It leaves already-selected topology recovery alone. With the guard,
+17,792 and 17,920 KiB refused without losing exact live or cold reads, and
+18,048 KiB still completed rebuild and the durable write. Both owner cuts,
+eight focused Pool tests, and `coqc`/`coqchk` for `MissingRebuildStoreScope.v`
+passed. These are development results on base `6a18625b0` plus the guard,
+not an offline package rerun. The trace and guard manifests are
+`loop-capacity-cost/checks.sha256` (`4b376e94457c2803b4fa4f4e7fcc2bbc8009d391b587e64a6d097d401b3bcd84`)
+and `loop-capacity-zero-credit-integrated/integration.sha256`
+(`c9cfc3990e0531e469664aa3ba76b454b52624c1d4840138c9b2ba94c62d9394`).
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single

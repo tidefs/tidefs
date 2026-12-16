@@ -36766,8 +36766,11 @@ space refusal remains; fund the full root publication before admitting a
 near-full rebuild. The installed raw-loop control isolates a further
 failure: at 17,920 KiB the same new write succeeds before rebuild but
 returns `ENOSPC` on the reported writable successor; both acknowledged
-versions recover. Use the actual append costs and test the refusal and
-writable successor against the matched control. Raw block copy progress
+versions recover. The zero-credit guard now refuses an unselected raw
+successor at this boundary, and leaves the pending GUID and readable
+mount intact; the larger control still writes and recovers. Budget the
+entire root closure before receipt publication; positive raw credit
+alone does not guarantee a particular write. Raw block copy progress
 and matched-reference performance measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Bool.
+From Coq Require Import Arith Bool.
 
 (* Begin can activate the rebuild scope only after the actual Pool validates
    the survivor, exact topology, and receipt authority. This is the handle
@@ -54,3 +54,34 @@ Print Assumptions validated_rebuild_stages_roots_without_writable_namespace.
 Print Assumptions refused_rebuild_cannot_stage_roots.
 Print Assumptions ending_rebuild_revokes_store_handle.
 Print Assumptions ordinary_writable_handle_unchanged.
+
+
+(* The closure and the stable rebuild identity are checked separately.
+   Here the caller owns the single recovery turn. Some credit is the raw
+   Data admission budget after the closure; None makes no raw-space claim.
+   Finishing labels on an already selected successor is recovery, not a
+   new topology selection, and cannot be refused by this check. *)
+Inductive FinishAction := KeepPending | SelectSuccessor | FinishSelected.
+
+Definition finish_action (selected : bool) (raw_credit : option nat) : FinishAction :=
+  if selected then FinishSelected else
+    match raw_credit with
+    | Some O => KeepPending
+    | _ => SelectSuccessor
+    end.
+
+Theorem zero_raw_credit_keeps_the_predecessor :
+  finish_action false (Some 0) = KeepPending.
+Proof. reflexivity. Qed.
+
+Theorem selecting_raw_successor_requires_positive_credit n :
+  finish_action false (Some n) = SelectSuccessor -> 0 < n.
+Proof. destruct n; cbn; intros H; [discriminate H | apply Nat.lt_0_succ]. Qed.
+
+Theorem finishing_a_selected_successor_is_not_new_selection credit :
+  finish_action true credit = FinishSelected.
+Proof. reflexivity. Qed.
+
+Print Assumptions zero_raw_credit_keeps_the_predecessor.
+Print Assumptions selecting_raw_successor_requires_positive_credit.
+Print Assumptions finishing_a_selected_successor_is_not_new_selection.

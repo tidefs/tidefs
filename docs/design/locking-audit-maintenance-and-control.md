@@ -229,6 +229,14 @@ keep the reopen fence for the former. Do not equate exact recovery after
 export with continuity on the present mount. Compare the smallest passing
 layout with the measured refusal and a larger, otherwise identical pool.
 
+After reconciling the roots, the same exclusive rebuild turn must refuse
+an unselected raw successor if the actual Data append window has no credit
+above the recovery reserve. This keeps the predecessor topology selected
+and the exact replacement pending. It cannot revoke a successor whose
+labels already selected it: finish that pending lifecycle record instead.
+A positive balance is not a guarantee of any particular write size, nor is
+this final check a substitute for funding the whole closure before it starts.
+
 ## Stop, cancellation, and ownership return
 
 - **Mounted export.** `request_shutdown` holds the unmount/secondary inventory
