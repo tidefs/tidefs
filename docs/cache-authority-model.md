@@ -1420,6 +1420,25 @@ hot/cold protection keep their own admission rules. Check both resource
 limits and a second pass of a different working set without resetting
 the mount between passes.
 
+### Protect a mixed set of equal-sized files at the byte limit
+
+The mixed scan allowance also applies below the entry limit when one
+complete victim pays for the incoming complete file. Require unchanged
+table charge and a positive byte deficit, and check that all residents
+are complete files of the incoming width. Reject unequal average weight
+before inspecting all layouts. Check the layouts when starting the
+allowance, not on each bypass. Membership changes reset the allowance.
+A different width or table charge takes the ordinary replacement path.
+
+For the qualifying layout, use the same finite mixed allowance as at
+the entry limit: the length of the two-chance head minus the length of
+the following zero-chance run, if the head is longer and the run is
+nonempty. A hit does not renew the allowance. An immediate repeat of the
+same inode, generation, and length takes the admission path. The slice
+leaves victim selection, governor accounting, window trims, and sibling
+funding unchanged. It does not protect an arbitrary mix of file sizes
+or incomplete layouts.
+
 ### Remember different offsets in neighboring files
 
 At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots

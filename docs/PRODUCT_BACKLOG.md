@@ -32666,17 +32666,12 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
-**Taken — session 1550, protect a mixed cache under single-victim byte pressure.**
-Reuse the finite mixed scan allowance only for equal-sized complete
-copies with unchanged table charges. Verify warm return and scan reuse.
-
-**A one-pass scan can evict a partially warm cache at the byte limit.**
-In the [mounted comparison](../validation/owner-cache-scan/README.md#scan-a-partially-warm-cache-at-the-byte-limit),
-447 of 448 warm return reads missed with 15 untouched files in the
-cache. The fully warm control had no misses. The current mixed-state
-policy applies at the entry limit, not the byte limit. A replacement
-policy must keep useful warm data without blocking a reused scan set
-from taking over the same budget.
+**Protect a mixed owner cache under single-victim byte pressure.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#check-protection-for-equal-sized-files)
+turned 448 warm return misses into hits at the same charge. The scan
+set still filled the cache on return. The finite bypass applies only
+when one equal-sized complete victim funds the new copy without growing
+the tables. The broader mixed-size case remains outside this rule.
 
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)

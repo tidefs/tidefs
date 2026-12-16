@@ -292,6 +292,7 @@ enum ScanMode {
     #[default]
     Idle,
     Mixed(usize),
+    MixedBytes { remaining: usize, width: usize },
     Full,
 }
 
@@ -329,7 +330,7 @@ impl HotScan {
     fn bypass(&mut self, ino: u64, generation: u64, len: usize) -> bool {
         match &mut self.mode {
             ScanMode::Idle => false,
-            ScanMode::Mixed(remaining) => {
+            ScanMode::Mixed(remaining) | ScanMode::MixedBytes { remaining, .. } => {
                 let key = (ino, generation, len);
                 if *remaining == 0 || self.last == Some(key) {
                     return false;
@@ -2520,32 +2521,51 @@ impl ReadCache {
 
     // Two turns through the cold slots can spend both chances on a
     // longer hot run. Skip the excess, leaving room for both turns.
-    fn scan_mode(&self) -> ScanMode {
+    fn scan_mode(&self, byte_width: Option<usize>) -> ScanMode {
         let hot = self.order.iter().take_while(|id| self.data[*id].chances == MAX_CHANCES).count();
         if hot != 0 && hot == self.order.len() {
             return ScanMode::Full;
         }
-        // A byte-limited fill may need several victims, not just a slot.
-        if hot == 0 || self.order.len() < self.bound {
+        if hot == 0 {
             return ScanMode::Mixed(0);
         }
         let cold = self.order.iter().skip(hot).take(hot)
             .take_while(|id| self.data[*id].chances == 0).count();
-        ScanMode::Mixed(if cold == 0 { 0 } else { hot - cold })
+        let remaining = if cold == 0 { 0 } else { hot - cold };
+        if self.order.len() >= self.bound || remaining == 0 {
+            return ScanMode::Mixed(remaining);
+        }
+        // Slot counts are meaningful for byte pressure only when one
+        // equal-weight victim can replace one whole file. Check the
+        // resident layouts once, when starting the allowance.
+        match byte_width {
+            Some(width) if self.data.values().all(|entry| {
+                entry.layout == CopyLayout::Complete && entry.bytes.len() == width
+            }) => ScanMode::MixedBytes { remaining, width },
+            _ => ScanMode::Mixed(0),
+        }
     }
 
-    fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize) -> bool {
+    fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize, byte_pressure: bool) -> bool {
         if self.budget.is_none() || self.data.contains_key(&ino) {
             return false;
         }
         // Fix the mode when protection begins. Hits cannot renew a
         // mixed allowance. If nothing was skipped, reconsider next time.
         if self.hot_scan.mode == ScanMode::Idle {
-            let mode = self.scan_mode();
+            let mode = self.scan_mode(byte_pressure.then_some(len));
             if mode == ScanMode::Mixed(0) {
                 return false;
             }
             self.hot_scan.mode = mode;
+        }
+        if let ScanMode::MixedBytes { width, .. } = self.hot_scan.mode {
+            // Membership changes end the allowance, and only the same
+            // payload width can spend it. Keep larger refills and table
+            // growth on the existing replacement path.
+            if !byte_pressure || len != width {
+                return false;
+            }
         }
         self.hot_scan.bypass(ino, generation, len)
     }
@@ -2645,18 +2665,26 @@ impl ReadCache {
         };
         let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
         let remaining = self.max_bytes.checked_sub(table_bytes + entry_len)?;
+        let old_tables = tables.as_ref().map_or(0, |_| self.table_bytes());
         // A byte-limited mount can need victims before running out of
-        // entry slots. Include any table growth in the pressure test.
+        // entry slots. A mixed byte allowance requires stable table
+        // charge as well as payload pressure. Reject unequal average
+        // weight before examining the resident layouts.
+        let byte_pressure = matches!(shape, FillShape::Complete)
+            && self.data.len() < limit
+            && self.current_bytes > remaining
+            && table_bytes == old_tables
+            && self.current_bytes <= self.max_bytes - table_bytes
+            && entry_len.checked_mul(self.data.len()) == Some(self.current_bytes);
         if window.is_none()
             && (self.data.len() >= limit || self.current_bytes > remaining)
-            && self.bypass_cold_file(ino, generation, entry_len)
+            && self.bypass_cold_file(ino, generation, entry_len, byte_pressure)
         {
             self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
             return None;
         }
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
-        let old_tables = tables.as_ref().map_or(0, |_| self.table_bytes());
         let before = self.current_bytes + old_tables;
         // A successful trim funds the entire new entry from held credit.
         // Keep that credit until insertion, then release the surplus below.
@@ -5838,6 +5866,63 @@ mod tests {
         assert_eq!(governor.total_used(), (tables + 12) as u64);
     }
 
+    fn mixed_byte_set() -> (ReadCache, Governor) {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::new(16);
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        // Six files leave room in both paid tables after their growth.
+        for ino in 1..=6 {
+            cache.insert(ino, b"hot", 7);
+            if ino < 6 {
+                for _ in 0..2 {
+                    assert!(cache.get(ino).is_some());
+                }
+            }
+        }
+        assert_eq!(cache.prepare_tables(7).unwrap().bytes, cache.table_bytes());
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        (cache, governor)
+    }
+
+    #[test]
+    fn mixed_byte_scan_keeps_warm_files_but_allows_the_new_set_to_return() {
+        let (mut cache, governor) = mixed_byte_set();
+        let charge = governor.total_used();
+        for ino in 7..=12 {
+            cache.insert(ino, b"new", 7);
+        }
+        assert_eq!(cache.stats.scan_bypasses, 4);
+        assert_eq!(cache.stats.evictions, 2);
+        for ino in 1..=5 {
+            assert_eq!(cache.get(ino).unwrap(), b"hot");
+        }
+        for ino in 7..=12 {
+            if cache.get(ino).is_none() {
+                cache.insert(ino, b"new", 7);
+            }
+        }
+        assert_eq!(cache.stats.scan_bypasses, 4);
+        assert!((7..=12).all(|ino| cache.get(ino).is_some()));
+        assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn mixed_byte_scan_leaves_other_sizes_and_window_layouts_to_the_clock() {
+        let (mut cache, _) = mixed_byte_set();
+        cache.insert(7, b"new", 7);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+        cache.insert(8, b"longer", 7);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+        assert_eq!(cache.stats.evictions, 2);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
+
+        let (mut cache, _) = mixed_byte_set();
+        cache.data.get_mut(&1).unwrap().layout = CopyLayout::Window;
+        cache.insert(7, b"new", 7);
+        assert_eq!(cache.stats.scan_bypasses, 0);
+        assert_eq!(cache.stats.evictions, 1);
+    }
+
     #[test]
     fn small_admission_ends_byte_scan_but_oversize_is_not_a_bypass() {
         let (mut cache, _) = hot_mounted_set();
@@ -5946,7 +6031,7 @@ mod tests {
             for (ino, count) in (1..=4).zip(chances) {
                 cache.data.get_mut(&ino).unwrap().chances = count;
             }
-            assert_eq!(cache.scan_mode(), ScanMode::Mixed(expected));
+            assert_eq!(cache.scan_mode(None), ScanMode::Mixed(expected));
         }
         cache.insert(5, b"new", 7);
         cache.get(4).unwrap();

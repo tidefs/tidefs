@@ -2266,3 +2266,48 @@ Qed.
 
 Print Assumptions refresh_witness_requires_the_current_extent.
 Print Assumptions refresh_witness_rejects_growth_after_shrink.
+
+(* The adapter enables the mixed byte allowance only when the incoming
+   file and every resident have the same weight and tables do not grow.
+   Outsized or heterogeneous replacement still uses the ordinary clock. *)
+Definition uniform_byte_pressure cap tables slots resident width : Prop :=
+  0 < width /\ resident < slots /\
+  tables + resident * width <= cap < tables + (resident + 1) * width.
+
+Theorem one_equal_victim_funds_the_byte_replacement cap tables slots resident width :
+  0 < resident ->
+  uniform_byte_pressure cap tables slots resident width ->
+  tables + (resident - 1) * width + width <= cap /\
+  cap < tables + resident * width + width /\ (resident - 1 + 1 < slots).
+Proof. unfold uniform_byte_pressure. intros Positive [_ [Slots Capacity]]. nia. Qed.
+
+(* Count one admission per victim. A scan the size of the original set
+   can use at most two turns through the cold tail during the allowance.
+   The model bounds the allowance; the adapter's clock still picks victims. *)
+Definition mixed_byte_allowance hot cold := hot - cold.
+
+Theorem mixed_byte_scan_spends_only_two_cold_turns hot cold :
+  0 < cold < hot ->
+  hot + cold - mixed_byte_allowance hot cold = 2 * cold.
+Proof. unfold mixed_byte_allowance. lia. Qed.
+
+(* In this epoch, a hit leaves remaining unchanged. An exact immediate
+   repeat is not bypassed. A distinct skipped fill consumes one credit. *)
+Definition mixed_byte_attempt remaining immediate_repeat : bool * nat :=
+  match remaining, immediate_repeat with
+  | S n, false => (true, n)
+  | n, _ => (false, n)
+  end.
+
+Theorem mixed_byte_repeat_always_gets_an_admission_attempt remaining :
+  mixed_byte_attempt remaining true = (false, remaining).
+Proof. destruct remaining; reflexivity. Qed.
+
+Theorem mixed_byte_bypass_decreases_allowance remaining repeat after :
+  mixed_byte_attempt remaining repeat = (true, after) -> after < remaining.
+Proof. destruct remaining, repeat; simpl; intro H; try discriminate; inversion H; lia. Qed.
+
+Print Assumptions one_equal_victim_funds_the_byte_replacement.
+Print Assumptions mixed_byte_scan_spends_only_two_cold_turns.
+Print Assumptions mixed_byte_repeat_always_gets_an_admission_attempt.
+Print Assumptions mixed_byte_bypass_decreases_allowance.

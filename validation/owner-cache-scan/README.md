@@ -158,7 +158,28 @@ for the next complete copy, even with entry slots still free.
 Latency values are medians of the four trial percentiles and exclude
 kernel page-drop advice. The fully warm control bypassed all 127 scan
 fills, then admitted all 127 files when the scan set returned. Both
-cases hit all 127 files on each of the next two passes. The mixed-state
-bypass on this build requires reaching the entry limit. This comparison
-isolates the byte-limited case; it does not change policy or compare
-TideFS with another filesystem.
+cases hit all 127 files on each of the next two passes. This baseline
+build's mixed-state bypass required reaching the entry limit.
+
+### Check protection for equal-sized files
+
+Add `--candidate CANDIDATE --rounds 2` to compare a build with mixed
+byte-limit protection against the baseline. The fixture rotates the
+build and case order on one Pool, checks the same payload and cache
+charge, and verifies both builds after read-only reimport.
+
+Two matched runs on Linux `7.0.0-44-generic` used baseline
+`tidefs/tidefs@6b0ee7b8c3`. They checked 15,776 reads and 1,016 file
+comparisons after reimport. In each mixed trial, the candidate bypassed
+97 of 127 cold fills and made 30 replacements, down from 127. All 448
+warm return reads hit on the candidate; none hit on the baseline. On
+both builds the scan set took over on return, and all 127 reads hit on
+each of its next two passes. Both builds kept the same 16,657,680-byte
+charge.
+
+The mixed-case median return `pread` p50 was 1.51 / 1.49 ms on the
+baseline and 3.02 / 0.60 ms on the candidate. The p95 was 2.70 / 1.70
+ms and 23.77 / 0.67 ms respectively. These are medians of the two trial
+percentiles in each run, not a repeatable wall-clock gain. The
+repeatable result is fewer replacements and owner misses under the
+same byte budget. The comparison does not rank other filesystems.
