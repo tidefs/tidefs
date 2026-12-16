@@ -64029,13 +64029,19 @@ SHA-256: `3378fef1381071f45d789fda0ae14cb90f205f5a709ac6db84cc9cb55d22637d`,
 Mounted console archive SHA-256:
 `3cda4e258922d82f50782f19d4b4661cbe29a653843661413fad19af5faf744e`.
 
-**Taken — session three, smaller authenticated backing records for named local volume reads.**
-Compare a 16 KiB Pool payload ceiling for new local-volume commits
-against the existing 64 KiB ceiling on the native block and ublk paths.
-Preserve the full-record verifier, clustered apply, and current recovery
-and publication boundaries. Test warm reads, append funding, wide writes,
-exact cold reopen and retained views before accepting a new ceiling. This
-does not take native write barriers or mounted metadata grouping.
+**Measured — hold the 16 KiB local volume writer.** Smaller Store
+objects reduced native 4 KiB read work. On pinned Linux, 128 KiB ublk
+reads fell from 3,014 to 2,027 IOPS and p95 rose from 385 to 627 µs.
+All timed replies were exact. The same-kernel zvol comparison did not
+meet the noise bound. Keep the 64 KiB default; the experimental writer
+is not on `master`.
+
+**Taken — session three, bounded standalone ublk reads of fragmented ranges.**
+Use one receipt-bound Pool member read plan for a clean Linux request
+covering more than two existing Store objects. Verify the whole request
+before returning bytes. Keep mirror routing and corrupt-read lifecycle
+unchanged. Compare a fragmented 128 KiB request against the guarded read
+and verify exact bytes and refusal on the actual device.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
