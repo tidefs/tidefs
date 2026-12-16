@@ -116,6 +116,8 @@ def main():
                    help='checkpoint before every mixed handoff or fault that explicit checkpoint')
     p.add_argument('--ordinary-wide-catalog', action='store_true',
                    help='run ordinary-native-mixed-cut on a 128 MiB member with 32 extra sibling filesystems')
+    p.add_argument('--ordinary-range-stock', action='store_true',
+                   help='require the 4 KiB stock ceiling and time it without a cross-request fault test')
     p.add_argument('--ordinary-attribution', action='store_true', help='profile ordinary raw-member writes and lower I/O')
     p.add_argument('--replayable', action='store_true',
                    help='use a replayable member in the native arm (requires --compare-zvol)')
@@ -127,7 +129,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -154,6 +156,8 @@ def main():
     if opts.ordinary_handoff_checkpoint and (not opts.profile or set(opts.profile) - {
             'ordinary-native-mixed-changed-cut', 'ordinary-native-mixed-fault'}):
         p.error('--ordinary-handoff-checkpoint requires mixed changed-cut or mixed-fault profiles')
+    if opts.ordinary_range_stock and opts.profile != ['ordinary-native-range']:
+        p.error('--ordinary-range-stock requires only --profile ordinary-native-range')
     if opts.ordinary_attribution and opts.profile != ['ordinary-native-reuse-cut']:
         p.error('--ordinary-attribution requires --profile ordinary-native-reuse-cut')
     if opts.replayable and not opts.compare_zvol:
@@ -579,6 +583,13 @@ def exercise(opts, dst, profile):
                 os.fdatasync(raw.fileno())
         boot(opts, dst, disk, 'ordinary-native-split-check', log_name='ordinary-native-split-restored')
         return
+    if profile == 'ordinary-native-range':
+        boot(opts, dst, disk, 'ordinary-native-range-seed')
+        for trial in range(1, 4):
+            boot(opts, dst, disk, 'ordinary-native-range-cost', log_name=f'ordinary-native-range-cost-{trial}')
+        if not opts.ordinary_range_stock:
+            boot(opts, dst, disk, 'ordinary-native-range-damage')
+        return
     if profile == 'ordinary-native-read':
         boot(opts, dst, disk, 'ordinary-native-write-error-seed')
         with disk.open('rb') as raw:
@@ -777,8 +788,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             ack = f'M3B:height-recut-{opts.height_recut} generation={seed_generation + 1}'.encode()
             event = b'M3B-host: SIGKILL QEMU during cold height replay'
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
-    elif profile == 'ordinary-native-read-damage':
-        ordinary_read_damage(argv, console, disk)
+    elif profile in ('ordinary-native-read-damage', 'ordinary-native-range-damage'):
+        ordinary_read_damage(argv, console, disk, range_test=profile == 'ordinary-native-range-damage')
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
@@ -791,6 +802,21 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             markers.append('M3B:ordinary-split-member-unchanged')
     if profile == 'ordinary-native-split-corrupt':
         markers = ['M3B:ordinary-split-corruption-refused', 'M3B:ordinary-split-member-unchanged', 'M3B:exit=0']
+    if profile.startswith('ordinary-native-range-'):
+        exact = 'M3B:ordinary-range-exact blocks=2048'
+        markers = ['M3B:exit=0']
+        if profile != 'ordinary-native-range-seed':
+            markers += ['M3B:ordinary-range-member-unchanged',
+                        f'M3B:ordinary-range-request-limit={4 if opts.ordinary_range_stock else 128}']
+        if profile == 'ordinary-native-range-damage':
+            markers.append('M3B:ordinary-range-damaged-no-bytes')
+        if lines.count(exact) != (2 if profile == 'ordinary-native-range-damage' else 1):
+            raise SystemExit(f'incomplete full range data verification; see {console}')
+        if profile == 'ordinary-native-range-cost':
+            samples = [int(m[1]) for line in lines if (m := re.fullmatch(
+                r'M3B:ordinary-range-cost pages=(1|32) reads=2048 elapsed_ns=[1-9]\d* p95_ns=[1-9]\d*', line))]
+            if samples != [1, 32]:
+                raise SystemExit(f'incomplete range timings; see {console}')
     if profile in ('ordinary-native-read-cost', 'ordinary-native-read-damage'):
         markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-read-member-unchanged', 'M3B:exit=0']
         if profile == 'ordinary-native-read-cost':
@@ -1175,17 +1201,20 @@ def attribute_trace(lines, console, replayable, aio):
         raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')
 
 
-def ordinary_read_damage(argv, console, disk):
+def ordinary_read_damage(argv, console, disk, range_test=False):
     # The seed writes this exact 16 KiB body in one request, then replaces
     # its second block. Damage the fourth block while requesting the first.
-    needle = b''.join(bytes([value]) * 4096 for value in range(0x41, 0x45))
+    values = range(17, 33) if range_test else range(0x41, 0x45)
+    needle = b''.join(bytes([value]) * 4096 for value in values)
     seed = disk.read_bytes()
     at = seed.find(needle)
     if (at < 96 or seed.find(needle, at + 1) != -1 or seed[at - 96:at - 88] != b'VLOSREC1'
             or struct.unpack_from('<Q', seed, at - 72)[0] != len(needle)
             or seed[at + len(needle) + 16:at + len(needle) + 24] != b'VLOSINT4'):
         raise SystemExit('expected one intact multi-block seed record')
-    points = {'body': at + 3 * 4096, 'trailer': at + len(needle) + 16 + 48}
+    points = {'body': at + len(needle) - 4096}
+    if not range_test:
+        points['trailer'] = at + len(needle) + 16 + 48
     responses = {f'M3B:ordinary-read-{verb}-{part}'.encode(): (offset, value, reply)
                  for part, offset in points.items()
                  for verb, value, reply in [('ready', seed[offset] ^ 0x80, b'damaged\n'),

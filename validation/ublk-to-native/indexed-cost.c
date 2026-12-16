@@ -517,8 +517,84 @@ static int ordinary_split(const char *mode, const char *path)
     return 0;
 }
 
+#define RANGE_GROUPS 32
+#define RANGE_PAGES 32
+#define RANGE_STRIDE 64
+
+static unsigned range_value(unsigned block)
+{
+    unsigned page = block % RANGE_STRIDE;
+    return page >= RANGE_PAGES ? 0 : (block / RANGE_STRIDE * 37 + page) % 253 + 1;
+}
+
+static int ordinary_range(const char *mode, const char *path)
+{
+    enum { SAMPLES = 2048 };
+    const int seed = !strcmp(mode, "ordinary-range-seed");
+    const int damage = !strcmp(mode, "ordinary-range-damaged");
+    int fd = open(path, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    uint64_t bytes;
+    if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY)
+        fail("ordinary range open/size");
+    static unsigned char payload[RANGE_PAGES * BLOCK] __attribute__((aligned(BLOCK)));
+    static unsigned char result[sizeof(payload)] __attribute__((aligned(BLOCK)));
+    if (seed) {
+        for (unsigned group = 0; group < RANGE_GROUPS; group++) {
+            for (unsigned i = 0; i < RANGE_PAGES; i++)
+                memset(payload + i * BLOCK, range_value(group * RANGE_STRIDE + i), BLOCK);
+            for (unsigned i = 0; i < RANGE_PAGES; i += 16) {
+                off_t at = (off_t)(group * RANGE_STRIDE + i) * BLOCK;
+                if (pwrite(fd, payload + i * BLOCK, 16 * BLOCK, at) != 16 * BLOCK)
+                    fail("ordinary range seed write");
+            }
+        }
+        if (fdatasync(fd)) fail("ordinary range sync");
+    } else if (damage) {
+        memset(payload, 0x5e, sizeof(payload));
+        memset(result, 0x5e, sizeof(result));
+        if (pread(fd, result, sizeof(result), 0) != -1 || errno != EIO)
+            fail("ordinary range damage read");
+        if (memcmp(result, payload, sizeof(result))) fail("ordinary range damage copied bytes");
+        puts("M3B:ordinary-range-damaged-no-bytes");
+    } else {
+        for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
+            memset(expected, range_value(b), BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK || memcmp(expected, actual, BLOCK))
+                fail("ordinary range all blocks");
+        }
+        puts("M3B:ordinary-range-exact blocks=2048");
+        if (!strcmp(mode, "ordinary-range-cost")) {
+            static uint64_t latency[SAMPLES];
+            for (unsigned pages = 1; pages <= RANGE_PAGES; pages *= RANGE_PAGES) {
+                size_t len = pages * BLOCK;
+                uint64_t begin = stamp();
+                for (unsigned i = 0; i < SAMPLES; i++) {
+                    unsigned group = i * 19 % RANGE_GROUPS;
+                    unsigned b = group * RANGE_STRIDE + (i / RANGE_GROUPS % 4) * 8;
+                    uint64_t start = stamp();
+                    if (pread(fd, result, len, (off_t)b * BLOCK) != (ssize_t)len)
+                        fail("ordinary range timed read");
+                    latency[i] = stamp() - start;
+                    for (unsigned j = 0; j < pages; j++)
+                        memset(payload + j * BLOCK, range_value(b + j), BLOCK);
+                    if (memcmp(result, payload, len)) fail("ordinary range timed bytes");
+                }
+                uint64_t elapsed = stamp() - begin;
+                qsort(latency, SAMPLES, sizeof(*latency), cmp);
+                printf("M3B:ordinary-range-cost pages=%u reads=%u elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+                       pages, SAMPLES, elapsed, latency[(95 * SAMPLES + 99) / 100 - 1]);
+            }
+        }
+    }
+    if (close(fd)) fail("ordinary range close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-cost") ||
+                      !strcmp(argv[1], "ordinary-range-verify") || !strcmp(argv[1], "ordinary-range-damaged")))
+        return ordinary_range(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-split-seed") || !strcmp(argv[1], "ordinary-split-verify")))
         return ordinary_split(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-read-cost") || !strcmp(argv[1], "ordinary-read-damaged")))

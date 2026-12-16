@@ -135,7 +135,7 @@ steady-zvol-cut|steady-zvol-recovery)
     while :; do $bb sleep 60; done;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-native-read-damage|ordinary-native-split-*|ordinary-native-range-*|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-mixed-changed-cut|ordinary-native-mixed-changed-reopen|ordinary-native-mixed-cycle-cut|ordinary-native-mixed-cut|ordinary-native-mixed-reopen|ordinary-native-mixed-seed|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-native-reservation-error-cut|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -251,6 +251,37 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         exec 9<&-
         [ "$($bb sha256sum /dev/vda)" = "$before" ]
         echo M3B:ordinary-split-member-unchanged
+        exit 0;;
+    ordinary-native-range-seed)
+        tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+        tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
+        ublk_check ordinary-range-seed ordinary-range-verify
+        exit 0;;
+    ordinary-native-range-cost|ordinary-native-range-damage)
+        before=$($bb sha256sum /dev/vda)
+        exec 9</dev/vda
+        $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target"
+        exec 9<&-
+        maxkb=$($bb cat /sys/class/block/tidefs/queue/max_hw_sectors_kb)
+        echo "M3B:ordinary-range-request-limit=$maxkb"
+        if [ "$mode" = ordinary-native-range-cost ]; then
+            indexed-cost ordinary-range-cost /dev/tidefs
+        else
+            [ "$maxkb" = 128 ]
+            indexed-cost ordinary-range-verify /dev/tidefs
+            $bb dmesg -n 1
+            echo M3B:ordinary-read-ready-body
+            read -r go; [ "$go" = damaged ]
+            echo 3 >/proc/sys/vm/drop_caches
+            indexed-cost ordinary-range-damaged /dev/tidefs
+            echo M3B:ordinary-read-checked-body
+            read -r go; [ "$go" = restored ]
+            echo 3 >/proc/sys/vm/drop_caches
+            indexed-cost ordinary-range-verify /dev/tidefs
+        fi
+        $bb rmmod tidefs_block_kmod
+        [ "$($bb sha256sum /dev/vda)" = "$before" ]
+        echo M3B:ordinary-range-member-unchanged
         exit 0;;
     ordinary-native-read-cost|ordinary-native-read-damage)
         before=$($bb sha256sum /dev/vda)

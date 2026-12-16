@@ -257,6 +257,20 @@ The host kills QEMU at the acknowledgment. A fresh guest opens the same
 member through named ublk and compares all 2,048 blocks. This test does
 not cut physical power or require the native writer to reclaim space.
 
+Use `--profile ordinary-native-range` to time warm 4 KiB and 128 KiB
+`O_DIRECT` reads at queue depth one on clean read-only `/dev/tidefs`.
+The 8 MiB data volume contains 32 groups of two 64 KiB records and
+adjacent holes. ublk writes and syncs the data before the timed boots.
+Each boot compares all 2,048 blocks first, then verifies each timed
+request, including reads spanning records and holes. The damage boot
+corrupts the second backing record after admission; a 128 KiB read must
+return `EIO` without changing the caller buffer. Restoring the record
+must restore exact readback on the same live device. Each boot checks
+that it left the member unchanged. Add `--ordinary-range-stock` with a
+pre-range module to require its 4 KiB queue ceiling and skip the fault
+case, which requires one 128 KiB block request. This is a local matched
+comparison, not an OpenZFS or cold-read benchmark.
+
 Use `--profile ordinary-native-split` to write 160 large allocations in
 one batch, then overwrite alternating pages in a second batch. The real
 ublk export checks all 6,144 blocks, including holes, before releasing the
