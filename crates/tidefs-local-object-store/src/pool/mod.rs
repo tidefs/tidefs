@@ -19513,6 +19513,20 @@ impl Pool {
         Ok(bytes != 0)
     }
 
+    /// Fold a settled singleton's serial Store into a verified inventory.
+    /// Does not publish a root or grant custody to the next carrier.
+    pub fn checkpoint_raw_for_readonly_handoff(&mut self) -> Result<u64> {
+        if !self.has_single_raw_checkpoint_inventory() || !self.raw_checkpoint_roster_ready()
+            || self.mutation_requires_reopen() || !self.pending_deletions.is_empty()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "handoff requires a clean writable singleton raw Pool",
+            });
+        }
+        self.verify_clean_raw_volume_receipts()?;
+        self.devices[0].store_mut().checkpoint_raw_for_readonly_handoff()
+    }
+
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
         self.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| true)
             .map(|report| report.0)

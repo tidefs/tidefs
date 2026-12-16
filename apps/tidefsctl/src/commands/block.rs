@@ -259,6 +259,16 @@ pub enum BlockCommand {
     #[cfg(target_os = "linux")]
     CheckpointNative,
 
+    /// Prepare an exported ordinary singleton for a native read-only attach.
+    #[cfg(target_os = "linux")]
+    PrepareNativeReadonly {
+        /// Named volume in <pool>/<volume> form.
+        target: String,
+        /// The sole block member of the exported local Pool.
+        #[arg(long, value_name = "DEVICE")]
+        devices: PathBuf,
+    },
+
     /// Query or control reclaim on one attached canonical writer, without opening the member.
     #[cfg(target_os = "linux")]
     Reclaim(reclaim::Args),
@@ -306,9 +316,92 @@ fn checkpoint_native() -> std::io::Result<()> {
     tidefs_linux_fsverity::native_checkpoint(&file)
 }
 
+#[cfg(target_os = "linux")]
+fn prepare_native_readonly(raw_target: &str, member: PathBuf) -> Result<u64, String> {
+    use std::os::unix::fs::FileTypeExt;
+    use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
+    use tidefs_types_pool_label_core::PoolState;
+
+    let target = crate::parser::parse_dataset_target(raw_target)?;
+    if !member.metadata().map_err(|error| error.to_string())?.file_type().is_block_device() {
+        return Err("native handoff requires a block member".into());
+    }
+    let devices = [member];
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(&devices)
+        .map_err(|error| format!("scan member: {error}"))?;
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+        .map_err(|error| format!("assemble Pool: {error}"))?;
+    if config.pool_name != target.pool || config.device_tree.leaf_count() != 1 {
+        return Err("native handoff requires the named singleton Pool".into());
+    }
+    let metadata = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
+    let mut owner = tidefs_pool_import::pool_import_owned_for_named_fixed_roster(
+        &devices, Path::new("/run/tidefs/import"), config.pool_uuid, &target.pool,
+    ).map_err(|error| format!("claim exported Pool: {error}"))?;
+    let options = StoreOptions::default();
+    let preflight = (|| {
+        if owner.imported().config.state != PoolState::Exported {
+            return Err("Pool must be cleanly exported; recover and detach the ublk owner first".into());
+        }
+        let probe = open_fixed_roster_pool(&mut owner, &metadata, &options, AdmittedPoolOpen::OfflineInspection)?;
+        probe.open_volume(&target.dataset).map(|volume| volume.dataset_id())
+            .map_err(|error| error.to_string())
+    })();
+    let id = match preflight {
+        Ok(id) => id,
+        Err(error) => return match owner.export() {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(format!("{error}; release refused claim: {cleanup}")),
+        },
+    };
+    let mut uncertain = true;
+    let checkpoint = (|| {
+        let pool = owner.open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::Writable)
+            .map_err(|error| format!("open writable Pool: {error}"))?;
+        owner.activate_admitted_labels().map_err(|error| format!("activate Pool labels: {error}"))?;
+        let mut runtime = tidefs_pool_runtime::PoolRuntime::open(pool)
+            .map_err(|error| format!("open writable volume catalog: {error}"))?;
+        let open = runtime.open_volume(&target.dataset).map_err(|error| error.to_string())?;
+        if open.dataset_id() != id {
+            return Err("volume identity changed during writable recovery".into());
+        }
+        drop(open);
+        let checkpoint = runtime.checkpoint_volume_for_readonly_handoff(&target.dataset)
+            .map_err(|error| error.to_string());
+        uncertain = runtime.publication_requires_reopen();
+        checkpoint
+    })();
+    if uncertain {
+        let error = checkpoint.err().unwrap_or_else(|| "checkpoint outcome is uncertain".into());
+        return Err(match owner.release_for_recovery() {
+            Ok(()) => format!("{error}; Pool not cleanly exported; reopen to establish the outcome"),
+            Err(cleanup) => format!("{error}; Pool not cleanly exported; release for recovery: {cleanup}"),
+        });
+    }
+    match (checkpoint, owner.export_offline()) {
+        (Ok(bytes), Ok(())) => Ok(bytes),
+        (Ok(bytes), Err(error)) => Err(format!("inventory selected ({bytes} bytes), but export did not complete: {error}")),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; additionally failed to export: {cleanup}")),
+    }
+}
+
 /// Route a [`BlockCommand`] to the appropriate handler.
 pub fn handle_block(cmd: BlockCommand) {
     match cmd {
+        #[cfg(target_os = "linux")]
+        BlockCommand::PrepareNativeReadonly { target, devices } => {
+            let _guard = super::authz::require_local_only("block prepare-native-readonly");
+            match prepare_native_readonly(&target, devices) {
+                Ok(bytes) => tidefs_diagnostic_output::message(format_args!(
+                    "tidefsctl block prepare-native-readonly: inventory selected and Pool exported ({bytes} bytes)"
+                )),
+                Err(error) => {
+                    eprintln!("tidefsctl block prepare-native-readonly: {error}");
+                    process::exit(1);
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         BlockCommand::CheckpointNative => {
             let _guard = super::authz::require_local_only("block checkpoint-native");

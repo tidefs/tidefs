@@ -3779,6 +3779,25 @@ impl PoolRuntime {
         Ok(())
     }
 
+    /// Verify the named volume, then prepare its quiesced Pool for a later
+    /// native read-only claim. The caller still owns export and label custody.
+    pub fn checkpoint_volume_for_readonly_handoff(&mut self, path: &str) -> Result<u64> {
+        self.ensure_publishable()?;
+        let has_volume_pins = !self.volume_read_pins.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).roots.is_empty();
+        if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
+            || self.root.pack_directory.is_some() || !self.root.volume_reclaim_cursors.is_empty()
+            || self.pending_metadata.is_some() || self.pending_payload.total() != 0 || has_volume_pins
+        {
+            return Err(PoolRuntimeError::InvalidVolume("native handoff requires a quiesced local Pool"));
+        }
+        {
+            let volume = self.open_volume(path)?;
+            visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())?;
+        }
+        Ok(self.pool.checkpoint_raw_for_readonly_handoff()?)
+    }
+
     /// Reuse the Pool's named retirement path from a standalone idle worker
     /// or at a clean write admission boundary. Never touch held append credit.
     pub fn checkpoint_standalone_raw_retirement(&mut self) -> Result<()> {

@@ -146,7 +146,7 @@ pub(crate) struct RawCheckpointPlan {
     omitted_keys: Vec<ObjectKey>,
     omitted: usize,
     copies: Vec<(ObjectLocation, ObjectLocation)>,
-    online: bool,
+    verify_live_predecessor: bool,
     replay_unselected_tail: bool,
     epoch: u64,
     frontier: (u64, u64),
@@ -11106,6 +11106,52 @@ impl LocalObjectStore {
         }
     }
 
+    /// Select a directly staged inventory without moving current records.
+    /// No pressure or allocator grant is needed: the caller holds the sole
+    /// quiesced Pool and has verified its selected root and receipt.
+    pub(crate) fn checkpoint_raw_for_readonly_handoff(&mut self) -> Result<u64> {
+        let refused = |reason| StoreError::InvalidOptions { reason };
+        let active = self.raw_span.filter(|span| span.epoch() == 0)
+            .ok_or_else(|| refused("handoff requires a serial raw Store"))?;
+        if !self.raw_checkpoint_authority_ready() || self.raw_read_pins_active()
+            || self.raw_receipt_selection.and_then(|selection| selection.receipt()).is_none()
+            || !self.raw_mirror_omissions.is_empty()
+        {
+            return Err(refused("handoff requires a settled, unpinned raw Store"));
+        }
+        let root_key = crate::pool::Pool::canonical_root_key();
+        let current = self.location_of(root_key).ok_or_else(|| refused("no current Pool root"))?;
+        let receipt = self.location_of(crate::pool::canonical_root_receipt_key())
+            .ok_or_else(|| refused("no current Pool receipt"))?;
+        let root = self.raw_selected_root_location(root_key, current, receipt)
+            .ok_or_else(|| refused("no selected Pool root"))?;
+        let mut plan = self.plan_raw_checkpoint(&[root, receipt], false, &[], &[], None, false)?
+            .ok_or_else(|| refused("no disjoint workspace for a retaining inventory"))?;
+        if plan.index != *self.index.read().unwrap() {
+            return Err(refused("retaining inventory would change a current record"));
+        }
+        let bytes = plan.transition.checkpoint_bytes();
+        let rows: usize = plan.projected.values().map(Vec::len).sum();
+        if bytes > raw_inventory_wire::NATIVE_MAX_INVENTORY_BYTES as u64
+            || rows > raw_inventory_wire::NATIVE_MAX_RECORDS
+        {
+            return Err(refused("retaining inventory exceeds native admission limits"));
+        }
+        let next = plan.transition.next;
+        let needed = (active.end - self.current_offset).min(raw_span::ACTIVATION_DATA_FLOOR);
+        if next.end - next.start < needed {
+            return Err(refused("retaining inventory has insufficient append runway"));
+        }
+        // Unlike the pressure planner above, installation must compare the
+        // exact live predecessor and fence it on a completed mismatch.
+        plan.verify_live_predecessor = true;
+        let (installed, _) = self.install_raw_checkpoint(plan, &mut Vec::new(), None)?;
+        if installed == 0 {
+            return Err(refused("retaining inventory was not selected"));
+        }
+        Ok(installed)
+    }
+
     fn checkpoint_raw_inventory(
         &mut self,
         protected_exact_locations: &[ObjectLocation],
@@ -11497,7 +11543,8 @@ impl LocalObjectStore {
         let transition = active.checkpoint_transition(descriptor, window, payload, limit)?;
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
-            completed, omitted_keys, omitted, copies, online, replay_unselected_tail, epoch: active.epoch(),
+            completed, omitted_keys, omitted, copies, verify_live_predecessor: online,
+            replay_unselected_tail, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         }))
     }
@@ -11536,7 +11583,7 @@ impl LocalObjectStore {
         }
         let RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
-            completed, omitted_keys, omitted, copies, online, replay_unselected_tail, ..
+            completed, omitted_keys, omitted, copies, verify_live_predecessor, replay_unselected_tail, ..
         } = plan;
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
@@ -11551,7 +11598,7 @@ impl LocalObjectStore {
             return Err(error);
         }
         let mut attempt = attempt;
-        self.verify_raw_checkpoint_predecessor(active, online, replay_unselected_tail)
+        self.verify_raw_checkpoint_predecessor(active, verify_live_predecessor, replay_unselected_tail)
             .inspect_err(|error| {
                 if matches!(error, StoreError::Io { .. }) {
                     if let Some(attempt) = attempt.take() {
@@ -11585,7 +11632,7 @@ impl LocalObjectStore {
         }
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
-        let publication_io = if online && active.epoch() != 0 {
+        let publication_io = if verify_live_predecessor && active.epoch() != 0 {
             RawPositionedIo::SingleAttempt
         } else {
             RawPositionedIo::Recovery

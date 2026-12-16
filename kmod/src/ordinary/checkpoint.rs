@@ -15,7 +15,7 @@ use kernel::prelude::*;
 
 // A valid inventory with MAX_RECORDS rows and no omissions fits. Reject
 // larger allocations even when the descriptor has a matching digest.
-const MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
+use super::raw_inventory_wire::NATIVE_MAX_INVENTORY_BYTES as MAX_INVENTORY_BYTES;
 
 pub(crate) struct Scan {
     pub(crate) sealed: KVVec<Range<u64>>,

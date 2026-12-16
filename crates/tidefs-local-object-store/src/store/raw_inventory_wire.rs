@@ -6,6 +6,10 @@
 use super::raw_receipt_wire::DATA_START;
 use core::ops::Range;
 
+// Admission limits of the shared native ordinary Store reader.
+pub(crate) const NATIVE_MAX_RECORDS: usize = 65_536;
+pub(crate) const NATIVE_MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
+
 pub(crate) const HEADER: usize = 17;
 pub(crate) const OMISSION_ENTRY: usize = 64;
 

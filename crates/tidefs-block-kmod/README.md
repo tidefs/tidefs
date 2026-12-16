@@ -84,11 +84,24 @@ uncompressed singleton layouts. Before the Store selects an inventory,
 native serial replay is limited to 16 MiB from the start of the Store
 record area, including descriptor gaps. This is a replay limit, not a
 volume size limit. If the selected serial history exceeds it, attach fails
-with `EOPNOTSUPP`; the kernel log names the replay limit. Use ordinary
-`tidefsctl block attach` to reopen that volume instead. A clean ublk detach
-alone does not shorten the selected history.
+with `EOPNOTSUPP`; the kernel log names the replay limit. A clean ublk
+detach alone does not shorten the selected history.
 
-The native read-only path does not repair the member.
+To prepare an oversized serial history, first recover through ordinary
+`block attach` if necessary, flush, and detach. With the Pool exported and
+no live owner, run this command before loading the module:
+
+```sh
+tidefsctl block prepare-native-readonly "$pool/$volume_path" --devices "$member_device"
+```
+
+The command retains the selected data and requires free staging space for
+an inventory. It does not change volume bytes or make a native device.
+The module still enforces its normal layout and data-verification limits.
+If the command reports that the Pool was not cleanly exported, recover it
+through ordinary ublk before trying native attach. If the inventory cannot
+fit, keep using ordinary ublk. The native read-only path does not repair
+the member.
 
 ## Reopen a closed canonical volume read-only
 

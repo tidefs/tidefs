@@ -14,7 +14,7 @@ use kernel::{
     rbtree::{RBTree, RBTreeNode},
 };
 
-pub(crate) const MAX_RECORDS: usize = 65536;
+pub(crate) use super::raw_inventory_wire::NATIVE_MAX_RECORDS as MAX_RECORDS;
 
 // Use constant stack scratch instead of generic small-sort arrays whose
 // stack size scales with the element type.
