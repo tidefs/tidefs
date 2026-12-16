@@ -5072,6 +5072,15 @@ A same-key rewrite did not satisfy the old reference. Use this separation
 for the next mounted trial. Bound inventory lookup and replay, and keep
 the exact physical pin through dispatch and completion.
 
+The [mounted overwrite control](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#overwrite-one-mounted-range-with-a-retained-snapshot)
+verified exact live and retained snapshot bytes through the current
+checkpoint, including before- and after-selector process cuts. It also
+priced the same 4 KiB overwrite against OpenZFS. For a stable-mapping
+candidate, replace the changed file's mapping inside the existing
+checkpoint. Keep dependency sealing, extent and grant accounting,
+retirement, and the root selector under the same owner. Reuse the
+control's recovery cases before comparing latency and member writes.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

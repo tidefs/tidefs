@@ -22013,9 +22013,12 @@ mutation, and production performance qualification remain open.
 The [raw fixed mapping trials](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#resolve-stable-mapping-references-through-the-selected-inventory)
 reopened the exact root after process cuts. Stable references survived
 separate moves of the leaf and receipt through the selected inventory.
-An identical-byte rewrite under the same key was refused. Next test an
-actual mounted update against the Pool's allocation authority. Mounted
-performance, bounded large-file replay, and power-loss recovery remain open.
+An identical-byte rewrite under the same key was refused. The
+[mounted overwrite control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#overwrite-one-mounted-range-with-a-retained-snapshot)
+recovered exact live and snapshot bytes with the current format. Next
+put a stable-mapping replacement through that same checkpoint and Pool
+allocation authority. Mounted performance for the new mapping, bounded
+large-file replay, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

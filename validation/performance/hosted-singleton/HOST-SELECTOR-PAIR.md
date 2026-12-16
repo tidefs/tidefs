@@ -1060,6 +1060,65 @@ mounted performance.
 | Linux relocation, reopen, and process-cut log | `5acbc94b04aee6c91dfdf51de0d1f58ea5e8d924bf8f91bc71845fe1e7977e9f` |
 | Rocq compile and kernel check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
 
+#### Overwrite one mounted range with a retained snapshot
+
+This control exercises the current filesystem format. A Linux FUSE
+`pwrite()` replaces 4 KiB inside the second 128 KiB chunk of a committed
+256 KiB file. The owner prepares the content and the filesystem checkpoint,
+including the dirty inode's extent map and accounting, before the Pool
+selector can publish it. The fixture does not install a stable-reference
+mapping or add another allocation authority.
+
+| WRITE boundary | Exact live file after cold reopen | Retained snapshot |
+| --- | --- | --- |
+| Release and complete the original `fsync()` | Successor | Predecessor |
+| Worker dies with only the witness written | Predecessor | Predecessor |
+| Worker dies after both normal copies are visible, before the barrier | Successor | Predecessor |
+| Owner dies while the worker holds both new copies before the barrier | Successor after worker release | Predecessor |
+
+Every arm checked both neighboring pages, file size, and EOF. A disjoint
+`O_DIRECT` read on the same mount completed while `fsync()` remained
+parked. The READ worker fetched the 96-byte header and the 4 KiB page.
+After owner death, a replacement import was refused until the WRITE
+worker released its delegated claim. The first inspection after each
+cut was read-only. A later writable import and export settled the Pool
+label before the offline snapshot mount. These were process cuts with
+the device cache intact, not power-loss tests.
+
+In three rotated timing rounds, each arm overwrote one page in each of
+12 existing 256 KiB files, called `fsync()` per file, synced the directory,
+and exported. Each run checked the exact successor and the unchanged
+snapshot. The two TideFS arms used the same binary. One enabled the
+experimental shared WRITE selector. The OpenZFS arm used `ashift=12`,
+128 KiB records, BLAKE3, and normal sync, with compression, deduplication,
+and atime disabled. After timing, a read-only clone exposed the retained
+OpenZFS snapshot in the private mount namespace.
+
+| Arm | `pwrite` median (ms) | `fsync` median / p95 (ms) | Through export (s) | Loop writes before / through export (MiB) | Flushes before / through export |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS inline | 0.77 | 32.26 / 141.45 | 0.935 | 1.99 / 2.00 | 38 / 42 |
+| TideFS shared WRITE enabled | 0.75 | 28.95 / 123.45 | 0.676 | 1.99 / 2.00 | 38 / 42 |
+| OpenZFS | 0.05 | 6.93 / 47.39 | 0.519 | 0.55 / 3.45 | 14 / 22 |
+
+Cells use medians of per-run values. Each run has 12 sync samples, so
+its p95 is its maximum. The shared arm had a lower sync median than
+inline in all three pairs, but median member writes and flushes matched.
+Guest scheduling varied, and the timing run did not trace how many
+requests used the selector worker. The fault fixture proves the route
+for its specific requests. The timing provides a baseline for changing
+the file representation: compare foreground sync and through-export
+costs separately, and do not infer less total work from faster replies.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and prior mounted fixture | `71287dad9b9d0e2f856306954060711d9360bc5b` |
+| Range recovery and timing fixtures | `c3f70282730103e43eaaef0be17c8f7ad7bf71fb` |
+| Nine matched runs | `bc584c8dbc1c888d47f72c63b669de9878d320e1bef914de517d34741103a8f4` |
+| Clean release | `418a409c06f82e19eefe858bca07641a70ac431a1d0105608fda09dcbe88731f` |
+| Witness-only worker loss | `cf3556cb080875ec0791f9ab8f0fbacbf1eb6be673e8d015e04e4c4538d44834` |
+| Worker loss with both normal copies visible | `e8edadc3fcc1bfee1d1bc8ddd5c95e557d097e446390efeb0a5a618ed22599eb` |
+| Owner loss with delegated claim | `b45773f532154a65da788288f01bef32ae6c2b71d1f463ecb44eb6f85139914b` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
