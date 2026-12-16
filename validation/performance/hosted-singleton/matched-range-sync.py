@@ -13,6 +13,9 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
+reserved = arm == 'pair-reserved'
+if reserved:
+    arm = 'pair'
 assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
 two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
 trace_pair = sys.argv[6:] == ['two-ready-phases']
@@ -91,12 +94,15 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
     worker_log = root / 'worker.log'
 
     def start_worker():
-        worker_env = dict(env, TIDEFS_EXPERIMENT_MAPPING_PHASES='1') if trace_pair else env
+        worker_env = dict(env, TIDEFS_EXPERIMENT_MAPPING_PHASES='1') if trace_pair else dict(env)
+        if reserved:
+            worker_env['TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION'] = '2:8388608'
         with worker_log.open('xb') as out:
             child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '1'], env=worker_env, stdout=out, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 6
-            while not (endpoint / 'write').is_socket():
+            ready = endpoint / ('write-prefix' if reserved else 'write')
+            while not ready.is_socket():
                 assert time.monotonic() < deadline and child.poll() is None
                 time.sleep(.01)
             return child
@@ -148,6 +154,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
                 if arm == 'pair':
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
+                    if reserved:
+                        child_env['TIDEFS_EXPERIMENT_HOST_WRITE_RESERVE'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -367,7 +375,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
-        print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+        print(json.dumps(dict(arm='pair-reserved' if reserved else arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,

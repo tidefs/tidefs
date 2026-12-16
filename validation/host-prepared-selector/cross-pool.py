@@ -20,8 +20,11 @@ write_workers, read_workers = map(int, sys.argv[3:5])
 assert len(sys.argv) in (5, 6)
 saturation = sys.argv[5:] == ['saturation']
 custody = sys.argv[5:] == ['queued-custody']
-prefix = saturation or custody or sys.argv[5:] == ['prefix']
+reserve_case = os.environ.get('TIDEFS_TEST_COHORT_RESERVE')
+retry = sys.argv[5:] == ['reserved-retry']
+prefix = saturation or custody or retry or sys.argv[5:] == ['prefix']
 assert prefix or len(sys.argv) == 5
+assert not retry or ((write_workers, read_workers) == (2, 2) and reserve_case)
 assert not (saturation or custody) or (write_workers, read_workers) == (1, 2)
 assert (write_workers, read_workers) in (((1, 2), (2, 1), (2, 2)) if prefix else ((1, 0), (2, 1), (2, 2)))
 assert os.geteuid() == 0 and scratch.is_mount()
@@ -115,6 +118,8 @@ class Pool:
                            TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW='1', TIDEFS_EXPERIMENT_MAPPING_ONE_READ='1',
                            TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE='1', TIDEFS_EXPERIMENT_HOST_READ_PAGES='1',
                            TIDEFS_EXPERIMENT_MAPPING_PHASES='1')
+        if endpoint is not None and reserve_case:
+            env['TIDEFS_EXPERIMENT_HOST_WRITE_RESERVE'] = '1'
         log = self.root / ('cold.log' if endpoint is None else 'live.log')
         with log.open('ab') as f:
             self.owner = sp.Popen(args, env=env, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
@@ -332,11 +337,13 @@ def start_held_prefix(pool, group):
     return future
 
 
-def verify_queued_custody(a, b, writer, trace, group):
+def verify_queued_custody(a, b, writer, endpoint, trace, group):
     sync_a = start_held_prefix(a, group)
     sync_b = group.submit(os.fsync, b.write_fd)
     until(lambda: sync_b.done() or live_posts(b.owner))
     assert not sync_b.done() and b.choices() == b.previous and not events(trace, 'P', 'B')
+    if reserve_case:
+        assert occupied_slots(endpoint) == 2
     line, = (line for line in (b.root / 'live.log').read_text().splitlines() if 'pool uuid:' in line)
     claim = Path('/run/tidefs/import') / line.split()[-1]
     with claim.open('rb') as exact_claim:
@@ -351,6 +358,9 @@ def verify_queued_custody(a, b, writer, trace, group):
         stop(b.owner)
         assert b.owner.returncode == -9 and not b.beacon_write.exists()
         assert not available() and b.choices() == b.previous
+        if reserve_case:
+            assert occupied_slots(endpoint) == 2
+            print('both credits still charged after queued owner death', flush=True)
         replacement = b.root / 'replacement'
         replacement.mkdir()
         args = [cli, 'pool', 'import', b.name, '--foreground', '--devices', b.disk,
@@ -365,6 +375,8 @@ def verify_queued_custody(a, b, writer, trace, group):
         assert b.choices()[:2] == b.previous[:2] and b.choices()[2] != b.previous[2]
         assert all(int(row[2]) == writer.pid for row in events(trace, 'P', 'B'))
         assert not available()
+        if reserve_case:
+            assert occupied_slots(endpoint) >= 1
         b.release_write.touch(exist_ok=False)
         until(available, timeout=12)
         print('queued B prefix became terminal and released its exact import claim', flush=True)
@@ -380,6 +392,9 @@ def verify_queued_custody(a, b, writer, trace, group):
         a.export()
         a_should_recover = a.dirty
     assert writer.poll() is None and not events(trace, 'W', 'B')
+    if reserve_case:
+        assert occupied_slots(endpoint) == 0
+        print('all credits returned after terminal cleanup', flush=True)
     b.cleanup()
     assert sync_error(sync_b) in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     verify_cold(a, a_should_recover, stopped=a_should_recover == a.before)
@@ -447,10 +462,60 @@ def verify_write_saturation(pools, writer, reader, trace, group):
     print(f'exact cold files and snapshots for all {len(pools)} Pools', flush=True)
 
 
+def occupied_slots(endpoint):
+    count = 0
+    for path in (endpoint / 'write-credits').iterdir():
+        with path.open('rb') as slot:
+            try:
+                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                count += 1
+    return count
+
+
+def verify_reserved_retry(pools, endpoint, reader, trace, group):
+    a, b, c = pools
+    sync_a = start_held_prefix(a, group)
+    sync_b = start_held_prefix(b, group)
+    assert occupied_slots(endpoint) == 2
+    before = c.choices()
+    log = c.root / 'live.log'
+    phase = 'TIDEFS_MAPPING_PHASE read_changed_chunk '
+    count = log.read_text().count(phase)
+    for _ in range(2):
+        assert sync_error(group.submit(os.fsync, c.write_fd)) == errno.EAGAIN
+        assert c.choices() == before and not live_posts(c.owner)
+        assert log.read_text().count(phase) == count
+    assert not sync_a.done() and not sync_b.done() and occupied_slots(endpoint) == 2
+    print('both credits held: third Pool got EAGAIN before materialization, twice', flush=True)
+    b.check_page(group.submit(b.read_page))
+    rows = events(trace, 'R', 'B')
+    assert [row[5:7] for row in rows] == [['96', '96'], ['4096', '4096']], rows
+    assert all(int(row[2]) == reader.pid for row in rows)
+    print('separate host READ returned the exact 4096 bytes while both credits were held', flush=True)
+    b.release_write.touch(exist_ok=False)
+    sync_b.result(timeout=12)
+    b.seal()
+    assert not sync_a.done() and occupied_slots(endpoint) == 1
+    group.submit(os.fsync, c.write_fd).result(timeout=12)
+    assert log.read_text().count(phase) == count + 1
+    c.seal()
+    assert not sync_a.done() and occupied_slots(endpoint) == 1
+    print('same descriptor synced its accepted bytes after one credit returned; first Pool still held', flush=True)
+    a.release_write.touch(exist_ok=False)
+    sync_a.result(timeout=10)
+    a.seal()
+    assert occupied_slots(endpoint) == 0
+    for pool in pools:
+        pool.export()
+        verify_cold(pool, pool.dirty)
+    print('exact cold successors and retained snapshots on all three Pools', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.ExitStack() as lifetime:
     root = Path(area)
     pools = []
-    for slot in 'ABCDEFGHIJK' if saturation else 'AB':
+    for slot in 'ABCDEFGHIJK' if saturation else 'ABC' if retry else 'AB':
         pool = Pool(root, slot, lifetime)
         lifetime.callback(pool.cleanup)
         pools.append(pool)
@@ -468,9 +533,14 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
                TIDEFS_TEST_COHORT_A_READ=str(a.beacon_read), TIDEFS_TEST_COHORT_A_READ_RELEASE=str(a.release_read))
     if prefix:
         env['TIDEFS_TEST_COHORT_PREFIX'] = '1'
+    if reserve_case:
+        env['TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION'] = reserve_case
     writer = sp.Popen([bin_dir / 'tidefs-host-selector', endpoint, str(write_workers)], env=env)
     lifetime.callback(stop, writer)
     until(lambda: (endpoint / 'write').is_socket())
+    if reserve_case:
+        until(lambda: (endpoint / 'write-prefix').is_socket())
+        assert len(list((endpoint / 'write-credits').iterdir())) == 2
     reader = None
     if read_workers:
         reader = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, str(read_workers)], env=env)
@@ -500,11 +570,14 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         group = ThreadPoolExecutor(max_workers=len(pools) + 2)
         try:
             arm.touch(exist_ok=False)
+            if retry:
+                verify_reserved_retry(pools, endpoint, reader, trace, group)
+                sys.exit(0)
             if saturation:
                 verify_write_saturation(pools, writer, reader, trace, group)
                 sys.exit(0)
             if custody:
-                verify_queued_custody(a, b, writer, trace, group)
+                verify_queued_custody(a, b, writer, endpoint, trace, group)
                 sys.exit(0)
             if prefix:
                 verify_shared_prefix(a, b, writer, reader, trace, group)
