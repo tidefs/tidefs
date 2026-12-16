@@ -37623,6 +37623,11 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
+**Taken — session b851, M4 local guest histories on the CI producer's package.**
+Use an empty disconnected install of `1e5f9d063` to test named virtiofs and
+vhost-user-blk under guest reset and failed publication, with host readback.
+This covers the local guest lifetimes, not quorum or performance gates.
+
 All seven local guest rows passed on the same QA-signed `d265928c6`
 bundle as the host suite, reinstalled into another empty, disconnected
 Nix store. Named virtiofs recovered the synced state in host FUSE after
