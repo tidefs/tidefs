@@ -2277,7 +2277,7 @@ impl ReadCache {
 
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
         let window = shape.page();
-        if let Some(funding) = self.try_insert(ino, shape, data, generation) {
+        if let Some(funding) = self.try_insert(ino, shape, data, generation, Self::prepare_payload) {
             self.record_fill(ino, shape, data.len(), funding);
         } else {
             self.stats.refused_fills = self.stats.refused_fills.saturating_add(1);
@@ -2323,7 +2323,7 @@ impl ReadCache {
         )?;
         let len = (ticket.size - overhead) as usize;
         self.recent_fills = 0;
-        self.install_copy(ino, FillShape::Forward(page), &data[..len], LIVE_HISTORY_TAG, Some(tables));
+        self.install_copy(ino, FillShape::Forward(page), data[..len].into(), LIVE_HISTORY_TAG, Some(tables));
         Some(len)
     }
 
@@ -2666,12 +2666,20 @@ impl ReadCache {
         Some(FillFunding::Sibling)
     }
 
+    fn prepare_payload(data: &[u8]) -> Option<Box<[u8]>> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(data.len()).ok()?;
+        bytes.extend_from_slice(data);
+        Some(bytes.into_boxed_slice())
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
         shape: FillShape,
         data: &[u8],
         generation: u64,
+        prepare_sibling_payload: impl FnOnce(&[u8]) -> Option<Box<[u8]>>,
     ) -> Option<FillFunding> {
         let entry_len = data.len();
         if self.bound == 0 || !self.can_admit_len(entry_len) {
@@ -2692,7 +2700,7 @@ impl ReadCache {
         if window.is_none() && self.can_expand_for(ino) {
             if let Some(tables) = self.fund_return(ino, entry_len) {
                 self.recent_fills = 0;
-                self.install_copy(ino, shape, data, generation, Some(tables));
+                self.install_copy(ino, shape, data.into(), generation, Some(tables));
                 self.stats.slot_expansions = self.stats.slot_expansions.saturating_add(1);
                 return Some(FillFunding::Local);
             }
@@ -2735,6 +2743,7 @@ impl ReadCache {
         let after = self.current_bytes - victims + entry_len + table_bytes;
         let growth = after.saturating_sub(before);
         let mut funding = FillFunding::Local;
+        let mut prepared = None;
         if growth != 0 {
             if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
                 if governor
@@ -2743,7 +2752,10 @@ impl ReadCache {
                 {
                     let recipient = *dataset;
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
-                    funding = self.try_sibling_growth(recipient, key, growth, || true)?;
+                    funding = self.try_sibling_growth(recipient, key, growth, || {
+                        prepared = prepare_sibling_payload(data);
+                        prepared.is_some()
+                    })?;
                 }
             }
         }
@@ -2805,7 +2817,7 @@ impl ReadCache {
         if handoff && aged != 0 {
             self.finish_smaller_tail_handoff(aged, entry_len);
         }
-        self.install_copy(ino, shape, data, generation, tables);
+        self.install_copy(ino, shape, prepared.unwrap_or_else(|| data.into()), generation, tables);
         self.release(before.saturating_sub(after));
         Some(funding)
     }
@@ -2814,7 +2826,7 @@ impl ReadCache {
         &mut self,
         ino: u64,
         shape: FillShape,
-        data: &[u8],
+        bytes: Box<[u8]>,
         generation: u64,
         tables: Option<TableRefill>,
     ) {
@@ -2830,13 +2842,14 @@ impl ReadCache {
             }
         }
 
+        let len = bytes.len();
         self.data.insert(
             ino,
             ReadCacheEntry {
-                bytes: data.into(),
+                bytes,
                 page: shape.page().unwrap_or(0),
                 back_pages: if matches!(shape, FillShape::Forward(_)) {
-                    (1_u16 << (data.len() / PAGE_BYTES)) - 2
+                    (1_u16 << (len / PAGE_BYTES)) - 2
                 } else {
                     0
                 },
@@ -2849,7 +2862,7 @@ impl ReadCache {
                 chances: 0,
             },
         );
-        self.current_bytes += data.len();
+        self.current_bytes += len;
         self.order.push_back(ino);
         self.hot_scan.reset();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
@@ -3835,6 +3848,87 @@ mod tests {
         cache.clear();
         assert!(!cache.denied.repeat(a));
         assert!(!cache.denied.repeat(b));
+    }
+
+    #[test]
+    fn sibling_refill_needs_payload_before_touching_donor() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Donor {
+            cache: Arc<Mutex<ReadCache>>,
+            probes: Arc<AtomicUsize>,
+        }
+        impl PoolVictims for Donor {
+            fn try_fund(&mut self, request: FundingRequest) -> bool {
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                self.cache.lock().unwrap().donate(request)
+            }
+        }
+
+        for shape in [FillShape::Complete, FillShape::Window(2)] {
+            let governor = Governor::mounted_read_cache();
+            let donor = [1; 16].into();
+            let receiver = [2; 16].into();
+            let category = BudgetCategory::DataCache;
+            let mut source = ReadCache::new(2);
+            let mut target = ReadCache::new(2);
+            assert!(source.set_budget(governor.clone(), donor));
+            assert!(target.set_budget(governor.clone(), receiver));
+            let payload = [0x42; PAGE_BYTES];
+            source.insert(10, &[0x15; PAGE_BYTES], 1);
+            let extra = target.prepare_tables(20).unwrap().bytes;
+            source.insert(11, &vec![0x27; PAGE_BYTES + extra], 1);
+            let source_charge = governor.partition_used(donor, category);
+            let home = governor.partition_limit(receiver, category);
+            // Place the rest of the Pool budget outside the victim registry.
+            governor.admit_for_partition([3; 16].into(), category, home).unwrap();
+            governor.admit_for_partition([4; 16].into(), category, home - source_charge).unwrap();
+            let total = governor.total_used();
+
+            let source = Arc::new(Mutex::new(source));
+            let probes = Arc::new(AtomicUsize::new(0));
+            let pool: Arc<Mutex<dyn PoolVictims + Send>> = Arc::new(Mutex::new(Donor {
+                cache: Arc::clone(&source), probes: Arc::clone(&probes),
+            }));
+            target.set_pressure(Arc::downgrade(&pool));
+            assert!(target.try_insert(20, shape, &payload, 1, |_| panic!("first refusal must not allocate")).is_none());
+            let mut attempted = false;
+            assert!(target.try_insert(20, shape, &payload, 1, |_| { attempted = true; None }).is_none());
+            assert!(attempted);
+            assert_eq!(probes.load(Ordering::Relaxed), 0);
+            assert_eq!(target.stats.pressure_deferrals, 1);
+            assert_eq!(target.stats.pressure_retry_failures, 1);
+            assert_eq!(target.stats.sibling_grants, 0);
+            assert_eq!(governor.total_used(), total);
+            assert_eq!(governor.partition_used(donor, category), source_charge);
+            assert_eq!(governor.partition_used(receiver, category), 0);
+            {
+                let mut source = source.lock().unwrap();
+                assert_eq!(source.stats.sibling_evictions, 0);
+                assert_eq!(source.order, [10, 11]);
+                assert_eq!(source.get(10), Some(&[0x15; PAGE_BYTES][..]));
+                // Restore the test's cold victim without touching its order.
+                source.data.get_mut(&10).unwrap().chances = 0;
+            }
+
+            // Give the donor a payload large enough to pay for the receiver's
+            // payload and initial tables without changing the Pool total.
+            {
+                let mut source = source.lock().unwrap();
+                let extra = target.prepare_tables(20).unwrap().bytes;
+                governor.release_for_partition([4; 16].into(), category, extra as u64);
+                source.insert(10, &vec![0x15; PAGE_BYTES + extra], 1);
+            }
+            target.fill_shape(20, shape, &payload, 1);
+            assert_eq!(probes.load(Ordering::Relaxed), 1);
+            assert_eq!(target.stats.sibling_grants, 1);
+            assert_eq!(target.stats.fills, 1);
+            assert_eq!(source.lock().unwrap().stats.sibling_evictions, 1);
+            assert_eq!(governor.total_used(), total);
+            let offset = u64::from(shape.page().unwrap_or(0)) * WINDOW_UNIT;
+            assert_eq!(target.get_through_eof(20, offset, PAGE_BYTES as u32, 1), Some(payload.to_vec()));
+            assert_eq!(governor.partition_used(receiver, category), (target.used_bytes() + target.table_bytes()) as u64);
+        }
     }
 
     #[test]

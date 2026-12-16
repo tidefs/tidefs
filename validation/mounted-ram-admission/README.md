@@ -2342,6 +2342,22 @@ Use `--control` with `tidefs/tidefs@31b461cccf` to check that the old
 owner refuses the same second window again. This fixture measures cache
 admission and reuse, not general read throughput.
 
+### Prepare a payload before sibling donation
+
+The ordinary file and window refill paths now prepare the recipient's
+payload before asking a donor to evict. The cache unit test injects an
+allocation failure on a repeated refusal. It checks that no donor is
+probed, both charges stay unchanged, and the next retry can still
+install the exact bytes.
+
+On Linux `7.0.0-44-generic`, run `fundable-cold.py` and
+`pair-window-credit.py` against the previous and candidate binaries.
+The comparison with `tidefs/tidefs@57c4089cdd` produced the same
+69,640-byte file grant and 77,824-byte eviction on the second read.
+The two-page control granted 4,096 bytes from an 8,192-byte donor and
+verified three exact hits. These are mounted success cases; the unit
+test covers allocation failure. Neither test measures throughput.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare

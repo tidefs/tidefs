@@ -33054,8 +33054,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, reserve the refill payload before sibling donation.**
-Check ordinary file and window refills on the paid sibling path.
+**Prepare refill payloads before spending sibling credit.**
+Injected allocation failure left the donor and its charge untouched
+for ordinary file and window refills. The
+[mounted sibling tests](../validation/mounted-ram-admission/README.md#prepare-a-payload-before-sibling-donation)
+matched the previous build's grants, evictions, and exact readback.
+This does not qualify performance.
 
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)

@@ -1394,6 +1394,21 @@ Compare 127-file scans on a writable mount. Check Pool and dataset
 charges, bypass counts and exact reads on the next two passes. Keep
 the entry-limit scan and mixed-pressure trim as controls.
 
+### Prepare the payload before spending sibling credit
+
+On a qualified ordinary refill retry, obtain the replacement payload
+before asking another mount to donate. Tables are already prepared.
+Keep the copy only if the existing checks fund it. A failed allocation
+must not inspect or evict a donor or move any of its charge. Reads still
+return the authoritative bytes when cache admission fails.
+
+Stage at most one incoming payload for the retry. This is temporary
+memory, not a resident charge. Do not copy on a first refusal, a scan
+bypass, or an ordinary hit. Keep the existing local refill path, bounded
+sibling search, and two-page extension policy. Test injected preparation
+failure and an exact retry, and compare the ordinary mounted grant and
+its next hit with the previous build.
+
 ### Show which dataset receives credit under pressure
 
 At `tidefs/tidefs@2e165d08a`, the donor reports `sibling_evictions`,

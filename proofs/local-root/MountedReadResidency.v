@@ -123,3 +123,16 @@ Proof. intros H. unfold funded_refill. apply Nat.leb_gt in H. now rewrite H. Qed
 
 Print Assumptions funded_refill_bounds_combined_weight.
 Print Assumptions unfunded_refill_preserves_residency.
+
+(* The donor cannot acquire a request until the recipient has backing
+   storage. Failed preparation leaves both caches and their credit alone. *)
+Definition funded_payload_exchange {State} (prepare : bool)
+    (exchange : State -> State) (before : State) : State :=
+  if prepare then exchange before else before.
+
+Theorem unprepared_payload_cannot_spend_credit
+    {State} (exchange : State -> State) before :
+  funded_payload_exchange false exchange before = before.
+Proof. reflexivity. Qed.
+
+Print Assumptions unprepared_payload_cannot_spend_credit.
