@@ -48962,18 +48962,29 @@ first-copy capacity and sustained refill stay open. Strict and Writeback log
 SHA-256: `bd533235e71b71ce66f3470506f5a9e89a563b478bad3a8230f38947d75c361c`
 and `45f274d694a139077d46fa733f9f08d9565ed053c358fae9d2a102c7c319a476`.
 
-**Taken — session three, reuse stable manifest ranges on the near-full
-mounted singleton.** The 256 MiB mixed-tree run repeatedly appends entire
-`VLFSPLAN` objects below the mandatory paging threshold. Keep the signed
-logical transcript unchanged. Test grouping these rows into stable ranges
-so a replacement can retain exact predecessor ranges instead of rewriting
-an otherwise unchanged frame. Share the storage envelope with native
-readers, keep old inline roots readable, and preserve the ordinary selector,
-raw recovery reserve and first-copy prefix. Reject missing or damaged
-reused ranges on cold import. This covers physical placement for the pinned
-refill gate; session eight retains manifest construction and indexing, and
-session five retains the mounted claim and retry. A smaller frame without
-sustained usable capacity is not success.
+**Not shipped — smaller reusable manifest ranges.** A private VM 104
+build kept the full signed `VLFSPLAN` transcript and used stable 8–32 KiB
+pages when it would otherwise append an inline manifest on a raw singleton.
+It preserved old inline reads. The first copies wrote 246,340,098 bytes
+in Strict and 246,322,341 in Writeback, but still left 18 and 19 paths
+respectively below their required first-copy length. The second copies
+acknowledged **no data writes** in either profile. Both mounts then failed
+with `ENOSPC` while draining; export was withheld and the owner-loss and
+read-only recovery checks did not run. Matching upstream `generic/077`
+stdout did not catch any of these failures.
+
+Each selected first-copy queue retained 217 first-page frames totaling
+5,809,244 bytes, before charging the other pages, markers, and receipts.
+Smaller pages did not reduce that queued footprint compared with the stock
+44 full inline frames (4,464,944 bytes). Stable pages do not eliminate the
+recurring first page or its receipt and retirement work. Keep this trial
+off `master`; do not tune the page threshold to hide the failure. Session
+three still owns mounted refill geometry, session eight owns manifest
+construction and indexing, and session five owns the exact mounted claim
+and retry. The checked transcript model does not prove reuse progress,
+Rust refinement, or media recovery. Strict and Writeback log SHA-256:
+`41840a4a47c2ea8cecc0c295e9deb018f4969f118b770296c29fedd4a09245b1`
+and `6f2093dbf1863cb0d2c2d0a4f78c01ca31f10cc52c81afcfa428c5e91068ad95`.
 
 **Measured — reclaim can finish without funding the next mounted write.**
 On VM 104, the instrumented runtime from `6aa95ad31e` reproduced the
