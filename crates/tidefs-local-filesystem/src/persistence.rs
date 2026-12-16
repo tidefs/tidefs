@@ -1153,7 +1153,7 @@ fn stage_state_with_pool_at_transaction(
             },
             keyspace,
             prior_index,
-            false,
+            None,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
         )?;
@@ -1271,7 +1271,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         ManifestContent::Prevalidated(&content_entries),
         keyspace,
         None,
-        false,
+        None,
         None,
         None,
     )?;
@@ -1590,7 +1590,7 @@ pub(crate) fn persist_transaction_objects(
     state: &FileSystemState,
     transaction_id: u64,
 ) -> Result<RootCommitRecord> {
-    persist_raw_transaction_objects(store, state, transaction_id, false)
+    persist_raw_transaction_objects(store, state, transaction_id)
 }
 
 /// Re-sign received roots in the receiver key domain while preserving the
@@ -1600,6 +1600,7 @@ pub(crate) fn persist_received_transaction_objects(
     pool: &mut Pool,
     state: &FileSystemState,
     source: &CommittedRootSummary,
+    extent_records: &[(ObjectKey, &[u8])],
 ) -> Result<RootCommitRecord> {
     let mut batch = PoolTransactionMetadataBatch::new(pool);
     let draft = persist_transaction_objects_impl(
@@ -1612,7 +1613,7 @@ pub(crate) fn persist_received_transaction_objects(
         },
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
-        true,
+        Some(extent_records),
         None,
         None,
     )?;
@@ -1626,7 +1627,6 @@ fn persist_raw_transaction_objects(
     store: &mut LocalObjectStore,
     state: &FileSystemState,
     transaction_id: u64,
-    receive_extent_maps: bool,
 ) -> Result<RootCommitRecord> {
     let content_entries = raw_content_manifest_entries_for_state(store, state)?;
     persist_transaction_objects_impl(
@@ -1636,7 +1636,7 @@ fn persist_raw_transaction_objects(
         ManifestContent::Prevalidated(&content_entries),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
-        receive_extent_maps,
+        None,
         None,
         None,
     )
@@ -1689,7 +1689,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     mut content: ManifestContent<'_>,
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&IndexedTransactionManifest>,
-    receive_extent_maps: bool,
+    received_extents: Option<&[(ObjectKey, &[u8])]>,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
 ) -> Result<EncodedTransaction> {
@@ -1840,10 +1840,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 FileSystemError::CorruptState { reason: "directory inode has no directory table" },
             )?;
             let (bytes, pages) = directory.stage_record(
-                inode, transaction_id, keyspace, receive_extent_maps,
+                inode, transaction_id, keyspace, received_extents.is_some(),
                 |entry| prior_manifest.is_some_and(|prior| prior.entry(entry.object_key) == Some(entry)),
                 |key, bytes| {
-                    if receive_extent_maps {
+                    if received_extents.is_some() {
                         if let Some(existing) = store.get_transaction_metadata(key)? {
                             if existing == bytes { return Ok(()); }
                             return Err(FileSystemError::CorruptState {
@@ -1895,57 +1895,70 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     }
     // Cold publication binds each map to this transaction; a mounted
     // successor may retain the exact map from its authenticated predecessor.
-    let extent_maps = state.extent_maps.lock().unwrap();
-    for (&inode_id, extent_map) in extent_maps.iter() {
-        let Some(inode) = state.inodes.get(&inode_id) else {
-            continue;
-        };
-        if !inode.is_file_like() {
-            continue;
-        }
-        let role = TransactionManifestObjectRole::TransactionExtentMap;
-        let prior_birth = state.last_extent_map_write_tx.get(&inode_id).copied();
-        let birth = if receive_extent_maps {
-            prior_birth.ok_or(FileSystemError::CorruptState {
-                reason: "received immutable extent map has no birth",
-            })?
-        } else {
-            prior_birth
-                .filter(|birth| {
-                    prior_manifest
-                        .is_some_and(|p| *birth != 0 && *birth <= p.manifest().transaction_id)
-                })
-                .unwrap_or(transaction_id)
-        };
-        let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
-        let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
-        let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
-        if !retained {
-            if !receive_extent_maps { crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id); }
-            if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
-        }
-        for (is_page, bytes) in encoded.pages.iter().map(|p| (true, p)).chain([(false, &encoded.root)]) {
+    if let Some(extents) = received_extents {
+        // Receive already validated the complete source closure. Keep its
+        // physical extent edges in order, and make the target authenticate
+        // the same bodies before selecting the destination root.
+        for &(source_key, bytes) in extents {
             let key = crate::transaction_extent_map::object_key(keyspace, bytes);
-            let row = TransactionManifestEntry { role, object_key: key, checksum: checksum64(bytes) };
-            if let Some(entry) = prior_manifest.and_then(|prior| prior.entry(key)) {
-                if *entry != row {
-                    return Err(FileSystemError::CorruptState {reason: "immutable extent object does not match authenticated predecessor"});
-                }
-            } else if receive_extent_maps {
-                match store.get_transaction_metadata(key)? {
-                    Some(current) if current == *bytes => {},
-                    Some(_) => return Err(FileSystemError::CorruptState {reason: "received immutable extent object conflicts with target bytes"}),
-                    None => store.put_transaction_metadata(key, bytes)?,
-                }
-            } else if is_page {
-                store.put_extent_page(key, bytes)?;
-            } else {
-                store.put_transaction_metadata(key, bytes)?;
+            if key != source_key {
+                return Err(FileSystemError::CorruptState {
+                    reason: "received extent edge does not match the target dataset keyspace",
+                });
             }
-            manifest_entries.push(row);
+            match store.get_transaction_metadata(key)? {
+                Some(current) if current == bytes => (),
+                Some(_) => return Err(FileSystemError::CorruptState {
+                    reason: "received immutable extent object conflicts with target bytes",
+                }),
+                None => store.put_transaction_metadata(key, bytes)?,
+            }
+            manifest_entries.push(TransactionManifestEntry {
+                role: TransactionManifestObjectRole::TransactionExtentMap,
+                object_key: key,
+                checksum: checksum64(bytes),
+            });
         }
+    } else {
+        let extent_maps = state.extent_maps.lock().unwrap();
+        for (&inode_id, extent_map) in extent_maps.iter() {
+            let Some(inode) = state.inodes.get(&inode_id) else {
+                continue;
+            };
+            if !inode.is_file_like() {
+                continue;
+            }
+            let role = TransactionManifestObjectRole::TransactionExtentMap;
+            let prior_birth = state.last_extent_map_write_tx.get(&inode_id).copied();
+            let birth = prior_birth
+                .filter(|birth| {
+                    prior_manifest.is_some_and(|p| *birth != 0 && *birth <= p.manifest().transaction_id)
+                })
+                .unwrap_or(transaction_id);
+            let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
+            let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
+            let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
+            if !retained {
+                crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id);
+                if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
+            }
+            for (is_page, bytes) in encoded.pages.iter().map(|p| (true, p)).chain([(false, &encoded.root)]) {
+                let key = crate::transaction_extent_map::object_key(keyspace, bytes);
+                let row = TransactionManifestEntry { role, object_key: key, checksum: checksum64(bytes) };
+                if let Some(entry) = prior_manifest.and_then(|prior| prior.entry(key)) {
+                    if *entry != row {
+                        return Err(FileSystemError::CorruptState {reason: "immutable extent object does not match authenticated predecessor"});
+                    }
+                } else if is_page {
+                    store.put_extent_page(key, bytes)?;
+                } else {
+                    store.put_transaction_metadata(key, bytes)?;
+                }
+                manifest_entries.push(row);
+            }
+        }
+        drop(extent_maps);
     }
-    drop(extent_maps);
 
     let superblock = SuperblockRecord {
         next_inode_id: state.next_inode_id_raw(),
@@ -2504,7 +2517,7 @@ mod prior_manifest_tests {
             },
             keyspace,
             None,
-            false,
+            None,
             None,
             None,
         )
