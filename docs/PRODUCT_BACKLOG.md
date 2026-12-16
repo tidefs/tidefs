@@ -36682,6 +36682,16 @@ the prior durable bytes and the failed block write left a hole.
 | Gate input list | `36e7f7a103a6c187bf3705736df4bba5f4ab793b9347e2ed8b8f55175844d7ae` |
 | Media and console manifest | `10720fe2589b75bf74cab73edd679d5bbfe12848b044b5e18838422a521fe794` |
 
+### M7: have the candidate workflow produce the offline bundle
+
+**Taken — session b851, unsigned offline candidate from the Nix lane.**
+The manual Release Candidate Nix job omits `tidefsBlockKmod` and does
+not export the exact package the disconnected installer consumes. Build
+and export the same four signed-install roots using a shared producer.
+Exercise QA signing and a fresh disconnected receiver on an authorized
+Linux guest; leave official signing, publication and acceptance outside
+the workflow. This slice does not own hardware, performance or proof gates.
+
 ### M5: installed deployment generator and clustered recovery
 
 The clustered native block and VFS histories ran against the same
