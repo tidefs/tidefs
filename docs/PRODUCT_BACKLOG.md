@@ -46197,17 +46197,25 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, preserve a complete named successor in the selected allocation view.**
-Under the raw body/control turnover claim, use the whole single-volume
-geometry to reserve a fresh selecting turn on the current private mapped
-branch. Test the actual successor gaps after both an ordinary immutable
-file batch and a selecting commit. Staging uses only predecessor-free
-ranges; after selection, recalculate the same bound from the selected
-member and preserve the existing reserve and other live claims. A bound on
-one dry-run named edit does not fund all file publications. Keep session
-five's mounted admission, session eight's signed manifest and the shipped
-media unchanged. Compare the unchanged first fill, all refill passes,
-named progress, and a new turn after owner loss before expanding scope.
+**Measured — a named quote at every private mapped selection blocks file completion.**
+On the 256 MiB Linux loop, the bounded one-block named shape with the full
+existing recovery allowance rejected metadata before the first normal copy
+completed in both Strict and Writeback. At one refusal, 8,437,760 bytes were
+free in the selected projection, the unchanged floor was 8,371,200 bytes,
+and the conservative body-and-page quote touched 503,808 bytes. This is a
+bound, not the measured cost of a named commit. With the check disabled,
+both profiles reached 257,687,552 bytes and 61 full files on the first copy,
+but every refill held only 257,294,336 bytes and 57 full files. Named writes
+continued and both controls read back exactly after owner loss. Keep the
+prototype off master.
+
+Retain the session-three raw body/control turnover claim. Work on the body
+and its required selecting publication together, before admission; account
+for a competing named turn as an alternative under the same owner. Do not
+turn its bound into an additive hold that blocks completion of file work
+already accepted. Keep the same protected promises and verify that the
+actual selected successor restores the recovery allowance. The native write
+and equal-durability performance gates remain open.
 
 **Measured — packing detached dependencies does not preserve the default refill.**
 On VM 104, the current private mapped singleton with a separate control
