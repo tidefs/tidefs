@@ -33384,6 +33384,9 @@ read history, and active dataset activity. Lifetime Pool activity stays
 unavailable when a retired sample is missing. A regression test covers
 that case and checks that a blocked live cache still withholds aggregates.
 
+**Taken — session 1550, distinguish direct reads from owner-cache probes.**
+Check which reads reach the carrier and which enter mounted cache counters.
+
 **Identify the import behind mounted cache counters.**
 Use `mounted_read_cache.import_id` with the Pool UUID for rate calculations.
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-the-import-identity-of-cache-counters)
