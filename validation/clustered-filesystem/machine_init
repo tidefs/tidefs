@@ -88,8 +88,8 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-    replacement|status) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop|native-recall-drain|native-recall-retain) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    replacement|status|recall-successor|recall-refused) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
 esac
@@ -169,6 +169,22 @@ if [ "$mode" = blocked ]; then
     echo "FS-BLOCKED-SUCCESSOR: $blocked"
     poweroff -f
 fi
+if [ "$mode" = recall-refused ]; then
+    code=0
+    blocked=$(tidefsctl cluster filesystem-mount /mnt --handoff-timeout 6 "$@" 2>&1) || code=$?
+    [ "$code" = 1 ] || fail 'queued successor did not fail while the directory was retained'
+    case "$blocked" in
+        *'queued writer ticket '*'writer handoff refused:'*'withdrawal committed; no filesystem mounted'*) ;;
+        *) fail "$blocked" ;;
+    esac
+    ! grep -Fq ' /mnt ' /proc/self/mountinfo || fail 'queued successor exposed a filesystem'
+    echo "FS-BLOCKED-SUCCESSOR: $blocked"
+    poweroff -f
+fi
+if [ "$mode" = recall-successor ]; then
+    mode=replacement
+    set -- --handoff-timeout 20 "$@"
+fi
 echo "FS-STAGE launching $mode holder"
 # The host can stop the VM before this script reaches its own timeout.
 # Keep holder diagnostics on the serial console as they happen.
@@ -177,7 +193,11 @@ if [ "$native" = 1 ]; then
     if [ "$mode" = native-staged-stop ]; then
         hold-native-stage tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
     else
-        tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+        if [ "$mode" = native-recall-retain ]; then
+            tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" 2>/run/native.log &
+        else
+            tidefsctl cluster filesystem-mount /mnt --owner kernel "$@" &
+        fi
     fi
 else
     tidefsctl cluster filesystem-mount /mnt "$@" &
@@ -206,6 +226,44 @@ elif [ "$minority" = 1 ] && [ "$mode" = first ]; then
 else
     set --
 fi
+case "$mode" in
+    native-recall-drain|native-recall-retain)
+        [ "$native" = 1 ] || fail 'recall requires a native mount'
+        mkfifo /run/consumer-command || fail 'recall consumer FIFO'
+        consumer native-recall "$operation" </run/consumer-command &
+        probe=$!
+        exec 3>/run/consumer-command
+        read -r command && [ "$command" = MUTATE ] || fail 'recall MUTATE command'
+        echo "$command" >&3
+        n=0
+        while grep -Fq ' /mnt ' /proc/self/mountinfo; do
+            if ! kill -0 "$owner" || [ "$n" -ge 400 ]; then fail 'recall did not detach the mount'; fi
+            n=$((n + 1)); sleep .05
+        done
+        echo 'FS-NATIVE-RECALL-DETACHED'
+        echo DETACHED >&3
+        if [ "$mode" = native-recall-retain ]; then
+            code=0; wait "$owner" || code=$?
+            cat /run/native.log
+            [ "$code" = 1 ] || fail 'holder did not fail closed'
+            grep -Fq 'kernel drain unconfirmed; writer grant not returned:' /run/native.log || fail 'missing exact drain refusal'
+            echo 'FS-NATIVE-DRAIN-UNCONFIRMED'
+            read -r command && [ "$command" = CLOSE ] || fail 'retained CLOSE command'
+        else
+            kill -0 "$owner" || fail 'owner exited with a retained directory reference'
+        fi
+        echo CLOSE >&3
+        exec 3>&-
+        wait "$probe" || fail 'detached directory probe'
+        if [ "$mode" = native-recall-retain ]; then
+            echo 'FS-NATIVE-DRAIN-RETAINED'
+            poweroff -f
+        fi
+        wait "$owner" || fail 'drained native holder did not return'
+        echo 'FS-COMMITTED-RETURN'
+        poweroff -f
+        ;;
+esac
 if [ "$mode" = native-owner-loss ] || [ "$mode" = native-staged-stop ]; then
     [ "$native" = 1 ] || fail 'owner loss requires native mount'
     mkfifo /run/consumer-command || fail 'consumer command FIFO'

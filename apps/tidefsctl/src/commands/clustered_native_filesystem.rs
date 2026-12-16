@@ -3,7 +3,6 @@
 //! exact filesystem grant and queue; Linux owns the mount and final effect.
 use crate::commands::quorum_holder::return_grant;
 use rustix::{
-    event::{self, PollFd, PollFlags},
     mount::{self, FsMountFlags, FsOpenFlags, MountAttrFlags, MoveMountFlags},
 };
 use std::{
@@ -24,6 +23,7 @@ use tidefs_canonical_frame::MAX_PAYLOAD;
 use tidefs_delegation_rpc::{GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::{Client, FilesystemQueue, FilesystemResult, RecallPoll};
 use tidefs_posix_filesystem_adapter_daemon::HandoffSignals;
+use tokio::io::{Interest, unix::AsyncFd};
 
 use tidefs_linux_fsverity::native_vfs_endpoint::{
     Arm, BARRIER, Endpoint, INODE, LOOKUP, Message, READ, RENAME, WIRE_BYTES,
@@ -203,11 +203,19 @@ fn serve_loop(
     mount_result: &mpsc::Receiver<io::Result<OwnedFd>>,
     mounted: &mut Option<OwnedFd>,
 ) -> io::Result<()> {
+    enum Wake {
+        Stop,
+        Recheck,
+        Request(Message),
+    }
+
     let mut last = 0u64;
-    let quantum = event::Timespec {
-        tv_sec: 0,
-        tv_nsec: 50_000_000,
-    };
+    let (endpoint, announce) = rt.block_on(async {
+        Ok::<_, io::Error>((
+            AsyncFd::with_interest(control.as_fd(), Interest::READABLE)?,
+            AsyncFd::with_interest(signals.fd().as_fd(), Interest::READABLE)?,
+        ))
+    })?;
     loop {
         if mounted.is_none() {
             match mount_result.try_recv() {
@@ -221,33 +229,32 @@ fn serve_loop(
                 }
             }
         }
-        let progressed = rt.block_on(async {
+        // Drive the same reactor that owns the recall socket even when Linux
+        // has no request. A synchronous poll, or block_on an already-ready
+        // fallback, can starve the idle recall future indefinitely.
+        let request = rt.block_on(async {
             tokio::select! {
                 biased;
-                result = &mut recalled => result.map(|()| true),
-                _ = std::future::ready(()) => Ok(false),
+                result = &mut recalled => result.map(|()| Wake::Stop),
+                signaled = announce.readable() => signaled.map(|_| Wake::Stop),
+                ready = endpoint.readable() => {
+                    match ready?.try_io(|_| control.take()) {
+                        Ok(Ok(request)) => Ok(Wake::Request(request)),
+                        Ok(Err(e)) if e.raw_os_error() == Some(libc::ESHUTDOWN) => Ok(Wake::Stop),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Ok(Wake::Recheck),
+                    }
+                }
+                // The scoped mount worker reports through a synchronous
+                // channel. Check its result even if the VFS has no work.
+                _ = tokio::time::sleep(Duration::from_millis(50)) => Ok(Wake::Recheck),
             }
         })?;
-        if progressed || signals.take_pending()? {
-            break;
-        }
-        let mut p = [
-            PollFd::new(control, PollFlags::IN),
-            PollFd::new(signals.fd(), PollFlags::IN),
-        ];
-        match event::poll(&mut p, Some(&quantum)) {
-            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(_)
-                if p[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
-                    || p[1].revents().contains(PollFlags::IN) =>
-            {
-                break;
-            }
-            Ok(_) if p[0].revents().contains(PollFlags::IN) => (),
-            Ok(_) => continue,
-        }
-        let request = control.take()?;
+        let request = match request {
+            Wake::Stop => break,
+            Wake::Recheck => continue,
+            Wake::Request(request) => request,
+        };
         if Some(request.ticket) != last.checked_add(1)
             || request.incarnation != grant.scope.incarnation.get()
             || request.status != 0
@@ -259,7 +266,6 @@ fn serve_loop(
         }
         last = request.ticket;
         let reply = rt.block_on(async {
-            let announce = tokio::io::unix::AsyncFd::new(signals.fd().as_fd())?;
             tokio::select! {
                 biased;
                 result = &mut recalled => result.map(|()| None),

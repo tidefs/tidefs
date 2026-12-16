@@ -134,6 +134,27 @@ static int native_owner_loss(void)
     return 0;
 }
 
+static int native_recall(void)
+{
+    int fd = open(SOURCE, O_RDONLY);
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+
+    if (fd < 0 || dir < 0 || content(fd, RENAME, "pread seed file"))
+        return 1;
+    marker("FS-READY-WRITE");
+    if (require_command("MUTATE\n") || rename(SOURCE, DEST) || fsync(dir)
+        || after_edit(fd, RENAME) || close(fd))
+        return 1;
+    marker("FS-ACKED-EDIT");
+    if (require_command("DETACHED\n") || stopped("detached directory sync", fsync(dir)))
+        return 1;
+    marker("FS-NATIVE-DETACHED-DIR-REFUSED");
+    if (require_command("CLOSE\n") || close(dir))
+        return 1;
+    marker("FS-NATIVE-DIR-CLOSED");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
@@ -156,6 +177,8 @@ int main(int argc, char **argv)
         return 2;
     if (!strcmp(argv[1], "native-owner-loss"))
         return native_owner_loss();
+    if (!strcmp(argv[1], "native-recall"))
+        return native_recall();
     if (!strcmp(argv[1], "replacement")) {
         if (after_edit(-1, operation))
             return 3;

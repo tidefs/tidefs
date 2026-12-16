@@ -288,7 +288,8 @@ def stage(opts):
         (base / 'slot').write_text(f'{i}\n')
         (base / 'member').write_text(f'{i:02x}' * 16 + '\n')
         keys = (f'v{i}.key', f's{i}.key') if i in VOTERS else (f'w{i-3}.key',)
-        if i == 5 and (opts.holder_return_cut or opts.native_owner_loss or opts.native_staged_stop):
+        if i == 5 and (opts.holder_return_cut or opts.native_owner_loss
+                       or opts.native_staged_stop or opts.native_recall == 'retain'):
             keys += ('w3.key',)
         for name in keys:
             path = base / 'cert' / name
@@ -341,7 +342,8 @@ class Machines:
                     f'tfs_return_cut={int(self.opts.holder_return_cut)} '
                     f'tfs_native={int(bool(self.opts.native_holder) and slot == 4)} '
                     f'tfs_third_writer={int(self.opts.holder_return_cut or self.opts.native_owner_loss
-                                            or self.opts.native_staged_stop)}',
+                                            or self.opts.native_staged_stop
+                                            or self.opts.native_recall == "retain")}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -527,7 +529,8 @@ class Machines:
                 if not data:
                     require(slot not in VOTERS and (self.heard(slot, 'FS-COMMITTED-RETURN')
                                                     or self.heard(slot, 'FS-BLOCKED-SUCCESSOR')
-                                                    or self.heard(slot, 'FS-NATIVE-STALE-REFUSED')),
+                                                    or self.heard(slot, 'FS-NATIVE-STALE-REFUSED')
+                                                    or self.heard(slot, 'FS-NATIVE-DRAIN-RETAINED')),
                             f'unexpected console EOF: VM {slot}: {self.console_phase(slot)}')
                     self.stop(slot, cut=False)
                     continue
@@ -895,11 +898,46 @@ def workload(opts):
             m.start(leader, 'rotated', root_cut=initial_cut)
             m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
             leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
-        mode = ('native-staged-stop' if opts.native_staged_stop else
+        mode = (f'native-recall-{opts.native_recall}' if opts.native_recall else
+                'native-staged-stop' if opts.native_staged_stop else
                 'native-owner-loss' if opts.native_owner_loss else
                 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first')
         m.start(4, 'consumer', mode)
         m.wait('holder descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        if opts.native_recall:
+            retain = opts.native_recall == 'retain'
+            require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
+            m.send(4, 'MUTATE')
+            m.wait('synced exact rename before recall', lambda: m.heard(4, 'FS-ACKED-EDIT'))
+            m.start(5, 'recall', 'recall-refused' if retain else 'recall-successor')
+            m.wait('the recalled native mount detaches and stops the retained directory',
+                   lambda: m.heard(4, 'FS-NATIVE-RECALL-DETACHED')
+                   and m.heard(4, 'FS-NATIVE-DETACHED-DIR-REFUSED'))
+            if retain:
+                m.wait('declared drain failure and queued successor withdrawal',
+                       lambda: m.heard(4, 'FS-NATIVE-DRAIN-UNCONFIRMED') and 5 not in m.active)
+                require(m.heard(5, 'FS-BLOCKED-SUCCESSOR') and not m.heard(5, 'FS-STAGE FUSE mounted')
+                        and not m.heard(4, 'FS-NATIVE-DIR-CLOSED'), 'no refusal while the old reference was held')
+                m.send(4, 'CLOSE')
+                m.wait('old retained directory closes', lambda: 4 not in m.active)
+                require(m.heard(4, 'FS-NATIVE-DIR-CLOSED') and not m.heard(4, 'FS-COMMITTED-RETURN'),
+                        'the unconfirmed owner returned its grant')
+                m.start(5, 'blocked', 'blocked')
+                m.wait('fresh writer refused even after the retained fd closed', lambda: 5 not in m.active)
+                require(m.heard(5, 'FS-BLOCKED-SUCCESSOR'), 'missing exact retained reservation')
+                print('recall timed out with a retained directory; no replacement mounted', flush=True)
+            else:
+                m.wait('native drain and FUSE successor both returned',
+                       lambda: 4 not in m.active and 5 not in m.active)
+                require(m.heard(4, 'FS-NATIVE-DIR-CLOSED') and m.heard(4, 'FS-COMMITTED-RETURN')
+                        and m.heard(5, 'FS-STAGE FUSE mounted') and m.heard(5, 'FS-REPLACEMENT-EXACT')
+                        and m.heard(5, 'FS-COMMITTED-RETURN'), 'no exact clean recall and successor handback')
+                print('recall stopped the held directory; its close drained the native mount and admitted a FUSE successor',
+                      flush=True)
+            for i in VOTERS:
+                m.stop(i, cut=True)
+            check_sealed_records(opts, root)
+            return
         if opts.native_owner_loss or opts.native_staged_stop:
             require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
             m.drop_edit = opts.native_owner_loss
@@ -1131,6 +1169,8 @@ def main():
     edit.add_argument('--resize', dest='operation', action='store_const', const='resize')
     p.set_defaults(operation='rename')
     stop = p.add_mutually_exclusive_group()
+    stop.add_argument('--native-recall', choices=('drain', 'retain'),
+                      help='recall a native holder while its detached directory is still referenced')
     stop.add_argument('--native-staged-stop', action='store_true',
                       help='stop the native endpoint after kernel STAGE but before PUBLISH')
     stop.add_argument('--native-owner-loss', action='store_true',
@@ -1176,7 +1216,7 @@ def main():
                    help='warm seven writes and cut before root selection on a reclaimable member')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
-    if (args.native_owner_loss or args.native_staged_stop) and not args.native_holder:
+    if (args.native_owner_loss or args.native_staged_stop or args.native_recall) and not args.native_holder:
         p.error('native stop scenarios need --native-holder')
     if args.native_holder and (args.operation != 'rename' or args.reply_cut or args.replay_cut
                                or args.holder_return_cut or args.passive_status):
@@ -1192,7 +1232,7 @@ def main():
         p.error('--warm-reply-cut requires --reply-cut --overwrite')
     if args.minority and (args.operation != ('rename' if args.native_holder else 'overwrite')
                           or args.reply_cut or args.replay_cut or args.measure_raw_frontier
-                          or args.native_owner_loss or args.native_staged_stop):
+                          or args.native_owner_loss or args.native_staged_stop or args.native_recall):
         p.error('--minority needs its own native rename or FUSE overwrite scenario')
     if args.replay_voter and not args.replay_cut:
         p.error('--replay-voter requires --replay-cut')
