@@ -63499,6 +63499,15 @@ The exact published package at `tidefs/tidefs@e00725db6` passed all
 11 targeted checks, including reservation-write failure. Manifest:
 `2c741e0faf48bffbdb1f4cfbe2fb2d7a71cb5fa87cb4b4118380c0b8f9d29f09`.
 
+**Taken — session three, ordinary native read-only block verification cost.**
+Under the exclusive read-only raw-member claim, reuse the selected record
+checks from attachment, but reread the exact envelope and hash the entire
+fresh body before returning any 4 KiB block. No cached data or change to
+write, active-intent, or ublk paths. On the real `/dev/tidefs`, compare
+exact direct reads from both small and multi-block records against the
+parent, and reject damage anywhere in the selected record after attach.
+This covers read service, not native durability cost or VFS caching.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
