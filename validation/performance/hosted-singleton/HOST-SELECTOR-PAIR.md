@@ -862,6 +862,60 @@ same API and durability contract, not equal device-cache states.
 | Mounted fixture | `8bbfb20c8f71c9aac19e57142ce4e6c04dba61f7` |
 | Six rotated rounds and exact checks | `91e3c42da131a6b6e625d3c2b5983f2c961989a45bf9fd9c7a60110304676b66` |
 
+#### Delay page-table construction until verified reuse
+
+Delay learning until two consecutive full reads verify the same chunk and
+receipt under the same open view. A single visit to another chunk leaves
+an existing table intact. The policy remembers one verified placement
+in addition to one budgeted table. Neither hint changes the hit checks.
+With no table, a two- or three-chunk alternating stream continues to use
+whole-body verification without creating a page table.
+
+Four rotated rounds repeated the workload in the previous comparison,
+with all three TideFS arms on the same binary and a matched OpenZFS arm.
+All 16 runs passed exact read and clean-reopen checks. Delayed learning
+beat manifest-only on the burst median in each pair, but lost to
+immediate learning in each pair. On alternation, it beat immediate
+learning in three of four pairs. Against manifest-only its aggregate
+alternating median was about 4% higher. Keep both policies opt-in.
+
+| Arm | Burst median / p95 (µs) | Alternating median / p95 (µs) | Initial sync and export (s) | Replacement sync and export (s) |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS manifest only | 1,322 / 1,845 | 1,225 / 1,821 | 1.004 | 1.560 |
+| TideFS immediate learning | 751 / 1,045 | 1,658 / 2,078 | 1.371 | 1.861 |
+| TideFS learning after reuse | 963 / 1,736 | 1,274 / 1,656 | 1.582 | 1.723 |
+| OpenZFS | 691 / 945 | 668 / 860 | 0.568 | 0.724 |
+
+Each cell is the median of four per-run results. Median TideFS owner
+CPU time for the alternating stream was 0.490, 0.565, and 0.375 seconds,
+respectively. This includes system time and does not isolate hashing.
+All TideFS arms used the same write path; replacement member writes were
+within 2 KiB at the median, and each arm had a median of 49 flushes. Treat
+write-time differences between those arms as variation, not an effect of
+the read policy. As above, the loop did not see equivalent device-cache
+traffic for TideFS and OpenZFS reads.
+
+A traced warm read used the 96-byte header and the 4 KiB page. Holding that
+operation after the member read kept the physical pin until the worker
+finished, even after the caller received `EIO` on timeout or `EINTR` on
+interrupt. Mutation was refused until the worker drained. Killing the
+owner during the held operation left the delegated import claim in the
+worker and blocked takeover until release. Each fault run reopened with
+the exact expected namespace and bytes. These tests do not establish
+buffered-path coverage, mounted relocation, or power-loss recovery.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `a405782f2be76c6b5fa810536d1c16c6d4817fc1` |
+| Mounted admission and fault fixture | `d1074b36a4a3823da24898d8c3c21291ced250be` |
+| Paired benchmark fixture | `fb6423d57bf06d5af2baf638bec01d8dbf128565` |
+| Four rotated rounds and exact checks | `b57ecb253e9b682074a5496b3d05b28d7fc17d4deacefb533b2183348f82ce23` |
+| Verified reuse and damage checks | `4da4aa9a5e6cedf584a2ab5f1785a782bf127cce64162ea545422cdd62be7fc9` |
+| Warm timeout | `2e6a0f5f61b3c6116d41984aeb917fa476f54e5c6724e011dcb32a1d3bedde2d` |
+| Warm interrupt | `bab5dfbc91a41c9df3add5a1c57c27c7452d25f589202258fdd7e8f9ba6886a7` |
+| Warm owner loss | `f5cefd63490b3f6d240f4fd97b605729541af66bae7a228125cc684fd9633fb5` |
+| Rocq compile and kernel check | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

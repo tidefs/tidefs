@@ -4984,9 +4984,11 @@ learns one digest table from a full read of the current immutable chunk,
 so the first read still transfers 132,682 bytes with a cold manifest. Use
 this as a no-format-change control for a persisted map. The [locality comparison](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-mounted-page-table-locality)
 found lower burst medians in six pairs but higher alternating-body medians
-in four. Do not promote the one-slot policy. Test bounded admission that
-avoids repeatedly building tables for single-use bodies. Any persisted
-layout still needs crash and relocation proof.
+in four. [Learning after verified reuse](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#delay-page-table-construction-until-verified-reuse)
+avoided repeated table construction on alternating misses. It improved
+that profile over immediate learning, but gave up part of the burst gain
+and still paid for a full body on a miss. Keep both policies opt-in. A
+persisted layout still needs crash and relocation proof.
 
 #### Bound the metadata work for a fixed read window
 

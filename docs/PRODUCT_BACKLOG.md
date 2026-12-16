@@ -22000,8 +22000,10 @@ found that 4 KiB chunks increase replacement writes by 47% in this workload.
 The [mounted warm-page trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-warm-pages-on-the-mounted-read-lane)
 used two ranges on a verified hit, including during a parked disjoint
 `fsync()`. The first read still verifies the whole body, and the [locality comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-mounted-page-table-locality)
-found a regression with alternating bodies. Keep the trial opt-in. Test
-bounded table admission, buffered routing, replay, and relocation. Chunk
+found a regression with alternating bodies. [Learning after reuse](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#delay-page-table-construction-until-verified-reuse)
+reduced that penalty but gave up some burst gains. Warm reads retain
+physical custody through timeout, interrupt, and owner loss. Keep both
+policies opt-in and test buffered routing, replay, and relocation. Chunk
 defaults stay unchanged. General routing, fair admission, overlapping
 mutation, and production performance qualification remain open.
 
