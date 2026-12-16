@@ -570,6 +570,15 @@ truncated manifests; disabling this new admission left only the old manifest
 unretired among its six queue witnesses. No refill was measured, and the
 worker still does not select completion.
 
+The probe at private commit `cff531f654` followed each queued receipt's
+attempted-root key on all four saved images. The typed root key and signature
+verified, and the old superblock matched the digest in that root. In the two
+images with the old manifest, its signed inode row matched the old inode's
+exact bytes. The two images after manifest retirement could no longer make
+that check, even though the old root and inode were still present. All four
+member hashes stayed unchanged. Retiring a historical envelope before the
+records that depend on it loses evidence the worker needs after reopen.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux

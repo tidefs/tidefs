@@ -7130,10 +7130,13 @@ exact same-dataset receipt, a selected decrement, and a valid older inline
 manifest outside the protected envelope. Private commits `f6fd1ece40`
 and `800dba93af` do not authorize completion or change production behavior.
 
-**Taken — snajpagent a013, check historical custody evidence for the remaining queued metadata.**
-On the saved Linux fixtures, follow each receipt's exact attempted-root key
-and check whether its signed transaction still identifies the older inode
-and superblock. Inspect read-only; do not broaden retirement.
+**Retiring a historical manifest first removes the inode's signed evidence.**
+The exact attempted root authenticated the older superblock in all four
+saved Linux images. The two images that retained its manifest also verified
+the older inode's signed row; the two images after manifest retirement could
+not. Preserve the historical envelope until dependent records have settled,
+or retain equivalent durable evidence before retiring it. No retirement
+authority changed in this inspection.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
