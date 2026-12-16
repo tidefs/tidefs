@@ -227,6 +227,16 @@ receipt paired with the intact newer root. The raw adapter must still
 refuse to export the Pool member or either individual surviving label.
 The profile does not cover ordinary native writes or checkpoint recovery.
 
+Run `--profile ordinary-native-read` to seed and export an ordinary volume
+through ublk, then time read-only `/dev/tidefs`. Each of three fresh boots
+checks all 2,048 blocks and times 8,192 direct 4 KiB reads from each of a
+4 KiB record and a 16 KiB record. A separate boot corrupts the selected
+record's body outside the requested block, then corrupts its trailer.
+Both direct reads must return `EIO` without copying data, and the same
+attachment must read every block exactly after each restoration. The
+member hash must match after unload. This isolates verification cost; it
+does not compare against OpenZFS or measure cold media throughput.
+
 Run `--profile ordinary-native-write` for the bounded write handback. The
 fixture seeds a named 8 MiB ublk volume on a blank 64 MiB block member. It
 requires native takeover to refuse an existing lower writer, then loads

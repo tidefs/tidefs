@@ -127,7 +127,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-read', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -553,6 +553,19 @@ def exercise(opts, dst, profile):
             image.truncate(130 * 1024 * 1024)
         sp.run(['sfdisk', '--quiet', '--no-reread', '--no-tell-kernel', disk], check=True,
                text=True, input='label: gpt\nunit: sectors\n\nstart=2048, size=262144\n')
+    if profile == 'ordinary-native-read':
+        boot(opts, dst, disk, 'ordinary-native-write-error-seed')
+        with disk.open('rb') as raw:
+            before = hashlib.file_digest(raw, 'sha256').digest()
+        for trial in range(3):
+            boot(opts, dst, disk, 'ordinary-native-read-cost')
+            for suffix in ('console', 'sha256.txt'):
+                (dst / f'ordinary-native-read-cost.{suffix}').rename(dst / f'ordinary-native-read-cost-{trial + 1}.{suffix}')
+        boot(opts, dst, disk, 'ordinary-native-read-damage')
+        with disk.open('rb') as raw:
+            if hashlib.file_digest(raw, 'sha256').digest() != before:
+                raise SystemExit('read-only test changed the member')
+        return
     if profile == 'ordinary-native-write-error':
         return ordinary_witness_error(opts, dst, disk)
     if profile == 'ordinary-native-reservation-error':
@@ -737,12 +750,25 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             ack = f'M3B:height-recut-{opts.height_recut} generation={seed_generation + 1}'.encode()
             event = b'M3B-host: SIGKILL QEMU during cold height replay'
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
+    elif profile == 'ordinary-native-read-damage':
+        ordinary_read_damage(argv, console, disk)
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
     markers = ['M3B:ublk-flushed-verified-detached', 'M3B:stale-digest-refused', 'M3B:active-writer-refused',
                'M3B:native-read-exact-bytes-and-holes', 'M3B:released-native-inode-pin', 'M3B:exit=0']
+    if profile in ('ordinary-native-read-cost', 'ordinary-native-read-damage'):
+        markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-read-member-unchanged', 'M3B:exit=0']
+        if profile == 'ordinary-native-read-cost':
+            times = [int(m[1]) for line in lines if (m := re.fullmatch(
+                r'M3B:ordinary-read-cost multi=([01]) reads=8192 elapsed_ns=[1-9]\d* p95_ns=[1-9]\d*', line))]
+            if times != [0, 1]:
+                raise SystemExit(f'incomplete exact read timings; see {console}')
+        else:
+            exact = markers.pop(0)
+            if lines.count('M3B:ordinary-read-damaged-no-bytes') != 2 or lines.count(exact) != 3:
+                raise SystemExit(f'incomplete live damage and restoration checks; see {console}')
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
@@ -1114,6 +1140,54 @@ def attribute_trace(lines, console, replayable, aio):
     lower = [line for line in lines if line.startswith('M3B:write-cost-lower ')]
     if len(lower) != 1 or not lower[0].endswith(f' flushes={total}'):
         raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')
+
+
+def ordinary_read_damage(argv, console, disk):
+    # The seed writes this exact 16 KiB body in one request, then replaces
+    # its second block. Damage the fourth block while requesting the first.
+    needle = b''.join(bytes([value]) * 4096 for value in range(0x41, 0x45))
+    seed = disk.read_bytes()
+    at = seed.find(needle)
+    if (at < 96 or seed.find(needle, at + 1) != -1 or seed[at - 96:at - 88] != b'VLOSREC1'
+            or struct.unpack_from('<Q', seed, at - 72)[0] != len(needle)
+            or seed[at + len(needle) + 16:at + len(needle) + 24] != b'VLOSINT4'):
+        raise SystemExit('expected one intact multi-block seed record')
+    points = {'body': at + 3 * 4096, 'trailer': at + len(needle) + 16 + 48}
+    responses = {f'M3B:ordinary-read-{verb}-{part}'.encode(): (offset, value, reply)
+                 for part, offset in points.items()
+                 for verb, value, reply in [('ready', seed[offset] ^ 0x80, b'damaged\n'),
+                                            ('checked', seed[offset], b'restored\n')]}
+    with disk.open('r+b', buffering=0) as raw, console.open('xb') as log, selectors.DefaultSelector() as poll, \
+            sp.Popen(argv, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as vm:
+        poll.register(vm.stdout, selectors.EVENT_READ)
+        deadline, pending = time.monotonic() + 100, b''
+        try:
+            while (remaining := deadline - time.monotonic()) > 0 and poll.select(remaining):
+                chunk = os.read(vm.stdout.fileno(), 65536)
+                if not chunk:
+                    if vm.wait(timeout=5) == 0 and not responses:
+                        return
+                    break
+                log.write(chunk)
+                *lines, pending = (pending + chunk).split(b'\n')
+                for line in lines:
+                    match = responses.pop(line.rstrip(b'\r'), None)
+                    if match is not None:
+                        offset, value, reply = match
+                        if os.pwrite(raw.fileno(), bytes([value]), offset) != 1:
+                            raise SystemExit('short fixture mutation')
+                        os.fdatasync(raw.fileno())
+                        vm.stdin.write(reply)
+                        vm.stdin.flush()
+            raise SystemExit(f'incomplete live ordinary read damage test; see {console}')
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=5)
+            for offset in points.values():
+                if os.pwrite(raw.fileno(), seed[offset:offset + 1], offset) != 1:
+                    raise SystemExit('short fixture restoration')
+            os.fdatasync(raw.fileno())
 
 
 def cut_at_ack(argv, console, marker, checkpoint_error=False, event_label=None):

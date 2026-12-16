@@ -445,8 +445,44 @@ static int zero_shape(const char *mode, const char *path)
     return 0;
 }
 
+static int ordinary_read_sample(const char *mode, const char *path)
+{
+    enum { SAMPLES = 8192 };
+    int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open ordinary block reader");
+    if (!strcmp(mode, "ordinary-read-damaged")) {
+        memset(actual, 0x5e, BLOCK);
+        if (pread(fd, actual, BLOCK, 768 * BLOCK) != -1 || errno != EIO)
+            fail("damaged ordinary object did not return EIO");
+        memset(expected, 0x5e, BLOCK);
+        if (memcmp(expected, actual, BLOCK)) fail("damaged ordinary read copied bytes");
+        puts("M3B:ordinary-read-damaged-no-bytes");
+    } else {
+        static uint64_t latency[SAMPLES];
+        for (unsigned multi = 0; multi < 2; multi++) {
+            memset(expected, multi ? 0x41 : 1, BLOCK);
+            off_t at = multi ? 768 * BLOCK : 0;
+            uint64_t begin = stamp();
+            for (unsigned i = 0; i < SAMPLES; i++) {
+                uint64_t start = stamp();
+                if (pread(fd, actual, BLOCK, at) != BLOCK || memcmp(expected, actual, BLOCK))
+                    fail("ordinary timed read returned wrong bytes");
+                latency[i] = stamp() - start;
+            }
+            uint64_t elapsed = stamp() - begin;
+            qsort(latency, SAMPLES, sizeof(*latency), cmp);
+            printf("M3B:ordinary-read-cost multi=%u reads=%u elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+                   multi, SAMPLES, elapsed, latency[(95 * SAMPLES + 99) / 100 - 1]);
+        }
+    }
+    if (close(fd)) fail("close ordinary block reader");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-read-cost") || !strcmp(argv[1], "ordinary-read-damaged")))
+        return ordinary_read_sample(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-seed") ||
                       !strcmp(argv[1], "ordinary-verify") ||
                       !strcmp(argv[1], "ordinary-empty") ||
