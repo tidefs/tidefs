@@ -49425,6 +49425,14 @@ Rust reader or media. Do not ship the spelling as a refill fix.
 | Six-pass Strict / Writeback, prefix on | `4c92a8f321af64a2592bb228965dd8d49e18524569909ccb19ae52efb027e419` / `e5907c134639b87ca41cc015caf8d960973d01b2490891c85a376c3dbc4fa51f` |
 | Six-pass Strict / Writeback, control | `899fe86ad34e7df74cb47d89ad44b280e9db6a0c366e9881b0ad4d78a41c4733` / `e8b562fbdb77c6da47588043141d3ddaf4e9400979abdc806e7535ceba51b72e` |
 
+**Taken — session three, variable spans in the root-bound singleton file trial.**
+Replace the fixed-slot custody of the private paged root-bound trial with
+sector spans charged to the exact encoded body. The canonical file graph,
+not an independent body receipt or raw inventory row, still grants access.
+Verify mounted reuse across mixed sizes, snapshot retention, selector cuts,
+and cold reopen on VM 104 before considering the shared-owner refill gate.
+This does not take ordinary admission, manifest work, or paired selection.
+
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old
 indexes when it could not retire every nominated pair. It could omit
