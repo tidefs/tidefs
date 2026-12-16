@@ -2864,6 +2864,65 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_preserves_grouped_extent_page() {
+        signed_serial_rebake_cold_open(RebakeCase::GroupedExtents);
+    }
+
+    // Seed only the fixture. The mounted writer still emits standalone maps.
+    #[cfg(target_os = "linux")]
+    fn publish_grouped_rebake_fixture(
+        runtime: &mut PoolRuntime,
+        keyspace: FilesystemObjectKeyspace,
+        auth: RootAuthenticationKey,
+    ) -> (ObjectKey, Vec<u8>, tidefs_local_object_store::pool::RawReceiptIdentity) {
+        use crate::transaction_extent_map::{encode_group, object_key};
+        let id = keyspace.dataset_id();
+        let (_, prior) = crate::recovery::load_canonical_committed_state_for_dataset(runtime, id, auth).unwrap();
+        let (superblock, mut manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+            runtime.pool(), &prior, auth, keyspace,
+        ).unwrap();
+        let role = TransactionManifestObjectRole::TransactionExtentMap;
+        let members: Vec<_> = manifest.entries.iter().filter(|row| row.role == role).map(|row| {
+            get_pool_transaction_metadata(runtime.pool(), row.object_key).unwrap().unwrap()
+        }).collect();
+        assert_eq!(members.len(), 2);
+        let page = encode_group(&[&members[0], &members[1]]).unwrap();
+        let page_key = object_key(keyspace, &page);
+        let index = manifest.entries.iter().position(|row| row.role == role).unwrap();
+        manifest.entries.retain(|row| row.role != role);
+        manifest.entries.insert(index, TransactionManifestEntry {
+            role, object_key: page_key, checksum: checksum64(&page),
+        });
+        let tx = next_mounted_commit_transaction_id(prior.generation, &prior.summary()).unwrap();
+        manifest.transaction_id = tx;
+        let mut batch = vec![(page_key, page.clone())];
+        for row in &mut manifest.entries {
+            if row.role == TransactionManifestObjectRole::TransactionSuperblock {
+                row.object_key = keyspace.transaction_superblock(tx);
+            } else if row.role == TransactionManifestObjectRole::TransactionSnapshotCatalogEntry {
+                let bytes = get_pool_transaction_metadata(runtime.pool(), row.object_key).unwrap().unwrap();
+                let snapshot = decode_snapshot_record(&bytes).unwrap();
+                row.object_key = keyspace.transaction_snapshot(tx, &snapshot.name);
+                batch.push((row.object_key, bytes));
+            }
+        }
+        let transcript = encode_transaction_manifest(&manifest);
+        let root = sign_root_commit(&RootCommitRecord {
+            slot: root_slot_for_transaction(tx), transaction_id: tx,
+            manifest_checksum: checksum64(&transcript), manifest_entry_count: manifest.entries.len() as u64,
+            root_authentication: Some(root_authentication_record_for_bytes(&superblock, Some(&transcript))),
+            ..prior
+        }, auth).unwrap();
+        batch.push((keyspace.transaction_superblock(tx), superblock));
+        batch.push((keyspace.transaction_manifest(tx), transcript));
+        runtime.pool_mut().put_prepublication_metadata_batch(&batch).unwrap();
+        runtime.publish_dataset_root(id, DatasetRootKind::Filesystem, root.generation, &encode_root_commit(&root)).unwrap();
+        let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Metadata, page_key).unwrap();
+        (page_key, page, birth)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_preserves_prepared_inode_floor() {
         signed_serial_rebake_cold_open(RebakeCase::PreparedInodeFloor);
     }
@@ -2976,6 +3035,7 @@ mod prior_manifest_tests {
     enum RebakeCase {
         Select,
         ColdQuote,
+        GroupedExtents,
         PreparedInodeFloor,
         ReclaimDebt,
         CoveredIntentHead,
@@ -3101,6 +3161,10 @@ mod prior_manifest_tests {
         let read_expected = &payload[payload_start..payload_start + len];
         fs.create_file("/data", 0o640).unwrap();
         fs.write_file("/data", chunk_size as u64, &payload).unwrap();
+        if case == RebakeCase::GroupedExtents {
+            fs.create_file("/peer", 0o600).unwrap();
+            fs.write_file("/peer", 0, &[0x3c; 4096]).unwrap();
+        }
         fs.sync_all().unwrap();
         fs.create_snapshot("hold").unwrap();
         let zero_link = (case == RebakeCase::ZeroLinkWithoutIndex).then(|| {
@@ -3139,6 +3203,9 @@ mod prior_manifest_tests {
         });
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
+        let grouped = (case == RebakeCase::GroupedExtents).then(|| {
+            publish_grouped_rebake_fixture(fs.pool_runtime_mut("seed grouped extent fixture").unwrap(), keyspace, auth)
+        });
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
         let snapshot_id = crate::snapshot::snapshot_record_dataset_id_for_dataset(
             fs.filesystem.state.snapshots.values().next().unwrap(),
@@ -3153,7 +3220,7 @@ mod prior_manifest_tests {
             original
         });
         assert_eq!(fs.read_file("/data").unwrap(), expected);
-        if matches!(case, RebakeCase::ColdQuote | RebakeCase::PreparedInodeFloor | RebakeCase::CoveredIntentHead
+        if matches!(case, RebakeCase::ColdQuote | RebakeCase::GroupedExtents | RebakeCase::PreparedInodeFloor | RebakeCase::CoveredIntentHead
             | RebakeCase::OrphanIndex | RebakeCase::ZeroLinkWithoutIndex | RebakeCase::ReclaimDebt) {
             use std::sync::atomic::AtomicBool;
 
@@ -3295,8 +3362,9 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 }
-                if case == RebakeCase::ColdQuote {
-                    let inherited = keyspace.content_chunk(inode, old_inode.data_version, 2);
+                if case == RebakeCase::ColdQuote || grouped.is_some() {
+                    let inherited = grouped.as_ref().map(|(key, _, _)| *key)
+                        .unwrap_or_else(|| keyspace.content_chunk(inode, old_inode.data_version, 2));
                     let location = runtime.pool().raw_primary_store().location_of(inherited).unwrap();
                     let member = std::fs::OpenOptions::new().read(true).write(true)
                         .open(if file_backed { &held } else { &devices[0] }).unwrap();
@@ -3473,6 +3541,20 @@ mod prior_manifest_tests {
             }
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
+            if let Some((page_key, page, birth)) = grouped {
+                assert_eq!(fs.read_file("/peer").unwrap(), [0x3c; 4096]);
+                let runtime = fs.pool_runtime();
+                let (_, root) = crate::recovery::load_canonical_committed_state_for_dataset(runtime, id, auth).unwrap();
+                let (_, rows, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                    runtime.pool(), &root, auth, keyspace,
+                ).unwrap();
+                let maps: Vec<_> = rows.entries.iter().filter(|row|
+                    row.role == TransactionManifestObjectRole::TransactionExtentMap).collect();
+                assert_eq!(maps.len(), 1);
+                assert_eq!((maps[0].object_key, maps[0].checksum), (page_key, checksum64(&page)));
+                assert_eq!(get_pool_transaction_metadata(runtime.pool(), page_key).unwrap(), Some(page));
+                assert_eq!(runtime.pool().raw_receipt_identity(DeviceIoClass::Metadata, page_key), Some(birth));
+            }
             if let Some((floor, birth, signed_next)) = reservation {
                 assert_ne!(successor, old_reference);
                 assert_eq!(fs.read_symlink("/link").unwrap(), b"data");
