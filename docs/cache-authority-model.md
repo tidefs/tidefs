@@ -716,6 +716,18 @@ without waiting for a table they do not need yet. Successful opens
 still register under the existing lock before replying. This does not
 cache authorization or change the page retention decision.
 
+### Publish an open handle with its inode reference
+
+Install the handle, its reply flags, and the inode's open reference
+under one adapter table lock. Otherwise, a table observer can find
+an open handle before the inode has a reference to defer unlink.
+An unnamed file starts with a pending last-close invalidation; a new
+ordinary reference preserves that bit. Emit the existing lifecycle
+observation after releasing the table lock. Leave the engine open,
+permission checks, and last-close rules unchanged. This changes only
+publication within the adapter table, not ordering across the engine
+and adapter tables.
+
 ### Rule out orphan cleanup before searching unrelated handles
 
 At `tidefs/tidefs@b2d67c0f1`, a warm reopen can avoid both an owner

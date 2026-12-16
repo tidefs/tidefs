@@ -1556,13 +1556,30 @@ impl Default for AdapterFileHandleTable {
 }
 
 impl AdapterFileHandleTable {
-    fn allocate(&mut self, inode: u64, open_flags: u32, engine_handle: EngineFileHandle) -> u64 {
+    fn insert_handle(&mut self, handle: AdapterFileHandle) -> u64 {
         let adapter_fh = self.next_available_fh();
-        self.handles.insert(
-            adapter_fh,
-            AdapterFileHandle::new(inode, open_flags, engine_handle),
-        );
+        self.handles.insert(adapter_fh, handle);
         adapter_fh
+    }
+
+    #[cfg(test)]
+    fn allocate(&mut self, inode: u64, open_flags: u32, engine_handle: EngineFileHandle) -> u64 {
+        self.insert_handle(AdapterFileHandle::new(inode, open_flags, engine_handle))
+    }
+
+    fn register_open(
+        &mut self,
+        inode: u64,
+        open_flags: u32,
+        engine_handle: EngineFileHandle,
+        fuse_flags: u32,
+        unnamed: bool,
+    ) -> u64 {
+        let mut handle = AdapterFileHandle::new(inode, open_flags, engine_handle);
+        handle.fuse_open_flags = fuse_flags;
+        let fh = self.insert_handle(handle);
+        self.inc_open_ref(inode).unlinked |= unnamed;
+        fh
     }
 
     fn inc_open_ref(&mut self, inode: u64) -> &mut OpenInodeRefs {
@@ -6097,23 +6114,14 @@ impl FuseVfsAdapter {
                     .observe_inode(attr.inode_id.get());
                 self.populate_getattr_cache(attr.inode_id.get(), &attr);
                 let fuse_open_flags = self.fuse_open_flags_for_request(engine_open_flags);
-                let adapter_fh = {
-                    let mut handles = self.file_handles.lock().unwrap();
-                    let adapter_fh = handles.allocate(attr.inode_id.get(), engine_open_flags, fh);
-                    if let Some(handle) = handles.handles.get_mut(&adapter_fh) {
-                        handle.fuse_open_flags = fuse_open_flags;
-                    }
-                    adapter_fh
-                };
+                let adapter_fh = self.file_handles.lock().unwrap().register_open(
+                    attr.inode_id.get(), engine_open_flags, fh, fuse_open_flags, false,
+                );
                 Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
                     attr.inode_id.get(),
                     adapter_fh,
                     fh,
                 ));
-                self.file_handles
-                    .lock()
-                    .unwrap()
-                    .inc_open_ref(attr.inode_id.get());
                 self.remember_writeback_inode(attr.inode_id.get());
                 Ok(VfsCreateDispatch {
                     attr,
@@ -9521,16 +9529,12 @@ impl FuseVfsAdapter {
                         && open_flags_allow_write(handle.engine_handle.open_flags).unwrap_or(false)
                 }),
             );
-            let adapter_fh = handles.allocate(ino, engine_open_flags, engine_fh);
-            if let Some(handle) = handles.handles.get_mut(&adapter_fh) {
-                handle.fuse_open_flags = fuse_flags;
-            }
+            let adapter_fh = handles.register_open(ino, engine_open_flags, engine_fh, fuse_flags, false);
             (adapter_fh, fuse_flags)
         };
         Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
             ino, adapter_fh, engine_fh,
         ));
-        self.file_handles.lock().unwrap().inc_open_ref(ino);
         self.remember_writeback_inode(ino);
         self.maybe_update_atime_for_read_handle(ino, engine_open_flags, ctx);
         self.mmap_coherency.register(ino, 0);
@@ -9589,24 +9593,14 @@ impl FuseVfsAdapter {
             .observe_inode(attr.inode_id.get());
         self.populate_getattr_cache(attr.inode_id.get(), &attr);
         let fuse_open_flags = self.fuse_open_flags_for_request(engine_flags);
-        let adapter_fh = {
-            let mut handles = self.file_handles.lock().unwrap();
-            let adapter_fh = handles.allocate(attr.inode_id.get(), engine_flags, engine_fh);
-            if let Some(handle) = handles.handles.get_mut(&adapter_fh) {
-                handle.fuse_open_flags = fuse_open_flags;
-            }
-            adapter_fh
-        };
+        let adapter_fh = self.file_handles.lock().unwrap().register_open(
+            attr.inode_id.get(), engine_flags, engine_fh, fuse_open_flags, true,
+        );
         Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
             attr.inode_id.get(),
             adapter_fh,
             engine_fh,
         ));
-        self.file_handles
-            .lock()
-            .unwrap()
-            .inc_open_ref(attr.inode_id.get())
-            .unlinked = true;
         self.remember_writeback_inode(attr.inode_id.get());
         Ok(VfsCreateDispatch {
             attr,
@@ -21254,13 +21248,34 @@ mod tests {
             attr.inode_id
         };
 
-        // The dispatch_open_entry path calls emit_open_lifecycle_observation
-        // internally. Verify the dispatch succeeds (observation path exercised
-        // without panic) and returns correct open metadata.
-        let dispatch = fixture
-            .adapter
-            .dispatch_open_entry(&ctx, inode.get(), libc::O_RDWR as u32)
-            .expect("open dispatch");
+        use tracing_subscriber::prelude::*;
+
+        struct ObserveOpen {
+            table: Arc<Mutex<AdapterFileHandleTable>>,
+            inode: u64,
+            observed: Arc<AtomicU64>,
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ObserveOpen {
+            fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+                if event.metadata().target() != "tidefs::posix_adapter::open_lifecycle" {
+                    return;
+                }
+                let table = self.table.try_lock().expect("observation runs outside the table lock");
+                assert!(table.has_open_inode(self.inode));
+                assert_eq!(table.open_ref_count(self.inode), 1, "visible open must have an inode reference");
+                self.observed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let observed = Arc::new(AtomicU64::new(0));
+        let subscriber = tracing_subscriber::registry().with(ObserveOpen {
+            table: Arc::clone(&fixture.adapter.file_handles),
+            inode: inode.get(),
+            observed: Arc::clone(&observed),
+        });
+        let dispatch = tracing::subscriber::with_default(subscriber, || {
+            fixture.adapter.dispatch_open_entry(&ctx, inode.get(), libc::O_RDWR as u32)
+        }).expect("open dispatch");
+        assert_eq!(observed.load(Ordering::Relaxed), 1);
 
         assert_ne!(dispatch.adapter_fh, 0);
         assert_eq!(dispatch.open_flags, 0);

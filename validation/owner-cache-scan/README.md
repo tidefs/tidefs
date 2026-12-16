@@ -900,6 +900,21 @@ separate. Asynchronous release can still consume owner capacity. This
 isolates remaining operations after payload reads move into Linux;
 it does not quantify a speedup or qualify performance against a reference.
 
+### Check open references across unlink and name reuse
+
+Run `python3 -B validation/owner-cache-scan/open_ref_unlink.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The check opens a
+file twice, unlinks it, and creates a different inode at the same name.
+After closing the first handle, the second must still read the old bytes
+and report zero links. The new name must return the replacement bytes
+before and after the last close, and after read-only reimport.
+
+Both builds passed the mounted check. An adapter regression observed a
+published handle with no inode reference on the control build. The fixed
+adapter has one reference when it emits the open event, without holding
+the table lock during that event. Separate tests check unnamed-file
+cleanup and unchanged cache flags. This does not measure open latency.
+
 ### Retire mmap invalidation rows at last close
 
 The adapter regression opens the same inode twice, closes one handle,

@@ -219,3 +219,17 @@ Definition exclusive_refused (create exclusive already_open : bool) : bool :=
 Theorem skip_ordinary_open_guard create exclusive already_open :
   exclusive_refused create exclusive already_open = (create && exclusive && already_open)%bool.
 Proof. now destruct create, exclusive. Qed.
+
+(* Adapter state observed after releasing the handle-table lock. *)
+Definition publish_open (handles refs : nat) (unlinked unnamed : bool) :=
+  (S handles, S refs, orb unlinked unnamed).
+
+Theorem publish_handle_preserves_ref_count handles refs unlinked unnamed :
+  handles = refs ->
+  let '(h, r, _) := publish_open handles refs unlinked unnamed in h = r.
+Proof. now intros ->. Qed.
+
+Theorem publish_keeps_unlink_obligation handles refs unlinked unnamed :
+  let '(_, _, pending) := publish_open handles refs unlinked unnamed in
+  pending = true <-> unlinked = true \/ unnamed = true.
+Proof. destruct unlinked, unnamed; simpl; intuition discriminate. Qed.
