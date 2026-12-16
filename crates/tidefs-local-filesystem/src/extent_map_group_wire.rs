@@ -173,3 +173,31 @@ pub(crate) fn removal(page: &[u8], target: u64) -> Option<Removal<'_>> {
         })
     }
 }
+
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    Stage,
+    CheckExisting,
+}
+
+/// The selected source page bounds reuse. If reconstructing a prepared
+/// transaction, both records must also be in its predecessor prefix.
+#[allow(dead_code)]
+pub(crate) fn placement(
+    occupied: [bool; 2],
+    sequence: [Option<u64>; 2],
+    anchor: Option<u64>,
+    before: Option<u64>,
+) -> Option<Placement> {
+    match occupied {
+        [false, false] => Some(Placement::Stage),
+        [true, true] => {
+            let object = sequence[0]?;
+            let receipt = sequence[1]?;
+            (object < receipt && receipt < anchor? && before.is_none_or(|first| receipt < first))
+                .then_some(Placement::CheckExisting)
+        }
+        _ => None,
+    }
+}

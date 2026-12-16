@@ -88,6 +88,12 @@ pub(super) struct Retirement<'a> {
     accounted: u64,
 }
 
+enum RetiredEdge {
+    Keep,
+    Drop,
+    Replace(KVVec<u8>),
+}
+
 impl<'a> Retirement<'a> {
     #[inline(never)]
     pub(super) fn new(
@@ -132,13 +138,29 @@ impl<'a> Retirement<'a> {
         id: [u8; 16],
         tx: u64,
     ) -> Result<bool> {
+        match self.edit_edge(objects, edge, id, tx, false)? {
+            RetiredEdge::Keep => Ok(false),
+            RetiredEdge::Drop => Ok(true),
+            RetiredEdge::Replace(_) => Err(unsupported()),
+        }
+    }
+
+    #[inline(never)]
+    fn edit_edge(
+        &mut self,
+        objects: &crate::ordinary::object::Objects<'_>,
+        edge: &[u8],
+        id: [u8; 16],
+        tx: u64,
+        allow_grouped: bool,
+    ) -> Result<RetiredEdge> {
         let key: Key = edge[4..36].try_into().map_err(|_| dirty())?;
         if matches!(edge[0], 4 | 5) && self.keys.get(&key) == Some(&u16::from(edge[0])) {
             self.dropped += 1;
-            return Ok(true);
+            return Ok(RetiredEdge::Drop);
         }
         if edge[0] != 7 {
-            return Ok(false);
+            return Ok(RetiredEdge::Keep);
         }
         let bytes = read_edge(objects, edge, super::growth_map::MAX_BYTES)?;
         use crate::extent_map_group_wire as group;
@@ -146,26 +168,51 @@ impl<'a> Retirement<'a> {
             if key != extent_key(id, &bytes) {
                 return Err(dirty());
             }
+            let mut found = false;
             group::visit(&bytes, dirty, |member| {
                 if member.birth > tx {
                     return Err(dirty());
                 }
                 if member.inode == self.inode {
-                    return Err(unsupported());
+                    if !allow_grouped {
+                        return Err(unsupported());
+                    }
+                    self.account_map(Map::read(member.bytes, tx)?)?;
+                    found = true;
                 }
                 Ok(())
             })?;
-            return Ok(false);
+            if !found {
+                return Ok(RetiredEdge::Keep);
+            }
+            let after = match group::removal(&bytes, self.inode).ok_or_else(dirty)? {
+                group::Removal::Standalone(body) => alloc(body)?,
+                group::Removal::Group { count, prefix, suffix } => {
+                    let mut page = alloc(group::MAGIC)?;
+                    for part in [&count[..], prefix, suffix] {
+                        page.extend_from_slice(part, GFP_KERNEL)?;
+                    }
+                    page
+                }
+            };
+            return Ok(RetiredEdge::Replace(after));
         }
         if u64_at(&bytes, 8)? != self.inode {
-            return Ok(false);
+            return Ok(RetiredEdge::Keep);
         }
+        if key != extent_key(id, &bytes) {
+            return Err(unsupported());
+        }
+        self.account_map(Map::read(&bytes, tx)?)?;
+        Ok(RetiredEdge::Drop)
+    }
+
+    fn account_map(&mut self, map: Map<'_>) -> Result<()> {
         // The admitted dense symlink already accounts for exactly its target
         // length and has no separate extent ownership map. Refuse an
         // unexpected map rather than either retaining it or debiting twice.
         let file = self.file.ok_or_else(unsupported)?;
-        let map = Map::read(&bytes, tx)?;
-        if self.has_map || key != extent_key(id, &bytes) || map.count != file.len() {
+        if self.has_map || map.count != file.len() {
             return Err(unsupported());
         }
         for (n, extent) in file.iter().enumerate() {
@@ -181,7 +228,7 @@ impl<'a> Retirement<'a> {
             self.accounted = self.accounted.checked_add(len).ok_or(code::EOVERFLOW)?;
         }
         self.has_map = true;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn remove_inode(self, sb: &mut [u8], count: u64) -> Result<()> {
@@ -191,6 +238,36 @@ impl<'a> Retirement<'a> {
             return Err(unsupported());
         }
         clear_inode(sb, self.inode, count, self.accounted)
+    }
+}
+
+/// Reuse must refer to the current exact pair, and both records must
+/// predate the selected source page. A late claim cannot lend authority.
+fn stage_replacement(
+    held: &VerifiedPoolRoot<'_>, source: Key, key: Key, bytes: &[u8], before: Option<u64>,
+) -> Result<bool> {
+    use crate::extent_map_group_wire::{placement, Placement};
+    let keys = [key, pool_keys_wire::placement_receipt_key(key)];
+    let occupied = keys.map(|key| match before {
+        Some(first) => held.index.contains_before(key, first),
+        None => held.index.contains(key),
+    });
+    let records = || keys.map(|key| held.index.sequence(key));
+    let prior_page = || held.index.sequence(pool_keys_wire::placement_receipt_key(source));
+    let decision = if occupied == [false, false] {
+        placement(occupied, [None; 2], None, before)
+    } else {
+        placement(occupied, records(), prior_page(), before)
+    };
+    match decision.ok_or_else(dirty)? {
+        Placement::Stage => Ok(true),
+        Placement::CheckExisting => {
+            let prior = held.objects().read_receipted(key, bytes.len())?;
+            if prior.as_slice() != bytes {
+                return Err(dirty());
+            }
+            Ok(false)
+        }
     }
 }
 
@@ -289,6 +366,7 @@ pub(super) fn plan(
     let mut parent = None;
     let mut directory = None;
     let mut sb_index = None;
+    let mut replacement = None;
     let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
     let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
     let inode_rows = [state.namespace.inode_row(r.child)?, state.namespace.inode_row(r.parent)?];
@@ -299,8 +377,20 @@ pub(super) fn plan(
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
         if let Some(retirement) = retirement.as_mut() {
-            if retirement.drop_edge(&objects, row, id, selected.transaction)? {
-                continue;
+            match retirement.edit_edge(&objects, row, id, selected.transaction, true)? {
+                RetiredEdge::Keep => (),
+                RetiredEdge::Drop => continue,
+                RetiredEdge::Replace(bytes) => {
+                    let source = row[4..36].try_into().map_err(|_| dirty())?;
+                    let key = extent_key(id, &bytes);
+                    let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
+                    replace_edge(&mut edge, key, &bytes);
+                    manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                    if stage_replacement(held, source, key, &bytes, before)? {
+                        replacement = Some((key, bytes));
+                    }
+                    continue;
+                }
             }
         }
         match row[0] {
@@ -413,7 +503,16 @@ pub(super) fn plan(
     }
     let signed = successor(tx, generation, &sb, &manifest, [0; 32], secret)?;
     let digest = *blake3::hash(&signed).as_bytes();
-    let mut graph = dir.pages;
+    let mut graph = if let Some((key, bytes)) = replacement {
+        let mut graph = KVVec::new();
+        push(&mut graph, bytes, key)?;
+        for page in dir.pages {
+            graph.push(page, GFP_KERNEL)?;
+        }
+        graph
+    } else {
+        dir.pages
+    };
     for (bytes, key) in [
         (parent, pkey),
         (dir.root, dkey),
@@ -487,8 +586,8 @@ pub(super) fn recover(
     }
     let mut parent = None;
     let mut first = suffix;
-    // Only the new table's pages are allowed before the fixed suffix. Its
-    // exact position is later verified from the rebuilt graph length.
+    // A replacement extent can precede the new table pages and fixed
+    // suffix. This walk only locates a candidate; replan below checks bytes.
     let mut suffix_table = false;
     for (i, edge) in rows.chunks_exact(ROW).enumerate() {
         let k: Key = edge[4..36].try_into().map_err(|_| dirty())?;
@@ -509,6 +608,20 @@ pub(super) fn recover(
                 }
             }
             _ => (),
+        }
+    }
+    // At most one map object is newly staged. A reused object cannot
+    // occupy this position because it must predate the selected page.
+    if let Some(prefix) = first.checked_sub(2) {
+        for edge in rows.chunks_exact(ROW).filter(|edge| edge[0] == 7) {
+            let key: Key = edge[4..36].try_into().map_err(|_| dirty())?;
+            if held.index.sequence(key) == Some(prefix)
+                && !state.manifest[wire::MANIFEST_HEADER..].chunks_exact(ROW)
+                    .any(|prior| prior[0] == 7 && prior[4..36] == key)
+            {
+                first = prefix;
+                break;
+            }
         }
     }
     let (parent, stamp) = parent.ok_or_else(dirty)?;
@@ -533,6 +646,9 @@ pub(super) fn recover(
         stamp,
     };
     let graph = plan(held, reference, old, state, &r, secret, Some(first))?;
+    if prepared.sequence.checked_sub(2 * graph.len() as u64) != Some(first) {
+        return Err(dirty());
+    }
     verify_prepared_graph(held, row, reference, &graph)?;
     prepared.seal(held, started)
 }
