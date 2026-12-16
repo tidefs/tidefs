@@ -1849,6 +1849,15 @@ selected cursor batches from the cost of verifying and installing the
 inventory. Keep verification and selection intact; a shorter turn must
 not let a changed predecessor authorize reuse.
 
+In both paced orders, [withholding the early checkpoint](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+still gained refill space and still raised foreground p95. The ordinary
+pressure checkpoints followed the measured foreground window. Do not
+make an early retaining checkpoint a prerequisite for the destroy path.
+Isolate the capture and exact retirement transactions before moving the
+checkpoint's validation outside the owner. Evaluate the number of durable
+publications as well as their duration; smaller batches alone can increase
+the number of foreground interruptions and barriers.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

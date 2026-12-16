@@ -564,6 +564,26 @@ this comparison does not isolate their separate latency effects. Do not
 enable the continuation on this evidence.
 CLI SHA-256: `4cc30327ce5d841a2b3cfc48f190d29ba66ece64666712efc01c31adab83b4a9`.
 
+The private `5bcb291337` build withheld the early reuse offer in both
+arms, leaving the retirement continuation and ordinary pressure handling
+unchanged. No early offer occurred in either pair. The control, successor,
+and paced files stayed exact.
+
+| First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) | Chunks retired before refill |
+| --- | ---: | ---: | ---: |
+| Destroy | 87 / 97 | 133.674 / 187.696 | 32 / 128 |
+| Keep | 87 / 103 | 140.934 / 213.606 | 128 / 128 |
+
+Both pairs still cleared the capacity threshold. The first observed
+maintenance checkpoints were during refill, after the foreground samples
+had been taken. The destroy-first plan was not selected until 29.396 s
+into the pacing window; the keep-first plan was selected at 9.479 s.
+Only two cursor batches fit before refill in the first pair and eight
+fit in the second. The early checkpoint is not necessary for either the
+capacity gain or the observed p95 increase. This does not isolate the
+cost of discovery from that of the cursor batches.
+CLI SHA-256: `5c339b020b658a898ae34950f0ff1b73d410c0cc3e7e18dcd9bc0ada2dd196b8`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
