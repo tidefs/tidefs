@@ -1744,6 +1744,17 @@ refused without appending retirement records. The test supplies the subject
 directly; it does not prove that the filesystem can discover and authorize
 it, or that a writer can sync more data after destroy.
 
+The private mounted-owner trial at `1e207fac6f` discovered two direct,
+uncompressed chunks from the retired filesystem's signed inline manifest
+after a writable singleton reopen. The file descriptor supplied each
+chunk's receipt generation; its checksum covered the encoded chunk, not
+just the plaintext. A third chunk with identical bytes and a newer receipt
+was not selected. A second reopen confirmed both exact deletions and kept
+the replacement, retired root, file descriptor, and control file readable.
+This file-backed test exercises the mounted worker, not a FUSE refill run.
+It leaves queue, metadata, dedup, and unqueued births pending. Discovery
+still reads under the owner lock in this trial; do not enable it as-is.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
