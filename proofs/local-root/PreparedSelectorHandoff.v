@@ -138,3 +138,22 @@ Proof.
 Qed.
 
 Print Assumptions completion_requires_the_same_receipt_and_final_barrier.
+
+(* The runtime still owns its canonical predecessor and the post-Pool tail. *)
+Definition runtime_installs (a : admission) c (exact_receipt quiet high_water live tail : bool) :=
+  completes_pool a c exact_receipt quiet high_water && live && tail.
+
+Theorem completed_pool_cannot_install_if_runtime_tail_fails a c receipt quiet bound live :
+  runtime_installs a c receipt quiet bound live false = false.
+Proof. unfold runtime_installs. now rewrite andb_false_r. Qed.
+
+Theorem installing_runtime_requires_verified_pool_and_unchanged_predecessor attempt c receipt quiet bound live tail :
+  runtime_installs (Pending attempt) c receipt quiet bound live tail = true ->
+  c = Terminal attempt true /\ live = true /\ tail = true.
+Proof.
+  unfold runtime_installs. repeat rewrite andb_true_iff.
+  intros [[H L] T]. apply completion_requires_the_same_receipt_and_final_barrier in H.
+  tauto.
+Qed.
+
+Print Assumptions installing_runtime_requires_verified_pool_and_unchanged_predecessor.
