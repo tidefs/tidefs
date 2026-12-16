@@ -1786,6 +1786,14 @@ window in both orders. Reject the change if it cannot add 8 MiB of
 synced refill without a repeatable foreground p95 regression. Do not
 relax the ownership or old-writer refusal requirements to meet that gate.
 
+The [batched comparison](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+passed at 30 seconds idle and in one paced order, but the reverse paced
+order returned no bytes beyond keep. The wider read wave is not enough
+for release. Separate time spent waiting for discovery from time spent
+waiting for funded cursor selection and for the allocator to reuse space
+that the worker has already retired. Measure these boundaries on the same
+paced fixture before increasing the wave or changing foreground policy.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux

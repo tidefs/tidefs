@@ -490,6 +490,22 @@ equivalence. The mount reported that read-cache retention was unavailable
 in the private runtime directory. There was no selection or power cut.
 CLI SHA-256: `040df81966c0f850bc40e66afebc7272f0ef9fd7cbfbdc5f76a62ebf2c780655`.
 
+The follow-up `d1530d16d9` quotes up to eight consecutive chunk rows and
+1 MiB of framed reads per turn. It used the same fixture, kernel, and
+private runtime directory. The control, successor and paced files again
+matched after refill.
+
+| Window | First arm | Keep / destroy refill (MiB) | Keep / destroy foreground p95 (ms) |
+| --- | --- | ---: | ---: |
+| 30 s, 120 paced syncs | Keep | 87 / 101 | 174.782 / 162.401 |
+| 30 s, 120 paced syncs | Destroy | 87 / 87 | 148.584 / 245.453 |
+| 30 s idle | Keep | 98 / 109 | — |
+
+Batching moved the idle reuse result into the 30-second window, but the
+paced capacity gate still failed in one order. The p95 differences do not
+establish a repeatable regression or equivalence. The worker remains
+private. CLI SHA-256: `3dab305d4c4420265b4cd068d36a6108e5f24e97880384545303907452234622`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the
