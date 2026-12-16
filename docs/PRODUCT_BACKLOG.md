@@ -33540,6 +33540,9 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
+**Taken — session 1550, define the fixed reopen authority gate.**
+Check permission and eviction behavior on FUSE before comparing the native owner.
+
 **Compare fixed-root warm reopens against CephFS and OpenZFS.**
 The [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-fixed-warm-reopens-against-openzfs-and-cephfs)
 checked 8,192 timed reads. TideFS led CephFS/FUSE in 15 of 16 rounds,
