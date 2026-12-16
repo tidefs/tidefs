@@ -537,6 +537,16 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
+#[derive(Debug)]
+pub(super) struct MountedMappingPrefix {
+    pub inode: InodeId,
+    pub plan: tidefs_local_object_store::pool::SharedMappingBirth,
+    pub leaf: Vec<u8>,
+    pub mapping: Vec<u8>,
+    pub marker_spent: u64,
+    pub claim: Option<tidefs_pool_runtime::PayloadClaim>,
+}
+
 // Bytes and write effects belong to one candidate, not to the live queue.
 // This value carries no guard; the synchronous caller still holds both.
 struct CombinedFilesystemCheckpoint {
@@ -583,7 +593,7 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
-        match self.start(runtime, queue, pending, false)? {
+        match self.start(runtime, queue, pending, false, None)? {
             FilesystemSelection::Complete(publication) => Ok(publication),
             #[cfg(target_os = "linux")]
             FilesystemSelection::Posted(_) => unreachable!("inline selection could not post"),
@@ -596,6 +606,7 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
         park: bool,
+        mapping: Option<&MountedMappingPrefix>,
     ) -> Result<FilesystemSelection> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
@@ -616,6 +627,9 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
+        if mapping.is_some() && (!park || self.protected_rollback || !cfg!(target_os = "linux")) {
+            return Err(StoreError::InvalidOptions { reason: "mapping prefix requires combined checkpoint selection" }.into());
+        }
         if self.protected_rollback {
             // Price and seal on the complete roster. Named and mirror
             // rollback must not use the ordinary singleton fallback.
@@ -624,7 +638,13 @@ impl CombinedFilesystemCheckpoint {
             #[cfg(target_os = "linux")]
             if park {
                 use tidefs_pool_runtime::FilesystemCheckpointStart;
-                match runtime.start_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                let start = if let Some(prefix) = mapping {
+                    runtime.start_funded_mapping_checkpoint(&update, reclaim, &self.entries,
+                        prefix.claim.as_ref().ok_or(StoreError::NoSpace)?, &prefix.plan, prefix.marker_spent)?
+                } else {
+                    runtime.start_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?
+                };
+                match start {
                     FilesystemCheckpointStart::Posted => {
                         return Ok(FilesystemSelection::Posted(PendingFilesystemSelection {
                             publication: self.publication,
@@ -633,6 +653,7 @@ impl CombinedFilesystemCheckpoint {
                         }));
                     }
                     FilesystemCheckpointStart::Complete => {}
+                    FilesystemCheckpointStart::Unchanged if mapping.is_some() => return Err(StoreError::NoSpace.into()),
                     FilesystemCheckpointStart::Unchanged => {
                         runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
                     }
@@ -754,7 +775,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 ) -> Result<FilesystemStatePublication> {
     match start_filesystem_selection(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, false,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, false, None,
     )? {
         FilesystemSelection::Complete(publication) => Ok(publication),
         #[cfg(target_os = "linux")]
@@ -773,10 +794,11 @@ pub(crate) fn start_filesystem_selection(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
     park: bool,
+    mapping: Option<&MountedMappingPrefix>,
 ) -> Result<FilesystemSelection> {
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, mapping,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
@@ -785,7 +807,7 @@ pub(crate) fn start_filesystem_selection(
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
-            checkpoint.start(runtime, &mut queue, pending, park)
+            checkpoint.start(runtime, &mut queue, pending, park, mapping)
         }
     }
 }
@@ -810,6 +832,7 @@ fn stage_filesystem_checkpoint<'q>(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
+    mapping: Option<&MountedMappingPrefix>,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
@@ -824,6 +847,12 @@ fn stage_filesystem_checkpoint<'q>(
     }
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
+    let planned = mapping.map(|prefix| {
+        let inode = state.inodes.get(&prefix.inode).ok_or(FileSystemError::CorruptState {
+            reason: "mapping checkpoint lost its inode",
+        })?;
+        planned_mapping_rows(runtime.pool(), inode, &prefix.mapping, &prefix.leaf, prefix.plan.birth(), FilesystemObjectKeyspace::new(source_dataset_id))
+    }).transpose()?;
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -833,8 +862,8 @@ fn stage_filesystem_checkpoint<'q>(
             page_keys,
             ..
         },
-        entries,
-    ) = stage_state_with_pool_at_transaction(
+        mut entries,
+    ) = stage_state_with_planned_content(
         runtime.pool(),
         state,
         identity,
@@ -842,7 +871,14 @@ fn stage_filesystem_checkpoint<'q>(
         Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
+        mapping.zip(planned.as_deref()).map(|(prefix, rows)| (prefix.inode, rows)),
     )?;
+    if let Some(prefix) = mapping {
+        let inode = &state.inodes[&prefix.inode];
+        let key = FilesystemObjectKeyspace::new(source_dataset_id).content(prefix.inode, inode.data_version);
+        entries.push((prefix.plan.birth().key, prefix.leaf.clone()));
+        entries.push((key, prefix.mapping.clone()));
+    }
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -898,6 +934,9 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    if mapping.is_some() && (!try_combined || purpose != CheckpointPurpose::Ordinary) {
+        return Err(StoreError::NoSpace.into());
+    }
     let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
         && unchanged_snapshot_roots
         && !try_combined
@@ -1009,6 +1048,7 @@ fn stage_filesystem_checkpoint<'q>(
                     reason: "combined filesystem queue exceeds the staging bound",
                 });
             }
+            if mapping.is_some() { return Err(StoreError::NoSpace.into()); }
             // No bounded candidate to couple. Keep the existing metadata
             // path without adding partial rollback payload debt.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
@@ -1768,7 +1808,6 @@ fn raw_content_manifest_entries_for_state(
 
 // A Pool batch is private until it has checked every selected dependency.
 // Direct raw writers instead check content before borrowing the writer.
-#[cfg(all(test, target_os = "linux"))]
 fn planned_mapping_rows(
     pool: &Pool, inode: &InodeRecord, wire: &[u8], leaf: &[u8],
     birth: tidefs_local_object_store::pool::RawDependencyBirth, keyspace: FilesystemObjectKeyspace,

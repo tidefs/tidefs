@@ -2194,6 +2194,49 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<FilesystemCheckpointStart> {
+        self.start_combined_filesystem_checkpoint_impl(update, reclaim, transaction, None)
+    }
+
+    #[doc(hidden)]
+    pub fn plan_mounted_mapping_checkpoint(
+        &mut self, claim: &PayloadClaim, key: ObjectKey, leaf: &[u8],
+    ) -> Result<Option<(tidefs_local_object_store::pool::SharedMappingBirth, u64)>> {
+        claim.check_owner(self, ROOT_DATASET_ID)?;
+        let Some(selected) = self.pool.raw_canonical_selection() else { return Ok(None); };
+        let Some(floor) = self.protected_ordinary_root_bytes()? else { return Ok(None); };
+        let budget = claim.reserved_bytes();
+        let marker = Pool::funded_receipt_marker_append_bytes();
+        let mut credit = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 1, write_bytes: 4096, data_barriers: 1,
+        };
+        if !self.pool.reserve_mounted_mapping_receipts(selected, 33,
+            budget.checked_sub(marker).ok_or(StoreError::NoSpace)?,
+            floor.checked_sub(budget).ok_or(StoreError::NoSpace)?, &mut credit)?
+        {
+            return Ok(None);
+        }
+        let spent = marker * (1 - credit.data_barriers);
+        Ok(self.pool.plan_shared_mapping_birth(selected, key, leaf).map(|plan| (plan, spent)))
+    }
+
+    #[doc(hidden)]
+    pub fn start_funded_mapping_checkpoint(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)], claim: &PayloadClaim,
+        mapping: &tidefs_local_object_store::pool::SharedMappingBirth, spent: u64,
+    ) -> Result<FilesystemCheckpointStart> {
+        claim.check_owner(self, ROOT_DATASET_ID)?;
+        self.start_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((mapping, claim.reserved_bytes(), spent)))
+    }
+
+    fn start_combined_filesystem_checkpoint_impl(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        mapping: Option<(&tidefs_local_object_store::pool::SharedMappingBirth, u64, u64)>,
+    ) -> Result<FilesystemCheckpointStart> {
         self.ensure_publishable()?;
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
@@ -2209,8 +2252,20 @@ impl PoolRuntime {
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
-        let protected = self.held_administrative_payload_bytes()?;
-        let preview = self.protect_root_growth(protected, len)?;
+        let mut protected = self.held_administrative_payload_bytes()?;
+        let preview = if let Some((_, budget, spent)) = mapping {
+            if entries.len() > 32 { return Ok(FilesystemCheckpointStart::Unchanged); }
+            let charge = entries.iter().try_fold(self.pool.data_object_append_cost(len as u64)?, |sum, (_, bytes)| {
+                sum.checked_add(self.pool.data_object_append_cost(bytes.len() as u64)?).ok_or(StoreError::NoSpace)
+            })?;
+            let total = charge.checked_add(spent).ok_or(StoreError::NoSpace)?;
+            if total > budget { return Err(StoreError::NoSpace.into()); }
+            protected = protected.checked_sub(total).ok_or(StoreError::NoSpace)?;
+            eprintln!("TIDEFS_MAPPING_FUSED funded={budget} append={charge} marker={spent}");
+            protected
+        } else {
+            self.protect_root_growth(protected, len)?
+        };
         if !self
             .pool
             .can_append_combined_raw_checkpoint(&entries, len, preview)?
@@ -2224,13 +2279,17 @@ impl PoolRuntime {
         #[cfg(target_os = "linux")]
         let predecessor = self.local_file_sync_start();
         let mut started = false;
-        let result = self.pool.start_shared_checkpoint(
-            &entries, len, preview, false, &mut started, &mut || {}, |frontiers| {
-                next.member_next_records = frontiers;
-                encode_pool_root(&next)
-            },
-        );
+        let encode = |frontiers| {
+            next.member_next_records = frontiers;
+            encode_pool_root(&next)
+        };
+        let result = if let Some((mapping, _, _)) = mapping {
+            self.pool.start_shared_mapping_checkpoint(&entries, len, preview, &mut started, encode, mapping)
+        } else {
+            self.pool.start_shared_checkpoint(&entries, len, preview, false, &mut started, &mut || {}, encode)
+        };
         match self.shared_checkpoint_result(result, started)? {
+            SharedCheckpointStart::Unchanged if mapping.is_some() => Ok(FilesystemCheckpointStart::Unchanged),
             SharedCheckpointStart::Unchanged => {
                 self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
                 Ok(FilesystemCheckpointStart::Complete)

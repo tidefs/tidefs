@@ -152,6 +152,12 @@ impl ContentWriteOutcome {
         }
     }
 
+    pub(super) fn planned_layout(manifest: ContentManifestObject) -> Self {
+        Self::chunked_with_generation(manifest, 0)
+    }
+
+    pub(super) fn layout(&self) -> &ContentLayout { &self.layout }
+
     pub(crate) fn receipted_layout(&self) -> Option<&ContentLayout> {
         self.has_persisted_receipt_authority.then_some(&self.layout)
     }

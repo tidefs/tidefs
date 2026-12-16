@@ -268,6 +268,9 @@ impl PoolDatasetOwner {
                 let (leaf, map, root) = self.small_mapping_price()?;
                 let next = leaf.checked_add(map).and_then(|n| n.checked_add(root))
                     .and_then(|n| n.checked_add(Pool::funded_receipt_marker_append_bytes())).ok_or(StoreError::NoSpace)?;
+                // Bound the sole mapping, transaction, reclaim and canonical
+                // prefix. The publisher separately reprices the actual set.
+                let next = if self.fused_mapping_enabled() { next + (48 << 10) } else { next };
                 self.change_buffered_claim(id, next, chunk_size, credit)?;
                 eprintln!("TIDEFS_SMALL_MAP funded={next}");
                 return Ok(());
@@ -408,6 +411,10 @@ fn mapping_quote_chunk(eof: u64, next: u64, offset: u64) -> Option<u64> {
 }
 
 impl PoolDatasetOwner {
+    pub(super) fn fused_mapping_enabled(&self) -> bool {
+        cfg!(target_os = "linux") && std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_FUSED").as_deref() == Some(std::ffi::OsStr::new("1"))
+    }
+
     pub(super) fn uses_small_map(&self, eof: u64, next: u64, offset: u64, layout: &ContentLayout) -> bool {
         std::env::var_os("TIDEFS_EXPERIMENT_SMALL_MAP").as_deref() == Some(std::ffi::OsStr::new("1"))
             && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID && !self.filesystem.dedup_enabled

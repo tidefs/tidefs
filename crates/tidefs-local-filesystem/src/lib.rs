@@ -2409,6 +2409,8 @@ pub struct PoolDatasetOwner {
     posted_mounted_commit: Option<PostedMountedCommit>,
     #[cfg(target_os = "linux")]
     posted_inode_sync: Option<PreparedInodeSync>,
+    fused_mapping_inode: Option<InodeId>,
+    fused_mapping: Option<persistence::MountedMappingPrefix>,
 }
 
 // Lives under the exclusive publication admission. The preparation can change live state;
@@ -8100,6 +8102,8 @@ impl PoolDatasetOwner {
             posted_mounted_commit: None,
             #[cfg(target_os = "linux")]
             posted_inode_sync: None,
+            fused_mapping_inode: None,
+            fused_mapping: None,
         };
         fs.apply_write_worker_policy();
 
@@ -10437,7 +10441,8 @@ impl PoolDatasetOwner {
         new_record: &InodeRecord,
         content_write: &ContentWriteOutcome,
     ) -> Result<(RewriteTrimPlan, Option<BTreeMap<ObjectKey, u64>>)> {
-        let Some(new_layout) = content_write.receipted_layout() else {
+        let planned = self.fused_mapping.as_ref().is_some_and(|p| p.inode == inode_id);
+        let Some(new_layout) = content_write.receipted_layout().or_else(|| planned.then(|| content_write.layout())) else {
             return Ok((
                 self.rewrite_trim_plan_for_layout(inode_id, old_layout, new_record)?,
                 None,
@@ -13685,6 +13690,10 @@ impl PoolDatasetOwner {
         // A FUSE flush can stage every byte without selecting the filesystem.
         // Transfer one root to the group, even after its last buffer drains.
         if let Some(buffered) = self.filesystem.buffered_space.remove(&inode_id) {
+            if let Some(prefix) = self.fused_mapping.as_mut().filter(|prefix| prefix.inode == inode_id) {
+                prefix.claim = Some(buffered.claim);
+                return;
+            }
             if self.filesystem.staged_checkpoint.is_none() && self.store.can_protect_coupled_raw_root() {
                 self.filesystem.staged_checkpoint = Some(buffered.claim.into_staged_checkpoint());
             }
@@ -13893,7 +13902,6 @@ impl PoolDatasetOwner {
         let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index])?;
         let (leaf_price, map_price, _) = self.small_mapping_price()?;
         let held = self.filesystem.buffered_space.get(&old.inode_id).ok_or(StoreError::NoSpace)?;
-        let selected = self.store.pool().raw_canonical_selection().ok_or(StoreError::NoSpace)?;
         let keyspace = self.object_keyspace();
         let leaf_key = keyspace.content_chunk(next.inode_id, next.data_version, index as u64);
         let map_key = keyspace.content(next.inode_id, next.data_version);
@@ -13906,20 +13914,35 @@ impl PoolDatasetOwner {
         let mut manifest = base.clone();
         manifest.data_version = next.data_version;
         manifest.chunks[1 - index].small_map_birth = Some(retained);
+        let encode_birth = |manifest: &mut records::ContentManifestObject, birth: tidefs_local_object_store::pool::RawDependencyBirth| {
+            manifest.chunks[index] = ContentChunkRef {
+                chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,
+                checksum: birth.payload_checksum, placement_receipt_generation: birth.receipt_generation,
+                small_map_birth: Some(records::SmallMapBirth {
+                    pool: pool_guid, member: birth.member, topology: birth.topology, payload_sequence: birth.payload_sequence,
+                    receipt_sequence: birth.receipt_sequence, digest: birth.payload_digest,
+                }),
+            };
+            encoding::encode_content_manifest_sparse(manifest)
+        };
+        if self.fused_mapping_inode == Some(old.inode_id) {
+            let (plan, marker_spent) = self.store.plan_mounted_mapping_checkpoint(&held.claim, leaf_key, &leaf)?
+                .ok_or(StoreError::NoSpace)?;
+            let mapping = encode_birth(&mut manifest, plan.birth());
+            self.fused_mapping = Some(persistence::MountedMappingPrefix {
+                inode: old.inode_id, plan, leaf, mapping, marker_spent, claim: None,
+            });
+            // Side-state planning may use the exact candidate layout, but
+            // never confuse tentative placement with a persisted receipt.
+            return Ok(Some(content::ContentWriteOutcome::planned_layout(manifest)));
+        }
+        let selected = self.store.pool().raw_canonical_selection().ok_or(StoreError::NoSpace)?;
         let mut leaf_sequence = 0;
         let Some(pair) = self.store.stage_mounted_mapping_pair(&held.claim, selected, (leaf_key, &leaf),
             map_key, encoding::SMALL_MAP_WIRE_BYTES as usize, &mut grant,
             std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW").as_deref() == Some(std::ffi::OsStr::new("1")), |birth| {
                 leaf_sequence = birth.payload_sequence;
-                manifest.chunks[index] = ContentChunkRef {
-                    chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,
-                    checksum: birth.payload_checksum, placement_receipt_generation: birth.receipt_generation,
-                    small_map_birth: Some(records::SmallMapBirth {
-                        pool: pool_guid, member: birth.member, topology: birth.topology, payload_sequence: birth.payload_sequence,
-                        receipt_sequence: birth.receipt_sequence, digest: birth.payload_digest,
-                    }),
-                };
-                encoding::encode_content_manifest_sparse(&manifest)
+                encode_birth(&mut manifest, birth)
             })? else { return Err(StoreError::NoSpace.into()); };
         let [leaf_receipt, map_receipt] = pair.placements.as_slice() else {
             return Err(FileSystemError::CorruptState { reason: "funded mapping seal returned the wrong number of receipts" });
@@ -20282,18 +20305,37 @@ impl PoolDatasetOwner {
 
     #[cfg(target_os = "linux")]
     fn start_inode_sync(&mut self, inode: InodeId, datasync: bool) -> Result<MountedCommitStart> {
-        let prepared = if datasync {
-            self.prepare_inode_datasync(inode, true, true)?
-        } else {
-            self.prepare_inode_sync(inode, true)?
-        };
-        let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
-        let state = self.start_mounted_commit()?;
-        match state {
-            MountedCommitStart::Complete => self.finish_prepared_inode_sync(prepared)?,
-            MountedCommitStart::Posted => self.posted_inode_sync = Some(prepared),
+        if !datasync && self.fused_mapping_enabled() && self.filesystem.write_buffers.len() == 1
+            && self.filesystem.write_buffers.contains_key(&inode)
+            && self.filesystem.staged_checkpoint.is_none()
+            && self.filesystem.intent_log.is_empty()
+            && !self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
+            && self.filesystem.pending_snapshot_root_rewrites.is_empty()
+            && checkpoint_retirement_enabled(self.store.pool())
+        {
+            self.fused_mapping_inode = Some(inode);
         }
-        Ok(state)
+        let prepared = if datasync {
+            self.prepare_inode_datasync(inode, true, true)
+        } else {
+            self.prepare_inode_sync(inode, true)
+        };
+        self.fused_mapping_inode = None;
+        let result = prepared.and_then(|prepared| {
+            let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
+            let state = self.start_mounted_commit()?;
+            match state {
+                MountedCommitStart::Complete => self.finish_prepared_inode_sync(prepared)?,
+                MountedCommitStart::Posted => self.posted_inode_sync = Some(prepared),
+            }
+            Ok(state)
+        });
+        // Never release a live tentative layout back to ordinary mutation.
+        // A shape/funding refusal after live preparation requires cold reopen.
+        if self.fused_mapping.take().is_some() && result.is_err() {
+            self.arm_mutation_reopen_fence();
+        }
+        result
     }
 
     #[cfg(target_os = "linux")]
@@ -20818,6 +20860,7 @@ impl PoolDatasetOwner {
                 retain_reclaim_evidence,
                 purpose,
                 purpose == persistence::CheckpointPurpose::Ordinary,
+                self.fused_mapping.as_ref(),
             );
             drop(staged);
             let publication = match result {

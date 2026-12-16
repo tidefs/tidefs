@@ -985,6 +985,18 @@ pub struct RawDependencyBirth {
     pub payload_len: u64,
 }
 
+/// A tentative first dependency under one exact Pool selection.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SharedMappingBirth {
+    selected: RawCanonicalSelection,
+    birth: RawDependencyBirth,
+}
+
+impl SharedMappingBirth {
+    pub fn birth(&self) -> RawDependencyBirth { self.birth }
+}
+
 /// The exact predecessor receipt checked before a protected staging seal.
 pub struct SealedReplacementDependencies {
     pub predecessor: PlacementReceipt,
@@ -2351,6 +2363,7 @@ pub const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
 
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
+    mapping: Option<&'a SharedMappingBirth>,
     inventory_owns_mirror_predecessor: bool,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
@@ -11325,6 +11338,15 @@ impl Pool {
             }
         }
 
+        if let Some(BatchParent::SharedCheckpoint(shared)) = parent.as_ref() {
+            if let Some(plan) = shared.mapping {
+                let Some(index) = absent.iter().position(|(key, _, _)| *key == plan.birth.key) else {
+                    return Err(StoreError::ImmutableKeyOccupied { key: plan.birth.key });
+                };
+                absent[..=index].rotate_right(1);
+            }
+        }
+
         let mut planned_generations = BTreeMap::new();
         let mut dependent_keys = Vec::new();
         let mut planned_birth = None;
@@ -13610,6 +13632,50 @@ impl Pool {
         before_unscoped: &mut dyn FnMut(),
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<SharedCheckpointStart> {
+        self.start_shared_checkpoint_impl(entries, len, protected_data, inventory_owns_mirror_predecessor,
+            write_started, before_unscoped, &mut encode, None)
+    }
+
+    #[doc(hidden)]
+    pub fn plan_shared_mapping_birth(&self, selected: RawCanonicalSelection, key: ObjectKey, bytes: &[u8]) -> Option<SharedMappingBirth> {
+        if self.raw_canonical_selection() != Some(selected) || !self.absent_data_has_no_raw_retirement(key) {
+            return None;
+        }
+        let first = self.raw_primary_store().raw_member_next_record()?;
+        Some(SharedMappingBirth { selected, birth: RawDependencyBirth {
+            key, member: self.device_guids[0], topology: self.placement_epoch,
+            payload_sequence: first, receipt_sequence: first.checked_add(1)?,
+            receipt_generation: self.next_placement_receipt_generation, payload_digest: digest32(bytes),
+            payload_checksum: crate::store::checksum64(bytes), payload_len: bytes.len() as u64,
+        } })
+    }
+
+    #[doc(hidden)]
+    pub fn start_shared_mapping_checkpoint(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        write_started: &mut bool, mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        mapping: &SharedMappingBirth,
+    ) -> Result<SharedCheckpointStart> {
+        let Some((key, bytes)) = entries.iter().find(|(key, _)| *key == mapping.birth.key) else {
+            return Err(StoreError::InvalidOptions { reason: "mapping leaf missing from shared checkpoint" });
+        };
+        if self.plan_shared_mapping_birth(mapping.selected, *key, bytes).is_none_or(|now| now.birth != mapping.birth) {
+            return Ok(SharedCheckpointStart::Unchanged);
+        }
+        self.start_shared_checkpoint_impl(entries, len, protected_data, false, write_started, &mut || {}, &mut encode, Some(mapping))
+    }
+
+    fn start_shared_checkpoint_impl(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        inventory_owns_mirror_predecessor: bool,
+        write_started: &mut bool,
+        before_unscoped: &mut dyn FnMut(),
+        encode: &mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        mapping: Option<&SharedMappingBirth>,
+    ) -> Result<SharedCheckpointStart> {
         self.ensure_writable("start shared checkpoint")?;
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
@@ -13692,8 +13758,8 @@ impl Pool {
         let inventory_owns_mirror_predecessor = mirror && inventory_owns_mirror_predecessor
             && root.predecessor.as_ref().is_some_and(|receipt| receipt.epoch == self.placement_epoch);
         let mut attempt = SharedCheckpoint {
-            root, inventory_owns_mirror_predecessor,
-            encode: &mut encode, write_started, before_unscoped,
+            root, mapping, inventory_owns_mirror_predecessor,
+            encode, write_started, before_unscoped,
         };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
@@ -13701,6 +13767,17 @@ impl Pool {
             let shared = batch.shared_root.ok_or(StoreError::InvalidOptions {
                 reason: "shared checkpoint did not prepare a root",
             })?;
+            if let Some(mapping) = mapping {
+                let birth = mapping.birth;
+                let observed = self.raw_receipt_identity_at(birth.key).map(|pair| pair.stable_coordinates());
+                if observed != Some((birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence))
+                    || !batch.placements.iter().any(|(receipt, checksum)| receipt.object_key == birth.key
+                        && receipt.generation == birth.receipt_generation && receipt.payload_digest == birth.payload_digest
+                        && receipt.payload_len == birth.payload_len && *checksum == birth.payload_checksum)
+                {
+                    return Err(StoreError::InvalidOptions { reason: "shared checkpoint did not seal the planned mapping birth" });
+                }
+            }
             self.select_shared_checkpoint(indices, shared, before_unscoped)
         });
         if result.is_err() && *write_started {
