@@ -6908,6 +6908,8 @@ and the mounted root's file stayed readable. Space reclamation is unchanged.
 Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
 local filesystem retirement worker. Verify cold recovery and reusable bytes
 without touching raw placement geometry or mounted refill admission.
+Also own the detached destroy check for an unreadable target feature pointer.
+The serving path may treat unreadable bytes as absent; destroy must not.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
