@@ -1547,6 +1547,14 @@ fixture, not to the minimum size of a writable pool. The same package also
 passed the two-cut emulated NVMe recovery test. The tests do not qualify
 physical power loss or independent failure domains.
 
+The frame, receipt and publication correspondence check for the exact source
+passed. It compared 26 frame comparator cases, four hash traces and five
+verifier traces, and replayed the file-backed receipt Join histories against
+the software and scheduled Kôika paths. The installed CLI separately passed
+both KVM mirror-rebuild cuts: before publishing the replacement and after
+sealing a receipt prefix. Recovery selected the same replacement GUID and
+verified the retained bytes. These runs did not use an FPGA board.
+
 | Evidence | SHA-256 |
 | --- | --- |
 | `bundle/manifest` | `cafa43e6215a21ef33e22c0f92fa47e45fb3b9073fa5be697b8823b826a65276` |
@@ -1554,6 +1562,8 @@ physical power loss or independent failure domains.
 | Receiver `checks.sha256` | `2b0e1cdc50de4b123373835c0f6fb4d6e0d9bd83fa985b286ef781414ef0ae64` |
 | `loop-capacity-sweep/checks.sha256` | `eb678eec57394d55dce231bee1a23ad8dd8fb1e222dbcbc1b8c6467cb6bddd5e` |
 | `recovery/checks.sha256` | `ea945834ccb373f0b95371888ce9be538cbfeeec713953f8a27fda4c769d5235` |
+| `correspondence/checks.sha256` | `878d2a3dd3db7569e9f479f691145f9176cdaffeab637b15669019d46846c06b` |
+| `mirror-rebuild/checks.sha256` | `5103717fd3671f85f8c8f46e6c5be4a2be3d172d5a0508cb5e92ca1144c2d641` |
 
 The bundle and verifier are on the VM102 QA archive volume described above,
 under `exact-candidate-8152fcb.j99uoP`. No QA private key is in the archive.
