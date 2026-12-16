@@ -29606,13 +29606,6 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — foreground redesign, physical trim import custody on a loop member.**
-Use a disposable singleton and the existing retained import descriptor to
-check that a fresh writer refuses after requester death while the separate
-worker is poised to issue real physical discard. Verify exact terminal
-release and range readback. This is a carrier experiment, not a change to
-mounted trim, the raw allocator or cluster admission.
-
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
@@ -29711,6 +29704,16 @@ verified the live file, guard, and retained snapshot after cold reopen.
 The wrapper and helper are not part of the product. This checks a local
 file backend with a cooperating opener, not block discard, cancellation,
 or fencing of an already-issued request across process or host failure.
+
+**Tested — retain the import through delegated loop-device discard.**
+The [Linux custody test](../validation/physical-trim-custody/README.md)
+kills the requester after a separate worker inherits the import record.
+A replacement writer refuses until that worker finishes. The discard
+zeros and releases exactly 64 KiB, with both neighbors intact. The
+unguarded control admits a replacement writer before the worker exits
+and does not issue discard. This verifies import custody, not selection
+of a safe range, loss of a worker during an issued request, or mounted
+trim. Product runtime is unchanged.
 
 On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
 `7.0.0-44-generic`, a separate shutdown check did not reproduce the
