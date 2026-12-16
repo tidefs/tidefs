@@ -607,6 +607,12 @@ impl<'a> Request<'a> {
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
                 let _signalled = se.signal_abort(target);
+                #[cfg(target_os = "linux")]
+                if _signalled && matches!(&self.ch, RequestSender::Host(_))
+                    && se.filesystem.interrupt_parked_file_sync(target)
+                {
+                    return Ok(None);
+                }
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
                 if se.test_interrupt_fsync && _signalled {
                     return Ok(None);
@@ -769,10 +775,15 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::FSync(x) => {
-                #[cfg(not(all(target_os = "linux", feature = "test-receive-gate")))]
+                #[cfg(not(target_os = "linux"))]
                 let reply = self.reply();
-                #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
-                let reply = if se.test_interrupt_fsync {
+                #[cfg(target_os = "linux")]
+                let reply = if matches!(&self.ch, RequestSender::Host(_)) && (se.filesystem.can_park_file_sync() || {
+                    #[cfg(feature = "test-receive-gate")]
+                    { se.test_interrupt_fsync }
+                    #[cfg(not(feature = "test-receive-gate"))]
+                    { false }
+                }) {
                     let unique = self.unique();
                     self.attach_abort(se.register_abort(unique));
                     Reply::new(

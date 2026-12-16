@@ -2038,6 +2038,19 @@ pub trait VfsEngine {}
 
 // ── StatFs convenience ────────────────────────────────────────────────────
 
+/// Result of starting an optional native file sync.
+#[doc(hidden)]
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeFileSyncStart {
+    /// No engine work started. Use the existing synchronous path.
+    Unsupported,
+    /// The caller can settle its dirty boundary.
+    Complete,
+    /// The engine owns an unpublished result.
+    Posted,
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -2049,6 +2062,16 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// This is an auxiliary VFS/statfs operation rather than a per-dataset
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
+
+    /// If this native local engine supports parking a file sync, start it
+    /// through exact handle validation. A completed result includes the
+    /// same final durability barrier as the synchronous engine path.
+    #[doc(hidden)]
+    fn start_native_file_sync(
+        &self, _file: &EngineFileHandle, _datasync: bool, _ctx: &RequestCtx,
+    ) -> Result<NativeFileSyncStart, Errno> {
+        Ok(NativeFileSyncStart::Unsupported)
+    }
 
     /// Handle an imported-pool admin request owned by this live engine.
     ///
