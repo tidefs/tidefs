@@ -1734,6 +1734,16 @@ accounted for. If the two references cannot account for older allocated births,
 retain ownership for those births at publication; a raw key alone does not
 identify the dataset or the object's incarnation.
 
+The private port at `89a3f7e7d8` also reopened a selected one-object plan
+after the deletion barrier but before cursor publication. It advanced the
+cursor without another deletion and kept the retired root and sibling
+object readable. A still-present subject must match both indexed record
+sequences and the observed receipt. Rewriting identical receipt bytes into
+a new record, or appending identical payload bytes without a new receipt,
+refused without appending retirement records. The test supplies the subject
+directly; it does not prove that the filesystem can discover and authorize
+it, or that a writer can sync more data after destroy.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
