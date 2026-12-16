@@ -6826,6 +6826,9 @@ impl PoolDatasetOwner {
     /// On failure the same fence forces recovery through a fresh reopen instead
     /// of giving the destructor an unreportable second publication attempt.
     pub fn close_mounted(&mut self) -> Result<()> {
+        // A stopped receiver must not start another commit over its parked one.
+        #[cfg(target_os = "linux")]
+        self.store.abandon_posted_filesystem_checkpoint();
         let result = self.close_selected_filesystem(self.idle_reclaim);
         // The worker has separate custody through termination. Do not retain
         // the idle client's import description across the export admission.
@@ -20923,6 +20926,10 @@ impl PoolDatasetOwner {
     pub(crate) fn ensure_mounted_fence(&self, operation: &'static str) -> Result<()> {
         if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
+        }
+        #[cfg(target_os = "linux")]
+        if self.store.filesystem_checkpoint_in_flight() {
+            return Err(tidefs_pool_runtime::PoolRuntimeError::PublicationInFlight.into());
         }
         if self.filesystem.replicated_repair_retry_only
             && operation != "repair mounted pool replica"
