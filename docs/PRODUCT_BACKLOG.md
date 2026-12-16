@@ -36677,6 +36677,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, clustered native recovery on the QA-signed host bundle.**
+Repeat the mounted native VFS and native block correctness histories from
+`d265928c6`, the exact runtime used for the host, guest and clustered
+handoff runs. Check lost replies, minority refusal, recall and the exact
+handoff to the host userspace carriers. This does not claim standalone
+ublk cold read, broader clustered native semantics or performance.
+
 Eight clustered rows passed on the same QA-signed `d265928c6` bundle as
 the local host and guest runs. Each lane reinstalled it into an empty,
 disconnected Nix store before setup.
