@@ -1998,7 +1998,7 @@ fn prepare_mount(
             }.map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
-                if let Some(owner) = import_owner {
+                if let Some(owner) = import_owner.as_deref_mut() {
                     owner.activate_admitted_labels()
                         .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
                 }
@@ -2010,6 +2010,21 @@ fn prepare_mount(
         }
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
+        #[cfg(target_os = "linux")]
+        if mount && !effective_mode.read_only {
+            if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_SELECTOR") {
+                if !admitted || writable_block_sibling || selected_dataset_path != "root" {
+                    return Err("host prepared selector requires an ordinary local raw root mount".into());
+                }
+                let import = import_owner.as_deref().expect("admitted import owner")
+                    .retain_member_io().map_err(|error| format!("retain mounted import for host selector: {error}"))?;
+                lfs.pool_runtime_mut("configure host prepared selector")
+                    .map_err(|error| error.to_string())?.pool_mut()
+                    .configure_host_selector(directory.into(), import)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+
 
         let catalog_read_only = lfs
             .mounted_access_readonly()
