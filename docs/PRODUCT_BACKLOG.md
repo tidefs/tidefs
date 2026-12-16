@@ -15990,22 +15990,24 @@ to an absent name and sync. It does not fall back to FUSE or open local members.
 FUSE remains the default. Directory iteration, general mutation and mmap are
 not supported by this slice.
 
-Guest b851 built `51bd2f7cc` from a locked archive in private, offline
-build namespaces. On Linux 7.3.8 the native mount acknowledged one rename,
-kept the original inode readable across cuts, drained, and handed back to a
-FUSE successor. In two separate stop runs, the controller died before
-receiving the protected rename reply, or the kernel refused publication of
-an already staged ticket after explicit stop. Both kept the old mount
-attached but refused stale observations and a second writer. The minority
-run refused warm names, held read and stat, and both syncs with one voter
-alive; restoring quorum restored the original descriptor. All four rows
-verified exactly one rename on all three reopened members. Evidence
-manifests for handback, wire loss, minority and staged stop:
+Guest b851 built `275d916a6595d0e0d92b6ea52435f095a2af0eea` from a locked
+archive (tree `38b386836354e3060feb8df8a1d47bb6a26acc0b`) in private,
+offline build namespaces. All four Linux 7.3.8 VM rows used runtime manifest
+`5633f7fb100b569f09ef6911f6cb9a4d17397fe0b120a33a22e715719f9d4c57`
+and each cold-reopened member contained one committed rename at index 3.
 
-- `d15b33df0b37cebaf2621234dd6064646a76a8fb3d396c1de93a62fd71589cec`
-- `fe671cb5e1b589fdbfea6cf08d4e382d34918e3bdf7345e76b0e109205cb095d`
-- `488f822c5f2ff05d35504a64f828a7eda0b96bb2a69ccd03ff073965cdfbe550`
-- `a9e16100263c13fdd1e197e7262ccb24e70dd7c33716c548a98ddedd895b63c8`
+| VM row | Verified outcome | Evidence manifest SHA-256 |
+| --- | --- | --- |
+| Handback | The original descriptor kept its exact inode and bytes across voter cuts. A clean kernel drain and committed return admitted a FUSE successor. | `70107c7a88f75cf937dbafb7994e43c882a4b615daf127fa89a40a5644fb13a5` |
+| Controller loss | A protected rename reply held until after the transport died did not reach Linux. The attached old mount refused stale observations, and a distinct writer was refused. | `9c031232f5a22d5f6c649c6015c5fbbc3837086ec78a3af003786914648f9c14` |
+| Minority | Warm names, held read and stat, and both syncs failed with only one voter alive. The same descriptor worked after quorum returned. | `e1a997ae73efefe4db69f002c1d578d7b252d96ab2b05fb95dd870c77e44a46e` |
+| Staged stop | After the real rename reply entered the kernel, STOP refused publication of that ticket. The old mount and a distinct writer were refused. | `618f06c594ec103d13577081a9e5ab6dc91a8f764112500ef32db2073b4f55a0` |
+
+The slice landed by fast-forward at `f93251aec`. The tested and landed trees
+have identical runtime sources, build inputs and clustered-filesystem test
+fixtures. The intervening upstream changes were documentation and unrelated
+owner-cache validation scripts. This is not a package receipt for the exact
+landed tree.
 
 Still open: held directory cursors, recall and verified settlement with
 an unresolved edit, fenced re-admission, and the full M5 operations and
