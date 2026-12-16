@@ -21997,11 +21997,12 @@ loss retains the import claim. The [read-byte comparison](../validation/performa
 removed two metadata calls on a cache hit but still had to verify the whole
 128 KiB chunk. The [write-and-export comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-smaller-chunks-through-export)
 found that 4 KiB chunks increase replacement writes by 47% in this workload.
-The [selected raw body trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-a-4-kib-unit-inside-one-selected-128-kib-body)
-verified a small unit inside a larger placement. Count its mapping lookups
-and cut the three body ranges to the two-range hit budget before mounted
-qualification. Chunk defaults stay unchanged. General routing, fair admission,
-overlapping mutation, and production performance qualification remain open.
+The [cached raw mapping trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-cached-unit-hits-from-mapping-misses)
+met the two-range verified hit budget in a raw Pool. A miss read eight
+ranges. Qualify the mapping through the mounted writer and read path,
+including replay and relocation. Chunk defaults stay unchanged. General
+routing, fair admission, overlapping mutation, and production performance
+qualification remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

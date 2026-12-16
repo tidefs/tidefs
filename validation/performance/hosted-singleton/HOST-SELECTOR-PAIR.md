@@ -737,6 +737,44 @@ including lookup, power-loss recovery, or write, reclaim and scrub cost.
 | Two Linux tests and worker trace checks | `bd194294d0053f65b28ce8ba0f0bd33ed3a4d0051451900a15c625a1594923a9` |
 | Rocq compile and kernel check | `c04113218e61621e6ae288bbc2211491308d8d99c572c277b4f50e50d1801713` |
 
+#### Separate cached unit hits from mapping misses
+
+On a verified mapping hit, the shared READ worker fetched the exact
+96-byte raw header and the 4 KiB unit. The owner did no other member
+reads. This met the two-range, 6 KiB hit budget on the disposable raw
+Pool. A miss added six owner reads: the three selector copies, the root
+receipt, and two ranges for the mapping frame.
+
+| State | Owner ranges / bytes | Worker ranges / bytes | Total ranges / bytes |
+| --- | ---: | ---: | ---: |
+| Verified mapping hit | 0 / 0 | 2 / 4,192 | 2 / 4,192 |
+| Mapping miss | 6 / 2,565 | 2 / 4,192 | 8 / 6,757 |
+
+The Pool retains one verified mapping in memory. Every read still pins
+the live raw placement and compares the exact root, body and receipt
+locations and births. A reopened owner starts without a mapping. Linux
+checks covered same-key replacement, a new selected root, and relocation
+that preserved record births. Moving the root forced revalidation. Moving
+the body made the old mapping unusable, and the whole object was still
+readable through the strict path. The experiment does not yet update the
+mapping when the body moves.
+
+The two-range read checks the requested unit and header. It can return good
+bytes after damage to a sibling, the body footer or trailer, or an already
+verified mapping on disk. A fresh lookup could not establish a mapping
+from the damaged root. The full-envelope control refused footer and
+trailer damage, as did the whole-body reader. Publication still verifies
+the complete body. These are raw Pool checks, not mounted results or a
+change to scrub. The mounted writer, replay, and read path must still
+qualify the layout and its allocation and write costs.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `a163b0ba0262b1c0c32e8401d622fa75f3c2eb85` |
+| Linux fixture | `358e29569fdecf63602683ffff59650842f62828` |
+| Three Linux tests and owner/worker trace checks | `73e52c0164c6b820f2e6599dc12e412ca766e773e6b6893010343e52ee327b7e` |
+| Rocq compile and kernel check | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
