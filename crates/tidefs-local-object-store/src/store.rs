@@ -9247,6 +9247,26 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    // The Rust fdatasync path can bypass libc interposition. Keep this
+    // private hold just before the real syscall, inside the owner circuit.
+    #[cfg(target_os = "linux")]
+    fn hold_prepared_mapping_barrier(&self) -> Result<()> {
+        let Some(dir) = std::env::var_os("TIDEFS_EXPERIMENT_HOLD_MAPPING_BARRIER").map(PathBuf::from) else { return Ok(()); };
+        if !dir.join("prefix-arm").is_file() { return Ok(()); }
+        let reached = dir.join("prefix-held");
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&reached)
+            .map_err(|source| io_error("mark prepared barrier hold", &reached, source))?;
+        let release = dir.join("prefix-release");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !release.is_file() {
+            if std::time::Instant::now() >= deadline {
+                return Err(io_error("release prepared barrier hold", &release, io::ErrorKind::TimedOut.into()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     /// Name the exact staged receipt in its disjoint sector before the
     /// bounded prepare barrier. The new sector cannot select over either
     /// live copy. A matching token survives only successful prepare I/O.
@@ -9264,6 +9284,8 @@ impl LocalObjectStore {
             self.flush_prepublication_append_bytes(once)?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_tail_verification_deferred = false;
+            #[cfg(target_os = "linux")]
+            self.hold_prepared_mapping_barrier()?;
             once.sync_data(&self.current_file).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
