@@ -274,6 +274,21 @@ pub struct GovernorPartitionPressureState {
     pub shared_unused_bytes: u64,
 }
 
+/// Single observation of mounted data-cache charges, without waiting for admission.
+#[derive(Debug)]
+pub struct MountedReadCacheCharges {
+    /// Total charged to the data cache.
+    pub used: u64,
+    /// Pool data-cache cap.
+    pub limit: u64,
+    /// Protected dataset limit.
+    pub dataset_limit: u64,
+    /// Host RAM admission state.
+    pub host_admission: &'static str,
+    /// Positive charge rows sorted by dataset identity.
+    pub datasets: Vec<GovernorPartitionPressureState>,
+}
+
 /// Read-only usage and pressure snapshot for one budget partition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernorPartitionUsageState {
@@ -991,7 +1006,10 @@ impl Governor {
     /// Whether this mounted governor holds a host reservation or bypasses it.
     #[must_use]
     pub fn mounted_read_cache_host_status(&self) -> &'static str {
-        let inner = self.inner.lock().unwrap();
+        Self::mounted_read_cache_host_status_locked(&self.inner.lock().unwrap())
+    }
+
+    fn mounted_read_cache_host_status_locked(inner: &GovernorInner) -> &'static str {
         if inner.config.total_budget_bytes == 0 {
             return "bypassed";
         }
@@ -1506,14 +1524,37 @@ impl Governor {
         &self,
         category: BudgetCategory,
     ) -> Vec<GovernorPartitionPressureState> {
-        let inner = self.inner.lock().unwrap();
+        Self::partition_pressure_states_locked(&self.inner.lock().unwrap(), category)
+    }
+
+    /// Try the mounted read-cache ledger once. None is not a zero charge.
+    #[must_use]
+    pub fn try_mounted_read_cache_charges(&self) -> Option<MountedReadCacheCharges> {
+        let inner = self.inner.try_lock().ok()?;
+        let category = BudgetCategory::DataCache;
+        let idx = Self::category_index(category);
+        let datasets = Self::partition_pressure_states_locked(&inner, category);
+        let used = datasets.iter().map(|row| row.used).sum();
+        Some(MountedReadCacheCharges {
+            used,
+            limit: inner.category_configs[idx].cap,
+            dataset_limit: Self::partition_protected_limit_locked(&inner, idx),
+            host_admission: Self::mounted_read_cache_host_status_locked(&inner),
+            datasets,
+        })
+    }
+
+    fn partition_pressure_states_locked(
+        inner: &GovernorInner,
+        category: BudgetCategory,
+    ) -> Vec<GovernorPartitionPressureState> {
         let idx = Self::category_index(category);
         let mut states = inner
             .partitions
             .iter()
             .filter(|(_, state)| state.categories[idx].used > 0)
             .map(|(&partition, _)| {
-                Self::partition_pressure_state_for_locked(&inner, partition, idx, category)
+                Self::partition_pressure_state_for_locked(inner, partition, idx, category)
             })
             .collect::<Vec<_>>();
         states.sort_by(|left, right| left.partition.as_bytes().cmp(right.partition.as_bytes()));
@@ -2355,6 +2396,18 @@ impl fmt::Debug for Governor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mounted_read_cache_charges_do_not_wait_for_the_ledger() {
+        let governor = Governor::mounted_read_cache_with_limit(32 << 20);
+        let held = governor.inner.lock().unwrap();
+        assert!(governor.try_mounted_read_cache_charges().is_none());
+        drop(held);
+        let charges = governor.try_mounted_read_cache_charges().unwrap();
+        assert_eq!(charges.used, 0);
+        assert_eq!(charges.limit, governor.category_cap(BudgetCategory::DataCache));
+        assert!(charges.datasets.is_empty());
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
     use tidefs_background_scheduler::{BackgroundScheduler, ServiceBudget, ServicePriority};

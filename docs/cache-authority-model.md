@@ -1560,6 +1560,32 @@ come from the governor and remain separate. Zero retained bytes with a
 complete sample means the cache is empty; check
 `mounted_cache_host_admission` to see whether it can retain data.
 
+### Read mounted cache stats without a Pool data turn
+
+Full `pool status` needs the data owner for statfs, capacity, and other
+projections. A held data turn can therefore refuse a request even when
+cache stats are available. For `pool status POOL --cache-only --json`,
+use the same named live-owner route and identity checks, but skip the
+full status path. Do not query devices, topology, or the data owner.
+
+Try the carrier registry once. Sample each mounted read cache without
+waiting and include the captured retirement tally. Release the registry
+before taking a single nonblocking governor snapshot. Read-cache
+activity and governor charges are separate observations. A busy registry
+or governor returns `owner_busy`; a missing mount or retirement sample
+leaves the activity, residency, and history totals null. No stale or
+partial sum takes their place. A standalone block owner does not have
+this mounted read-cache surface. Leave the existing full status path
+and the foreground data path unchanged.
+
+Test the distinction by holding the data turn, the cache lock, and the
+registry in turn. On disposable writable mounts, compare availability
+and latency against the full query under the same concurrent read and
+scan load. Reject the projection if it needs the data turn, hides lost
+coverage, or disagrees with full status at quiescence. Measure CLI
+latency separately from the lock boundary; do not infer foreground
+read gains from this status change.
+
 ### Show the coverage of the Pool GETATTR sample
 
 `pool status --json` reports `mounted_inode_cache.getattr_sampling`

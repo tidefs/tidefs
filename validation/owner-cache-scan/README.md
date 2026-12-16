@@ -190,6 +190,46 @@ read-cache sampler.
 | Other Pool | Other | 87 / 34 / 2 | 247 / 687 ms |
 
 
+### Compare cache-only and full Pool status
+
+Use `tidefsctl pool status POOL --cache-only --json` when you need the
+mounted read cache without querying Pool capacity, topology, or inode
+stats. If a mount or its retirement tally is missing, use the coverage
+fields to distinguish unavailable activity from zero activity. The
+query includes governor charges but does not break out buffered
+manifest bytes. See the [cache status contract](../../docs/cache-authority-model.md#read-mounted-cache-stats-without-a-pool-data-turn).
+
+Add `--compare-status --rounds 3` to `simultaneous.py` to alternate
+full and cache-only calls against the same running owner. After each
+trial, the fixture checks that the two queries agree on the sampled
+read-cache activity, charge, and residency fields while readers are
+idle. One mounted run on Linux `7.0.0-44-generic` checked 30,861 warm
+reads, 6,858 scan reads, and 2,413 files after read-only reimport. The
+warm Pool kept the same charge with no fills or evictions during the
+measured reads.
+
+The table counts status calls that overlapped the readers. The elapsed
+time includes starting and running the CLI. The calls alternate rather
+than sampling the same instant, and this run does not establish a
+latency bound. The cache-only query still returns incomplete samples
+when a cache table is busy.
+
+| Scan placement | Pool queried | Query | Complete / busy / incomplete | CLI median / p95 |
+| --- | --- | --- | ---: | ---: |
+| No scan | Warm | full | 20 / 2 / 1 | 217 / 522 ms |
+| No scan | Warm | cache-only | 21 / 0 / 2 | 182 / 540 ms |
+| No scan | Other | full | 21 / 0 / 0 | 261 / 694 ms |
+| No scan | Other | cache-only | 22 / 0 / 0 | 225 / 706 ms |
+| Same Pool | Warm | full | 24 / 5 / 1 | 339 / 860 ms |
+| Same Pool | Warm | cache-only | 26 / 0 / 4 | 299 / 975 ms |
+| Same Pool | Other | full | 26 / 3 / 0 | 222 / 659 ms |
+| Same Pool | Other | cache-only | 28 / 0 / 0 | 241 / 818 ms |
+| Other Pool | Warm | full | 26 / 0 / 2 | 203 / 331 ms |
+| Other Pool | Warm | cache-only | 28 / 0 / 1 | 135 / 400 ms |
+| Other Pool | Other | full | 17 / 9 / 0 | 163 / 371 ms |
+| Other Pool | Other | cache-only | 28 / 0 / 0 | 125 / 402 ms |
+
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`

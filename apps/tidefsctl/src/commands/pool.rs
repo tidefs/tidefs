@@ -164,6 +164,9 @@ pub enum PoolCommand {
         /// Scan the canonical free suffix for abandoned writes and calculate takeover space.
         #[arg(long, requires = "canonical_member")]
         check_append_space: bool,
+        /// Sample mounted read-cache stats without querying full Pool status
+        #[arg(long, requires_all = ["pool_name", "json"], conflicts_with = "devices")]
+        cache_only: bool,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -569,6 +572,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             minimum_generation,
             expected_root_digest,
             check_append_space,
+            cache_only,
             json,
         } => {
             let Some(pool_name) = pool_name else {
@@ -580,6 +584,12 @@ pub fn handle_pool(cmd: PoolCommand) {
                 );
                 return;
             };
+            if cache_only {
+                super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                    "pool", "status", &pool_name, json,
+                    LivePoolAdminArgs([("cache_only".into(), LivePoolAdminArg::Bool(true))].into()),
+                );
+            }
             if let Some(member) = canonical_member {
                 if let Err(e) = canonical_status(
                     &pool_name,

@@ -1222,6 +1222,11 @@ fn parse_identified_status_reply(
     if !reply_confirms_pool(&value, route) {
         return Err(malformed("live status reply did not confirm the requested Pool name and UUID"));
     }
+    if matches!(route.args.0.get("cache_only"), Some(LivePoolAdminArg::Bool(true)))
+        && value.get("cache_only").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return Err(malformed("live owner did not return the requested cache-only report"));
+    }
     Ok(value)
 }
 

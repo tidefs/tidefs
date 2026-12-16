@@ -2395,3 +2395,31 @@ Qed.
 
 Print Assumptions handoff_removes_no_extra_bytes.
 Print Assumptions handoff_keeps_fills_until_old_entries_drain.
+
+(* Accounted bytes and mount activity come from different samples.
+   Availability of the data owner is not a cache-projection input. *)
+Definition cache_only_sample registry ledger retired mounts : option (nat * option nat) :=
+  match registry, ledger with
+  | true, Some charged =>
+      Some (charged, if retired && forallb fst mounts
+                     then Some (fold_right (fun m hits => snd m + hits) 0 mounts)
+                     else None)
+  | _, _ => None
+  end.
+
+Theorem cache_only_missing_registry_or_ledger_refuses registry ledger retired mounts :
+  registry = false \/ ledger = None -> cache_only_sample registry ledger retired mounts = None.
+Proof. intros [Absent | Absent]; rewrite Absent; [reflexivity | destruct registry; reflexivity]. Qed.
+
+Theorem cache_only_reports_no_partial_mount_total ledger retired mounts :
+  retired = false \/ In (false, 0) mounts ->
+  cache_only_sample true (Some ledger) retired mounts = Some (ledger, None).
+Proof.
+  intros [-> | Missing]; simpl; [reflexivity |].
+  destruct retired; [|reflexivity].
+  destruct (forallb fst mounts) eqn:Coverage; [|reflexivity].
+  apply forallb_forall with (x := (false, 0)) in Coverage; [discriminate | exact Missing].
+Qed.
+
+Print Assumptions cache_only_missing_registry_or_ledger_refuses.
+Print Assumptions cache_only_reports_no_partial_mount_total.

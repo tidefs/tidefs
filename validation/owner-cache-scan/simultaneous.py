@@ -31,6 +31,7 @@ def check_status(status):
     coverage = cache['sampling']
     assert coverage['sampled_mounts'] + coverage['unavailable_mounts'] == 1, coverage
     if coverage != dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True):
+        assert all(cache[key] is None for key in ('activity', 'residency', 'history')), cache
         return None
     if cache['datasets']:
         [ds] = cache['datasets']
@@ -44,9 +45,12 @@ def check_status(status):
     }
 
 
-def status_probe(pool):
+def status_probe(pool, query):
+    args = [pool.cli, 'pool', 'status', pool.name, '--json']
+    if query == 'cache-only':
+        args.append('--cache-only')
     start = perf_counter_ns()
-    p = sp.run([pool.cli, 'pool', 'status', pool.name, '--json'], env=pool.env,
+    p = sp.run(args, env=pool.env,
                text=True, capture_output=True, timeout=5)
     end = perf_counter_ns()
     status = json.loads(p.stdout)
@@ -54,6 +58,7 @@ def status_probe(pool):
         assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
         result = 'busy'
     else:
+        assert status.get('cache_only', False) == (query == 'cache-only'), status
         result = 'complete' if check_status(status) is not None else 'partial'
     return start, end, result
 
@@ -87,7 +92,7 @@ def latency(reads):
     return dict(p50_ns=median(ns), p95_ns=ns[(95 * len(ns) - 1) // 100])
 
 
-def measure(a, b, mode, hot, cold, trial):
+def measure(a, b, mode, hot, cold, trial, compare_status):
     order = list(range(HOT))
     random.Random(420 + trial).shuffle(order)
     scanner = a if mode == 'same-pool' else b
@@ -109,9 +114,13 @@ def measure(a, b, mode, hot, cold, trial):
     def observe_status():
         start.wait()
         samples = []
+        reverse = bool(trial % 2)
         while not done.is_set():
+            queries = ('cache-only', 'full') if reverse else ('full', 'cache-only')
             for name, pool in (('hot', a), ('peer', b)):
-                samples.append((name, *status_probe(pool)))
+                for query in queries if compare_status else ('full',):
+                    samples.append((name, query, *status_probe(pool, query)))
+            reverse = not reverse
             done.wait(.1)
         return samples
 
@@ -140,12 +149,18 @@ def measure(a, b, mode, hot, cold, trial):
             observations = observer.result()
         after = [check_status(pool.status()) for pool in (a, b)]
         assert all(row is not None for row in after), after
+        if compare_status:
+            for pool, expected in zip((a, b), after):
+                cache_only = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
+                assert cache_only['cache_only'] is True and cache_only['pool_name'] == pool.name, cache_only
+                assert check_status(cache_only) == expected, cache_only
+                assert not any(key in cache_only for key in ('statfs', 'mounted_inode_cache')), cache_only
 
     both = overlap(warm_reads, scan_reads)
     # An interval overlap is measured, not inferred from thread starts.
     assert mode == 'idle' or (len(both) >= HOT and len(overlap(scan_reads, warm_reads)) >= HOT), mode
     for name in ('hot', 'peer'):
-        assert any(row[0] == name and row[3] == 'complete' for row in observations), observations
+        assert any(row[0] == name and row[4] == 'complete' for row in observations), observations
     activity = [{key: new[key] - old[key] for key in COUNTERS} for old, new in zip(before, after)]
     assert all(value >= 0 for row in activity for value in row.values()), activity
     if mode != 'other-pool':
@@ -155,12 +170,12 @@ def measure(a, b, mode, hot, cold, trial):
         warm_overlapping=len(both), scan_overlapping=len(overlap(scan_reads, warm_reads)),
         warm_overlap=latency(both), hot_activity=activity[0], peer_activity=activity[1],
         hot_retained_bytes=after[0]['retained_bytes'], peer_retained_bytes=after[1]['retained_bytes'],
-        status=[dict(pool=name, state=state, ns=end - begin,
+        status=[dict(pool=name, query=query, state=state, ns=end - begin,
             during=bool(overlap([(begin, end)], warm_reads) or overlap([(begin, end)], scan_reads)))
-            for name, begin, end, state in observations])), flush=True)
+            for name, query, begin, end, state in observations])), flush=True)
 
 
-def run(cli, scratch, rounds):
+def run(cli, scratch, rounds, compare_status):
     require_private_runtime()
     configure('two')
     hot = [contents('hot', i) for i in range(HOT)]
@@ -179,7 +194,7 @@ def run(cli, scratch, rounds):
                 a.mount(tag, '--options', 'noatime')
                 b.mount(tag, '--options', 'noatime')
                 try:
-                    measure(a, b, mode, hot, cold, trial)
+                    measure(a, b, mode, hot, cold, trial, compare_status)
                 finally:
                     b.export()
                     a.export()
@@ -201,6 +216,8 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', type=int, choices=range(1, 7), default=6)
+    parser.add_argument('--compare-status', action='store_true',
+                        help='alternate cache-only and full status on each Pool')
     args = parser.parse_args()
     assert __debug__ and sys.platform == 'linux' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.compare_status)
