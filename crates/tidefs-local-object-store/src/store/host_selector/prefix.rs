@@ -20,7 +20,7 @@ const SEALED: SealFlags = SealFlags::WRITE.union(SealFlags::SHRINK).union(SealFl
 
 impl HostSelector {
     pub(in crate::store) fn submit_prefix(&self, member: &File, plan: &PreparedSelectorIo,
-        start: u64, receipt_at: u64, body: &[u8], pair: bool,
+        start: u64, receipt_at: u64, body: &[u8], pair: bool, credit: Option<&File>,
     ) -> io::Result<PendingSeal> {
         if !(RECORD_HEADER_LEN + 1..=max_bytes(pair)).contains(&body.len()) {
             return Err(invalid("prepared prefix length is out of bounds"));
@@ -37,7 +37,13 @@ impl HostSelector {
         frame[SIZE..SIZE + 8].copy_from_slice(&start.to_le_bytes());
         frame[SIZE + 8..SIZE + 16].copy_from_slice(&receipt_at.to_le_bytes());
         frame[SIZE + 16..].copy_from_slice(&(body.len() as u64).to_le_bytes());
-        self.send_request(&frame, &[member.as_fd(), self.import.as_fd(), sealed.as_fd()])
+        if let Some(credit) = credit {
+            self.send_request(super::RESERVED_LANE, &frame, &[member.as_fd(), self.import.as_fd(), sealed.as_fd(), credit.as_fd()])
+        } else if self.has_credits() {
+            Err(invalid("mounted host WRITE prefix lacks its pre-staging credit"))
+        } else {
+            self.send_request("write", &frame, &[member.as_fd(), self.import.as_fd(), sealed.as_fd()])
+        }
     }
 }
 

@@ -8138,6 +8138,7 @@ impl FuseVfsAdapter {
                         self.finish_file_sync_dirty(dirty, datasync, Err(error))
                     }
                 },
+                Ok(NativeFileSyncStart::RetryBeforeStage) => Err(Errno::EAGAIN),
                 result => {
                     let result = result.and_then(|state| match state {
                         NativeFileSyncStart::Complete => Ok(()),
@@ -8145,7 +8146,7 @@ impl FuseVfsAdapter {
                             self.prepare_file_sync_barrier(ctx, &file, &dirty)?;
                             self.engine.lock().map_err(|_| Errno::EINTR)?.fsync(&file, datasync, ctx)
                         }
-                        NativeFileSyncStart::Posted => unreachable!(),
+                        NativeFileSyncStart::Posted | NativeFileSyncStart::RetryBeforeStage => unreachable!(),
                     });
                     self.finish_file_sync_dirty(dirty, datasync, result)
                 }

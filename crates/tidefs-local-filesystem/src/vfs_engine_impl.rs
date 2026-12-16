@@ -9057,7 +9057,13 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         if self.read_only {
             return Ok(NativeFileSyncStart::Complete);
         }
-        let state = self.fs.start_open_file_sync(file.inode_id, datasync).map_err(|error| map_errno(&error))?;
+        let state = match self.fs.start_open_file_sync(file.inode_id, datasync) {
+            Ok(state) => state,
+            Err(FileSystemError::Store(StoreError::HostWriteCapacityRefused)) => {
+                return Ok(NativeFileSyncStart::RetryBeforeStage);
+            }
+            Err(error) => return Err(map_errno(&error)),
+        };
         Ok(match state {
             crate::MountedCommitStart::Complete => NativeFileSyncStart::Complete,
             crate::MountedCommitStart::Posted => NativeFileSyncStart::Posted,

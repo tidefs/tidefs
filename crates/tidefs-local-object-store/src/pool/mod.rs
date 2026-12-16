@@ -13845,6 +13845,24 @@ impl Pool {
         self.plan_shared_mapping_at(first.selected, key, bytes, 1)
     }
 
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn host_write_prefix_credits(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.devices[0].store().host_write_prefix_credits()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn reserve_host_write_prefix(&mut self) -> Result<()> {
+        self.devices[0].store_mut().reserve_host_write_prefix()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn release_host_write_prefix(&mut self) {
+        self.devices[0].store_mut().release_host_write_prefix();
+    }
+
     /// Plan two private leaves against one selected root, without reserving or moving it.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]

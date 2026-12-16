@@ -1398,6 +1398,8 @@ pub struct LocalObjectStore {
     #[cfg(target_os = "linux")]
     host_selector: Option<host_selector::HostSelector>,
     #[cfg(target_os = "linux")]
+    host_write_credit: Option<File>,
+    #[cfg(target_os = "linux")]
     posted_receipt_selection: Option<PostedReceiptSelection>,
     #[cfg(target_os = "linux")]
     posted_mapping_prefix: Option<PostedMappingPrefix>,
@@ -3869,6 +3871,8 @@ impl LocalObjectStore {
             #[cfg(target_os = "linux")]
             host_selector: None,
             #[cfg(target_os = "linux")]
+            host_write_credit: None,
+            #[cfg(target_os = "linux")]
             posted_receipt_selection: None,
             #[cfg(target_os = "linux")]
             posted_mapping_prefix: None,
@@ -4246,6 +4250,8 @@ impl LocalObjectStore {
             prepared_receipt_activation: None,
             #[cfg(target_os = "linux")]
             host_selector: None,
+            #[cfg(target_os = "linux")]
+            host_write_credit: None,
             #[cfg(target_os = "linux")]
             posted_receipt_selection: None,
             #[cfg(target_os = "linux")]
@@ -9335,6 +9341,30 @@ impl LocalObjectStore {
                 && choice.intent().is_none() && choice.receipt().is_some())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_write_prefix_credits(&self) -> bool {
+        self.host_selector.as_ref().is_some_and(|host| host.has_credits())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reserve_host_write_prefix(&mut self) -> Result<()> {
+        let Some(host) = self.host_selector.as_ref().filter(|host| host.has_credits()) else { return Ok(()); };
+        if self.host_write_credit.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "mounted host WRITE credit already in use" });
+        }
+        let file = host.reserve_prefix().map_err(|source| io_error("reserve hosted mapping prefix", &self.root, source))?
+            .ok_or(StoreError::HostWriteCapacityRefused)?;
+        self.host_write_credit = Some(file);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn release_host_write_prefix(&mut self) {
+        // Close only our description reference. Queued or running I/O keeps
+        // the same lock through its own reference, even after owner death.
+        self.host_write_credit = None;
+    }
+
     /// Transfer the exact prepared range; retain the owner's copy for readback.
     #[cfg(target_os = "linux")]
     pub(crate) fn post_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64, pair: bool) -> Result<()> {
@@ -9358,7 +9388,7 @@ impl LocalObjectStore {
                 return Err(invalid());
             }
             let _post = crate::pool::MappingPhase::start(true, "owner_hosted_post_prefix");
-            let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes, pair)
+            let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes, pair, self.host_write_credit.as_ref())
                 .map_err(|source| io_error("submit hosted mapping prefix", &self.root, source))?;
             self.posted_mapping_prefix = Some(PostedMappingPrefix { pending, span, witness, start, first, end });
             Ok(())
@@ -10245,6 +10275,7 @@ impl LocalObjectStore {
         self.abandon_posted_mapping_prefix();
         self.abandon_posted_receipt_selection();
         self.host_selector = None;
+        self.release_host_write_prefix();
     }
 
     fn set_raw_receipt_selection(

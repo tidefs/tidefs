@@ -20346,7 +20346,14 @@ impl PoolDatasetOwner {
         } else { None };
         drop(quote_pair);
         if quiet && (self.filesystem.write_buffers.len() == 1 || other.is_some()) {
-            self.fused_mapping_inode = Some(inode);
+            self.ensure_mutation_allowed("reserve host WRITE before mounted sync")?;
+            let reserve = self.store.pool().host_write_prefix_credits();
+            if !reserve || other.is_some() || (self.store.pool().can_plan_shared_mapping_pair()
+                && self.accepted_mapping_shape(inode)?)
+            {
+                if reserve { self.store.pool_mut().reserve_host_write_prefix()?; }
+                self.fused_mapping_inode = Some(inode);
+            }
         }
         let phase = tidefs_local_object_store::pool::MappingPhase::start(self.fused_mapping_inode.is_some(), "materialize_and_prepare_sync");
         let prepared = if datasync {
@@ -20386,6 +20393,9 @@ impl PoolDatasetOwner {
             self.arm_mutation_reopen_fence();
         }
         self.fused_mappings.clear();
+        if !matches!(result, Ok(MountedCommitStart::Posted)) {
+            self.store.pool_mut().release_host_write_prefix();
+        }
         result
     }
 
@@ -20413,6 +20423,7 @@ impl PoolDatasetOwner {
             Ok(false) => Ok(false),
             terminal => {
                 let sync = self.posted_inode_sync.take().expect("posted inode sync");
+                self.store.pool_mut().release_host_write_prefix();
                 terminal?;
                 self.finish_prepared_inode_sync(sync).map(|()| true)
             }
@@ -20624,6 +20635,7 @@ impl PoolDatasetOwner {
     pub fn abandon_posted_mounted_commit(&mut self) {
         self.posted_inode_sync = None;
         self.store.abandon_posted_filesystem_checkpoint();
+        self.store.pool_mut().release_host_write_prefix();
         if self.posted_mounted_commit.is_some() {
             let _ = self.fail_posted_mounted_commit(FileSystemError::MutationRequiresReopen {
                 operation: "abandon posted mounted commit",

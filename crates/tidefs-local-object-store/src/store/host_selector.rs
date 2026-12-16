@@ -9,7 +9,9 @@ use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
 };
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
+use rustix::fs::{flock, FlockOperation, OFlags};
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -22,6 +24,67 @@ const SIZE: usize = 36 + 2 * LEN;
 const PREFIX: [u8; 4] = *b"TPP1";
 const PREFIX_PAIR: [u8; 4] = *b"TPP2";
 const PREFIX_SIZE: usize = SIZE + 24;
+const WRITE_CREDITS: &str = "write-credits";
+const RESERVED_LANE: &str = "write-prefix";
+// A full pair is the fixed unit: owner prefix and readback, sealed
+// transfer, worker scratch. This prices payload buffers, not process RSS.
+const PREFIX_CREDIT_BYTES: usize = 4 * (crate::pool::MAX_MAPPING_PAIR_PREPARE_BYTES as usize + super::RECORD_HEADER_LEN);
+const MAX_CREDITS: usize = 8;
+
+fn open_credit(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).write(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+        return Err(invalid("host WRITE credit is not a private regular file"));
+    }
+    Ok(file)
+}
+
+fn create_credits(directory: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(value) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION") else { return Ok(None); };
+    let value = value.to_str().ok_or_else(|| invalid("invalid host WRITE limits"))?;
+    let (slots, bytes) = value.split_once(':').ok_or_else(|| invalid("host WRITE limits expect slots:bytes"))?;
+    let slots: usize = slots.parse().map_err(|_| invalid("invalid host WRITE slot limit"))?;
+    let bytes: usize = bytes.parse().map_err(|_| invalid("invalid host WRITE byte limit"))?;
+    if !(1..=MAX_CREDITS).contains(&slots) { return Err(invalid("host WRITE slot limit out of range")); }
+    let count = slots.min(bytes / PREFIX_CREDIT_BYTES);
+    if count == 0 { return Err(invalid("host WRITE limits do not fund one slot")); }
+    let root = directory.join(WRITE_CREDITS);
+    // Never replace these inodes: queued SCM_RIGHTS refer to them by identity.
+    std::fs::create_dir(&root)?;
+    for i in 0..count {
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(root.join(i.to_string()))?;
+    }
+    Ok(Some(root))
+}
+
+fn credit_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths: Vec<_> = std::fs::read_dir(root)?.map(|entry| entry.map(|e| e.path())).collect::<io::Result<_>>()?;
+    paths.sort_unstable();
+    if !(1..=MAX_CREDITS).contains(&paths.len()) { return Err(invalid("invalid host WRITE credit roster")); }
+    for path in &paths { open_credit(path)?; }
+    Ok(paths)
+}
+
+fn verify_credit(credit: &File, paths: &[PathBuf]) -> io::Result<()> {
+    let actual = credit.metadata()?;
+    for path in paths {
+        let probe = open_credit(path)?;
+        let expected = probe.metadata()?;
+        if actual.dev() != expected.dev() || actual.ino() != expected.ino() { continue; }
+        // Independent description must conflict; the passed description must
+        // own the exclusive lock (not a different owner of the same inode).
+        match flock(&probe, FlockOperation::NonBlockingLockExclusive) {
+            Err(rustix::io::Errno::WOULDBLOCK) => {},
+            Err(error) => return Err(error.into()),
+            Ok(()) => return Err(invalid("host WRITE credit was unlocked")),
+        }
+        flock(credit, FlockOperation::NonBlockingLockExclusive)?;
+        return Ok(());
+    }
+    Err(invalid("host WRITE credit was not registered by this service"))
+}
 
 mod prefix;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,6 +94,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) struct HostSelector {
     directory: PathBuf,
     import: File,
+    credits: Option<Vec<PathBuf>>,
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -59,7 +123,27 @@ impl HostSelector {
         if !meta.file_type().is_socket() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
             return Err(invalid("prepared selector service requires a private root socket"));
         }
-        Ok(Self { directory, import })
+        let credits = if std::env::var_os("TIDEFS_EXPERIMENT_HOST_WRITE_RESERVE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            Some(credit_paths(&directory.join(WRITE_CREDITS))?)
+        } else { None };
+        Ok(Self { directory, import, credits })
+    }
+
+    pub(super) fn has_credits(&self) -> bool { self.credits.is_some() }
+
+    pub(super) fn reserve_prefix(&self) -> io::Result<Option<File>> {
+        let Some(paths) = &self.credits else { return Ok(None); };
+        for path in paths {
+            let file = open_credit(path)?;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(Some(file)),
+                Err(rustix::io::Errno::WOULDBLOCK) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn submit(&self, member: &File, plan: &PreparedSelectorIo) -> io::Result<PendingSeal> {
@@ -69,15 +153,15 @@ impl HostSelector {
         frame[20..36].copy_from_slice(&plan.id.device_guid);
         frame[36..36 + LEN].copy_from_slice(&plan.predecessor.encode(plan.id));
         frame[36 + LEN..].copy_from_slice(&plan.next.encode(plan.id));
-        self.send_request(&frame, &[member.as_fd(), self.import.as_fd()])
+        self.send_request("write", &frame, &[member.as_fd(), self.import.as_fd()])
     }
 
-    fn send_request(&self, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<PendingSeal> {
+    fn send_request(&self, lane: &str, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<PendingSeal> {
         let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-        connect(&socket, &SocketAddrUnix::new(self.directory.join("write"))?)?;
+        connect(&socket, &SocketAddrUnix::new(self.directory.join(lane))?)?;
         root_peer(&socket)?;
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         if !control.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(invalid("could not carry the member and import descriptors"));
@@ -154,15 +238,15 @@ enum WriteRequest {
     Prefix(prefix::PrefixRequest),
 }
 
-fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
+fn take_request(socket: &OwnedFd, credits: Option<&[PathBuf]>, reserve_enabled: bool) -> io::Result<(WriteRequest, File, File, Option<File>)> {
     let mut frame = [0; PREFIX_SIZE];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let message = recvmsg(socket, &mut [IoSliceMut::new(&mut frame)], &mut control,
         RecvFlags::CMSG_CLOEXEC)?;
     let pair = frame[..4] == PREFIX_PAIR;
     let prepares = message.bytes == PREFIX_SIZE && (pair || frame[..4] == PREFIX);
-    if !(prepares || message.bytes == SIZE && frame[..4] == HEADER)
+    if (reserve_enabled && prepares != credits.is_some()) || !(prepares || message.bytes == SIZE && frame[..4] == HEADER)
         || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid("malformed prepared selector request"));
     }
@@ -175,6 +259,11 @@ fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
     let body = if prepares {
         Some(File::from(fds.next().ok_or_else(|| invalid("missing sealed checkpoint prefix"))?))
     } else { None };
+    let credit = credits.map(|paths| {
+        let file = File::from(fds.next().ok_or_else(|| invalid("missing host WRITE credit"))?);
+        verify_credit(&file, paths)?;
+        Ok::<_, io::Error>(file)
+    }).transpose()?;
     if fds.next().is_some() {
         return Err(invalid("extra prepared selector descriptors"));
     }
@@ -205,36 +294,48 @@ fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
         Some(body) => WriteRequest::Prefix(prefix::PrefixRequest::decode(plan, &frame[SIZE..], body, pair)?),
         None => WriteRequest::Select(plan),
     };
-    Ok((request, member, import))
+    Ok((request, member, import, credit))
 }
 
-fn serve_request(socket: &OwnedFd) {
+fn serve_request(socket: &OwnedFd, credits: Option<&[PathBuf]>, reserve_enabled: bool) {
     if root_peer(socket).is_err()
         || rustix::net::sockopt::set_socket_timeout(socket, rustix::net::sockopt::Timeout::Recv,
             Some(REQUEST_TIMEOUT)).is_err()
     {
         return;
     }
-    let outcome = take_request(socket).and_then(|(request, mut member, import)| {
+    let outcome = take_request(socket, credits, reserve_enabled).and_then(|(request, mut member, import, credit)| {
         let result = match request {
             WriteRequest::Select(plan) => plan.write_and_seal(&member, Path::new("delegated member"))
                 .map_err(|error| io::Error::other(error.to_string())),
             WriteRequest::Prefix(plan) => plan.write_and_seal(&mut member),
         };
-        drop((member, import));
+        drop((member, import, credit));
         result
     });
     let status = outcome.map_or_else(|err| err.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), |()| 0);
     let _ = send(socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
 }
 
-fn serve(listener: &OwnedFd) -> io::Result<()> {
+fn serve(listener: &OwnedFd, reserved: Option<(&OwnedFd, &[PathBuf])>) -> io::Result<()> {
     loop {
-        let socket = match accept_with(listener, SocketFlags::CLOEXEC) {
+        use rustix::event::{poll, PollFd, PollFlags};
+        let mut fds = [PollFd::new(listener, PollFlags::IN),
+            PollFd::new(reserved.map_or(listener, |(fd, _)| fd), PollFlags::IN)];
+        match poll(&mut fds, None) {
             Err(rustix::io::Errno::INTR) => continue,
+            outcome => { outcome?; }
+        }
+        let (ready, credits) = if fds[0].revents().contains(PollFlags::IN) {
+            (listener, None)
+        } else if let Some((fd, paths)) = reserved {
+            (fd, Some(paths))
+        } else { continue; };
+        let socket = match accept_with(ready, SocketFlags::CLOEXEC) {
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
             outcome => outcome?,
         };
-        serve_request(&socket);
+        serve_request(&socket, credits, reserved.is_some());
     }
 }
 
@@ -244,7 +345,8 @@ fn listen_private(directory: &Path) -> io::Result<OwnedFd> {
 
 pub(super) fn listen_private_lane(directory: &Path, lane: &str) -> io::Result<OwnedFd> {
     private_directory(directory)?;
-    let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let flags = SocketFlags::CLOEXEC | if lane == "read" { SocketFlags::empty() } else { SocketFlags::NONBLOCK };
+    let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
     let path = directory.join(lane);
     bind(&listener, &SocketAddrUnix::new(&path)?)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -269,7 +371,7 @@ pub(super) fn held_test_listener(directory: &Path, requests: usize) -> (std::syn
             // Client has already sent the whole seqpacket. It keeps the
             // nonblocking completion fd until the owner consumes the result.
             let socket = accept_with(&listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).unwrap();
-            serve_request(&socket);
+            serve_request(&socket, None, false);
         }
     });
     (release, worker)
@@ -283,11 +385,17 @@ pub fn run_host_selector(directory: &Path, workers: usize) -> io::Result<()> {
         return Err(invalid("prepared selector service needs root and 1 to 16 workers"));
     }
     let listener = listen_private(directory)?;
+    let reserved = create_credits(directory)?.map(|root| -> io::Result<_> {
+        Ok((listen_private_lane(directory, RESERVED_LANE)?, std::sync::Arc::new(credit_paths(&root)?)))
+    }).transpose()?;
     let mut threads = Vec::with_capacity(workers);
     for id in 0..workers {
         let fd = listener.try_clone()?;
+        let reserve = reserved.as_ref().map(|(fd, paths)| -> io::Result<_> {
+            Ok((fd.try_clone()?, std::sync::Arc::clone(paths)))
+        }).transpose()?;
         threads.push(std::thread::Builder::new().name(format!("tidefs-write-{id}"))
-            .spawn(move || serve(&fd))?);
+            .spawn(move || serve(&fd, reserve.as_ref().map(|(fd, paths)| (fd, paths.as_slice()))))?);
     }
     for thread in threads {
         thread.join().map_err(|_| io::Error::other("prepared selector worker panicked"))??;

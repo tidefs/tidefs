@@ -2043,6 +2043,8 @@ pub trait VfsEngine {}
 #[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeFileSyncStart {
+    /// Capacity refused before staging; leave the accepted dirty state alone.
+    RetryBeforeStage,
     /// No engine work started. Use the existing synchronous path.
     Unsupported,
     /// The caller can settle its dirty boundary.

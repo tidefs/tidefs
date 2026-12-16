@@ -111,6 +111,8 @@ pub enum StoreError {
         reason: &'static str,
     },
     NoSpace,
+    /// A private host WRITE credit was unavailable before staging.
+    HostWriteCapacityRefused,
     /// I/O scheduler refused an operation — the class token bucket was depleted.
     PressureRefused {
         class: IoClass,
@@ -175,6 +177,7 @@ impl fmt::Display for StoreError {
                 write!(f, "invalid compaction rewrite: {reason}")
             }
             Self::NoSpace => write!(f, "no space left on device"),
+            Self::HostWriteCapacityRefused => write!(f, "host WRITE capacity is full before mounted staging"),
             Self::PressureRefused { class } => write!(
                 f, "I/O scheduler refused {} operation: token bucket depleted", class.label()
             ),
