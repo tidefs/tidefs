@@ -24603,6 +24603,8 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn mounted_mirror_retains_exact_tables_but_publishes_changes() {
+        use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName};
+
         let root = tempfile::tempdir().unwrap();
         let members = ["member-a.img", "member-b.img"].map(|name| {
             let path = root.path().join(name);
@@ -24631,11 +24633,18 @@ mod orphan_index_integration_tests {
         fs.create_file("/before", 0o644).unwrap();
         fs.sync_all().unwrap();
         let first = read(&fs, quota);
-        let flags = read(&fs, features);
+        assert!(fs.store.pool().has_complete_raw_protection_mirror());
+        assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, features)
+            .unwrap().is_none(), "ordinary sync must not create a feature pointer");
+        let acl = FeatureName::from_str("org.tidefs:posix_acl").unwrap();
+        let mut flags = FeatureFlags::new();
+        flags.enable_feature(acl.clone(), FeatureClass::Compat).unwrap();
+        fs.replace_live_feature_flags(flags).unwrap();
+        let first_features = read(&fs, features);
         fs.rename("/before", "/after", false).unwrap();
         fs.sync_all().unwrap();
         assert_eq!(read(&fs, quota), first);
-        assert_eq!(read(&fs, features), flags);
+        assert_eq!(read(&fs, features), first_features);
 
         let limit = quota::QuotaConfig { hard_limit_bytes: 4096, ..Default::default() };
         fs.filesystem.state.quota_table.set_quota(ROOT_INODE_ID, limit);
@@ -24644,12 +24653,23 @@ mod orphan_index_integration_tests {
         let updated = read(&fs, quota);
         assert!(updated.1.generation > first.1.generation);
         assert_ne!(updated.0, first.0);
+        assert_eq!(read(&fs, features), first_features);
+
+        let xattr = FeatureName::from_str("org.tidefs:xattr_support").unwrap();
+        let mut flags = FeatureFlags::new();
+        flags.enable_feature(xattr.clone(), FeatureClass::Compat).unwrap();
+        fs.replace_live_feature_flags(flags).unwrap();
+        let updated_features = read(&fs, features);
+        assert!(updated_features.1.generation > first_features.1.generation);
+        assert_ne!(updated_features.0, first_features.0);
         fs.close_mounted().unwrap();
         drop(fs);
 
         let fs = open(RecoveryPolicy::ReadOnly);
         assert_eq!(read(&fs, quota), updated);
-        assert_eq!(read(&fs, features), flags);
+        assert_eq!(read(&fs, features), updated_features);
+        assert!(fs.feature_flags().is_enabled(&xattr));
+        assert!(!fs.feature_flags().is_enabled(&acl));
         assert_eq!(fs.filesystem.state.quota_table.get(ROOT_INODE_ID).unwrap().config, limit);
         assert!(fs.stat("/before").is_err());
         assert!(fs.stat("/after").is_ok());
