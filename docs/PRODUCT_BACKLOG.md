@@ -64340,12 +64340,26 @@ Guest manifests (SHA-256): wide
 in-budget `ab965fa9c63dac7342925fa4147a8e1ad0df9a0694f21cf2f36705ef182a49b3`,
 read error `033a9129e43f2fead3209e343ef25d7d36864dadcd3a9466b905ea39e4e8122a`.
 
-**Taken — session three, bounded native read-only after wide ublk recovery.**
-Test whether a quiesced ordinary singleton owner can select an existing
-verified inventory without changing the selected receipt, root, volume
-bytes, or next birth. Use the same failed carrier fixture. Do not expand
-the native scan, compact on every detach, or grant native write custody.
-This does not take native serial-write activation or mirror retirement.
+**Delivered — bounded native read-only after wide ublk recovery.**
+`block prepare-native-readonly` selects a retaining inventory for the
+cleanly exported ordinary singleton without expanding the native serial
+limit or changing ordinary detach. The Linux 7.3.8 KVM fixture verified
+both clean and post-cut handoff: the selected inventory was 175,520 bytes,
+and native read-only returned all 2,048 blocks (including holes) without
+changing the member image. A live owner refused preparation. An injected
+lower write failure on the first or second selector withheld clean export;
+ordinary ublk recovered all 2,048 blocks in both cases. The fixture
+observed the old selection after the first failure and a split after the
+second, with byte-identical receipt selectors. After the ordinary owner
+settled the split, native accepted the inventory. No native write custody
+or physical power-loss qualification is implied.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Wide handoff and selector failures | `e90bc112490e8ba6d40f87f93a8e777d01a731e30af181105a214287fd9fb0d6` |
+| In-budget read and live damage control | `c7a8e8ecb617a9ca7a1e0d540a902b0a2ee6071045d64f48532a74474749d3c6` |
+| In-budget lower read error control | `5d3a5e7b5ad699a4369b3b35d2182f2b0c4d63a72efa23ae34bac8873cba314a` |
+| Rocq handoff model check | `1eaf0ff6e98711af794f80e4f3095934128161c8f86b118dbc0ae46a3812ad20` |
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire

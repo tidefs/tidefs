@@ -185,6 +185,17 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
                 *) indexed-cost "$command" /dev/ublkb0;;
             esac
         done
+        if [ "$mode" = ordinary-native-serial-over-budget-seed ]; then
+            before=$($bb sha256sum /dev/vda)
+            if tidefsctl block prepare-native-readonly "$target" --devices /dev/vda >/handoff 2>&1; then
+                echo M3B:unexpected-live-handoff
+                return 1
+            fi
+            $bb cat /handoff
+            [ "$before" = "$($bb sha256sum /dev/vda)" ]
+            indexed-cost ordinary-range-verify /dev/ublkb0
+            echo M3B:ordinary-handoff-live-owner-refused
+        fi
         if [ "$mode" = ordinary-native-serial-over-budget-cut ]; then
             echo M3B:ordinary-wide-flush-acked
             while :; do $bb sleep 60; done
@@ -318,6 +329,40 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         exit 0;;
     ordinary-native-serial-over-budget-ublk)
         ublk_check ordinary-range-verify
+        exit 0;;
+    ordinary-native-serial-over-budget-prepare)
+        status_exported
+        tidefsctl block prepare-native-readonly "$target" --devices /dev/vda
+        status_exported
+        echo M3B:ordinary-handoff-inventory-exported
+        exit 0;;
+    ordinary-native-serial-over-budget-selector-error)
+        status_exported
+        $bb dmesg -n 1
+        if tidefsctl block prepare-native-readonly "$target" --devices /dev/vda >/handoff 2>&1; then
+            echo M3B:unexpected-handoff-after-selector-error
+            exit 1
+        fi
+        $bb cat /handoff
+        $bb grep -F 'publish raw span selector' /handoff
+        $bb grep -F 'Pool not cleanly exported' /handoff
+        # Status deliberately refuses an ACTIVE pool without a live owner.
+        tidefsctl pool scan --devices /dev/vda >/status
+        $bb grep -F 'pool_state=ACTIVE' /status
+        echo M3B:ordinary-handoff-selector-error-withheld-export
+        exit 0;;
+    ordinary-native-serial-over-budget-native)
+        status_exported
+        before=$($bb sha256sum /dev/vda)
+        exec 9</dev/vda
+        $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target"
+        exec 9<&-
+        [ "$($bb cat /sys/class/block/tidefs/ro)" -eq 1 ]
+        indexed-cost ordinary-range-verify /dev/tidefs
+        $bb rmmod tidefs_block_kmod
+        [ ! -e /sys/class/block/tidefs ]
+        [ "$before" = "$($bb sha256sum /dev/vda)" ]
+        echo M3B:ordinary-handoff-native-exact-member-unchanged
         exit 0;;
     ordinary-native-serial-over-budget-check)
         status_exported

@@ -576,6 +576,51 @@ def ordinary_rollover_fault(opts, dst, disk, variant):
             (dst / f'{profile}.{suffix}').rename(dst / f'ordinary-rollover-selector-{i}-reopen.{suffix}')
 
 
+def ordinary_serial_handoff(opts, dst, disk, profile):
+    span = (274432, 278528)
+    receipts = (282624, 286720, 290816)
+
+    def read_at(path, offsets, length):
+        with path.open('rb') as raw:
+            return [os.pread(raw.fileno(), length, at) for at in offsets]
+
+    predecessor = read_at(disk, span, 88)
+    choice = read_at(disk, receipts, RAW_CHOICE_BYTES)
+    generation, descriptor = struct.unpack_from('<QQ', predecessor[0], 8)
+    if (predecessor[0] != predecessor[1] or descriptor == 0
+            or struct.unpack_from('<Q', read_at(disk, (descriptor,), 80)[0], 72)[0] != 0):
+        raise SystemExit('handoff fixture needs a settled serial descriptor')
+    successor = generation + 1
+    publication_order = (successor % 2, generation % 2)
+    for number, slot in enumerate(publication_order, 1):
+        arm = dst / f'ordinary-handoff-selector-{number}.raw'
+        shutil.copyfile(disk, arm)
+        rules = dst / f'ordinary-handoff-selector-{number}.conf'
+        sector = span[slot] // 512
+        rules.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                         f'sector = "{sector}"\n')
+        label = f'ordinary-handoff-selector-{number}'
+        boot(opts, dst, arm, profile + '-selector-error', blkdebug=rules, log_name=label)
+        observed = read_at(arm, span, 88)
+        generations = [struct.unpack_from('<Q', row, 8)[0] for row in observed]
+        if observed[slot] != predecessor[slot] or generations[1-slot] != (generation if number == 1 else successor):
+            raise SystemExit(f'failed selector did not leave the expected old/split choice: {label}')
+        if read_at(arm, receipts, RAW_CHOICE_BYTES) != choice:
+            raise SystemExit(f'handoff attempted to replace the Pool receipt: {label}')
+        boot(opts, dst, arm, profile + '-ublk', log_name=label + '-recover')
+        boot(opts, dst, arm, profile + ('-check' if number == 1 else '-native'),
+             log_name=label + '-check')
+        arm.unlink()
+    boot(opts, dst, disk, profile + '-prepare')
+    settled = read_at(disk, span, 88)
+    selected, descriptor = struct.unpack_from('<QQ', settled[0], 8)
+    if settled[0] != settled[1] or selected != successor or descriptor == 0:
+        raise SystemExit('handoff did not leave both selected inventory copies')
+    if read_at(disk, receipts, RAW_CHOICE_BYTES) != choice:
+        raise SystemExit('settled handoff did not preserve the exact selected receipt')
+    boot(opts, dst, disk, profile + '-native')
+    boot(opts, dst, disk, profile + '-ublk', log_name=profile + '-handback')
+
 def exercise(opts, dst, profile):
     prefixes = profile == 'ordinary-native-write-prefix'
     if prefixes:
@@ -644,12 +689,15 @@ def exercise(opts, dst, profile):
     if profile == 'ordinary-native-serial-over-budget':
         boot(opts, dst, disk, profile + '-seed')
         boot(opts, dst, disk, profile + '-check', log_name=profile + '-clean')
+        boot(opts, dst, disk, profile + '-prepare', log_name=profile + '-prepare-clean')
+        boot(opts, dst, disk, profile + '-native', log_name=profile + '-native-clean')
         disk.unlink()
         with disk.open('xb') as raw:
             raw.truncate(64 * 1024**2)
         boot(opts, dst, disk, profile + '-cut')
         boot(opts, dst, disk, profile + '-ublk')
         boot(opts, dst, disk, profile + '-check', log_name=profile + '-recovered')
+        ordinary_serial_handoff(opts, dst, disk, profile)
         return
     if profile == 'ordinary-native-range-io-error':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
@@ -897,6 +945,15 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile.startswith('ordinary-native-serial-over-budget-'):
         if profile.endswith('-check'):
             markers = ['M3B:ordinary-serial-refused-member-unchanged', 'M3B:exit=0']
+        elif profile.endswith('-prepare'):
+            markers = ['M3B:ordinary-handoff-inventory-exported', 'M3B:exit=0']
+        elif profile.endswith('-selector-error'):
+            markers = ['M3B:ordinary-handoff-selector-error-withheld-export', 'M3B:exit=0']
+        elif profile.endswith('-seed'):
+            markers = ['M3B:ordinary-handoff-live-owner-refused', 'M3B:exit=0']
+        elif profile.endswith('-native'):
+            markers = ['M3B:ordinary-range-exact blocks=2048',
+                       'M3B:ordinary-handoff-native-exact-member-unchanged', 'M3B:exit=0']
         elif profile.endswith('-cut'):
             markers = ['M3B:ordinary-range-exact blocks=2048', 'M3B:ordinary-wide-flush-acked',
                        'M3B-host: SIGKILL QEMU after block flush']
