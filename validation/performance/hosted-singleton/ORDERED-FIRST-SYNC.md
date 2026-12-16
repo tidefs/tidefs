@@ -542,3 +542,41 @@ crash-cut, or matched OpenZFS result follows from these checks.
 | Selected manifest inspector | `8c48f52e0576b3a08443a29b0e7b3875c23550b2570a169f9546a76be6604e99` |
 | Mounted probe output | `baa787ebfeb27c0aacda3e8fe5862d2a27192b5b2fbfab5f08cd81e0e267ba9e` |
 | Linux test output | `d713a20b47fe2e1ec963bf777112f415d6cdbbcaf88a05c28b23e6112c8e482d` |
+
+### Preserve untouched sibling births when one file grows
+
+In two mounted FUSE fixtures, writing 4 KiB at offset 128 KiB to one file
+and calling `fsync()` made the earlier prototype split the page into
+standalone maps. It assigned new map births to all files, including
+those the test never wrote. The new prototype still splits the page.
+It preserves a sibling's birth only if the corresponding authenticated
+predecessor edge still applies and the sibling encodes to the exact old
+member key. The Pool checks the standalone body and any existing
+receipt before it selects the successor.
+
+| Files | Untouched sibling births, earlier prototype → new prototype | Historical object sequences reused | Final Pool receipt, earlier prototype → new prototype |
+| ---: | --- | --- | --- |
+| 2 | 8 → 6 | 35 | 116 → 114 |
+| 3 | 12, 12 → 10, 10 | 47, 43 | 126 → 122 |
+
+Each selected sibling body and raw receipt matched its original
+standalone record byte for byte. The changed file received a new birth.
+Cold read-only reopen verified the new range, the zero-filled gap, and
+all original bytes. The seed images did not change. The four grouped
+extent tests and 19 extent-map tests passed on Linux.
+
+These fixtures had reusable standalone records. They do not establish
+whether allocating a new placement for a sibling saves work, whether a
+replacement group keeps the siblings packed, or whether the change
+improves latency. The writer still does not form groups.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Earlier prototype | `49c0152b375f55a28db2c4bbc23dd93586c63930` |
+| Sibling-preservation prototype and test | `223c0cf1577ceb62ec2d2caaac4ed73bfea844fd` |
+| Candidate CLI | `e61895eaf8ea5f54b0b67371c52492f1eeef3092ef46e016b013b600ea7d9cca` |
+| Growth probe | `3ba30e53dff6f77437b43f0f2e3a0d1a95074c59cf8023c0f87568f4604b4895` |
+| Earlier mounted output | `488ed37b027826f5c838a4266983e5f79bc2c4ae88ece68dfdcd9fc34d53cf7a` |
+| Candidate mounted output | `c3e74feadd5684db1f84f0b97f9d7b49d32db1df96d6f735b782d1072d00bffd` |
+| Historical placement readback | `7ebbbe472aa23f89c8b2336fe40d58277b409cb63abb5ce74da007379de68bb7` |
+| Linux test output | `51ee09e0cffed9d4761c2201b69ac5858a1b1f48454cd549fe0abea9d58b6b57` |

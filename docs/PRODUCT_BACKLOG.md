@@ -21765,9 +21765,11 @@ checks left the media unchanged. A [directory-only edit](../validation/performan
 rewrote the untouched group as standalone maps. The
 [reuse prototype](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#retain-an-unchanged-grouped-page-during-ordinary-publication)
 kept the exact page and raw receipt through the same mounted edit. A
-changed group still falls back to standalone maps. Native build,
-mounted unlink and recovery, growth, grouped replacement rename,
-and ordinary writer admission remain open.
+[mounted growth trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#preserve-untouched-sibling-births-when-one-file-grows)
+split a changed group into standalone maps without rebirthing intact
+siblings. It reused exact historical receipts on both fixtures. Native
+build, mounted unlink and recovery, replacement groups, grouped
+replacement rename, and ordinary writer admission remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
