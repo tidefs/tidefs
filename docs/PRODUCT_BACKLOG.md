@@ -22102,6 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, check saturation of the private host WRITE queue.**
+Use independently mounted singleton Pool owners on disposable media.
+Check a real pre-transfer refusal, host READ progress while WRITE is
+full, delegated import custody after an owner exits, and exact cold
+recovery. This does not claim stock scheduling or allocator changes.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
