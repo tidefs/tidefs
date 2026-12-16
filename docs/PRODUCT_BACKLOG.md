@@ -49490,14 +49490,39 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
-**Taken — session three, remove the separate file receipt allocation from mapped singleton refill.**
-Use the existing private mapped gap and cold-selection code, not a second
-arena. Keep the exact logical receipt identity/stamp for current file
-consumers, but make one selected leaf authoritative for the body and its
-custody. Do not change the hosted plain-leaf verification experiment or
-ordinary canonical, named volume, and replicated receipt policies. Run
-mounted truncate and refill with named ublk writes, compare capacity at
-the unchanged reserve, and require exact reopen or refusal before reuse.
+**Not shipped — put only singleton file receipts in the selected leaves.**
+Private `205eb2237c` used the common allocator from `aad7539e2a` and
+removed the separate receipt extent for ordinary mounted file batches.
+Parents, named-volume and canonical receipts, and the recovery reserve
+were unchanged. The mount log confirmed selection on both enabled arms
+and no selection on either disabled arm of the same executable.
+
+On VM 104, all four 256 MiB loop/FUSE and named ublk runs recovered exact
+file data, metadata and named bytes after an owner kill. A subsequent
+read-only import left the member unchanged. The enabled arms gained 128
+KiB on first fill and 128–384 KiB per refill against their respective
+controls, but every refill still had files shorter than the first pass.
+The named writer completed flushes during every refill without an I/O
+error; these were not equal-rate or performance runs. The build used
+reduced optimization on storage crates. Rocq checked the private custody
+model, not Rust refinement or physical power-loss behavior.
+
+| Profile | First fill, off / on (bytes) | Refills, off / on (bytes) |
+| --- | ---: | ---: |
+| Strict | 257,687,552 / 257,818,624 | 257,163,264–257,294,336 / 257,556,480 |
+| Writeback | 257,687,552 / 257,818,624 | 257,294,336–257,425,408 / 257,556,480–257,687,552 |
+
+| VM 104 `mapped-leaf-custody-cp.hXLo83` | SHA-256 |
+| --- | --- |
+| CLI | `6b420d26e270083241a0f41e04e41d77d51ba0abb0e5ae19acdf5d0e998f54f5` |
+| Strict off / on | `c6687d8ef036028eba4cdd413e198ef626f21515210a800ac938125392059c23` / `265cb3903e1d788c15e337398c7af860f2e624cf648842f89fde63b21e8d44e2` |
+| Writeback off / on | `20500c420452f95f1bbe5e3067c3a12d4e36ec7ec13aa228d3e27be9c92904a6` / `b185b5bf607f1fbe454ca8b4e489a7afe701f72e3e2d6b7f58333e9155804058` |
+
+Keep the runtime private. Compare the next exact selecting transaction
+against the ordinary split admission at the first short write; the observed
+refusal is before Store's exact fit, not evidence that an exact edit fits.
+Do not carry the leaf layout forward as a prerequisite or fund a quote
+with allocations that are not free in the current selection.
 
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old
