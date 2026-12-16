@@ -531,8 +531,16 @@ rejected before any subject was nominated. In a separate run, a real
 byte-identical page receipt renewal after detached discovery made plan
 selection refuse without moving the append frontier; all three subjects
 remained present. Five focused tests and the separate renewal run passed.
-This test did not mount FUSE, measure refill, or test a corrupt page with
-a valid on-disk receipt through the new worker.
+
+At private revision `5b2eacf239`, a disposable fixture instead contained a
+wrong final page on disk. A retaining inventory left the wrong page and
+its valid receipt as the only indexed pair. After cold reopen, the real
+worker read that page and rejected the signed transcript, without selecting
+a plan or changing the append frontier, inventory epoch, or Pool-root
+generation. The wrong page, all three candidate pairs, the retired root
+and the control remained intact. The fresh, unmodified control still
+retired exactly the three chunks. Neither run mounted FUSE or measured
+refill.
 
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.

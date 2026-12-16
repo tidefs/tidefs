@@ -1800,8 +1800,11 @@ that projection can nominate a birth until the complete flat transcript
 matches the signed root. Selection then rechecks the exact page witnesses
 along with the root, index, descriptors and chunks. A changed last page
 failed authentication; a byte-identical receipt renewal after the read
-also refused selection. This is a bounded recovery test, not a way to
-complete arbitrary large manifests or to retire the envelope itself.
+also refused selection. The on-disk follow-up confirmed the worker reads
+and refuses a wrong final page even when it is the only indexed version
+and its Store receipt is valid. It did not publish or advance the append
+frontier. This is a bounded recovery test, not a way to complete arbitrary
+large manifests or retire the envelope itself.
 
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
