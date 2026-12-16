@@ -36808,11 +36808,20 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
-**Taken — session b851, virtiofs with three voter VMs on `1e5f9d063`.**
-Repeat the archived cold restart and leader-loss retry fixtures against the
-QA-signed candidate. Require exact journals and a fresh FUSE readback; use
-only separate Linux kernels on the existing Proxmox guest, not physical
-independence or fencing evidence.
+**Three-voter virtiofs recovery passed on `1e5f9d063`.** The archived
+fixture used the QA-signed package from an empty disconnected store. A
+held guest descriptor returned `EIO` after two voter VMs were cut. The
+same guest recovered after quorum returned, and a fresh FUSE owner read
+exact bytes. After a cold restart, all three members and journals agreed
+on three edits at index 5. In a separate run, the leader VM died after
+committing the next edit but before delivering its protected reply. Guest
+`fsync` recovered that edit without a duplicate commit or publication;
+all three cold members agreed on four edits at index 6.
+
+Evidence is under `m7-b851-offline-producer.KnyERm/m5-virtiofs-voter-vms`;
+`checks.sha256` SHA-256:
+`53a16adf1a2b7e303a4c61c4d8495362077562939ccfc5c6d1f8d10ffc5e3c68`.
+The VMs share one physical host; this does not qualify physical fencing.
 
 **Fifteen clustered native rows passed on `1e5f9d063`.** Both carriers
 used the exact QA-signed kernel and modules from an empty disconnected
