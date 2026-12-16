@@ -33196,6 +33196,10 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
+**Taken — session 1550, measure the effect of status polling on warm reads.**
+Compare no polling, full status, and cache-only status on the warm Pool,
+with cache-only polling on a separate Pool as a control.
+
 **Show buffered manifest bytes in cache-only status.**
 Both status paths read the manifest breakdown and dataset charge from
 one governor snapshot. The cache-only query still works with the data
