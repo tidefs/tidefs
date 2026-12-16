@@ -57863,6 +57863,16 @@ clean-close rollback, not an interrupted restore or a clone test.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
+**Taken — session three, sustained ext4 reuse through ordinary named ublk.**
+Use an ordinary singleton raw member and one unchanged Linux ublk attachment
+for repeated synced ext4 overwrites. Require actual lower writes beyond
+member capacity, repeated selected inventory turnover, and exact files,
+metadata and retained snapshot recovery after a guest cut. If an ordinary
+operation refuses while the fixed working set still fits, trace the first
+failed boundary and fix it without relaxing recovery or enlarging the member.
+This does not take native writes, shared FUSE/ublk admission, or mirrored
+reuse from their owners.
+
 **Named ublk durable 4 KiB comparison on `1af0421e4`.** VM 104 ran four
 alternating pairs per profile: 192 single-threaded `O_DIRECT` 4 KiB
 overwrites, each followed by `fsync`, on an 8 MiB named ublk volume and
