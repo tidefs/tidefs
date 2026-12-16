@@ -946,6 +946,63 @@ batches, and the pairwise results varied widely. The comparison does
 not isolate a repeatable gain or regression. It checks the combined
 changes on warm reopens, not OpenZFS or CephFS parity.
 
+### Compare fixed warm reopens against OpenZFS and CephFS
+
+Run `validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 8 --fixed-warm-reopens`
+as root on a disposable guest. Use the [private mount namespace](#run-the-workload)
+and a private network namespace with only a loopback interface. The script
+starts a local Ceph monitor, manager, metadata server, and one file-backed
+OSD. No production cluster or services take part.
+
+Each carrier reopens the same 32 files of 128 KiB after two warm passes
+on a fresh read-only mount. TideFS uses a managed root remount, OpenZFS
+remounts after read-only import, and the two CephFS clients mount the same
+data with read-only credentials. Each round measures 128 open/read/close
+cycles per carrier. The order rotates and reverses across eight rounds.
+A separate untimed FUSE trace counts requests sent by the reader task.
+Both eight-round runs checked 4,096 timed reads and 128 files after
+fresh import or remount. The counts in this paragraph are per run.
+
+The guest ran Linux `7.0.0-44-generic`, TideFS release runtime
+`tidefs/tidefs@29868f8430`, OpenZFS module `2.4.1-1ubuntu5.1` with tools
+`2.2.2-0ubuntu9.5`, and CephFS/FUSE `19.2.3-0ubuntu0.24.04.3`. The
+rates and p95 values are medians across the eight rounds of each run.
+CPU steal is guest-wide and can include very few ticks in short batches.
+
+| Run | Carrier | Reopens/s | Reopen p95 (ms) | CPU steal range |
+| --- | --- | ---: | ---: | ---: |
+| First | TideFS | 172.8 | 22.663 | 20.0–39.8% |
+| First | OpenZFS | 9,581.4 | 0.102 | 0.0–40.5% |
+| First | CephFS/FUSE | 73.7 | 65.595 | 38.5–40.2% |
+| First | Kernel CephFS | 6,327.7 | 0.201 | 0.0–37.1% |
+| Repeat | TideFS | 680.2 | 2.584 | 31.1–41.2% |
+| Repeat | OpenZFS | 10,853.3 | 0.091 | 0.0–9.1% |
+| Repeat | CephFS/FUSE | 152.4 | 34.688 | 36.9–39.9% |
+| Repeat | Kernel CephFS | 7,320.4 | 0.154 | 0.0–34.8% |
+
+In each run, TideFS recorded no owner payload hits, misses, or fills.
+OpenZFS recorded 1,024 demand-data ARC hits and no demand-data misses.
+CephFS/FUSE recorded no client Objecter reads, sparse reads, or sends.
+This fixture does not collect comparable kernel CephFS cache counters.
+The tested working set fits in memory. The cache budgets and durability
+costs are not matched, and the fixture does not measure storage or
+network throughput.
+
+In the separate 256-reopen FUSE probe per run, neither reader sent a
+`READ` request. TideFS sent 256 `OPEN` and 256 `RELEASE` requests.
+CephFS/FUSE sent the same counts, plus 256 `LOOKUP`, 512 `GETATTR`, and
+256 `FLUSH` requests. The trace counts describe this warmed workload,
+not all requests from either client or time attributable to each request.
+
+TideFS led CephFS/FUSE on both metrics in 15 of 16 rounds. OpenZFS and
+kernel CephFS led TideFS on both metrics in all 16. Guest steal and
+round variation prevent a portable speed ratio. The native-carrier gap
+remains even when warm reads avoid owner payload work. A faster daemon
+payload cache cannot improve that part of these reopens. Keep owner
+validation on the current FUSE path. Evaluate a design that avoids the
+per-open userspace round trip only if it preserves authorization and
+inode lifetime guarantees under remount, unlink, and concurrent access.
+
 ### Check open references across unlink and name reuse
 
 Run `python3 -B validation/owner-cache-scan/open_ref_unlink.py TIDEFSCTL SCRATCH`

@@ -33540,8 +33540,13 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
-**Taken — session 1550, compare fixed-root warm reopens against CephFS and OpenZFS.**
-Rotate the carriers, verify identical contents, and record cache-layer and scheduler evidence.
+**Compare fixed-root warm reopens against CephFS and OpenZFS.**
+The [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-fixed-warm-reopens-against-openzfs-and-cephfs)
+checked 8,192 timed reads. TideFS led CephFS/FUSE in 15 of 16 rounds,
+but OpenZFS and kernel CephFS led TideFS in all 16. Neither FUSE
+reader sent a payload `READ` in the separate warm trace. Preserve
+owner validation and target the per-open userspace round trip rather
+than tuning payload lookup for this workload.
 
 **Measure warm opens and closes after the handle-table changes.**
 The [paired release-build comparison](../validation/owner-cache-scan/README.md#compare-the-open-and-release-handle-table-changes)
