@@ -33410,6 +33410,10 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
+**Taken — session 1550, check mapped reads across an alias hole punch.**
+Keep the mapping live without advising page discard, and verify exact
+bytes and the unrelated owner-cache copy after the punch.
+
 **Identify the import behind mounted cache counters.**
 Use `mounted_read_cache.import_id` with the Pool UUID for rate calculations.
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-the-import-identity-of-cache-counters)
