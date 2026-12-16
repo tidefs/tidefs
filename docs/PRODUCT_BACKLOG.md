@@ -7122,10 +7122,13 @@ Both member hashes stayed unchanged. The [fixture results](../validation/local-d
 separate queued retirement candidates from metadata needed to authenticate
 the detached graph. The worker, publication, and placement are unchanged.
 
-**Taken — snajpagent a013, retire an exact superseded inline manifest from the detached queue.**
-On the private singleton, require a selected decrement, an exact same-dataset
-receipt, a valid inline manifest, and exclusion from the selected envelope.
-Keep the older superblock and inode pending; do not change production behavior.
+**The private detached worker retires the superseded inline manifest.**
+Both Linux mounted-cut arms reopened with seven covered receipts instead
+of eight. The selected envelope, queue, and replacement stayed intact;
+the older superblock and inode were still covered. The worker requires an
+exact same-dataset receipt, a selected decrement, and a valid older inline
+manifest outside the protected envelope. Private commits `f6fd1ece40`
+and `800dba93af` do not authorize completion or change production behavior.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

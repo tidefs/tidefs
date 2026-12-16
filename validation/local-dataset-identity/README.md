@@ -561,6 +561,15 @@ The queue identifies candidates, not authority to delete them. The selected
 envelope still has to support verification until the Pool can safely replace
 or drop detached custody.
 
+The private follow-up (`f6fd1ece40`, regression `800dba93af`) retired the
+older inline manifest in both mounted arms. Read-only reopen found seven
+covered receipts, including the selected manifest and both remaining queued
+metadata receipts. The selected detached root, queue, root control, and
+replacement were unchanged. The focused regression rejected wrong-owner and
+truncated manifests; disabling this new admission left only the old manifest
+unretired among its six queue witnesses. No refill was measured, and the
+worker still does not select completion.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
