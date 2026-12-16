@@ -1752,8 +1752,17 @@ just the plaintext. A third chunk with identical bytes and a newer receipt
 was not selected. A second reopen confirmed both exact deletions and kept
 the replacement, retired root, file descriptor, and control file readable.
 This file-backed test exercises the mounted worker, not a FUSE refill run.
-It leaves queue, metadata, dedup, and unqueued births pending. Discovery
-still reads under the owner lock in this trial; do not enable it as-is.
+It leaves queue, metadata, dedup, and unqueued births pending.
+
+The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
+and chunks outside the owner lock, in turns of one quoted record pair or
+two for the envelope. Before selecting a plan, the worker compares the
+retired root, queue index, and all observed record pairs under the owner.
+Renewing a descriptor with identical bytes after discovery began left the
+plan unselected and did not advance the append frontier. On a separate
+unchanged image, the worker still retired exactly the two intended chunks
+after reopen. Deletion and cursor publication still hold the owner lock.
+Neither run measured FUSE refill or foreground latency.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
