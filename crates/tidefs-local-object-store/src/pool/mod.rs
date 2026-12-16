@@ -6690,6 +6690,10 @@ impl Pool {
                 reason: "raw member transition requires reopening the Pool",
             });
         }
+        #[cfg(target_os = "linux")]
+        if self.raw_store_mutation_allowed.selector_is_posted() {
+            return Err(StoreError::InvalidOptions { reason: "canonical root selection still in flight" });
+        }
         if self.read_only && !self.missing_member_rebuild_active {
             Err(StoreError::ReadOnly { operation })
         } else {
@@ -7707,7 +7711,7 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
-                && !self.raw_store_mutation_allowed.allows_mutation())
+                && !self.raw_store_mutation_allowed.receipt_is_admitted())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {
@@ -9278,9 +9282,35 @@ impl Pool {
                 reason: "test fault: placement receipt verification failed",
             });
         }
-        // Read the exact prepared receipt birth and parent before changing
-        // either selector copy.
+        // A hosted selector posts only after the prepared root and exact
+        // staged receipt have been checked. Keep the existing Pool join until
+        // the mounted owner can also carry its commit/replay state.
+        #[cfg(target_os = "linux")]
+        if self.post_single_raw_checkpoint_selector(birth, encoded)? {
+            let result = self.devices[0].store_mut().join_posted_receipt_selection()
+                .and_then(|()| self.verify_placement_receipt_publication(&[0], receipt));
+            self.finish_hosted_root_selection(result.is_ok());
+            return result;
+        }
         self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_single_raw_checkpoint_selector(&mut self, birth: u64, encoded: &[u8]) -> Result<bool> {
+        self.ensure_writable("post singleton canonical selector")?;
+        let posted = self.devices[0].store_mut().post_raw_canonical_prepare(birth, encoded);
+        if posted.is_err() {
+            self.finish_hosted_root_selection(false);
+        }
+        posted
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_hosted_root_selection(&mut self, accepted: bool) {
+        if !accepted {
+            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
+        }
     }
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, succeeded: bool) {

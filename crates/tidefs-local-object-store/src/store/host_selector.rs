@@ -12,10 +12,10 @@ use rustix::net::{
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HEADER: [u8; 4] = *b"TPS1";
 const SIZE: usize = 36 + 2 * LEN;
@@ -57,7 +57,7 @@ impl HostSelector {
         Ok(Self { directory, import })
     }
 
-    pub(super) fn seal(&self, member: &File, plan: &PreparedSelectorIo) -> io::Result<()> {
+    pub(super) fn submit(&self, member: &File, plan: &PreparedSelectorIo) -> io::Result<PendingSeal> {
         let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
         connect(&socket, &SocketAddrUnix::new(self.directory.join("write"))?)?;
@@ -78,20 +78,65 @@ impl HostSelector {
         if sent != frame.len() {
             return Err(invalid("incomplete prepared selector submission"));
         }
-        // Temporary synchronous consumer. A lost status after send is
-        // uncertain, not cancellation. The worker holds its import fd.
-        rustix::fs::fcntl_setfl(&socket, rustix::fs::OFlags::empty())?;
-        rustix::net::sockopt::set_socket_timeout(&socket, rustix::net::sockopt::Timeout::Recv,
-            Some(STATUS_TIMEOUT))?;
+        Ok(PendingSeal { socket, deadline: Instant::now() + STATUS_TIMEOUT })
+    }
+}
+
+/// One private connection carries one exact submitted attempt. A readable or
+/// hung-up connection is only a wakeup, not a seal.
+#[must_use]
+#[derive(Debug)]
+pub(super) struct PendingSeal {
+    socket: OwnedFd,
+    deadline: Instant,
+}
+
+impl AsFd for PendingSeal {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
+}
+
+impl PendingSeal {
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(super) fn try_finish(&self) -> io::Result<Option<()>> {
         let mut status = [0; 4];
-        let (_, n) = recv(&socket, &mut status[..], RecvFlags::TRUNC)?;
+        let n = loop {
+            match recv(&self.socket, &mut status[..], RecvFlags::TRUNC) {
+                Ok((_, n)) => break n,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::AGAIN) if Instant::now() < self.deadline => return Ok(None),
+                Err(rustix::io::Errno::AGAIN) => return Err(io::ErrorKind::TimedOut.into()),
+                Err(error) => return Err(error.into()),
+            }
+        };
         if n != status.len() {
             return Err(invalid("missing or malformed prepared selector completion"));
         }
         match i32::from_le_bytes(status) {
-            0 => Ok(()),
+            0 => Ok(Some(())),
             errno @ 1..=4095 => Err(io::Error::from_raw_os_error(errno)),
             _ => Err(invalid("invalid prepared selector completion status")),
+        }
+    }
+}
+
+// Compatibility join for the caller that does not yet park its reply.
+pub(super) fn wait_ready(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
+    let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = rustix::event::Timespec {
+            tv_sec: left.as_secs() as _,
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        match rustix::event::poll(&mut fds, Some(&timeout)) {
+            Ok(_) => return Ok(()), // a timeout must also run the terminal parser
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
         }
     }
 }
