@@ -516,13 +516,32 @@ fn load_mounted_feature_access(pool: &Pool, dataset: DatasetId) -> Result<(Featu
         _ => FeatureFlags::new(),
     };
     use tidefs_dataset_feature_flags::MountCheckResult;
-    match flags.check_upgrade_gate(SupportedFeaturesV1::current().as_slice()) {
-        MountCheckResult::ReadWrite => Ok((flags, false)),
-        MountCheckResult::ReadOnly { .. } => Ok((flags, true)),
-        MountCheckResult::Refused { .. } => Err(FileSystemError::CorruptState {
+    let read_only = match flags.check_upgrade_gate(SupportedFeaturesV1::current().as_slice()) {
+        MountCheckResult::ReadWrite => false,
+        MountCheckResult::ReadOnly { .. } => true,
+        MountCheckResult::Refused { .. } => return Err(FileSystemError::CorruptState {
             reason: "dataset feature flags refused mount: unknown incompat features",
         }),
+    };
+    #[cfg(not(feature = "data-policy"))]
+    if feature_flags_select_data_policy(&flags) {
+        return Err(FileSystemError::Unsupported {
+            operation: "mount filesystem with persisted data-policy feature flags",
+            reason: "compression and dedup feature flags require the data-policy feature",
+        });
     }
+    Ok((flags, read_only))
+}
+
+fn check_mounted_pool_data_policy(_properties: &PropertySet) -> Result<()> {
+    #[cfg(not(feature = "data-policy"))]
+    if properties_select_compression(_properties) {
+        return Err(FileSystemError::Unsupported {
+            operation: "mount filesystem with persisted compression policy",
+            reason: "compression properties require the data-policy feature",
+        });
+    }
+    Ok(())
 }
 
 fn filesystem_reclaim_queue_object_key() -> ObjectKey {
@@ -5594,6 +5613,7 @@ impl PoolDatasetOwner {
                 reason: "the dataset is not an active filesystem",
             });
         }
+        check_mounted_pool_data_policy(self.store.pool_properties())?;
         let (feature_flags, feature_read_only) = load_mounted_feature_access(self.store.pool(), dataset)?;
         let recovery_policy = if read_only
             || feature_read_only
@@ -7500,6 +7520,7 @@ impl PoolDatasetOwner {
         }
         let pending_removal = pool.pending_device_removal_path()?.is_some();
         let runtime = PoolRuntime::open(pool)?;
+        check_mounted_pool_data_policy(runtime.pool_properties())?;
         if pending_removal && (runtime.is_unpublished() || !runtime.dataset_catalog().contains("root")) {
             return Err(FileSystemError::CorruptState {
                 reason: "pending device removal requires an existing canonical filesystem root",
@@ -7734,6 +7755,7 @@ impl PoolDatasetOwner {
         let background_scrub_pool_config = store.config().clone();
         let background_scrub_pool_properties = store.properties().clone();
         let mut store = PoolRuntime::open(store)?;
+        check_mounted_pool_data_policy(store.pool_properties())?;
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
         let unpublished = store.is_unpublished();
         let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
@@ -8000,22 +8022,6 @@ impl PoolDatasetOwner {
 
     fn finish_mounted_filesystem_open(&mut self) -> Result<()> {
         let recovery_policy = self.filesystem.recovery_policy;
-        #[cfg(not(feature = "data-policy"))]
-        {
-            if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
-                return Err(FileSystemError::Unsupported {
-                    operation: "mount filesystem with persisted data-policy feature flags",
-                    reason: "compression and dedup feature flags require the data-policy feature",
-                });
-            }
-            if properties_select_compression(self.pool_properties()) {
-                return Err(FileSystemError::Unsupported {
-                    operation: "mount filesystem with persisted compression policy",
-                    reason: "compression properties require the data-policy feature",
-                });
-            }
-        }
-
         #[cfg(feature = "data-policy")]
         {
             // Priority: lz4 > zstd > off. Only one algorithm is active at a

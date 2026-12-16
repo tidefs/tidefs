@@ -56,6 +56,20 @@ Proof. now destruct catalog_readonly. Qed.
 Print Assumptions unknown_incompat_refuses_before_writable_labels.
 Print Assumptions unknown_ro_compat_stays_readonly_before_writable_labels.
 
+Definition access_with_data_policy supported selected access :=
+  if selected && negb supported then Refused else access.
+
+Theorem unsupported_selected_data_policy_leaves_labels_pending access exact :
+  after_probe Pending (access_with_data_policy false true access) exact = Pending.
+Proof. reflexivity. Qed.
+
+Theorem supported_data_policy_keeps_access selected access :
+  access_with_data_policy true selected access = access.
+Proof. now destruct selected. Qed.
+
+Print Assumptions unsupported_selected_data_policy_leaves_labels_pending.
+Print Assumptions supported_data_policy_keeps_access.
+
 (* The standalone Pool's claim starts Pending, even if a predecessor's
    carrier is being recovered. A fresh refusal releases only the claim.
    A takeover refusal keeps custody of the existing carrier; neither
