@@ -1032,6 +1032,41 @@ and all three files matched after fresh import. An adapter test held
 each cache lock in turn and confirmed that retirement still copied the
 other cache's counters without waiting. These checks do not time close.
 
+### Distinguish direct reads from owner-cache probes
+
+Run `python3 -B validation/owner-cache-scan/read_counter_boundary.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The fixture reads
+a 128 KiB file on a fixed read-only local FUSE mount. It matches each
+observed FUSE `READ` to its reply, checks exact bytes, and compares
+cache-only snapshots within the same import. It holds both descriptors
+open so their close policy does not change owner residency between reads.
+
+Two runs on Linux `7.0.0-44-generic` used the runtime from the cache
+import ID change at `tidefs/tidefs@3a04a33e81`. Each run produced these
+request and counter deltas:
+
+| Read | FUSE `READ` replies | Owner hits | Owner misses | Owner fills |
+| --- | ---: | ---: | ---: | ---: |
+| Opened `O_DIRECT`, before any fill | 1 | 0 | 0 | 0 |
+| Buffered, before any fill | 1 | 0 | 1 | 1 |
+| Buffered, Linux pages warm | 0 | 0 | 0 | 0 |
+| Opened `O_DIRECT`, both caches warm | 1 | 0 | 0 | 0 |
+| `O_DIRECT` added to the buffered descriptor with `F_SETFL` | 1 | 0 | 0 | 0 |
+| Buffered again, after discarding Linux pages | 1 | 1 | 0 | 0 |
+
+The first fill added 131,260 bytes of owner charge, including tables.
+The direct reads left the charge and replacement state unchanged. The
+owner hit advanced the resident copy by one replacement chance. Both
+files matched after reimport. The `fixed_reads_inline_*` counters can
+move on the same direct reads: they describe read dispatch, not cache
+hits or misses. In this build, the reads opened with `O_DIRECT` used
+the inline fallback because deferred reads were not configured.
+
+Use `hits + misses` as the denominator for owner-cache probe rates.
+It does not count all application reads or all FUSE `READ` requests.
+A zero denominator means there were no counted probes in that interval.
+This check does not measure storage I/O or direct-read performance.
+
 ### Check the import identity of cache counters
 
 The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`

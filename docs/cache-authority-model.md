@@ -1810,6 +1810,17 @@ reporting partial sums. Read-cache charges come from the governor and
 remain separate. Check `mounted_cache_host_admission` to see whether
 the cache can retain data.
 
+### Interpret read-cache hit and miss counts
+
+`mounted_read_cache.activity.hits` and `misses` count owner-cache probes,
+not all read requests. Linux can serve warm pages without sending a FUSE
+request. A direct read can send a FUSE request and bypass the probe.
+Dispatch counters such as `fixed_reads_inline_unavailable` have their own
+scope. See the [mounted read counter check](../validation/owner-cache-scan/README.md#distinguish-direct-reads-from-owner-cache-probes)
+for the observed counts on ordinary fixed local FUSE. Use complete
+samples from the same import for deltas, and do not infer a rate when
+there were no probes.
+
 ### Identify the import behind cache counters
 
 Use `mounted_read_cache.import_id` with `pool_uuid` to identify a counter
