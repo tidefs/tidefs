@@ -36965,7 +36965,7 @@ keep the refusal and the post-selection cases distinct. The exact
 baseline evidence is in `grant-comparison/exact-baseline.sha256`
 (SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
 
-**Cold write admission after raw mirror rebuild: development checks passed.**
+**Cold write admission after raw mirror rebuild: installed checks passed.**
 The installed `16d9e80c5` bundle passed the 96 MiB grant selector-cut
 replay, but failed the next 17,936 KiB unreserved FUSE loop row: after
 selecting the topology, the first 8 KiB write returned `ENOSPC`. The two
@@ -36991,8 +36991,9 @@ still recover both 8 MiB files and 63 volume blocks with zero grant balance.
 Coq checked the claim arithmetic and 23 focused tests passed. Evidence:
 `exact-candidate-16d9e80c.eDCtZV/tiny-floor-candidate/qualified.sha256`
 `8caf98a22a56ee0ffdff8153e189b73deaf376a8907971bfccd953d7b69e0333`.
-This doesn't price all startup and metadata writes. Rebuild and rerun the
-installed gate on this change; no installed or physical acceptance yet.
+The [installed raw-capacity and grant-cut checks](../validation/offline-transfer/README.md#offline-verified-86a8e9fb4)
+passed on exact package `86a8e9fb4`. This does not price all cold startup
+and metadata writes or establish physical-media acceptance.
 
 **Grant-backed raw mirror rebuild on a tight survivor: candidate passed.**
 The observation-only `6bc06a9b3` build replayed two frozen survivor images.

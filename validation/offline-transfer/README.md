@@ -1598,3 +1598,46 @@ These are regression results, not independent-node fencing acceptance.
 
 The bundle and verifier are on the VM102 QA archive volume described above,
 under `exact-candidate-8152fcb.j99uoP`. No QA private key is in the archive.
+
+<a id="offline-verified-86a8e9fb4"></a>
+
+### Offline verified 86a8e9fb4
+
+The QA-signed package at `86a8e9fb472e46ebfdadec066260fbef4f04e662`
+(tree `c383bb18152cbafab9c1b8995c3d9f53b7de51b3`) installed into an empty
+Nix store with networking disconnected. The receiver checked 42 closure
+paths on Linux 7.3.8, reproduced the workspace export byte for byte, and
+refused both the unsigned bundle and a valid bundle for a different
+requested revision before importing paths. The QA signature is not an
+operator release signature. The rebuild and receiver ran in the same
+Proxmox guest, not on independent operator hosts.
+
+The installed FUSE raw-loop sweep passed all 20 rows. Both replacement
+slots stayed pending at 17,936 KiB per member and preserved the live and
+snapshot bytes; both passed an 8 KiB write, file and directory `fsync`,
+exact cold readback and scrub at 17,952 KiB. Intact mirrors passed at both
+sizes. This corrects the `16d9e80c5` result that selected a replacement at
+17,936 KiB and then returned `ENOSPC` on the first write.
+
+The installed grant replay passed cuts immediately before and immediately
+after the first inventory selector became durable. Each run killed the
+whole QEMU guest, checked the exact read-only survivor and original
+replacement binding, and retried the same replacement. A second guest
+cut followed the resumed FUSE and ublk writes. Cold readback matched both
+8 MiB files and 63 acknowledged 1 MiB volume blocks, with no grant balance
+remaining. The separate emulated NVMe recovery also passed cuts after
+acknowledgement and during recovery. Neither test removes physical NVMe
+power. The exact physical boot bundle was staged but not booted.
+
+Evidence in the guest QA archive, `exact-candidate-86a8e9fb.RRiKnK`:
+
+| File | SHA-256 |
+| --- | --- |
+| `bundle/manifest` | `9f1110b7c24357e9ab4a2b0c90c912054d0bc6eefb76e7a461bb1757b02a6169` |
+| `bundle.sha256` | `2cc9d86229fb903026bb2041aa3323ac9c6db246375785f48b3745d55b1ad43b` |
+| `checks.sha256` | `d8c44e539f87f55476e1295bfe03a8300d95006a955bd5d33b584af571705a23` |
+| `loop-capacity-sweep/checks.sha256` | `dc71afeec5e46f41d27134d0c1b6fd86bb5226e577963f5bbb3a4510eeae0458` |
+| `grant-before-selector/checks.sha256` | `80801b598d02c4ae315dfcd9dd12414203d4f776ed2d82bad25d5ee2a1968b90` |
+| `grant-selector-cut/checks.sha256` | `70ec21db72f40249dafc8bc494bb1adf412063894dcefb6b7e936ddcc5ef0415` |
+| `recovery/checks.sha256` | `558bef8bf491ad5143bf1da61c4ff152f65ddf215e57e4a651af80dc7e573a08` |
+| `physical-boot-stage/checks.sha256` | `a875042fa47cd6568a44d363b2497b04ee653b2e9beb23d7f8579df2ec81046e` |
