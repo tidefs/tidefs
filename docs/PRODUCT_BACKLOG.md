@@ -63211,6 +63211,12 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
+**Taken — session b851, M2 recovery and proof replay on the CI producer's package.**
+Use the retained `1e5f9d063` QA-signed payload to rerun the installed,
+emulated NVMe two-cut recovery and the software/circuit correspondence from
+its exact locked source. This does not claim release-wide proof coverage,
+physical power-loss evidence, or mounted carrier performance.
+
 **M2 source and circuit replay on the local recovery package `87b283948`.**
 The disconnected proof runner used the exact source tree and verified
 vendor closure of the package recorded under the
