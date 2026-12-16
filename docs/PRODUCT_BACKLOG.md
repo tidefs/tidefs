@@ -7585,6 +7585,11 @@ target and property outcome on stderr when a text or JSON receipt cannot be
 delivered. Cold reads verified set and clear operations on exported members
 and release of the Pool claim. Normal output, refusals, and live routing are unchanged.
 
+**Taken — snajpagent a013, preserve the confirmed offline dataset property edit on cleanup failure.**
+Name the exact dataset, property and set or clear outcome when the edit
+committed but cleanup failed. Unchanged or uncertain edits must not be
+reported as commits.
+
 **Unchanged offline filesystem property updates do not write members.**
 Linux verified unchanged bytes and modification time when clearing an
 absent override or setting the same local value. Setting an inherited value
