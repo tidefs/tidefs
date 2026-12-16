@@ -344,6 +344,35 @@ across Pool processes, the READ path, or matched OpenZFS performance.
 | Before barrier log | `a207939187bb2a29c0f669da3f008709a0c1e29bcd3fad64b5a4e737664f0365` |
 | Rocq compile and kernel check | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+#### Pollable selector and owner loss
+
+The next runtime split selector submission from collection. While the
+status socket is pending, the Store retains the staged index row and
+append frontier and refuses another mutation. A missing result fences
+the Pool until reopen. The mounted caller still joins and does not yet
+return to FUSE receive while waiting.
+
+The release and both worker-loss cases above passed again. A fourth case
+killed the Pool owner while the WRITE worker held both newly written
+normal copies before `fdatasync`. The kernel refused the original
+`fsync()` after the owner died. A new import failed while the worker held
+the exact import claim. Releasing the worker made the claim available
+while the service was still alive. The replacement read-only mount found
+all four bodies byte-exact. This checks import exclusion and process-cut
+recovery; it does not simulate power loss.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pollable experimental runtime | `e17f174254ab01f485f7962dc6ac5575dc5af5ec` |
+| Four-case fixture | `c2a4fca1b8a078507a635b3cb104adaf6b5dc748` |
+| Linux CLI | `838017dea39430218fbc2e08e44054e6cb5166ba4c8f1533bf4ede1aab625e1b` |
+| Linux WRITE service | `c39f83707bbd44f98ec7d27a952fa8c2dbff415386dd30726cf0f64172377b97` |
+| Release log | `fde1ddb1acd3d8d3008bfbb946c9deb952e475cc1111cf8de1bf38b2baddf2f3` |
+| Early worker loss log | `c70260a969e47dd5ec095f12a00ac017a0f7f557904ee44c66215f7734f1fd08` |
+| Late worker loss log | `dc2040f2ee7ee8ac64a823f93f62293b92303eca67c9e7c54a0693dc02613723` |
+| Owner loss log | `5a2f02c10dc8c76e50a631878bea6fa843e7fc4f0995a12737f38a6b3b2bc788` |
+| Rocq compile and kernel check | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
