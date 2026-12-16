@@ -63545,14 +63545,34 @@ The exact published package at `tidefs/tidefs@e00725db6` passed all
 11 targeted checks, including reservation-write failure. Manifest:
 `2c741e0faf48bffbdb1f4cfbe2fb2d7a71cb5fa87cb4b4118380c0b8f9d29f09`.
 
-**Taken — session three, ordinary native read-only block verification cost.**
-Under the exclusive read-only raw-member claim, reuse the selected record
-checks from attachment, but reread the exact envelope and hash the entire
-fresh body before returning any 4 KiB block. No cached data or change to
-write, active-intent, or ublk paths. On the real `/dev/tidefs`, compare
-exact direct reads from both small and multi-block records against the
-parent, and reject damage anywhere in the selected record after attach.
-This covers read service, not native durability cost or VFS caching.
+**Landed — clean ordinary native block reads reuse checked record envelopes.**
+Admission still authenticates the whole selected record. Under the existing
+read-only member claim, each direct read rechecks the exact envelope and
+hashes the entire fresh body once before copying requested bytes. Writable
+and active-intent views still use full verification. No change to bytes on
+media or to acknowledged writes. Rocq rechecked `NativeSelectedEnvelope.v`
+under exact-read and selected-identity assumptions; it does not prove the
+Rust code, BLAKE3 or the lower I/O.
+
+On VM104 with the same Linux 7.3.8 kernel and ublk seed logic, three fresh
+boots per arm verified all 2,048 blocks of the ordinary volume. Each boot
+timed 8,192 direct 4 KiB reads from each record size:
+
+| Selected record | Parent median IOPS / p95 | New median IOPS / p95 |
+| --- | ---: | ---: |
+| 4 KiB | 11,313 / 108.4 µs | 20,033 / 57.7 µs |
+| 16 KiB | 4,072 / 271.4 µs | 11,778 / 105.0 µs |
+
+Both builds returned `EIO` without copying data for live corruption in the
+trailer and in an unrequested block of the selected record. Both read all
+2,048 blocks exactly after each restoration and left the member unchanged.
+The candidate also passed the wide mixed-catalog overwrite and whole-guest
+cut with exact cold native, ublk, clone, snapshot and mounted sibling reads.
+These are focused verification-cost results, not cold media throughput or
+OpenZFS parity; one 16 KiB timing run exceeded the parity noise limit.
+The older receipt runner separately stopped at its stale selector case;
+that case was not used to qualify this change. VM run SHA-256:
+`e116288642dad301dc41477a30fa2217d70536be62ea454f343b24a65de6fae8`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
