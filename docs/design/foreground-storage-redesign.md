@@ -5060,6 +5060,15 @@ must not justify an unbounded retry loop. Start with this geometry rather
 than extra read-ahead or a full-tree cache; measure small random reads,
 wide streaming, and publication cost before retaining it.
 
+The [raw copy-on-write fixture](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#test-a-fixed-mapping-through-raw-selection-and-relocation)
+checked one changed path, sibling reuse, and exact reopen at the receipt
+selector's process cuts. It also exposed a limit of persisting an offset:
+a raw checkpoint moved a selected leaf while preserving its raw sequence.
+The old file reference failed and the sibling still read. Test a stable
+object birth resolved by the selected Pool inventory before adding a
+mounted carrier. Keep an exact physical pin for each dispatched read;
+resolving through the inventory must not authorize old or changed bytes.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

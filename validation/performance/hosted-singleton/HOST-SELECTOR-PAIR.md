@@ -973,6 +973,50 @@ without forcing the shared hop on faster local fills.
 | Direct-I/O control | `b4e0af3a7770155bcf44599444a4027bebb75998ee7d852ccc9cb5a0de06db9d` |
 | Rocq compile and kernel check | `b36f3ee7b0d653aec94c680bb8ed02afe2ec998c70d1489545bac5473ca1f102` |
 
+#### Test a fixed mapping through raw selection and relocation
+
+The raw singleton fixture copied only the changed 128 KiB body, its leaf,
+and its parent before publishing the replacement root. Each mapping page
+has 32 fixed slots. The successor reused the unchanged sibling leaf and
+its 71-byte tail. After reopen, the fixture checked the changed data, the
+unchanged neighbor, absent leaf and row slots, and EOF. It rejected a
+valid leaf at the wrong logical base. Flipping a byte in the selected
+leaf failed that path without affecting its sibling. Retiring a separate,
+unreachable object did not affect the selected tail.
+
+| Path after selecting the root | Objects visited | Positioned ranges, bound | Framed bytes, bound |
+| --- | ---: | ---: | ---: |
+| Replaced 128 KiB chunk | 3 | 9 | 140,135 |
+| Reused 71-byte tail | 3 | 8 | 9,134 |
+
+These counts come from the exact records and the raw single-attempt read
+planner. They include object receipts and exclude Pool open, the canonical
+root read, and selector recovery. A point lookup touched two mapping pages,
+but the data check still consumed a complete chunk. This is a raw test
+fixture, not a mounted format, timing result, or OpenZFS comparison.
+
+The fixture killed the writer with the new witness and zero, one, or two
+new normal selector copies visible. The read-only reopen chose the exact
+predecessor with zero and the exact successor with one or two. The latter
+cuts did not wait for the final selector barrier. These were process cuts
+with the device cache intact, not power-loss tests.
+
+A raw checkpoint then moved the selected leaf without changing its raw
+sequence or the selected file root. Reopen rejected the old offset and
+still read the sibling. The current relocation path does not update file
+references, so this representation cannot serve as a mounted format.
+Before testing a mounted writer, give placement one authority: use a
+relocation-stable identity resolved through the Pool's selected inventory,
+or update every selectable parent and retained root atomically with the
+move. The first alternative must still reject a changed birth, receipt,
+or payload and must bound lookup and replay work.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Raw fixture, selector cut shim, and scoped model | `3a43dce4ca05d3c9186ee3bbf866a28da2fe5c9d` |
+| Linux reopen, corruption, and relocation log | `85adcfa92fcc592388ae6f575c3dff3dc4b079dd4d80b4dcc3de22c0ff1b15c2` |
+| Rocq compile and kernel check | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

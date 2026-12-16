@@ -22009,6 +22009,13 @@ medians; keep it off `master`. Replay and relocation remain open. Chunk
 defaults stay unchanged. General routing, fair admission, overlapping
 mutation, and production performance qualification remain open.
 
+**Measured — fixed mapping paths survive selection but not a leaf move.**
+The [raw copy-on-write fixture](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#test-a-fixed-mapping-through-raw-selection-and-relocation)
+reused an untouched leaf and reopened the exact selected root after
+process cuts. A raw checkpoint move made the old offset unusable. Test a
+stable birth against the selected Pool inventory before mounting the
+layout. Mounted performance and power-loss recovery remain open.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
