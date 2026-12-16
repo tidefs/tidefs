@@ -377,3 +377,32 @@ No native module or mounted unlink was tested.
 | Focused Linux tests | `6dbd19f5de8c4f65b5775dcda57c5b182be25487efd920c59219068dabaa130a` |
 | Rocq check | `e8cc69c557b55c3b3a439d9a56db109b6ce31b6dfdd97ba6b3aeb517dab1e953` |
 | Linux test binary | `40fd37419185472de2885af4b072edacf11d92df9c4fec36fb19664ff2aec721` |
+
+
+### Stage or reuse the surviving map during native unlink
+
+The last-link unlink prototype edits one extent-map edge. It stages a
+replacement if the object and receipt keys are both vacant. If both
+already exist, it checks that the current pair predates the selected
+source page and verifies the receipted payload against the exact bytes
+from that page. It refuses a partial pair. Replacement rename still
+refuses grouped targets.
+
+A staged replacement goes before the existing directory-page prefix;
+the fixed metadata suffix is unchanged. Recovery uses the prepared
+sequence only to locate a candidate. It replans from the predecessor
+and checks the exact graph and receipts before sealing.
+
+All 19 focused Linux extent-map tests passed. The new shared test covers
+vacancy, existing pairs, incomplete pairs, and late receipts. Rocq checked
+that reuse excludes receipts outside the predecessor prefix or at or
+after the source-page receipt. Neither check ran the native kernel
+module or exercised mounted unlink recovery.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Native unlink prototype | `f54d00909a` |
+| Shared test and model | `b7efd20dbe1cc5181c85b47f73dc79e1dada233e` |
+| Focused Linux tests | `0b74eb9897a91590a44b4c0be770ca2a98ed675df78e60d0ea90c28efb0ca791` |
+| Rocq check | `3c345e682dd0c3f1bbb8cbb248f527b4f15ae1694efe2ce55ebe0af029cba68c` |
+| Linux test binary | `54a8b0c1f4143512a8493c3e88122947a2e7e4a8c8358c495fd2357ec5717616` |
