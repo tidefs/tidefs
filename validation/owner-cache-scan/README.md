@@ -228,6 +228,46 @@ assign that time to particular tasks, and a quieter host would be
 needed to isolate the filesystem cost. OpenZFS led both arms; neither
 arm qualifies the performance target.
 
+### Measure task CPU on warm cache hits
+
+Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of
+128 KiB files. Warm the complete files before each timed batch. The
+fixture alternates both the carrier and read-size order. Each arm uses
+one unpinned reader and checks the returned bytes and cache-hit counts.
+
+```sh
+python3 -B validation/owner-cache-scan/concurrent_warm.py TIDEFSCTL SCRATCH \
+    --task-cpu --rounds 4 --passes 4
+```
+
+The fixture samples the reader's thread CPU clock and, for TideFS, the
+owner's process CPU clock around the batch. The reader clock includes
+page-drop advice and byte checks. The owner clock counts its whole
+process, including work outside the read callback. Neither clock
+assigns work by other tasks, including OpenZFS kernel threads. The
+TideFS probe counter measures elapsed time and is not a CPU counter.
+
+The Linux guest and binaries match the CPU placement comparison above.
+All 7,936 timed reads returned exact bytes from the intended cache,
+and all 248 files matched after read-only reimport. The table shows
+medians of per-batch averages in microseconds per read. Parentheses
+show the range of the four CPU samples.
+
+| Carrier | Width | Reader CPU | Owner CPU | TideFS probe elapsed | Batch elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS | 4 KiB | 330 (115–410) | 541 (330–1387) | 15 | 2640 |
+| TideFS | 128 KiB | 1326 (585–2852) | 920 (506–3783) | 401 | 5528 |
+| OpenZFS | 4 KiB | 85 (23–614) | — | — | 85 |
+| OpenZFS | 128 KiB | 869 (590–1995) | — | — | 869 |
+
+The task clocks reported more CPU time at 128 KiB, but the per-trial
+ranges are wide. Batch means include outliers; they do not represent
+a typical syscall. TideFS lost 30.6–40.1% of guest-wide ticks to steal
+across these batches. Do not subtract these clocks from request latency,
+use the OpenZFS reader clock as total filesystem CPU, or attribute the
+read-size difference to a particular copy or lock. A profiler or a
+controlled comparison that changes one step is needed for attribution.
+
 ## Locate time on a confirmed warm hit
 
 On a disposable Linux guest, use the same private `/run` as above and

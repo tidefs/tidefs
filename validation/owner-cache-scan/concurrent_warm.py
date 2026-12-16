@@ -5,6 +5,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from statistics import median
 import subprocess as sp
 import tempfile
 from threading import Barrier
-from time import monotonic_ns
+from time import clock_gettime_ns, monotonic_ns, thread_time_ns
 
 from warm_timing import scan
 
@@ -59,9 +60,10 @@ def tide_stats(pool):
 
 
 def read(fd, expected):
-    os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+    width = len(expected)
+    os.posix_fadvise(fd, 0, width, os.POSIX_FADV_DONTNEED)
     start = monotonic_ns()
-    body = os.pread(fd, WIDTH, 0)
+    body = os.pread(fd, width, 0)
     took = monotonic_ns() - start
     assert body == expected, (fd, len(body), len(expected))
     return took
@@ -97,7 +99,25 @@ def cpu_steal(cpus=()):
     return result
 
 
-def measure(root, carrier, readers, round_index, passes, bodies, stats, placement=None, sample_cpus=()):
+def process_cpu_clock(pid):
+    # Python exposes clock_gettime_ns but not POSIX clock_getcpuclockid.
+    lookup = ctypes.CDLL(None).clock_getcpuclockid
+    lookup.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_int))
+    lookup.restype = ctypes.c_int
+    clock = ctypes.c_int()
+    error = lookup(pid, ctypes.byref(clock))
+    if error:
+        raise OSError(error, os.strerror(error))
+    return clock.value
+
+
+def measure(root, carrier, readers, round_index, passes, bodies, stats, placement=None, sample_cpus=(),
+            width=WIDTH, task_cpu=False, owner_pid=None):
+    assert width in (4096, WIDTH) and len(bodies[0]) == WIDTH
+    assert not task_cpu or readers == 1
+    assert not task_cpu or (owner_pid is not None) == (carrier == 'tidefs')
+    owner_clock = process_cpu_clock(owner_pid) if owner_pid is not None else None
+    targets = bodies if width == WIDTH else [body[:width] for body in bodies]
     with ExitStack() as stack:
         fds = []
         for i in range(len(bodies)):
@@ -120,8 +140,17 @@ def measure(root, carrier, readers, round_index, passes, bodies, stats, placemen
 
         def stream(indices):
             gate.wait()
-            times = [read(fds[i], bodies[i]) for _ in range(passes) for i in indices]
-            return times, monotonic_ns()
+            if task_cpu:
+                # Bracket the same workload in both arms. The reader's
+                # clock includes page-drop advice and byte comparisons.
+                owner_before = clock_gettime_ns(owner_clock) if owner_clock is not None else None
+                reader_before = thread_time_ns()
+            times = [read(fds[i], targets[i]) for _ in range(passes) for i in indices]
+            if not task_cpu:
+                return times, monotonic_ns(), None
+            reader_cpu = thread_time_ns() - reader_before
+            owner_cpu = clock_gettime_ns(owner_clock) - owner_before if owner_clock is not None else None
+            return times, monotonic_ns(), dict(reader_cpu_ns=reader_cpu, owner_cpu_ns=owner_cpu)
 
         with cpu_affinity(placement[0] if placement else None):
             if placement:
@@ -135,13 +164,17 @@ def measure(root, carrier, readers, round_index, passes, bodies, stats, placemen
                                  cpu_ticks=now[1] - cpu_before[label][1])
                      for label, now in cpu_after.items()}
         steal = cpu_delta.pop('cpu')
-        total_ns = max(end for _, end in streams) - start
+        total_ns = max(end for _, end, _ in streams) - start
         after = stats()
-    times = sorted(t for s, _ in streams for t in s)
+    times = sorted(t for s, _, _ in streams for t in s)
+    task_clocks = streams[0][2] if task_cpu else {}
+    if task_cpu:
+        assert 0 < task_clocks['reader_cpu_ns'] <= total_ns, task_clocks
+        assert task_clocks['owner_cpu_ns'] is None or task_clocks['owner_cpu_ns'] > 0, task_clocks
     assert len(times) == len(fds) * passes
     delta = {k:after[k] - before[k] for k in after}
     if carrier == 'tidefs':
-        assert delta['hits'] == len(times) and delta['hit_bytes'] == len(times)*WIDTH, delta
+        assert delta['hits'] == len(times) and delta['hit_bytes'] == len(times)*width, delta
         assert not any(delta[k] for k in ('misses','fills','refused_fills','evictions','retained_bytes')), delta
         assert 0 < before['retained_bytes'] <= 16 << 20, before
     else:
@@ -149,11 +182,12 @@ def measure(root, carrier, readers, round_index, passes, bodies, stats, placemen
         assert not any(delta[k] for k in ('demand_data_iohits','demand_data_misses',
                                           'prefetch_data_hits','prefetch_data_misses')), delta
     print(json.dumps(dict(carrier=carrier, readers=readers, round=round_index, reads=len(times),
-                          elapsed_ns=total_ns, mib_per_second=len(times) * WIDTH * 1e9 / total_ns / (1 << 20),
+                          bytes_per_read=width, elapsed_ns=total_ns,
+                          mib_per_second=len(times) * width * 1e9 / total_ns / (1 << 20),
                           p50_ns=median(times), p95_ns=times[(95 * len(times) - 1) // 100],
                           guest_cpu_ticks=steal['cpu_ticks'], guest_steal_ticks=steal['steal_ticks'],
                           cpu_placement=placement, selected_cpu_ticks=cpu_delta,
-                          stats=delta, cache_before=before)), flush=True)
+                          stats=delta, cache_before=before, **task_clocks)), flush=True)
 
 
 def check_owner_cpu(pid, cpu):
@@ -177,7 +211,7 @@ def read_placement(text):
     return reader, owner
 
 
-def run(cli, scratch, rounds, passes, placement=None):
+def run(cli, scratch, rounds, passes, placement=None, task_cpu=False):
     scan.require_private_runtime()
     assert not scan.zpool('list', '-H', '-o', 'name'), 'expected no imported ZFS pools'
     scan.configure('one')
@@ -201,28 +235,38 @@ def run(cli, scratch, rounds, passes, placement=None):
             seed(mount, bodies)
         finally:
             scan.zpool('export', name)
-        arms = tuple((carrier, 1, cpus) for cpus in (None, placement)
-                     for carrier in ('tidefs', 'openzfs')) if placement else tuple(
-                         (carrier, readers, None) for carrier, readers in ARMS)
+        if task_cpu:
+            arms = (('tidefs', 1, None), ('openzfs', 1, None))
+        elif placement:
+            arms = tuple((carrier, 1, cpus) for cpus in (None, placement)
+                         for carrier in ('tidefs', 'openzfs'))
+        else:
+            arms = tuple((carrier, readers, None) for carrier, readers in ARMS)
         for trial in range(rounds):
             shift = trial % len(arms)
             for carrier, readers, cpus in arms[shift:] + arms[:shift]:
                 sample_cpus = placement or ()
+                widths = (4096, WIDTH) if trial % 2 == 0 else (WIDTH, 4096)
+                if not task_cpu:
+                    widths = (WIDTH,)
                 if carrier == 'tidefs':
                     owner_cpu = cpus[1] if cpus else None
                     with tide_mount(pool, f'trial-{trial}-{readers}-{owner_cpu}', cpu=owner_cpu) as mounted:
                         if cpus:
                             check_owner_cpu(pool.owner.pid, owner_cpu)
-                        measure(mounted, carrier, readers, trial, passes, bodies,
-                                lambda: tide_stats(pool), cpus, sample_cpus)
+                        for width in widths:
+                            measure(mounted, carrier, readers, trial, passes, bodies,
+                                    lambda: tide_stats(pool), cpus, sample_cpus,
+                                    width, task_cpu, pool.owner.pid if task_cpu else None)
                         if cpus:
                             check_owner_cpu(pool.owner.pid, owner_cpu)
                 else:
                     with zfs_mount(name, member):
                         # Pin the same reader. ZFS kernel threads are not
                         # TideFS daemon threads and retain their own masks.
-                        measure(mount, carrier, readers, trial, passes, bodies, scan.arc_stats,
-                                (cpus[0],) if cpus else None, sample_cpus)
+                        for width in widths:
+                            measure(mount, carrier, readers, trial, passes, bodies, scan.arc_stats,
+                                    (cpus[0],) if cpus else None, sample_cpus, width, task_cpu)
         def verify(directory):
             for i, body in enumerate(bodies):
                 assert (directory / f'entry-{i}').read_bytes() == body, (directory, i)
@@ -245,9 +289,12 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', type=int, choices=(1, 4, 8), default=4)
     parser.add_argument('--passes', type=int, choices=range(1, 9), default=4)
-    parser.add_argument('--cpu-placement', type=read_placement, metavar='READER:OWNER',
-                        help='compare pinned and unpinned one-reader runs on both carriers')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cpu-placement', type=read_placement, metavar='READER:OWNER',
+                      help='compare pinned and unpinned one-reader runs on both carriers')
+    mode.add_argument('--task-cpu', action='store_true',
+                      help='compare reader and TideFS daemon CPU time on 4 KiB and 128 KiB hits')
     args = parser.parse_args()
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
     run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.passes,
-        args.cpu_placement)
+        args.cpu_placement, args.task_cpu)
