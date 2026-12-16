@@ -49220,18 +49220,28 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
-**Taken — session three, stage a funded raw successor beside retained ranges.**
-The ordinary scattered packer anchors the successor at the member edges
-or the largest predecessor-free gaps. Those are destination candidates,
-not necessarily useful successor starts: a retired serial prefix is not
-predecessor-free, even when it would accept appends after selection. Try
-interior anchors at the edges of retained nonmovable ranges when the
-existing search cannot fund a required append. Keep the existing copy
-and search bounds, verified retirement, dedicated staging and durable
-selector rules. Check actual ordinary raw selection and cold reopen on
-a Linux loop, then the pinned Strict/Writeback mixed floor and replacement
-without changing their runner. This does not claim paired mapping, write
-admission, manifest construction or an expanded relocation budget.
+**Not shipped — search interior raw successor windows.**
+The private Store fallback tried interior windows between nonmovable records
+when the existing scattered search could not fund the append. Retirement,
+copy limits, selector checks and the recovery reserve were unchanged. On
+VM 104 the unmodified pinned mixed fixture still fell short by 22 paths and
+13,550,549 bytes on the first copy in both profiles. Strict acknowledged
+178,013,195 bytes on the second copy with 46 paths shorter; Writeback
+acknowledged 185,126,045 bytes with 47 paths shorter. These are independent
+schedules, not a paired timing comparison. Both runs verified all 434 file
+opens and recovered all 231 paths with exact accepted bytes, EOF and
+metadata after `fsync`, foreground owner kill and a fresh read-only loop
+import. Neither passes the refill gate.
+
+The trial can only find a better address for the same retained records. It
+cannot reduce the checkpoint footprint or make a retired range available
+for staging before selection. Keep the patch private and do not widen the
+search or copy budget on this result. The next raw placement change must
+remove one of those constraints, not just test more anchors. Session three
+retains raw placement and protection; the signed manifest and mounted
+admission claims are unchanged. Strict and Writeback log SHA-256:
+`2e906c796ec8cafc9cf4aba8c403feaea936e6669dcdd925d711b8db39b536e1`
+and `c73431d925d0da775f3aa2f533b306ee4d1cd2452cc559f098e4cd77ba117462`.
 
 **Not shipped — prepare writes on exhausted successor windows.** The private
 `7d5f57c2ca` build asked for the existing verified retirement path on a
