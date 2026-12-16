@@ -2,7 +2,7 @@
 //! Export of a verified ordinary volume on one held raw member.
 use super::{
     dirty, open,
-    ordinary_object::{sort, Object, Objects},
+    ordinary_object::{sort, Object, Objects, SelectedObject},
     ordinary_receipt::corrupt,
     unsupported,
     volume_map_wire::{self, Leaf, Node, Reference},
@@ -26,7 +26,21 @@ pub(super) struct Extent {
     start: u64,
     end: u64,
     offset: usize,
-    object: Object,
+    backing: Backing,
+}
+
+enum Backing {
+    Selected(KBox<SelectedObject>),
+    Full(Object),
+}
+
+impl Backing {
+    fn read(&self, member: &Member) -> Result<KVVec<u8>> {
+        match self {
+            Self::Selected(object) => object.read(member, |_, _, _| false),
+            Self::Full(object) => object.read(member, CHUNK),
+        }
+    }
 }
 
 fn budget(left: &mut usize, bytes: usize) -> Result<()> {
@@ -35,7 +49,11 @@ fn budget(left: &mut usize, bytes: usize) -> Result<()> {
 }
 
 #[inline(never)]
-pub(super) fn inspect(objects: &Objects<'_>, volume: &Volume) -> Result<(KVVec<Extent>, Usage)> {
+pub(super) fn inspect(
+    objects: &Objects<'_>,
+    volume: &Volume,
+    clean_read_only: bool,
+) -> Result<(KVVec<Extent>, Usage)> {
     if volume.capacity > i64::MAX as u64 || !volume.physical.is_power_of_two() {
         return Err(unsupported());
     }
@@ -105,12 +123,18 @@ pub(super) fn inspect(objects: &Objects<'_>, volume: &Volume) -> Result<(KVVec<E
                     ));
                 }
                 budget(&mut remaining, len)?;
-                object.read(objects.member, len)?;
+                let backing = if clean_read_only {
+                    let (_, checked) = object.select(objects.member, len)?;
+                    Backing::Selected(checked)
+                } else {
+                    object.read(objects.member, len)?;
+                    Backing::Full(object)
+                };
                 extents.push(
                     Extent {
                         start,
                         end,
-                        object,
+                        backing,
                         offset: usize::from(span.offset) * BLOCK as usize,
                     },
                     GFP_KERNEL,
@@ -253,7 +277,7 @@ impl State {
             out.fill(0);
             return Ok(());
         };
-        let payload = extent.object.read(&self.member, CHUNK)?;
+        let payload = extent.backing.read(&self.member)?;
         let start = extent.offset + (byte - extent.start) as usize;
         out.copy_from_slice(
             payload

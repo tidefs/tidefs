@@ -35,7 +35,10 @@ pub(super) fn check(
     if volume.generation != reference.generation {
         return Err(dirty());
     }
-    let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume)?;
+    // Only the immutable clean view keeps the receipt checked at attach.
+    let clean_read_only = !write && admitted.intent.is_none()
+        && admitted.prepared.is_none() && admitted.intent_repair.is_none();
+    let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume, clean_read_only)?;
     pr_info!(
         "ordinary named volume map verified: generation={} bytes={} extents={}\n",
         volume.generation,
