@@ -48,3 +48,31 @@ settled:
     errno = saved;
     return result;
 }
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(194);
+    ssize_t n = real(fd, buf, count, offset);
+    int saved = errno;
+    const char *trace = getenv("TIDEFS_TEST_HOST_READ_LOG");
+    char thread[16];
+    if (trace && !prctl(PR_GET_NAME, thread) && !strncmp(thread, "tidefs-read-", 12)) {
+        char proc_fd[40], path[PATH_MAX];
+        snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", fd);
+        ssize_t size = readlink(proc_fd, path, sizeof path - 1);
+        if (size >= 0) {
+            path[size] = '\0';
+            if (!strcmp(path, getenv("TIDEFS_TEST_SELECTOR_MEMBER"))) {
+                int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (log < 0 || dprintf(log, "%lld %zu %zd\n", (long long)offset, count, n) < 0 || close(log)) _exit(195);
+                const char *fault = getenv("TIDEFS_TEST_HOST_READ_FAULT");
+                if (n > 8192 && fault) {
+                    if (!strcmp(fault, "loss")) _exit(196);
+                    if (!strcmp(fault, "corrupt")) ((unsigned char *)buf)[(size_t)n / 2] ^= 0x80;
+                }
+            }
+        }
+    }
+    errno = saved;
+    return n;
+}

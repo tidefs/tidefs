@@ -18,9 +18,10 @@ import time
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
 assert mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
-                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data') and os.geteuid() == 0
-case = {'join-control': 'release', 'park-data': 'release'}.get(mode, mode.removeprefix('park-'))
+                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss') and os.geteuid() == 0
+case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release'}.get(mode, mode.removeprefix('park-'))
 park = mode.startswith('park-')
+check_read = mode.startswith('park-read') or mode == 'read-join'
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount()
 cli = bin_dir / 'tidefsctl'
@@ -50,10 +51,11 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     mnt = root / 'mnt'
     mnt.mkdir()
     name = root.name
-    worker = owner = None
+    worker = read_worker = owner = None
     arm, reached, release = (root / x for x in ('arm', 'reached', 'release'))
     endpoint = root / 'service'
     endpoint.mkdir(mode=0o700)
+    read_trace = root / 'read-preads'
     owner_log = root / 'live.log'
     fds = []
     sync_pid = probe = None
@@ -84,6 +86,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             env['TIDEFS_EXPERIMENT_HOST_SELECTOR'] = str(endpoint)
             if park:
                 env['TIDEFS_EXPERIMENT_PARK_SELECTOR'] = '1'
+            if check_read:
+                env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
         with (root / 'cold.log' if read_only else owner_log).open('xb') as log:
             owner = sp.Popen(import_args(read_only),
                              env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
@@ -144,11 +148,22 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             env['TIDEFS_TEST_SELECTOR_EARLY'] = '1'
         worker = sp.Popen([bin_dir / 'tidefs-host-selector', endpoint, '1'], env=env)
         until(lambda: (endpoint / 'write').is_socket())
+        if check_read:
+            if mode != 'park-read' and mode != 'read-join':
+                env['TIDEFS_TEST_HOST_READ_FAULT'] = mode.removeprefix('park-read-')
+            read_worker = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, '1'],
+                env=dict(env, TIDEFS_TEST_HOST_READ_LOG=str(read_trace)))
+            until(lambda: (endpoint / 'read').is_socket())
         owner = mount()
         names = [f'f{i:02d}' for i in range(4)]
         payloads = {n: hashlib.shake_256(n.encode()).digest(16384) for n in names}
         for n in names:
             (mnt / n).touch(exist_ok=False)
+        if check_read:
+            read_bytes = hashlib.shake_256(b'disjoint committed page').digest(256 << 10)
+            with (mnt / 'committed').open('xb', buffering=0) as seed:
+                assert seed.write(read_bytes) == len(read_bytes)
+                os.fsync(seed.fileno())
         dirfd = os.open(mnt, os.O_DIRECTORY | os.O_RDONLY)
         os.fsync(dirfd)
         os.close(dirfd)
@@ -156,6 +171,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             fd = os.open(mnt / n, os.O_RDWR)
             fds.append(fd)
             assert os.write(fd, payloads[n]) == len(payloads[n])
+        read_fd = os.open(mnt / 'committed', os.O_RDONLY | os.O_DIRECT) if check_read else None
+        if read_fd is not None:
+            fds.append(read_fd)
         prior = choices()
         arm.touch(exist_ok=False)
         sync_pid = os.fork()
@@ -170,7 +188,47 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         else:
             assert candidate[0] == candidate[1] == candidate[2] != prior[0]
             print('shared WRITE worker holds both new normal copies before barrier; original fsync pending', flush=True)
-        if park or mode == 'join-control':
+        if check_read:
+            probe_r, probe_w = os.pipe()
+            probe = os.fork()
+            if probe == 0:
+                os.close(probe_r)
+                libc = ctypes.CDLL(None, use_errno=True)
+                libc.posix_memalign.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_size_t]
+                libc.pread.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
+                libc.pread.restype = ctypes.c_ssize_t
+                page = ctypes.c_void_p()
+                assert libc.posix_memalign(ctypes.byref(page), 4096, 4096) == 0
+                n = libc.pread(read_fd, page, 4096, 8192)
+                result = ctypes.string_at(page, n) if n >= 0 else str(ctypes.get_errno()).encode()
+                with contextlib.suppress(BrokenPipeError):
+                    os.write(probe_w, result)
+                os._exit(0)
+            os.close(probe_w)
+            try:
+                if park:
+                    assert select.select([probe_r], [], [], 3)[0], 'no direct READ reply'
+                    result = os.read(probe_r, 8192)
+                    rows = read_trace.read_text().splitlines()
+                    assert choices() == candidate and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
+                    if mode == 'park-read':
+                        assert result == read_bytes[8192:12288], (len(result), result[:16])
+                        assert len(rows) == 4 and all(int(row.split()[2]) == int(row.split()[1]) for row in rows), rows
+                        print('exact unbuffered 4096-byte FUSE read, four member preads on shared READ, original fsync still pending', flush=True)
+                    else:
+                        assert result == str(errno.EIO).encode(), (len(result), result[:16])
+                        if mode == 'park-read-loss':
+                            assert read_worker.wait(timeout=3) == 196 and len(rows) == 3, rows
+                        else:
+                            assert read_worker.poll() is None and len(rows) == 4, rows
+                        print(f'{mode}: no bytes returned; the original fsync remains pending', flush=True)
+                    print('READ ranges: ' + '; '.join(rows), flush=True)
+                else:
+                    assert not select.select([probe_r], [], [], .25)[0] and not read_trace.exists()
+                    print('same binary with parking disabled: no direct READ result or host READ pread during hold', flush=True)
+            finally:
+                os.close(probe_r)
+        elif park or mode == 'join-control':
             # This exact kernel STATFS enters the same mount but does not
             # authorize another publication. Avoid a page-cache false positive.
             probe_r, probe_w = os.pipe()
@@ -279,7 +337,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             if case in ('timeout', 'interrupt'):
                 wait_worker_detaches_claim()
         owner = mount(read_only=True)
-        assert sorted(f.name for f in mnt.iterdir()) == names
+        assert sorted(f.name for f in mnt.iterdir()) == sorted(names + (['committed'] if check_read else []))
+        if check_read:
+            assert (mnt / 'committed').read_bytes() == read_bytes
         seen = {n: (mnt / n).read_bytes() for n in names}
         # Process cuts do not clear the device cache. A prepared witness
         # alone keeps the predecessor; visible normal writes name the successor.
@@ -298,6 +358,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if worker is not None and worker.poll() is None:
             worker.kill()
             worker.wait(timeout=6)
+        if read_worker is not None and read_worker.poll() is None:
+            read_worker.kill()
+            read_worker.wait(timeout=6)
         if owner is not None and owner.poll() is None:
             owner.kill()
             owner.wait(timeout=6)
