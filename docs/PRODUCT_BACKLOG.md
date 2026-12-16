@@ -33036,6 +33036,9 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, reserve the refill payload before sibling donation.**
+Check ordinary file and window refills on the paid sibling path.
+
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)
 showed more CPU time reported for both TideFS tasks on 128 KiB hits
