@@ -796,17 +796,23 @@ pub(crate) fn start_filesystem_selection(
     park: bool,
     mapping: Option<&MountedMappingPrefix>,
 ) -> Result<FilesystemSelection> {
-    match stage_filesystem_checkpoint(
+    let phase = tidefs_local_object_store::pool::MappingPhase::start;
+    let sign = phase(mapping.is_some(), "sign_and_stage_filesystem");
+    let staged = stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
         mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, mapping,
         #[cfg(all(test, target_os = "linux"))]
         false,
-    )? {
+    );
+    drop(sign);
+    match staged? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(FilesystemSelection::Complete(publication)),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
+            let queue_plan = phase(mapping.is_some(), "plan_reclaim_queue");
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
+            drop(queue_plan);
             checkpoint.start(runtime, &mut queue, pending, park, mapping)
         }
     }
@@ -848,6 +854,7 @@ fn stage_filesystem_checkpoint<'q>(
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let planned = mapping.map(|prefix| {
+        let _phase = tidefs_local_object_store::pool::MappingPhase::start(true, "verify_mapping_for_signer");
         let inode = state.inodes.get(&prefix.inode).ok_or(FileSystemError::CorruptState {
             reason: "mapping checkpoint lost its inode",
         })?;
@@ -3066,7 +3073,9 @@ mod prior_manifest_tests {
             let before = &candidate.inodes[&inode_id];
             let reader = MountedContentReadAuthority::for_dataset(runtime.pool(), ROOT_DATASET_ID);
             let ContentLayout::Chunked(mut mapping) = reader.read_layout(inode_id, before).unwrap() else { panic!("expected chunks"); };
-            mapping.chunks[0].small_map_birth = Some(reader.small_map_birth(inode_id, &mapping.chunks[0]).unwrap());
+            let retained = reader.small_map_birth(inode_id, &mapping.chunks[0], true).unwrap();
+            assert_eq!(retained, reader.small_map_birth(inode_id, &mapping.chunks[0], false).unwrap());
+            mapping.chunks[0].small_map_birth = Some(retained);
             let pool_guid = runtime.pool().pool_guid();
             candidate.generation += 1;
             let next_inode = std::sync::Arc::make_mut(&mut candidate.inodes).get_mut(&inode_id).unwrap();

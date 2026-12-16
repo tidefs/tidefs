@@ -985,6 +985,30 @@ pub struct RawDependencyBirth {
     pub payload_len: u64,
 }
 
+/// Opt-in monotonic intervals for the experimental mounted mapping path.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct MappingPhase(Option<(&'static str, std::time::Instant)>);
+
+impl MappingPhase {
+    pub fn start(mapping: bool, phase: &'static str) -> Self {
+        Self((mapping && mapping_phase_enabled()).then(|| (phase, std::time::Instant::now())))
+    }
+}
+
+fn mapping_phase_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_PHASES").as_deref() == Some(std::ffi::OsStr::new("1")))
+}
+
+impl Drop for MappingPhase {
+    fn drop(&mut self) {
+        if let Some((phase, start)) = self.0 {
+            eprintln!("TIDEFS_MAPPING_PHASE {phase} ns={}", start.elapsed().as_nanos());
+        }
+    }
+}
+
 /// A tentative first dependency under one exact Pool selection.
 #[doc(hidden)]
 #[derive(Debug)]
@@ -11983,11 +12007,14 @@ impl Pool {
                 && shared.root.predecessor.as_ref()
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
+            let append_barrier = MappingPhase::start(shared.mapping.is_some(), "append_and_prepare_barrier");
             if witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
             } else {
                 store.sync_raw_checkpoint_prepare()?;
             }
+            drop(append_barrier);
+            let _readback = MappingPhase::start(shared.mapping.is_some(), "readback_raw_prefix");
             store.verify_raw_checkpoint_prefix(first, end)?;
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
@@ -13676,6 +13703,7 @@ impl Pool {
         encode: &mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
         mapping: Option<&SharedMappingBirth>,
     ) -> Result<SharedCheckpointStart> {
+        let quote = MappingPhase::start(mapping.is_some(), "raw_checkpoint_quote");
         self.ensure_writable("start shared checkpoint")?;
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
@@ -13761,9 +13789,14 @@ impl Pool {
             root, mapping, inventory_owns_mirror_predecessor,
             encode, write_started, before_unscoped,
         };
+        drop(quote);
+        let prepare = MappingPhase::start(mapping.is_some(), "raw_batch_prepare_and_readback");
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
-        ).and_then(|batch| {
+        );
+        drop(prepare);
+        let result = result.and_then(|batch| {
+            let _post = MappingPhase::start(mapping.is_some(), "verify_and_post_selector");
             let shared = batch.shared_root.ok_or(StoreError::InvalidOptions {
                 reason: "shared checkpoint did not prepare a root",
             })?;

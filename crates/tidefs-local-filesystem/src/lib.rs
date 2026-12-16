@@ -2446,6 +2446,8 @@ struct PostedMountedCommit {
     selection: persistence::PendingFilesystemSelection,
     previous_accounting: SpaceAccounting,
     had_intent_log_entries: bool,
+    selector_wait: tidefs_local_object_store::pool::MappingPhase,
+    traced_mapping: bool,
 }
 
 #[derive(Debug)]
@@ -13896,10 +13898,18 @@ impl PoolDatasetOwner {
         let ContentLayout::Chunked(base) = layout else { unreachable!("qualified small mapping"); };
         let index = (patch.offset / u64::from(base.chunk_size)) as usize;
         let start = (patch.offset % u64::from(base.chunk_size)) as usize;
+        let fused = self.fused_mapping_inode == Some(old.inode_id);
+        let phase = tidefs_local_object_store::pool::MappingPhase::start;
+        let changed_read = phase(fused, "read_changed_chunk");
         let reader = self.mounted_content_reader();
         let mut bytes = reader.read_chunk(old.inode_id, &base.chunks[index])?.bytes;
+        drop(changed_read);
         bytes[start..start + patch.bytes.len()].copy_from_slice(patch.bytes);
-        let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index])?;
+        let retained_read = phase(fused, "read_retained_for_birth");
+        let one_read = fused && std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_ONE_READ").as_deref() == Some(std::ffi::OsStr::new("1"));
+        let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index], one_read)?;
+        drop(retained_read);
+        let _encode_and_fund = phase(fused, "encode_and_fund_mapping");
         let (leaf_price, map_price, _) = self.small_mapping_price()?;
         let held = self.filesystem.buffered_space.get(&old.inode_id).ok_or(StoreError::NoSpace)?;
         let keyspace = self.object_keyspace();
@@ -13925,7 +13935,7 @@ impl PoolDatasetOwner {
             };
             encoding::encode_content_manifest_sparse(manifest)
         };
-        if self.fused_mapping_inode == Some(old.inode_id) {
+        if fused {
             let (plan, marker_spent) = self.store.plan_mounted_mapping_checkpoint(&held.claim, leaf_key, &leaf)?
                 .ok_or(StoreError::NoSpace)?;
             let mapping = encode_birth(&mut manifest, plan.birth());
@@ -20315,11 +20325,13 @@ impl PoolDatasetOwner {
         {
             self.fused_mapping_inode = Some(inode);
         }
+        let phase = tidefs_local_object_store::pool::MappingPhase::start(self.fused_mapping_inode.is_some(), "materialize_and_prepare_sync");
         let prepared = if datasync {
             self.prepare_inode_datasync(inode, true, true)
         } else {
             self.prepare_inode_sync(inode, true)
         };
+        drop(phase);
         self.fused_mapping_inode = None;
         let result = prepared.and_then(|prepared| {
             let Some(prepared) = prepared else { return Ok(MountedCommitStart::Complete); };
@@ -20491,7 +20503,10 @@ impl PoolDatasetOwner {
         }
         let mut attempt = self.begin_mounted_commit();
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
-        match self.prepare_mounted_commit(&mut attempt, protect_snapshot_append) {
+        let phase = tidefs_local_object_store::pool::MappingPhase::start(self.fused_mapping.is_some(), "prepare_commit_accounting");
+        let prepared = self.prepare_mounted_commit(&mut attempt, protect_snapshot_append);
+        drop(phase);
+        match prepared {
             Ok(prepared) => self.start_mounted_selection(attempt, prepared, purpose),
             Err(error) => self.settle_mounted_commit(attempt, Err(error)).map(|()| MountedCommitStart::Complete),
         }
@@ -20529,8 +20544,10 @@ impl PoolDatasetOwner {
         if matches!(result, Ok(false)) {
             return Ok(false);
         }
-        let PostedMountedCommit { mut attempt, selection, previous_accounting, had_intent_log_entries } =
-            self.posted_mounted_commit.take().expect("posted mounted commit");
+        let PostedMountedCommit { mut attempt, selection, previous_accounting, had_intent_log_entries,
+            selector_wait, traced_mapping } = self.posted_mounted_commit.take().expect("posted mounted commit");
+        drop(selector_wait);
+        let _tail = tidefs_local_object_store::pool::MappingPhase::start(traced_mapping, "install_selected_and_sync_tail");
         let publication = result.map(|_| selection.install(&mut queue)).map_err(Into::into);
         drop(queue);
         let result = self.complete_mounted_selection(&mut attempt, previous_accounting, publication)
@@ -20867,8 +20884,10 @@ impl PoolDatasetOwner {
                 Ok(persistence::FilesystemSelection::Complete(publication)) => Ok(publication),
                 #[cfg(target_os = "linux")]
                 Ok(persistence::FilesystemSelection::Posted(selection)) => {
+                    let traced_mapping = self.fused_mapping.is_some();
                     self.posted_mounted_commit = Some(PostedMountedCommit {
-                        attempt, selection, previous_accounting, had_intent_log_entries,
+                        attempt, selection, previous_accounting, had_intent_log_entries, traced_mapping,
+                        selector_wait: tidefs_local_object_store::pool::MappingPhase::start(traced_mapping, "posted_to_collected_selector"),
                     });
                     return Ok(MountedCommitStart::Posted);
                 }

@@ -1820,12 +1820,19 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 
     pub(super) fn small_map_birth(
-        &self, inode: InodeId, row: &ContentChunkRef,
+        &self, inode: InodeId, row: &ContentChunkRef, one_read: bool,
     ) -> Result<crate::records::SmallMapBirth> {
         let key = self.keyspace.content_chunk(inode, row.data_version, row.chunk_index);
-        let (_, receipt, _) = self.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, key)?
-            .ok_or(FileSystemError::CorruptState { reason: "small mapping missing existing chunk" })?;
-        self.read_chunk(inode, row)?;
+        let receipt = if one_read {
+            let (bytes, receipt, checksum) = self.read_checked_chunk_frame(inode, row)?;
+            self.decode_checked_chunk_frame(inode, row, &bytes, checksum)?;
+            receipt
+        } else {
+            let (_, receipt, _) = self.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, key)?
+                .ok_or(FileSystemError::CorruptState { reason: "small mapping missing existing chunk" })?;
+            self.read_chunk(inode, row)?;
+            receipt
+        };
         let (member, topology, payload_sequence, receipt_sequence) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)
             .ok_or(FileSystemError::CorruptState { reason: "small mapping missing current raw pair" })?.stable_coordinates();
         Ok(crate::records::SmallMapBirth {
@@ -1921,12 +1928,18 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
 
         let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref)?;
-        if checksum.unwrap_or_else(|| checksum64(&bytes)) != chunk_ref.checksum {
+        self.decode_checked_chunk_frame(inode_id, chunk_ref, &bytes, checksum)
+    }
+
+    fn decode_checked_chunk_frame(
+        &self, inode_id: InodeId, chunk_ref: &ContentChunkRef, bytes: &[u8], checksum: Option<IntegrityDigest64>,
+    ) -> Result<(ContentChunkObject, bool)> {
+        if checksum.unwrap_or_else(|| checksum64(bytes)) != chunk_ref.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "Pool-authorized content chunk checksum or decode mismatch",
             });
         }
-        try_decode_checked_chunk(inode_id, chunk_ref, &bytes, |canonical_key| {
+        try_decode_checked_chunk(inode_id, chunk_ref, bytes, |canonical_key| {
             Ok(self
                 .read_current_object(canonical_key)?
                 .map(|(canonical, _receipt)| canonical))
@@ -1951,6 +1964,12 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
     ) -> Result<(Vec<u8>, Option<IntegrityDigest64>)> {
+        self.read_checked_chunk_frame(inode_id, chunk_ref).map(|(bytes, _, checksum)| (bytes, checksum))
+    }
+
+    fn read_checked_chunk_frame(
+        &self, inode_id: InodeId, chunk_ref: &ContentChunkRef,
+    ) -> Result<(Vec<u8>, PlacementReceipt, Option<IntegrityDigest64>)> {
         let key = content_chunk_object_key_for_version(
             inode_id,
             chunk_ref.data_version,
@@ -1992,7 +2011,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             });
         }
 
-        Ok((bytes, checksum))
+        Ok((bytes, receipt, checksum))
     }
 }
 
