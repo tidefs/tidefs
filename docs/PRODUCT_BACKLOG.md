@@ -21754,9 +21754,12 @@ read both grouped fixtures through the candidate FUSE owner. The
 unchanged owner refused them. The candidate refused damaged grouped
 pages without fallback and kept the Pool root readable. The mounted read
 checks left the media unchanged. A [directory-only edit](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#a-directory-only-edit-rewrites-untouched-grouped-maps)
-rewrote the untouched group as standalone maps; qualify exact reuse before
-enabling the writer. Native build, mounted unlink and recovery, growth,
-and grouped replacement rename remain open.
+rewrote the untouched group as standalone maps. The
+[reuse prototype](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#retain-an-unchanged-grouped-page-during-ordinary-publication)
+kept the exact page and raw receipt through the same mounted edit. A
+changed group still falls back to standalone maps. Native build,
+mounted unlink and recovery, growth, grouped replacement rename,
+and ordinary writer admission remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

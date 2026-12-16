@@ -476,7 +476,6 @@ admission, or performance. The writer remains disabled.
 | Mounted damage probe | `e14b812648716c41b394cea03fbc052e4b09bf7d4a3d61747125766fae48ee03` |
 | Mounted damage output | `41c38134591ca084d56802f3077fe50f9a86991cb7da0d6791300872a74815ac` |
 
-
 ### A directory-only edit rewrites untouched grouped maps
 
 The candidate FUSE owner mounted writable copies of the same two exported
@@ -508,3 +507,38 @@ edited copy unchanged. Both seed images stayed unchanged throughout.
 | Selected manifest inspector | `1b6402e6236c37c084845c47a17d6d5f964616f6a6648e36422f614a59f05db6` |
 | Mounted directory edit probe | `98c5da3b79ae9e0ba7cded8e7b14b28356fe09026dc63ef91a2d1ea4af3824c4` |
 | Mounted directory edit output | `8fcaa312d4fd1495bcb7c6edecec14a3bbf555ab2b782b0fb430f778aab81b96` |
+
+### Retain an unchanged grouped page during ordinary publication
+
+The prototype keeps the grouped edge and its member keys when it loads
+an authenticated filesystem state. Ordinary publication reuses that
+edge only when it is still in the authenticated predecessor and all
+members still encode to the same keys, including their births. Reuse
+requires no new map object. This path does not form new groups.
+
+The same directory-only edit passed on fresh copies of both fixtures.
+The selected manifest still pointed to one grouped page at its original
+location. Both the page and the raw placement receipt had identical
+digests before and after the edit, and no member's birth advanced.
+Cold read-only reopen found the directory and all original file bytes.
+
+| Files | Group object sequence before and after | Final Pool receipt, rewrite control → reuse |
+| ---: | ---: | --- |
+| 2 | 70 | 114 → 108 |
+| 3 | 78 | 124 → 116 |
+
+A separate Linux file-backed test also extended one grouped file and
+checked that publication did not reuse the stale page. It reopened both
+files and verified the data. The changed group still falls back to
+standalone maps; it does not yet keep the unchanged siblings grouped.
+The four grouped-extent tests and 19 extent-map tests passed. No timing,
+crash-cut, or matched OpenZFS result follows from these checks.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Reuse prototype | `49c0152b375f55a28db2c4bbc23dd93586c63930` |
+| Candidate CLI | `69a02ce3067f68f54f7bbd0fb56218e416fea195f43d48a5bb8a02e6af02faf7` |
+| Mounted probe | `f05d1af73d9060eda65a8729653a48ce3f2ecfe34300af61748bc2293b3c5203` |
+| Selected manifest inspector | `8c48f52e0576b3a08443a29b0e7b3875c23550b2570a169f9546a76be6604e99` |
+| Mounted probe output | `baa787ebfeb27c0aacda3e8fe5862d2a27192b5b2fbfab5f08cd81e0e267ba9e` |
+| Linux test output | `d713a20b47fe2e1ec963bf777112f415d6cdbbcaf88a05c28b23e6112c8e482d` |
