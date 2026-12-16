@@ -60788,11 +60788,15 @@ space; no release artifact is retained from this run. This checks the
 mounted filesystem cases, not the full interface, physical recovery,
 FPGA or performance gates.
 
-**Taken — session three, recover a killed clustered FUSE waiter before activation.**
-Use the original Linux holder's locked state to commit withdrawal of its
-exact queued attempt, even if its ticket reply was lost. If activation won,
-report the exact grant for existing return recovery. Do not mount, clear
-another ticket, reopen I/O, or relax the current writer's recall.
+**Fixed — recover a killed clustered FUSE waiter before activation.**
+`filesystem-recover-handoff` uses the original Linux holder state to
+withdraw its exact queued attempt even if its ticket reply was lost.
+On [VM 104](../validation/clustered-filesystem/README.md#withdraw-a-killed-fuse-waiters-ticket),
+the old build stranded a ticket after the original writer returned.
+The candidate withdrew once across voter restart and a failed receipt
+write. A third writer mounted and verified the bytes. If activation won,
+the command identified the exact grant for separate return. It does not
+undo recall, recover older unspecified queue arms, or cover lost local state.
 
 **Interrupt a queued FUSE successor.** On the previous install,
 `SIGTERM` killed the waiting command and left a ticket that blocked a
@@ -60802,7 +60806,8 @@ waiting. In the mounted test, the interrupted command confirmed its
 withdrawal, the first writer unmounted and returned, and a distinct
 third holder read the exact bytes. No member data changed. Live guest
 recall and kernel setup refusal still passed with the same development
-build. This does not withdraw a ticket after `SIGKILL` or host loss.
+build. That signal handler alone could not withdraw a ticket after
+`SIGKILL` or host loss.
 
 | Artifact | SHA-256 |
 | --- | --- |

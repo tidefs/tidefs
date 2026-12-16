@@ -212,6 +212,8 @@ def main():
                    help='lose direct grant replies but allow the still-unused holder to return')
     p.add_argument('--stop-during-acquire', choices=('return', 'unconfirmed', 'kill'),
                    help='stop a direct writer while its original grant reply is held')
+    p.add_argument('--kill-waiter', action='store_true',
+                   help='kill a pending FUSE waiter before it receives the committed ticket')
     p.add_argument('--lost-ticket', action='store_true',
                    help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
@@ -429,9 +431,11 @@ def main():
         p.error('--waiter-election requires --issue-cut signal or --interrupt-waiter')
     if args.waiter_election == 'minority' and not args.issue_cut:
         p.error('minority requires --issue-cut signal')
-    if args.lost_ticket and (waiter or args.issue_cut):
-        p.error('--lost-ticket needs a separate queued writer run')
-    waiter = waiter or args.issue_cut or args.lost_ticket
+    if (args.lost_ticket or args.kill_waiter) and (waiter or args.issue_cut or args.lost_ticket and args.kill_waiter):
+        p.error('lost-ticket and killed-waiter tests need separate queued writer runs')
+    if args.kill_waiter and not args.mounted:
+        p.error('--kill-waiter requires --mounted')
+    waiter = waiter or args.issue_cut or args.lost_ticket or args.kill_waiter
     if waiter and (args.mount_refused or args.virtiofs or args.overwrite or args.resize or args.rename_preflight
                    or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
                    or args.measure_overwrite or args.reclaim_follower):
@@ -1084,6 +1088,10 @@ def main():
             hold.resume.set()
             state = args.work / 'holder-2'
             require(not list(state.glob('*.returned')), 'unattached waiter saved a drain')
+            withdrawn = lab.run('cluster', 'filesystem-recover-handoff', *holder_options(2), check=False)
+            require(withdrawn.returncode == 2 and not withdrawn.stdout
+                    and b'handoff issued grant 2; withdrawal not confirmed' in withdrawn.stderr,
+                    f'activation race was not reported as the exact grant: {withdrawn.stderr!r}')
             recover = ['cluster', 'filesystem-recover-return', '--stopped-fuse', *holder_options(2)]
             result = lab.run(*recover, '--grant', '2')
             returned = re.fullmatch(rb'return confirmed: holder [a-f0-9]+ incarnation 1 grant 2 '
@@ -1304,7 +1312,7 @@ def main():
     elif args.lost_grant:
         hold = HeldReply(QueueReply.protocol)
         hold.resume.set()  # Drop every reply, but let the client retry immediately.
-    if args.issue_cut or args.lost_ticket:
+    if args.issue_cut or args.lost_ticket or args.kill_waiter:
         hold = QueueReply()
     if args.stop_during_edit:
         hold = PausedReply(EDIT, 2)
@@ -2518,7 +2526,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             target, argv = mount_cmd(2)
             log = args.work / 'holder-2.log'
-            if args.lost_ticket:
+            if args.lost_ticket or args.kill_waiter:
                 hold.leader, term = current_leader()
                 cutting.set()
             timeout = args.waiter_pipe == 'timeout' or args.issue_cut == 'timeout' or args.lost_ticket
@@ -2548,6 +2556,72 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                            for i in voters)
 
             wait_for(lambda: committed(9), 'second holder did not queue')
+            if args.kill_waiter:
+                slot, size = dropped.get(timeout=4)
+                require(slot == hold.leader and size > 68 and waiting.poll() is None
+                        and 'queued writer ticket' not in log.read_text() and not target.is_mount(),
+                        'committed ticket reached the waiter before the cut')
+                recover = ['cluster', 'filesystem-recover-handoff', *holder_options(2)]
+                live = lab.run(*recover, check=False)
+                require(live.returncode == 1 and not live.stdout and b'needs exclusive custody' in live.stderr,
+                        f'wrong live recovery refusal: {live.stderr!r}')
+                waiting.kill()
+                require(waiting.wait(timeout=10) == -signal.SIGKILL, 'waiter did not die by SIGKILL')
+                cutting.clear()
+                hold.resume.set()
+                stop()
+                minority = lab.run(*recover, check=False)
+                require(minority.returncode == 2 and not minority.stdout
+                        and b'withdrawal unconfirmed' in minority.stderr,
+                        f'no-quorum recovery reported a decision: {minority.stderr!r}')
+                for slot in SLOTS:
+                    start('withdraw-cold', slot)
+                wait_for(lambda: ready(term), 'all three voters did not recover after the ticket cut')
+
+                wrong_seed = recover.copy()
+                wrong_seed[wrong_seed.index('--root') + 1] = '01' * 32
+                for command in (wrong_seed, ['cluster', 'filesystem-recover-handoff', *holder_options(1)]):
+                    refused = lab.run(*command, check=False)
+                    require(refused.returncode == 1 and not refused.stdout
+                            and b'invalid Linux FUSE writer binding' in refused.stderr,
+                            f'wrong binding advanced recovery: {refused.stderr!r}')
+                require(not committed(10), 'a refused request changed the ticket')
+
+                # The first command commits but cannot deliver its receipt.
+                with open('/dev/full', 'wb') as sink:
+                    failed = sp.run([args.cli, *recover], stdout=sink, stderr=sp.PIPE, timeout=15)
+                require(failed.returncode == 1 and b'No space left on device' in failed.stderr,
+                        f'receipt failure not reported: {failed.stderr!r}')
+                wait_for(lambda: committed(10), 'withdrawal did not settle')
+                retry = lab.run(*recover)
+                require(re.fullmatch(rb'withdrawal confirmed: holder ' + b'bb' * 16
+                                     + rb' incarnation 1 \(voter [123]\)\n', retry.stdout),
+                        f'no confirmed withdrawal for the exact holder: {retry.stdout!r}')
+                def queue_history(slot):
+                    return [(t, i, p) for t, i, p in journal_commands(journal(slot), committed_only=True)
+                            if p.startswith(b'TDLG')]
+                rows = queue_history(SLOTS[0])
+                require(all(queue_history(s) == rows for s in SLOTS)
+                        and [p[5] for _, _, p in rows] == [8, 9, 10]
+                        and rows[1][2][48:] == rows[2][2][48:] and rows[2][0] > term,
+                        f'wrong committed withdrawal after term {term}: {[(t, i, p[5]) for t, i, p in rows]}')
+                # A recalled mount may reject stat. Read the mount table
+                # instead of sending a lookup through the fenced holder.
+                require(mount_identity(first[0]) is not None and mount_identity(target) is None,
+                        'withdrawal changed the mount table')
+                require(not list((args.work / 'holder-2').glob('*.returned')),
+                        'withdrawn holder left a grant checkpoint')
+                sp.run(['umount', first[0]], timeout=10, check=True)
+                require(first[1].wait(timeout=15) == 0, 'original holder did not return')
+                third = start_mount(3, '--handoff-timeout', '4')
+                mounted.append(third)
+                require((third[0] / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
+                sp.run(['umount', third[0]], timeout=10, check=True)
+                require(third[1].wait(timeout=15) == 0, 'replacement did not return')
+                require(all(fingerprint(seeded[s][1][0]) == before[s] for s in SLOTS),
+                        'recovering the dead waiter changed a member')
+                print(f'withheld ticket {rows[1][1]}; withdrew at {rows[-1][1]}; successor read exact bytes', flush=True)
+                return
             if args.lost_ticket:
                 # Never expose the ticket or close this connection early.
                 # The handoff deadline must start a fresh withdrawal, not

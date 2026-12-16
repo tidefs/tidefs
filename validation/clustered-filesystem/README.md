@@ -2949,6 +2949,40 @@ implementation; they do not prove power-loss behavior.
 | Queued kill | `0aeffbe34aa4a6a9504ba2a513ac962c6a0597d3bfbd31b5e3b0fdd261adacab` |
 | Predecessor record recovery | `aa7b45499dd48cc17290c9dfe064d3fe3df67a581af01634c2290955a682e4dd` |
 
+#### Withdraw a killed FUSE waiter's ticket
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --kill-waiter
+```
+
+The first writer stays mounted while a successor queues. The fixture
+withholds the committed ticket reply and kills the waiter. The recovery
+command must refuse a live process, absent quorum, the wrong root, and a
+direct holder's state. After the voters restart, the operator withdraws
+the same queue attempt without its ticket number. The fixture drops the
+CLI receipt using `/dev/full`; retry reports the same withdrawal without
+another committed command. The first writer returns and a third holder
+mounts and reads the exact bytes without any member data changing. The
+separate `--issue-cut kill` case verifies that an already activated offer
+reports its serial and can only be cleared by exact grant return.
+
+On VM 104 (Linux `7.0.0-44-generic`), the predecessor kept the dead
+waiter's ticket after the original grant returned; a third writer was
+refused. The candidate withheld ticket 5 and withdrew it at index 7
+with all three voters restarted. Six candidate runs passed, including
+activation before death, live interruption, lost ticket and withdrawal
+replies, killed mounted writer recovery, and ordinary mounted handback.
+The Rocq model checks exact sequence withdrawal and no offer on recovery.
+The VM process cuts exercise locking, authentication, and Raft; they do
+not test physical power loss or loss of the holder's private directory.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `c4f66d8656939477843d7e2a9ff3ead0e3e2e814fa9cd685898d30c074f50f26` |
+| Baseline stranded ticket | `bd79385d505a2edbd33fd04c5da73734f84633d4a3b3721bd39bd084abccd86a` |
+| Candidate matrix | `5ce0004c43a230e0bf2e7418a02c3ef5a7b24aef6a2fb62c36ec32f96cc1416f` |
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:
