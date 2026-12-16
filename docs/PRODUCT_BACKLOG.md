@@ -21711,8 +21711,10 @@ preserved the exact page across full and incremental receive. The
 [exported rebake trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#retain-the-grouped-page-through-exported-singleton-rebake)
 kept the same page and receipt and refused a damaged page before staging.
 The [dense fold prototype](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#replace-one-grouped-map-during-a-dense-native-fold)
-passed shared framing tests. Native module, growth, unlink, and mounted
-publication checks remain open. No grouped-page writer is enabled.
+passed shared framing tests. The [removal helper](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#preserve-sibling-maps-when-removing-a-grouped-member)
+kept exact siblings in shared tests, without changing native unlink or
+rename. Native module, growth, unlink, and mounted publication checks
+remain open. No grouped-page writer is enabled.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

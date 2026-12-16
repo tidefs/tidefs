@@ -349,3 +349,31 @@ is established by this check.
 | Native build input fix | `c9557efca0ee5eaafd8fd5056ccbcbb32e8d6dea` |
 | Static source closure check | `c6238660ad52eec830844d1778b82b5d1b7750fea1b58a1e0a7941af786da154` |
 | Guest build refusal | `9fd81a93c2c0a6d4346e8ca31513e88065e188219c40f8a62555954b066d9d98` |
+
+
+### Preserve sibling maps when removing a grouped member
+
+The shared removal helper preserves each sibling's bytes and logical
+birth. Removing a member from a two-map page returns the other map's
+standalone body. Removing a member from a larger page returns a smaller
+group in the same order. The helper validates the full page before
+returning either form.
+
+All 18 focused Linux extent-map tests passed. The removal test covered
+every target position in pages of two to four members, a missing target,
+and truncation after the target. Rocq checked target exclusion and exact
+sibling preservation, including collapse to one standalone member.
+
+Native unlink and replacement rename still refuse a grouped target.
+Their planner must distinguish a vacant output key from an existing
+standalone body with an exact receipt. The existing recovery check must
+reconstruct which objects were staged before the fixed metadata suffix.
+No native module or mounted unlink was tested.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Shared removal helper | `95cd8922c9` |
+| Removal test and model | `8d62f0cd3a9ba6482b5621f987f7a4fce96eed9d` |
+| Focused Linux tests | `6dbd19f5de8c4f65b5775dcda57c5b182be25487efd920c59219068dabaa130a` |
+| Rocq check | `e8cc69c557b55c3b3a439d9a56db109b6ce31b6dfdd97ba6b3aeb517dab1e953` |
+| Linux test binary | `40fd37419185472de2885af4b072edacf11d92df9c4fec36fb19664ff2aec721` |
