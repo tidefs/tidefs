@@ -274,6 +274,7 @@ mod tests {
             extent_maps: Arc::new(Mutex::new(BTreeMap::new())),
             dirty_extent_maps: Default::default(),
             last_extent_map_write_tx: BTreeMap::new(),
+            selected_extent_groups: Arc::default(),
             content_compression_policy: ContentCompressionPolicy::default(),
         }
     }

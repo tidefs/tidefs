@@ -1208,7 +1208,9 @@ pub(crate) fn load_state_from_superblock_changed_records(
             inodes.insert(inode_id, inode);
         }
     }
-    let (extent_maps, last_extent_map_write_tx) = crate::transaction_extent_map::load_records(
+    let crate::transaction_extent_map::LoadedMaps {
+        maps: extent_maps, births: last_extent_map_write_tx, groups: selected_extent_groups,
+    } = crate::transaction_extent_map::load_records(
         manifest_entries, transaction_id,
         crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         &inodes, |key| {
@@ -1262,6 +1264,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
         extent_maps: Arc::new(Mutex::new(extent_maps)),
         dirty_extent_maps: BTreeSet::new(),
         last_extent_map_write_tx,
+        selected_extent_groups: Arc::new(selected_extent_groups),
         content_compression_policy: ContentCompressionPolicy::default(),
     };
     Ok((state, inode_key_map, dir_key_map))

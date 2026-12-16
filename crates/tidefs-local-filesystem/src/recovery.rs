@@ -106,6 +106,7 @@ pub(crate) fn initial_state_for_dataset(dataset_id: DatasetId) -> FileSystemStat
         extent_maps: Arc::new(Mutex::new(BTreeMap::new())),
         dirty_extent_maps: BTreeSet::new(),
         last_extent_map_write_tx: BTreeMap::new(),
+        selected_extent_groups: Arc::default(),
         content_compression_policy: ContentCompressionPolicy::default(),
     }
 }
@@ -5600,10 +5601,7 @@ fn manifest_extent_maps(
     transaction_id: u64,
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
-) -> Result<(
-    BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
-    BTreeMap<InodeId, u64>,
-)> {
+) -> Result<crate::transaction_extent_map::LoadedMaps> {
     crate::transaction_extent_map::load_records(entries, transaction_id, keyspace, inodes, |key| {
         metadata.read(key)?
             .map(Cow::into_owned)
@@ -5730,7 +5728,9 @@ fn load_state_from_superblock_with_content_validation(
     } else {
         validate_loaded_namespace_state(&inodes, &directories)?;
     }
-    let (extent_maps, last_extent_map_write_tx) = match manifest_entries {
+    let crate::transaction_extent_map::LoadedMaps {
+        maps: extent_maps, births: last_extent_map_write_tx, groups: selected_extent_groups,
+    } = match manifest_entries {
         Some(entries) => manifest_extent_maps(
             metadata,
             entries,
@@ -5740,7 +5740,7 @@ fn load_state_from_superblock_with_content_validation(
             &inodes,
             keyspace,
         )?,
-        None => (BTreeMap::new(), BTreeMap::new()),
+        None => crate::transaction_extent_map::LoadedMaps::default(),
     };
     // These maps are already selected. Hydrating the allocator does not
     // dirty them; replay records only the maps it actually changes.
@@ -5811,6 +5811,7 @@ fn load_state_from_superblock_with_content_validation(
         extent_maps: Arc::new(Mutex::new(extent_maps)),
         dirty_extent_maps,
         last_extent_map_write_tx,
+        selected_extent_groups: Arc::new(selected_extent_groups),
         content_compression_policy: ContentCompressionPolicy::default(),
     };
     Ok(MaterializedFilesystem {
@@ -7468,12 +7469,12 @@ mod receipt_validation_tests {
         };
         let old_rows = rows(&old);
         let next_rows = rows(&next);
-        let (got,births) = reopen(next_rows.iter().rev().collect()).unwrap();
-        assert_eq!(births[&inode], 5);
+        let loaded = reopen(next_rows.iter().rev().collect()).unwrap();
+        assert_eq!(loaded.births[&inode], 5);
         let mut expected = Vec::new(); map.serialize(&mut expected).unwrap();
-        let mut actual = Vec::new(); got[&inode].serialize(&mut actual).unwrap();
+        let mut actual = Vec::new(); loaded.maps[&inode].serialize(&mut actual).unwrap();
         assert_eq!(expected, actual);
-        assert_eq!(reopen(old_rows.iter().collect()).unwrap().1[&inode], 4);
+        assert_eq!(reopen(old_rows.iter().collect()).unwrap().births[&inode], 4);
         assert!(reopen(next_rows.iter().skip(1).collect()).is_err());
         assert!(reopen(next.pages.iter().chain([&old.root]).collect()).is_err());
         assert!(reopen(next_rows.iter().chain([&next.pages[0]]).collect()).is_err());
@@ -7503,7 +7504,7 @@ mod receipt_validation_tests {
             manifest_extent_maps(MetadataSource::Candidate(&objects), &entries, tx, &inodes, keyspace)
         };
         let peers = vec![(row(&group), group.clone()), (row(&third), third)];
-        assert_eq!(open(&peers, 6).unwrap().1,
+        assert_eq!(open(&peers, 6).unwrap().births,
             BTreeMap::from([(InodeId(7), 3), (InodeId(8), 4), (InodeId(9), 5)]));
         assert!(open(&peers, 3).is_err());
         let mut duplicate = peers.clone();
@@ -7539,7 +7540,7 @@ mod receipt_validation_tests {
         };
         let exact = encode(file, tx - 3, &map).unwrap();
         assert_eq!(
-            decode(&[(entry(&exact), exact.clone())]).unwrap().1,
+            decode(&[(entry(&exact), exact.clone())]).unwrap().births,
             BTreeMap::from([(file, tx - 3)])
         );
         for (owner, birth) in [

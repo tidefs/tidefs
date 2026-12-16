@@ -1293,6 +1293,7 @@ pub(crate) struct FileSystemState {
     /// Birth transaction hints for immutable extent-map reuse. Each lookup
     /// still has to match the exact authenticated predecessor object.
     pub(crate) last_extent_map_write_tx: BTreeMap<InodeId, u64>,
+    selected_extent_groups: Arc<Vec<transaction_extent_map::SelectedGroup>>,
     /// Compression policy governing content writes during persistence.
     pub(crate) content_compression_policy: ContentCompressionPolicy,
 }

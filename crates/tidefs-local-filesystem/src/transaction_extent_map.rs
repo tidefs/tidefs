@@ -13,7 +13,7 @@ use crate::encoding::Decoder;
 use crate::error::FileSystemError;
 use crate::extent_map_group_wire as group;
 use crate::object_keys::FilesystemObjectKeyspace;
-use crate::types::InodeRecord;
+use crate::types::{InodeRecord, TransactionManifestEntry};
 use crate::Result;
 
 const MAGIC: [u8; 8] = *b"VFSEMAP1";
@@ -140,13 +140,13 @@ pub(crate) fn encode_group(members: &[&[u8]]) -> Result<Vec<u8>> {
         bytes.extend_from_slice(&(member.len() as u16).to_le_bytes());
         bytes.extend_from_slice(member);
     }
-    visit_group(&bytes, |_, _, _| Ok(()))?;
+    visit_group(&bytes, |_, _, _, _| Ok(()))?;
     Ok(bytes)
 }
 
 fn visit_group(
     bytes: &[u8],
-    mut visit: impl FnMut(InodeId, u64, ExtentMap) -> Result<()>,
+    mut visit: impl FnMut(InodeId, u64, ExtentMap, &[u8]) -> Result<()>,
 ) -> Result<()> {
     group::visit(bytes, corrupt, |member| {
         let (identity, map) = decode(member.bytes)?;
@@ -154,7 +154,7 @@ fn visit_group(
         if identity != (inode, birth) || encode_storage(inode, birth, &map)?.root != member.bytes {
             return Err(corrupt());
         }
-        visit(inode, birth, map)
+        visit(inode, birth, map, member.bytes)
     })
 }
 
@@ -183,7 +183,7 @@ fn descriptor(bytes: &[u8]) -> Result<(usize, usize)> {
 #[cfg(feature = "replication-io")]
 pub(crate) fn validate_record(bytes: &[u8]) -> Result<()> {
     if bytes.starts_with(group::MAGIC) {
-        visit_group(bytes, |_, _, _| Ok(()))?;
+        visit_group(bytes, |_, _, _, _| Ok(()))?;
     } else if bytes.starts_with(LEAF) {
         if !(LEAF_HEADER + 1..=LEAF_HEADER + PAGE).contains(&bytes.len()) || field(bytes, 8)? == 0 {
             return Err(corrupt());
@@ -199,7 +199,20 @@ pub(crate) fn validate_record(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) type LoadedMaps = (BTreeMap<InodeId, ExtentMap>, BTreeMap<InodeId, u64>);
+/// Project only grouped edges while materializing a selected manifest.
+/// Each member key commits to its exact standalone bytes, including its birth.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectedGroup {
+    pub(crate) edge: TransactionManifestEntry,
+    pub(crate) members: Vec<(InodeId, ObjectKey)>,
+}
+
+#[derive(Default)]
+pub(crate) struct LoadedMaps {
+    pub(crate) maps: BTreeMap<InodeId, ExtentMap>,
+    pub(crate) births: BTreeMap<InodeId, u64>,
+    pub(crate) groups: Vec<SelectedGroup>,
+}
 
 /// The caller supplies only the manifest's extent rows, read from that root's
 /// receipt authority. Every leaf must belong to exactly one selected map.
@@ -215,6 +228,7 @@ pub(crate) fn load_records(
     let mut leaves = BTreeMap::new();
     let mut maps = BTreeMap::new();
     let mut births = BTreeMap::new();
+    let mut groups = Vec::new();
     for row in rows
         .iter()
         .filter(|r| r.role == TransactionManifestObjectRole::TransactionExtentMap)
@@ -226,15 +240,18 @@ pub(crate) fn load_records(
             return Err(corrupt());
         }
         if bytes.starts_with(group::MAGIC) {
-            visit_group(&bytes, |inode, birth, map| {
+            let mut members = Vec::new();
+            visit_group(&bytes, |inode, birth, map, bytes| {
                 if birth > transaction || !inodes.get(&inode).is_some_and(InodeRecord::is_file_like)
                     || maps.insert(inode, map).is_some()
                 {
                     return Err(corrupt());
                 }
                 births.insert(inode, birth);
+                members.push((inode, object_key(keyspace, bytes)));
                 Ok(())
             })?;
+            groups.push(SelectedGroup { edge: row.clone(), members });
             continue;
         }
         let inode = InodeId::new(field(&bytes, 8)?);
@@ -288,7 +305,7 @@ pub(crate) fn load_records(
     if !leaves.is_empty() {
         return Err(corrupt());
     }
-    Ok((maps, births))
+    Ok(LoadedMaps { maps, births, groups })
 }
 
 #[cfg(test)]
@@ -309,7 +326,7 @@ mod tests {
         let retained = encode(peer, 5, &before).unwrap();
         let members = |bytes: Vec<u8>| {
             let mut rows = Vec::new();
-            visit_group(&bytes, |id, birth, map| {
+            visit_group(&bytes, |id, birth, map, _| {
                 rows.push(encode(id, birth, &map)?);
                 Ok(())
             }).unwrap();
@@ -415,7 +432,7 @@ mod tests {
         oversized_count[59..63].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(encode_group(&[&oversized_count, &second]).is_err());
         let mut valid = encode_group(&[&first, &second]).unwrap();
-        let check = |bytes: &[u8]| visit_group(bytes, |_, _, _| Ok(()));
+        let check = |bytes: &[u8]| visit_group(bytes, |_, _, _, _| Ok(()));
         assert!(check(&valid[..valid.len() - 1]).is_err());
         valid.push(0);
         assert!(check(&valid).is_err());

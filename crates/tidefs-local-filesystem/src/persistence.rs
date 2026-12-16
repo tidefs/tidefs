@@ -1921,7 +1921,40 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
     } else {
         let extent_maps = state.extent_maps.lock().unwrap();
+        let mut retained_members = BTreeSet::new();
+        if let Some(prior) = prior_manifest {
+            for group in state.selected_extent_groups.iter() {
+                // A stale hint must not reopen an object outside this predecessor.
+                if prior.entry(group.edge.object_key) != Some(&group.edge) {
+                    continue;
+                }
+                let mut exact = true;
+                for &(id, key) in &group.members {
+                    let Some((map, &birth)) = extent_maps.get(&id)
+                        .zip(state.last_extent_map_write_tx.get(&id))
+                        .filter(|_| state.inodes.get(&id).is_some_and(InodeRecord::is_file_like))
+                    else {
+                        exact = false;
+                        break;
+                    };
+                    let encoded = crate::transaction_extent_map::encode_storage(id, birth, map)?;
+                    if !encoded.pages.is_empty()
+                        || crate::transaction_extent_map::object_key(keyspace, &encoded.root) != key
+                    {
+                        exact = false;
+                        break;
+                    }
+                }
+                if exact {
+                    manifest_entries.push(group.edge.clone());
+                    retained_members.extend(group.members.iter().map(|(id, _)| *id));
+                }
+            }
+        }
         for (&inode_id, extent_map) in extent_maps.iter() {
+            if retained_members.contains(&inode_id) {
+                continue;
+            }
             let Some(inode) = state.inodes.get(&inode_id) else {
                 continue;
             };
@@ -2866,6 +2899,81 @@ mod prior_manifest_tests {
     #[test]
     fn signed_serial_rebake_cold_preserves_grouped_extent_page() {
         signed_serial_rebake_cold_open(RebakeCase::GroupedExtents);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn grouped_extent_checkpoint_keeps_only_an_exact_unchanged_group() {
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use crate::recovery::load_canonical_committed_state_for_dataset as load;
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0]).unwrap().set_len(64 << 20).unwrap();
+        let id = ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), &devices, "tidefs", PoolRedundancyPolicy::default(),
+                StoreOptions::default(), auth, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let selected = |runtime: &PoolRuntime| {
+            let (state, root) = load(runtime, id, auth).unwrap();
+            let (_, rows, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                runtime.pool(), &root, auth, keyspace,
+            ).unwrap();
+            let maps: Vec<_> = rows.entries.into_iter()
+                .filter(|row| row.role == TransactionManifestObjectRole::TransactionExtentMap)
+                .collect();
+            (maps, state.last_extent_map_write_tx, root.transaction_id)
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        for (path, byte) in [("/first", 0x31), ("/other", 0x32)] {
+            fs.create_file(path, 0o600).unwrap();
+            fs.write_file(path, 0, &[byte; 4096]).unwrap();
+        }
+        fs.sync_all().unwrap();
+        let (key, page, receipt) = publish_grouped_extent_fixture(
+            fs.pool_runtime_mut("seed grouped checkpoint").unwrap(), keyspace, auth, 2,
+        );
+        let (before, births, tx) = selected(fs.pool_runtime());
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].object_key, key);
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_dir("/newdir", 0o700).unwrap();
+        fs.sync_all().unwrap();
+        let (after, after_births, after_tx) = selected(fs.pool_runtime());
+        assert!(after_tx > tx);
+        assert_eq!(after, before);
+        assert_eq!(after_births, births);
+        let pool = fs.pool_runtime().pool();
+        assert_eq!(pool.raw_receipt_identity(DeviceIoClass::Metadata, key), Some(receipt));
+        assert_eq!(get_pool_transaction_metadata(pool, key).unwrap(), Some(page));
+
+        fs.write_file("/first", 128 << 10, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let (changed, _, changed_tx) = selected(fs.pool_runtime());
+        assert!(changed_tx > after_tx);
+        assert!(!changed.iter().any(|row| row.object_key == key));
+        assert_eq!(changed.len(), 2);
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(selected(fs.pool_runtime()).0, changed);
+        assert_eq!(fs.read_file("/other").unwrap(), [0x32; 4096]);
+        let bytes = fs.read_file("/first").unwrap();
+        assert_eq!(&bytes[..4096], &[0x31; 4096]);
+        assert_eq!(&bytes[128 << 10..], &[0x33; 4096]);
     }
 
     #[cfg(target_os = "linux")]
