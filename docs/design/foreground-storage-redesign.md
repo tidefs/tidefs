@@ -4978,6 +4978,14 @@ must either publish that change with relocation or use a mapping that
 separates stable identity from physical address. Charge all mapping and
 preparation work to the mounted comparison.
 
+The [mounted warm-page trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-warm-pages-on-the-mounted-read-lane)
+meets the same hit budget with the existing filesystem wire format. It
+learns one digest table from a full read of the current immutable chunk,
+so the first read still transfers 132,682 bytes with a cold manifest. Use
+this as a no-format-change control for a persisted map. Price table fills,
+checksums, alternating bodies, and retained memory before promoting the
+warm path. Any persisted layout still needs crash and relocation proof.
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the

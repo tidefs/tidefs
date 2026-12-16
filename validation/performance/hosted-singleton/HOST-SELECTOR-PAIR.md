@@ -775,6 +775,50 @@ qualify the layout and its allocation and write costs.
 | Three Linux tests and owner/worker trace checks | `73e52c0164c6b820f2e6599dc12e412ca766e773e6b6893010343e52ee327b7e` |
 | Rocq compile and kernel check | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |
 
+#### Verify warm pages on the mounted read lane
+
+A 4 KiB direct read from a warm 128 KiB body used two shared READ worker
+calls and 4,192 bytes on Linux FUSE. The manifest-only control used two
+calls and 131,833 bytes for the same request. The page trial did not
+change the allocation grain or the on-disk manifest format.
+
+| Request | Manifest-only control | Manifest and page table |
+| --- | ---: | ---: |
+| First read, including the manifest | 4 ranges / 132,682 bytes | 4 ranges / 132,682 bytes |
+| First read in another body | 2 ranges / 131,833 bytes | 2 ranges / 131,833 bytes |
+| Next page in that same body | 2 ranges / 131,833 bytes | 2 ranges / 4,192 bytes |
+
+Only after verifying a full plain chunk, its receipt, and its manifest row
+can the reader retain a digest table for that chunk. Each admitted open
+view retains at most one such table and charges it to the dataset read
+budget. The table contains no file data. A hit matches the exact pinned
+payload and receipt locations, the expected receipt generation, and the
+requested ordinal. The worker reads the 96-byte header and the 4 KiB unit.
+The owner verifies both against the table before returning data.
+
+A hit returned the good page while a sibling remained damaged. Both the
+hit and the control rejected damage to the requested bytes or raw header.
+An in-place rewrite required a full verification of the new chunk. Both
+arms recovered the exact successor on read-only reopen. A separate run
+returned an exact two-range hit while a disjoint `fsync()` in the same
+mount held the WRITE worker before its selector barrier. That `fsync()`
+finished after release, and the cold reopen matched the expected contents.
+The whole-object path still passed a separate interrupted READ control.
+
+This path is opt-in. It covers aligned 4 KiB direct reads of full plain
+chunks under the existing open-view restrictions. It does not improve the
+first read or persist a page map. Buffered reads, crash and relocation
+coverage for mounted page tables, and paired throughput remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `cfce65070288fbca2d7f156d6daefc51038b5462` |
+| Linux fixture | `c2f210105aee56e00a6a8df265165b779f1d2df1` |
+| Mounted page-table trial | `21be40db0aeb1a972e88167224d0dd98be311f485e723e61fe0389f4579fab43` |
+| Manifest-only control | `a33da47ad8c60d0606b1f81f54953ba5486b83b39a092b3c839c6a11c3a928af` |
+| Warm READ during parked WRITE | `8292fbde2b6b6566e484c4b4e4ed643adf772c258f53a8a1b099962f874e77c5` |
+| Rocq compile and kernel check | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
