@@ -49379,6 +49379,17 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
+**Taken — session three, sector-exact bodies on the private mapped singleton.**
+Try moving the short prefix of a sector-sized ordinary encoded body into
+its authenticated placement leaf. The member still owns one exact
+physical range and birth, and both selected readers must reconstruct
+and verify the original object. This tests live sector footprint rather
+than an earlier reclaim threshold; it does not change logical object,
+manifest or receipt formats, the recovery reserve, or hosted scheduling.
+Use the pinned first-fill and replacement lengths, exact cold recovery,
+and the named shared-owner six-copy gate in both FUSE profiles. No
+release if the total published geometry still cannot finish the refill.
+
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old
 indexes when it could not retire every nominated pair. It could omit
