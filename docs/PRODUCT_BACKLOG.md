@@ -7091,10 +7091,13 @@ kept the detached root and queue, and the same-named replacement retained
 its exact bytes. Private commits `70a4c3310d` and `76bd757555` cover the fix
 and regression. Production reclaim and Store placement are unchanged.
 
-**Taken — snajpagent a013, check the receipt frontier at detached completion.**
-On the private singleton, test whether clearing detached custody with an
-empty pending index can revive live, previously settled receipts on reopen.
-Keep production publication and append geometry unchanged.
+**An empty pending index does not prove detached retirement is complete.**
+On the private Linux singleton, clearing the detached root, queue index,
+and frontier revived one exact, still-live settled receipt on cold reopen.
+Retiring it first prevented revival; the same-named replacement stayed
+exact in both cases. Private test `2a6d2bab74` checks the
+[completion boundary](design/pool-writeback-and-reuse.md#keep-destroyed-filesystem-data-owned-until-reclaim-finishes).
+No finalizer or production change is enabled.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

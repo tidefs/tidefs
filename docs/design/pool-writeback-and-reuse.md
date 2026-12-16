@@ -1567,6 +1567,24 @@ accounted for. If the two references cannot account for older allocated births,
 retain ownership for those births at publication; a raw key alone does not
 identify the dataset or the object's incarnation.
 
+An empty pending receipt index is not evidence that the retired row can be
+removed. In the private singleton, the selected receipt frontier suppresses
+still-live receipts already covered by a checkpoint. In the paired Linux
+test at `2a6d2bab74`, selecting removal of the detached root, queue index,
+and frontier made one such receipt pending again on cold reopen. Retiring
+that exact receipt before selecting the same removal left no pending birth.
+The same-named replacement stayed exact in both cases.
+
+Keep the detached row and frontier until the worker can account for the
+graph and queue and establish that no live receipt depends on that frontier.
+Do not scan the whole member under the Pool owner to prove this. A bounded
+completion mechanism needs evidence for covered births as well as pending
+ones, or separate durable settlement state that survives removal of the
+detached row. The latter would need its own bound and recovery rule. Test a
+refused or interrupted final selection as well as a completed one: reopen
+must keep the old custody or find no revived birth, and neither outcome may
+change the replacement. The current worker does not select completion.
+
 Compared with precomputing the entire graph, this keeps extra destroy work
 independent of file count beyond the existing admission checks, at the cost of
 delaying reuse until the worker reaches a funded cut. Cheap systems need a
