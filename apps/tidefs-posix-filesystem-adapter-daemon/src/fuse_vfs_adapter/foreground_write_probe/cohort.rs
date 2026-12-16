@@ -18,6 +18,7 @@ enum State {
 enum Event {
     Submitted(usize, fuser::AbortHandle),
     Prepared(usize),
+    SealedPair,
 }
 
 /// The fixture serializes admission and fsync, not codec work. It has no
@@ -148,7 +149,7 @@ impl Cohort {
                 } else {
                     self.order.retain(|&id| id != index);
                     write.reply.reply_errno(Errno::EAGAIN);
-                    if self.seal_pair {
+                    if self.timed && self.seal_pair {
                         self.drain();
                     }
                 }
@@ -157,7 +158,7 @@ impl Cohort {
                 eprintln!("write cohort result: {error}");
                 self.order.retain(|&id| id != index);
                 write.reply.reply_errno(Errno::EIO);
-                if self.seal_pair {
+                if self.timed && self.seal_pair {
                     self.drain();
                 }
             }
@@ -170,7 +171,7 @@ impl Cohort {
         if let State::Preparing(_, _, write) = std::mem::replace(&mut slot.state, State::Idle) {
             self.order.retain(|&id| id != index);
             write.reply.reply_errno(Errno::EIO);
-            if self.seal_pair {
+            if self.timed && self.seal_pair {
                 self.drain();
             }
         }
@@ -179,7 +180,18 @@ impl Cohort {
 
     fn advance(&mut self, adapter: &FuseVfsAdapter) {
         if self.seal_pair {
-            return self.advance_pair(adapter);
+            let pair = self.order.front().zip(self.order.get(1)).filter(|&(&a, &b)| {
+                matches!(self.slots[a].state, State::Ready(..))
+                    && matches!(self.slots[b].state, State::Ready(..))
+            });
+            if let Some((&head, &tail)) = pair {
+                return self.advance_pair(adapter, [head, tail]);
+            }
+            // Preserve the forced-pair timing control. The untimed arm
+            // never waits for a peer just to save a seal.
+            if self.timed {
+                return;
+            }
         }
 
         while let Some(head) = self.next_for_admission() {
@@ -192,7 +204,27 @@ impl Cohort {
             else {
                 unreachable!()
             };
-            match Probe::apply(
+            let verified = Probe::verify(
+                &self.owner,
+                self.predecessor.as_ref(),
+                adapter,
+                contract,
+                &write,
+                body,
+            );
+            self.finish_single(adapter, head, write, verified);
+        }
+    }
+
+    fn finish_single(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        index: usize,
+        write: Write,
+        verified: Result<VerifiedPreparation, Errno>,
+    ) {
+        let result = verified.and_then(|verified| {
+            Probe::apply_verified(
                 &self.owner,
                 &mut self.quarantined,
                 if self.predecessor.is_some() {
@@ -200,54 +232,41 @@ impl Cohort {
                 } else {
                     MaterializationCut::None
                 },
-                self.predecessor.as_ref(),
                 adapter,
-                contract,
                 &write,
-                body,
-            ) {
-                Ok(n) => {
-                    slot.state = State::AwaitSync(write.fh);
-                    if self.grouped && self.predecessor.is_none() {
-                        match measure(Stage::Predecessor, || {
-                            self.owner.staged_shared_write(slot.inode)
-                        }) {
-                            Ok(proof) => self.predecessor = Some(proof),
-                            Err(error) => {
-                                eprintln!("write cohort staged predecessor: {error}");
-                                self.fence();
-                                write.reply.reply_errno(Errno::EIO);
-                                return;
-                            }
+                verified,
+            )
+        });
+        match result {
+            Ok(n) => {
+                let slot = &mut self.slots[index];
+                slot.state = State::AwaitSync(write.fh);
+                if self.grouped && !self.seal_pair && self.predecessor.is_none() {
+                    match measure(Stage::Predecessor, || self.owner.staged_shared_write(slot.inode)) {
+                        Ok(proof) => self.predecessor = Some(proof),
+                        Err(error) => {
+                            eprintln!("write cohort staged predecessor: {error}");
+                            self.fence();
+                            write.reply.reply_errno(Errno::EIO);
+                            return;
                         }
                     }
-                    write.reply.written(n);
                 }
-                Err(errno) => {
-                    self.order.retain(|&id| id != head);
-                    write.reply.reply_errno(errno);
-                    if self.quarantined {
-                        self.drain();
-                        return;
-                    }
+                write.reply.written(n);
+            }
+            Err(errno) => {
+                self.order.retain(|&id| id != index);
+                write.reply.reply_errno(errno);
+                if self.quarantined {
+                    self.drain();
                 }
             }
         }
     }
 
-    fn advance_pair(&mut self, adapter: &FuseVfsAdapter) {
-        let Some((&head, &tail)) = self.order.front().zip(self.order.get(1)) else {
-            return;
-        };
-        let order = [head, tail];
-        if !order
-            .iter()
-            .all(|&id| matches!(self.slots[id].state, State::Ready(..)))
-        {
-            return;
-        }
-        let [(first_contract, first, first_body), (second_contract, second, second_body)] = order
-            .map(|id| {
+    fn advance_pair(&mut self, adapter: &FuseVfsAdapter, [head, tail]: [usize; 2]) {
+        let [(first_contract, first, first_body), (second_contract, second, second_body)] =
+            [head, tail].map(|id| {
                 let State::Ready(contract, write, body) =
                     std::mem::replace(&mut self.slots[id].state, State::Idle)
                 else {
@@ -255,30 +274,22 @@ impl Cohort {
                 };
                 (contract, write, body)
             });
-        let verify = |contract: WriteContract, write: &Write, body| {
-            let verified =
-                measure(Stage::Verify, || contract.verify(&write.data, body)).map_err(|error| {
-                    eprintln!("overwrite pair verification: {error}");
-                    Errno::EIO
-                })?;
-            measure(Stage::Recheck, || {
-                Probe::recheck(adapter, write)?;
-                self.owner.recheck_shared_write(&verified).map_err(|error| {
-                    eprintln!("overwrite pair recheck: {error}");
-                    Errno::EIO
-                })
-            })?;
-            Ok(verified)
-        };
         let (first_verified, second_verified) = match (
-            verify(first_contract, &first, first_body),
-            verify(second_contract, &second, second_body),
+            Probe::verify(&self.owner, None, adapter, first_contract, &first, first_body),
+            Probe::verify(&self.owner, None, adapter, second_contract, &second, second_body),
         ) {
             (Ok(first), Ok(second)) => (first, second),
-            (a, b) => {
+            (a, b) if self.timed => {
                 self.order.clear();
                 first.reply.reply_errno(a.err().unwrap_or(Errno::EAGAIN));
                 second.reply.reply_errno(b.err().unwrap_or(Errno::EAGAIN));
+                return;
+            }
+            (a, b) => {
+                // At least one request failed before either reached dirty
+                // admission. Return that error without discarding its peer.
+                self.finish_single(adapter, head, first, a);
+                self.finish_single(adapter, tail, second, b);
                 return;
             }
         };
@@ -307,6 +318,9 @@ impl Cohort {
             Ok((a, b)) => {
                 self.slots[head].state = State::AwaitSync(first.fh);
                 self.slots[tail].state = State::AwaitSync(second.fh);
+                if !self.timed {
+                    let _ = self.events.try_send(Event::SealedPair);
+                }
                 first.reply.written(a);
                 second.reply.written(b);
             }
@@ -325,6 +339,9 @@ impl Cohort {
             return None;
         }
 
+        if self.seal_pair {
+            return self.order.front().copied();
+        }
         self.order.iter().copied().find(|&index| {
             !(self.grouped && matches!(self.slots[index].state, State::AwaitSync(_)))
         })

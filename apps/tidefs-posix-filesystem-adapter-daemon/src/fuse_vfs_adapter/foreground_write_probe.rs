@@ -2,7 +2,9 @@
 use super::*;
 use std::{io, os::fd::BorrowedFd, path::PathBuf};
 use tidefs_local_filesystem::{
-    native_checkpoint_probe::shared_write::{MaterializationCut, StagedWrite, WriteContract},
+    native_checkpoint_probe::shared_write::{
+        MaterializationCut, StagedWrite, VerifiedPreparation, WriteContract,
+    },
     SharedPoolDatasetOwner,
 };
 use tidefs_local_object_store::pool::{
@@ -319,6 +321,18 @@ impl Probe {
         write: &Write,
         prepared: Vec<u8>,
     ) -> Result<u32, Errno> {
+        let verified = Self::verify(owner, predecessor, adapter, contract, write, prepared)?;
+        Self::apply_verified(owner, quarantined, cut, adapter, write, verified)
+    }
+
+    fn verify(
+        owner: &SharedPoolDatasetOwner,
+        predecessor: Option<&StagedWrite>,
+        adapter: &FuseVfsAdapter,
+        contract: WriteContract,
+        write: &Write,
+        prepared: Vec<u8>,
+    ) -> Result<VerifiedPreparation, Errno> {
         let verified =
             measure(Stage::Verify, || contract.verify(&write.data, prepared)).map_err(|error| {
                 eprintln!("write verification: {error}");
@@ -335,6 +349,17 @@ impl Probe {
                 Errno::EIO
             })
         })?;
+        Ok(verified)
+    }
+
+    fn apply_verified(
+        owner: &SharedPoolDatasetOwner,
+        quarantined: &mut bool,
+        cut: MaterializationCut,
+        adapter: &FuseVfsAdapter,
+        write: &Write,
+        verified: VerifiedPreparation,
+    ) -> Result<u32, Errno> {
         let written = match Self::admit_verified(adapter, write) {
             Ok(n) => n,
             Err(errno) => {
