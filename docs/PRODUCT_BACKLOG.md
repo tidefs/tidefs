@@ -46249,7 +46249,7 @@ qualify reuse. Parent Strict/Writeback log SHA-256:
 cutover: `03f2155e6e6e42710c82cf0c119908c4d093774f7ecd1403d312dade9deb1b17`,
 `7977b5bab8a8e2d095979ba24e7674cea3468587b45da1872e6fb401885d8858`.
 
-**Current first-fill slice — use a clean, already committed create.** On VM
+**Not shipped — schedule raw retirement after a committed regular create.** On VM
 104, the optimized pre-truncate and shipped truncate builds both reached
 243,807,017 bytes and 173 complete files on the unchanged pinned copy, in
 both profiles. Each left the same 22 paths short by 13,550,549 bytes. The
@@ -46259,15 +46259,18 @@ matched on 231 paths after explicit sync and owner loss. All three builds
 still failed sustained replacement. This is not a regression from the
 synced-truncate fix or a durability comparison.
 
-Session three will try the existing verified retirement path immediately
-after a forced, successful ordinary regular-file create on the healthy raw
-singleton, before the next write makes the root dirty. Keep the existing
-create checkpoint, both barriers and normal write admission. Do not select
-a smaller window, change the reserve, or defer a synchronous reply. This
-is not an intent change or a change to the mounted dirty claim or signed
-manifest. Reject the trial if either pinned profile fails the per-path
-first-fill floor, or if it regresses the matching replacement and recovery
-controls. Passing the first fill alone will not close `generic/077`.
+The private candidate offered the existing bounded retirement turn after
+successful forced creates on the healthy raw singleton. Both profiles
+still reached exactly 243,807,017 bytes and 173 complete files on the
+first copy. On the second copy, 44 Strict and 52 Writeback paths got
+shorter, versus 46 and 43 on the shipped truncate control. All 231 paths
+recovered exact accepted bytes, EOFs and metadata after owner loss and
+fresh read-only import. Keep this patch off `master`: moving the existing
+worker did not restore the first-copy floor. The next change must reduce
+or reuse the physical checkpoint footprint, not delay the durable create
+reply or add another maintenance turn. Strict and Writeback log SHA-256:
+`70e93ab35db180b68e3a6850841638715052c629c1eb17e0f4c968c625fd3166`,
+`0a34073e23917ee0f1199ef488852bfc33003120448ac057cb7d14e8df6c16e0`.
 
 **Ruled out — the mounted singleton ancestry limit did not cause this refill failure.**
 On VM 104, an instrumented `3b5a806ff8` ran the same pinned `generic/077`
