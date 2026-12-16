@@ -303,6 +303,40 @@ value of the entries that replaced the original set. It does not show
 that preserving first-touch entries would improve both workloads.
 
 
+### Compare same-size buffer recycling
+
+Use `--baseline BASELINE` with `--post-scan-drop` to compare two TideFS
+builds on the same Pool. For each workload, the fixture alternates which
+binary imports the Pool first. It times the scan and both return passes.
+
+The prototype at `tidefs/tidefs@8b63c4eb` reused a removed complete-file
+allocation for an equal-size, locally funded fill. The control was
+`tidefs/tidefs@0c4f748185`. Both builds ran four rounds on Linux
+`7.0.0-44-generic`. The fixture matched 8,128 timed reads to FUSE replies
+and verified all 508 files after read-only reimport. Each pair had the
+same cache activity apart from the timing and reuse counters, and the
+same 16,657,680-byte charge. The prototype recycled 4,064 allocations
+across the scans and first returns.
+
+Values are medians of four per-trial `pread` percentiles, in ms. The
+first return column excludes the repeat pass. Each cell shows
+control → prototype.
+
+| Drop during warmup and scan | Return target | Scan p50 / p95 | First return p50 / p95 |
+| --- | --- | ---: | ---: |
+| No | Original | 1.51 / 1.84 → 1.52 / 2.67 | 1.52 / 1.90 → 1.51 / 6.64 |
+| No | Tail | 1.53 / 10.97 → 1.51 / 2.43 | 0.64 / 0.84 → 0.62 / 0.74 |
+| Yes | Original | 1.49 / 3.04 → 1.50 / 8.60 | 0.62 / 0.75 → 0.62 / 0.95 |
+| Yes | Tail | 1.50 / 2.63 → 1.49 / 2.00 | 1.50 / 1.60 → 1.51 / 1.63 |
+
+The prototype passed the byte and charge checks but did not show a
+consistent latency gain. For the original set warmed with Linux pages
+in place, the first return p50 stayed near 1.51 ms and p95 rose from
+1.90 to 6.64 ms. This comparison does not isolate an allocator cost
+from other variance on the guest. Keep the runtime prototype off
+`master`; the fixture remains available for more comparisons.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run

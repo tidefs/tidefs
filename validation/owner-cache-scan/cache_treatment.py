@@ -17,13 +17,13 @@ ARMS = (('reserved', True, 'original'), ('bypassed', True, 'original'),
         ('bypassed', False, 'original'), ('reserved', False, 'original'))
 POST_SCAN_ARMS = (('reserved', False, 'original'), ('reserved', False, 'tail'),
                   ('reserved', True, 'original'), ('reserved', True, 'tail'))
-COUNTERS = ('hits', 'hit_bytes', 'misses', 'fills', 'scan_bypasses', 'evictions', 'hit_probe_ns')
+COUNTERS = ('hits', 'hit_bytes', 'misses', 'fills', 'scan_bypasses', 'evictions', 'hit_probe_ns', 'recycled_fills')
 
 
 def delta(before, after):
     final, _ = after
     start, _ = before
-    result = {k: final[k] - start[k] for k in COUNTERS}
+    result = {k: final.get(k, 0) - start.get(k, 0) for k in COUNTERS}
     assert all(v >= 0 for v in result.values()), result
     return result
 
@@ -51,7 +51,7 @@ def measure(pool, path, round_index, admission, drop_pages, target, post_scan_dr
         for _ in range(3):
             read_pass(fds, expected, hot, drop_pages=drop_pages)
         warmed = sample(pool)
-        read_pass(fds, expected, range(HOT, HOT + MAX_SCAN), drop_pages=drop_pages)
+        scan_times = read_pass(fds, expected, range(HOT, HOT + MAX_SCAN), drop_pages=drop_pages)
         scanned = sample(pool)
         with capture(path):
             app = read_pass(fds, expected, target_indices, drop_pages=return_drops)
@@ -97,15 +97,16 @@ def measure(pool, path, round_index, admission, drop_pages, target, post_scan_dr
     row = dict(round=round_index, admission=admission, drop_pages=drop_pages, reads=HOT,
                retained_bytes=dict(warmed=charge, scanned=scanned[1], returned=followed[1]),
                fuse_reads=messages, warming=warming, scan=scanning, returning=returning,
+               scan_application=summary(end - start for start, end in scan_times),
                application=summary(end - start for start, end in app))
     if repeated is not None:
         row.update(target=target, repeat=repeated)
     if messages:
         row['fuse'] = summary(pair[1] - pair[0] for pair in pairs if pair is not None)
-    print(json.dumps(row), flush=True)
+    return row
 
 
-def run(cli, scratch, rounds, post_scan_drop):
+def run(cli, scratch, rounds, post_scan_drop, baseline):
     scan.require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == 4096
     policy = scan.configure('one')
@@ -120,17 +121,27 @@ def run(cli, scratch, rounds, post_scan_drop):
         scan.seed(pool.mnt / 'scan')
         pool.export()
         arms = POST_SCAN_ARMS if post_scan_drop else ARMS
+        variants = (('control', baseline), ('candidate', cli)) if baseline else (('candidate', cli),)
         for round_index in range(rounds):
             shift = round_index % len(arms)
-            for admission, drop_pages, target in arms[shift:] + arms[:shift]:
+            for arm in arms[shift:] + arms[:shift]:
+                admission, drop_pages, target = arm
                 # Update only our private policy, with the old Pool exported.
                 (policy / 'limit').write_text('1\n' if admission == 'reserved' else '0\n')
-                pool.mount(f'round-{round_index}-{admission}-{int(drop_pages)}-{target}', '--options', 'noatime')
-                try:
-                    verify_charge(pool.status(), admission)
-                    measure(pool, path, round_index, admission, drop_pages, target, post_scan_drop)
-                finally:
-                    pool.export()
+                # Use the stable arm index, not its shifted position, so
+                # each workload runs in both binary orders across rounds.
+                order = variants if (round_index + arms.index(arm)) % 2 == 0 else variants[::-1]
+                for name, binary in order:
+                    pool.cli = binary
+                    pool.mount(f'round-{round_index}-{admission}-{int(drop_pages)}-{target}-{name}',
+                               '--options', 'noatime')
+                    try:
+                        verify_charge(pool.status(), admission)
+                        row = measure(pool, path, round_index, admission, drop_pages, target, post_scan_drop)
+                        print(json.dumps(dict(build=name, **row)), flush=True)
+                    finally:
+                        pool.export()
+        pool.cli = cli
         pool.mount('verify', '--read-only')
         try:
             for i in range(HOT + MAX_SCAN):
@@ -147,7 +158,8 @@ if __name__ == '__main__':
     parser.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
     parser.add_argument('--post-scan-drop', action='store_true',
                         help='compare returns to the original files and scan tail after dropping Linux pages')
+    parser.add_argument('--baseline', type=Path, help='alternate a second TideFS binary on the same Pool')
     args = parser.parse_args()
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds,
-        args.post_scan_drop)
+        args.post_scan_drop, args.baseline.resolve(strict=True) if args.baseline else None)
