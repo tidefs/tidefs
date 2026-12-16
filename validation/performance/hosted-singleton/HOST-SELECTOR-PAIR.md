@@ -1704,6 +1704,90 @@ qualify power-loss recovery, bounded aggregate bytes, or retry on a live owner.
 | Eleven-Pool saturation | `df1cab08a4ada89838a7ac21b3f3c52faaeaacca28628930c53b3f2496c37e96` |
 | Queued owner exit | `a11f6edc491189e2c2ea4b72e4d8227cb1f6423ad3ee39677e7aa9b15f50b9e9` |
 
+#### Reserve host WRITE capacity before mounted staging
+
+The opt-in singleton carrier can refuse a qualified file sync before it
+materializes the accepted dirty write. A full roster returns `EAGAIN`
+without recording a writeback error. A retry on the same descriptor needs
+no new `pwrite()`. Errors after staging or uncertain transfer still fence
+the owner. Neither the worker nor the credit chooses a filesystem root.
+
+The Linux experiment uses one private, fixed roster of host credits. Each
+credit charges four maximum paired-prefix payload lengths: the owner
+prefix, its readback, the sealed transfer and the worker scratch. The
+service exposes the smaller of the configured slot limit and the number
+of credits funded by the byte limit. This prices the named payloads, not
+process memory, allocator capacity, dirty cache or the media page cache.
+Each admitted owner holds an exclusive open-file-description lock and
+passes a reference with the sealed prefix and import claim. The worker
+checks the registered inode and lock. Closing the owner copy does not
+unlock the queued or running copy. No timeout or explicit unlock refunds
+the charge. READ keeps its own service. Normal selector traffic has a
+separate socket and takes no prefix credit, but it shares the WRITE
+workers. It cannot run if all of those workers are blocked.
+
+On the pinned Linux guest, two different Pool owners held both credits
+and both WRITE workers. A third mounted Pool got `EAGAIN` twice, with no
+changed-chunk preparation, post or selector change. One qualifying direct
+read returned the exact 4 KiB via the separate READ process while both
+credits were held. After Pool B completed, the third owner retried the
+same descriptor successfully while Pool A was still held. Cold imports
+and the three snapshots matched byte for byte. The same test limited
+admission first by slots and then by bytes.
+
+With one worker, kill and join the queued owner before the worker accepts
+its prefix. Both credits remained held. The replacement import refused
+while the exact import claim was held. The worker finished the queued
+prefix without writing a normal selector for it. Terminal cleanup
+returned all credits and cold import recovered the exact predecessors and
+snapshots. The original held client reached its deadline in this run. The
+unreserved control still reproduced the eleven-Pool `EIO` fence. These are
+process cuts, not power-loss tests.
+
+Rocq checked the existing lane budget and prepaid-offer models. They
+cover the accounting and lifetime rules, not correspondence to Linux
+file descriptions or this trusted-root transport. The fixed shared roster
+has no per-Pool reservation, protected worker service or coordinated
+restart across endpoint directories. Run the private
+`validation/host-prepared-selector/cross-pool.py` with two WRITE and two
+READ workers, `reserved-retry` and `TIDEFS_TEST_COHORT_RESERVE=2:8388608`
+or `8:4194304`. Use one WRITE and two READ workers, `queued-custody` and
+`2:4194304` for the process cut.
+
+Six rotated rounds compared the same TideFS build with reservation off
+and on, plus OpenZFS. Each run used 12 ordinary 4 KiB overwrites into
+256 KiB files and retained the original snapshot. Each TideFS run made
+six paired appends. The runs used no hold hooks or phase tracing. All 18
+runs recovered exact current and snapshot bytes. The table shows medians
+of run results. The p95 includes both sync positions.
+
+| Arm | First sync (ms) | Second sync (ms) | p95 sync (ms) | Active edits/s | Active member flushes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS paired, no reservation | 206.11 | 2.00 | 402.60 | 6.53 | 13 |
+| TideFS paired, reservation | 167.63 | 1.48 | 373.84 | 7.76 | 13–14 |
+| OpenZFS | 19.92 | 10.28 | 269.26 | 14.83 | 13–14 |
+
+Reservation improved the first-sync median in only two of six paired
+rounds. It improved active runtime in three. Guest CPU steal varied, so
+the timings do not isolate admission overhead. OpenZFS led on first sync
+and active runtime in five rounds. Keep the runtime off `master`.
+Release work still needs backed Pool and control service, restart
+coordination, and failure coverage beyond the qualified singleton.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment branch, runtime and runnable fixtures | `1a3cf497aa578a50b0271b250b1d198a344fa980` |
+| Runtime source | `6c6fa3bd15717cff344620338307a40d83423d1c` |
+| Linux release CLI | `3d79949f9d79331aa3c5d3a4875a06aa0c4b72a9e8417f693c323216d6193514` |
+| Linux release host service | `0a8477db35ff35808d2ec6dd6f74dde279b31cd0b1048f0b77677b053471b018` |
+| Mounted slot limit and live retry | `c3da36fe500c7f53aefc8a3256b4afa218f70fd40946365e7413bc72de26c0c2` |
+| Mounted byte limit and live retry | `f7a1c96b96b5d8b5b25c8625f21c6ebcaf2571e54064e9b26aa8a4ea02d2b2e9` |
+| Queued owner exit and credit custody | `16347fea99d4548a9fb323e4dc172f9cfed2697df313dad24cca34164c9901c1` |
+| Unreserved saturation control | `504dd67b0d0e75c40d8d1c558fd6fabb3d17217a81fe431a899b02bec6612c20` |
+| Rocq 9.3 compile and kernel check | `1a5a2e71b82afc34def80016fc11e92941940a84f56fd990c07506ac5b6cf24f` |
+| Six rotated benchmark rounds | `7863226e764adc9ac94f56a03d4c1b98fa54e9c3a83571500c5cb7450e72a7dd` |
+| Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+
 #### Compare parked prepare with OpenZFS
 
 Parked prepare passed the progress tests but missed the performance gate.

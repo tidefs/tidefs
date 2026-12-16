@@ -737,6 +737,12 @@ state, and preserve the dirty write if admission refuses before transfer.
 Once the owner sends the descriptors, keep the charge until terminal
 collection or discard. Owner exit and client timeout do not release it.
 
+The [pre-staging credit trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reserve-host-write-capacity-before-mounted-staging)
+proved live retry and queued custody for the private singleton. It used
+one fixed host roster and a separate control socket. It did not back
+separate Pool reservations or reserve actual service for the control
+socket. Use those stronger requirements for the release design.
+
 Start with two Pool reservations and a separate control reservation. Back
 their sum with actual host capacity before admitting either Pool. Within
 each reservation, admit the descriptor and worst-case resident bytes in
