@@ -1374,3 +1374,33 @@ a QA key, not the release signer.
 | Offline install and local recovery | `defd30f02e97ea2253fb50d175d4b88746093ebd83aa36af21893ac41d374126` |
 | Offline rollback and cut recovery | `6edb29682c284fd81fd81ea6346437a09f6a18237b6453e4eefa2cd86c9c06fd` |
 | Rocq and `rocqchk` | `7ee75c350aad0cb8fad679642cd5298d37db89e1865dcfbb3193a8966e7f1bdb` |
+
+### Offline installation and local recovery on 8c4cf41fb
+
+On December 16, 2026, the disconnected QA receiver installed
+`tidefs/tidefs@8c4cf41fb5a2624023a02e741cb6273bc9399e54` from an empty
+Nix store. It verified all 42 closure paths, including the workspace,
+Linux 7.3.8, and both native modules. An unsigned bundle and a QA-signed
+bundle for a different revision were refused before import. The candidate
+uses a disposable QA signature, not a release signature.
+
+The installed CLI and kernel ran the two-cut emulated NVMe rehearsal. A
+wrong scratch target was refused. The reopened filesystem kept its
+acknowledged rename, and the volume kept its acknowledged flush through a
+second cut during recovery. Deliberate corruption still failed reads and
+blocked a writable volume reopen. The retained media hashes were checked
+after decompression. Coq and Verus checks, including negative controls,
+passed alongside the Rust, Kôika, RTL and file-backed receipt and
+publication checks on the same source revision.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `f963309d8576f30c91cc77a044e1a9a6942716981764ad24ead5f00296a6110d` |
+| Bundle hash list | `fcf94138f282d7230d426d152d8121b234f243042b7f3270be36a35d7f7df853` |
+| Install and receiver checks | `8e97178e21373b2ffbf4977d57ee9580af8733f02b4bbdda495f176a802a7c18` |
+| NVMe rehearsal and retained image checks | `4dbe4fafa3fa7b3f104d6f31b390913aa7587bf93f43bb6e81092034373c24b6` |
+| Frame and receipt correspondence checks | `f14e2623588947b8986a17c9b1e75ba1d5fea38da8e82033d9d2038da81b0c6d` |
+
+The candidate and evidence are in `tidefs-b851-exact-m7.dOzr3d` in VM 102's
+QA scratch store. These results do not cover a physical NVMe power cut or
+on-board FPGA operation, and do not qualify an integrated release.
