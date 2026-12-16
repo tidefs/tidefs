@@ -373,6 +373,36 @@ recovery; it does not simulate power loss.
 | Owner loss log | `5a2f02c10dc8c76e50a631878bea6fa843e7fc4f0995a12737f38a6b3b2bc788` |
 | Rocq compile and kernel check | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
+#### The Pool owns the final barrier check
+
+The Pool can now return with a quiet singleton checkpoint in flight. It
+retains the exact receipt and birth without borrowing the caller's
+callback. After the worker completes, the Pool verifies the receipt,
+final barrier coverage, and the receipt-generation high-water mark.
+Requests that need a broader barrier stay on the inline path.
+
+A file-backed Linux test held the service before it took the selector
+request. Collection reported pending, mutation was refused, and the
+predecessor receipt remained selected. After release, the owner accepted
+the exact successor without a full Store sync. In a separate case, an
+injected uncovered Store obligation caused the Pool to refuse a successful
+worker result and require reopen. Abandoning a completed result left the
+live selection at the predecessor; a cold owner recovered the sealed
+successor. Six existing checkpoint tests and all four mounted process-cut
+cases passed on the experimental revision. The FUSE caller still joins.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and Pool test | `54ce5d5835b59a989f6780bdcc861e78fa7114ce` |
+| Linux CLI | `a6bb33fe2c5e3ada67e40630c18a28928545909ba38d783a87f11466992b1c30` |
+| Linux WRITE service | `7af8a9441963bcbde955373c477efd5a8b791ac2bb6905ee65daf04d995b19bf` |
+| Pool tests | `0e94bfb9d870e5293da650830827c7cbf5e01ded5570dcc9277619036ea9bfe8` |
+| Mounted release | `6263ba31e2eceab24e15ab06c01c98d5f846b80e900389496b817ceb8ca92526` |
+| Mounted early worker loss | `ddd27e0a0585b473fac43637260d250e15672de5d18f0808ca7c30c54fa961e5` |
+| Mounted late worker loss | `fdb593ebcb126652c938d42e575346d1211d384be63a51de210276554ab0b2fc` |
+| Mounted owner loss | `eb2b90e79b5a8a27c627dd649cfe44b757af2b8bd9b1efa68a32ae49645a70f0` |
+| Rocq compile and kernel check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
