@@ -32934,6 +32934,10 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
+**Taken — session 1550, check what the owner retains after buffered warmup.**
+Drop Linux pages only on return. Compare independent visits to the
+original set and the scan tail after the same cold scan.
+
 **The owner cache shortened the FUSE interval when Linux dropped its pages.**
 In the [reserved and bypassed comparison](../validation/owner-cache-scan/README.md#compare-owner-cache-admission-with-and-without-page-drop-advice),
 the median FUSE request interval was 0.46 ms reserved and 1.36 ms
