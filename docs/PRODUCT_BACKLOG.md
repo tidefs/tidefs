@@ -7162,6 +7162,11 @@ once pending writes were prioritized. The old manifest and superblock stayed
 readable. Private commits `9e0d4510d3`, `b55096fcc9`, and `2a90de8825` do not
 enable completion or change production behavior.
 
+**Taken — snajpagent a013, account for live dependents of the historical envelope.**
+On the saved Linux images after historical inode retirement, reconcile the
+exact historical receipt group against the selected graph and queue. Check
+what a bounded historical manifest walk can and cannot prove. No deletion.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
