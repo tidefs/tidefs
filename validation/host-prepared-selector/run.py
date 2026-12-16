@@ -18,8 +18,8 @@ import time
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
 assert mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
-                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss') and os.geteuid() == 0
-case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release'}.get(mode, mode.removeprefix('park-'))
+                'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages') and os.geteuid() == 0
+case = {'join-control': 'release', 'park-data': 'release', 'park-read': 'release', 'read-join': 'release', 'park-read-corrupt': 'release', 'park-read-loss': 'release', 'park-read-pages': 'release'}.get(mode, mode.removeprefix('park-'))
 park = mode.startswith('park-')
 check_read = mode.startswith('park-read') or mode == 'read-join'
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -88,6 +88,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env['TIDEFS_EXPERIMENT_PARK_SELECTOR'] = '1'
             if check_read:
                 env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
+                if mode == 'park-read-pages':
+                    env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
         with (root / 'cold.log' if read_only else owner_log).open('xb') as log:
             owner = sp.Popen(import_args(read_only),
                              env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
@@ -149,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         worker = sp.Popen([bin_dir / 'tidefs-host-selector', endpoint, '1'], env=env)
         until(lambda: (endpoint / 'write').is_socket())
         if check_read:
-            if mode != 'park-read' and mode != 'read-join':
+            if mode in ('park-read-corrupt', 'park-read-loss'):
                 env['TIDEFS_TEST_HOST_READ_FAULT'] = mode.removeprefix('park-read-')
             read_worker = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, '1'],
                 env=dict(env, TIDEFS_TEST_HOST_READ_LOG=str(read_trace)))
@@ -174,6 +176,13 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         read_fd = os.open(mnt / 'committed', os.O_RDONLY | os.O_DIRECT) if check_read else None
         if read_fd is not None:
             fds.append(read_fd)
+        if mode == 'park-read-pages':
+            import mmap
+            with mmap.mmap(-1, 4096) as page:
+                assert os.preadv(read_fd, (page,), 4096) == 4096
+                assert page[:] == read_bytes[4096:8192]
+            assert len(read_trace.read_text().splitlines()) == 4
+            read_trace.unlink()
         prior = choices()
         arm.touch(exist_ok=False)
         sync_pid = os.fork()
@@ -211,7 +220,11 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     result = os.read(probe_r, 8192)
                     rows = read_trace.read_text().splitlines()
                     assert choices() == candidate and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
-                    if mode == 'park-read':
+                    if mode == 'park-read-pages':
+                        assert result == read_bytes[8192:12288], (len(result), result[:16])
+                        assert [tuple(map(int, row.split()[1:])) for row in rows] == [(96, 96), (4096, 4096)], rows
+                        print('warm FUSE page used two READ ranges / 4192 bytes while disjoint fsync remained parked', flush=True)
+                    elif mode == 'park-read':
                         assert result == read_bytes[8192:12288], (len(result), result[:16])
                         assert len(rows) == 4 and all(int(row.split()[2]) == int(row.split()[1]) for row in rows), rows
                         print('exact unbuffered 4096-byte FUSE read, four member preads on shared READ, original fsync still pending', flush=True)

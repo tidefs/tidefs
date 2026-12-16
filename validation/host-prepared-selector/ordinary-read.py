@@ -17,7 +17,7 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss', 'manifest-warm', 'manifest-control', 'manifest-replace-damage', 'manifest-grain-4k', 'manifest-grain-16k', 'manifest-grain-32k')
+assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss', 'manifest-warm', 'manifest-control', 'manifest-replace-damage', 'manifest-grain-4k', 'manifest-grain-16k', 'manifest-grain-32k', 'manifest-pages', 'manifest-pages-control')
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 cli = bin_dir / 'tidefsctl'
@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
     clean = hashlib.shake_256(b'committed').digest(256 << 10)
     manifest = mode.startswith('manifest-')
     retain = manifest and mode != 'manifest-control'
+    page_cache = mode == 'manifest-pages'
+    page_trial = page_cache or mode == 'manifest-pages-control'
     replace_and_damage = mode == 'manifest-replace-damage'
     grain = {'manifest-grain-4k': 4096, 'manifest-grain-16k': 16384, 'manifest-grain-32k': 32768}.get(mode)
     if grain:
@@ -112,6 +114,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
             env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
             if retain:
                 env['TIDEFS_EXPERIMENT_HOST_READ_MANIFEST'] = '1'
+            if page_cache:
+                env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
         with (root / ('cold.log' if read_only else 'live.log')).open('xb') as log:
             owner = sp.Popen(import_args(read_only), env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         until(lambda: owner.poll() is not None or mounted())
@@ -245,6 +249,50 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
                         repeat_bytes = sum(int(row.split()[2]) for row in repeat)
                         print(f'cold: 4 preads, {first_bytes} bytes; next chunk: {len(repeat)} preads, {repeat_bytes} bytes', flush=True)
                         assert int(calls[2].split()[1]) == (grain or 128 * 1024) + 268
+                        if page_trial:
+                            # The previous read warmed chunk 1, not chunk 0.
+                            before_calls = len(rows())
+                            assert page_now(reader, 131072 + 4096) == clean[135168:139264]
+                            read = rows()[before_calls:]
+                            assert len(read) == 2, read
+                            assert [int(r.split()[1]) for r in read] == ([96, 4096] if page_cache else [131340, 493]), read
+                            data_frame = int(repeat[0].split()[0])
+                            print(f'within the same body: 2 preads, {sum(int(r.split()[1]) for r in read)} bytes', flush=True)
+                            def assert_failed(offset):
+                                assert page_now(reader, offset) is None
+                            with disk.open('r+b', buffering=0) as raw:
+                                def damaged(offset, body):
+                                    original = os.pread(raw.fileno(), 1, offset)
+                                    assert len(original) == 1
+                                    try:
+                                        assert os.pwrite(raw.fileno(), bytes([original[0] ^ 128]), offset) == 1
+                                        os.fsync(raw.fileno())
+                                        body()
+                                    finally:
+                                        assert os.pwrite(raw.fileno(), original, offset) == 1
+                                        os.fsync(raw.fileno())
+
+                                def island():
+                                    good = clean[135168:139264] if page_cache else None
+                                    assert page_now(reader, 135168) == good
+                                    assert page_now(reader, 131072 + 32768) is None
+
+                                damaged(data_frame + 96 + 44 + 32768 + 19, island)
+                                damaged(data_frame, lambda: assert_failed(135168))
+                            assert page_now(reader, 135168) == clean[135168:139264]
+                            print(f'sibling isolation={page_cache}; requested damage and raw header damage refused', flush=True)
+                            successor = hashlib.shake_256(b'new mounted generation').digest(len(clean))
+                            os.close(reader)
+                            reader = None
+                            with (mountpoint / 'committed').open('r+b', buffering=0) as writer:
+                                assert writer.write(successor) == len(successor)
+                                os.fsync(writer.fileno())
+                            reader = os.open(mountpoint / 'committed', os.O_RDONLY | os.O_DIRECT)
+                            before_calls = len(rows())
+                            assert page_now(reader, 135168) == successor[135168:139264]
+                            assert [int(r.split()[1]) for r in rows()[before_calls:]][-2:] == [131340, 493], rows()[before_calls:]
+                            clean = successor
+                            print('in-place successor forces whole-body verification before a new warm hit', flush=True)
                         if grain:
                             # Disjoint, independently framed objects in the
                             # existing format are the cost/control, not a
