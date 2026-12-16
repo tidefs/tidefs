@@ -32942,6 +32942,10 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
+**Taken — session 1550, reuse an evicted read buffer for a complete fill.**
+Test whether same-size local replacement can avoid allocation without
+changing residency, charge, or scan-tail reuse.
+
 **Linux's page cache hid the original file reuse from the owner.**
 In the [post-scan page-drop comparison](../validation/owner-cache-scan/README.md#drop-linux-pages-only-after-the-scan),
 the original set missed and the scan tail hit when Linux served the
