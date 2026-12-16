@@ -32960,9 +32960,11 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, measure the mounted refill planning cost.**
-Check the cost of pricing eviction before mutation, including the
-weighted case. Preserve the existing victim order and byte accounting.
+**Victim pricing took less than 0.1% of measured read time.**
+In the [mounted refill measurements](../validation/owner-cache-scan/README.md#measure-refill-victim-pricing),
+the planner accounted for at most 0.081% of summed `pread` time in phases
+that searched for victims. Keep the existing clock and byte accounting.
+These measurements exclude table preparation and eviction itself.
 
 **Recycling complete-file buffers did not meet the latency gate.**
 The [paired mounted comparison](../validation/owner-cache-scan/README.md#compare-same-size-buffer-recycling)

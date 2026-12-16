@@ -24,6 +24,7 @@ def delta(before, after):
     final, _ = after
     start, _ = before
     result = {k: final.get(k, 0) - start.get(k, 0) for k in COUNTERS}
+    result.update({k: final[k] - start[k] for k in final if k.startswith('diagnostic_')})
     assert all(v >= 0 for v in result.values()), result
     return result
 

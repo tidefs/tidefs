@@ -39,11 +39,14 @@ def phase(pool, trial, build, mode, name, readers, bodies, order):
     times = sorted(pread(readers[i], bodies[i]) for i in order)
     after = sample(pool)
     counters = delta(after['activity'], before['activity'])
+    counters.update({k: v - before['activity'][k] for k, v in after['activity'].items()
+                     if k.startswith('diagnostic_')})
     assert counters['hits'] + counters['misses'] == len(times), counters
     assert after['retained_bytes'] <= after['dataset_limit_bytes'], after
     print(json.dumps(dict(trial=trial, build=build, mode=mode, phase=name, reads=len(times), counters=counters,
                           retained_bytes=after['retained_bytes'], residency=after['residency'],
-                          p50_ns=median(times), p95_ns=times[(95 * len(times) - 1) // 100])), flush=True)
+                          sum_ns=sum(times), p50_ns=median(times),
+                          p95_ns=times[(95 * len(times) - 1) // 100])), flush=True)
     return counters, after
 
 
@@ -121,8 +124,8 @@ def run(cli, scratch, rounds, candidate, unequal_tail, handoff):
         seed(pool, hot, cold)
         builds = (('base', cli),) if candidate is None else (('base', cli), ('candidate', candidate))
         for trial in range(rounds):
-            for index, mode in enumerate(modes if trial % 2 == 0 else modes[::-1]):
-                for build, binary in builds if (trial + index) % 2 == 0 else builds[::-1]:
+            for mode in modes if trial % 2 == 0 else modes[::-1]:
+                for build, binary in builds if (trial + modes.index(mode)) % 2 == 0 else builds[::-1]:
                     pool.cli = binary
                     pool.mount(f'{trial}-{mode}-{build}', '--options', 'noatime')
                     try:

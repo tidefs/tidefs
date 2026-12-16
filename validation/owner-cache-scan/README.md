@@ -337,6 +337,56 @@ from other variance on the guest. Keep the runtime prototype off
 `master`; the fixture remains available for more comparisons.
 
 
+### Measure refill victim pricing
+
+Time the existing planner before spending budget or evicting an entry.
+The diagnostic build at `tidefs/tidefs@9cc94eea` added counters around
+`refill_victim_bytes` and `fill_shape`. The planner predicts the bytes
+the clock would remove. It does not prepare tables, grant budget, or
+execute the eviction. The fill timer includes the planner, copy, and
+fill bookkeeping. Neither timer measures time waiting for the cache
+lock or performing the underlying filesystem read.
+
+Use the diagnostic build and `tidefs/tidefs@0c4f748185` as the control.
+Run each command in its own [private mount namespace](#run-the-workload)
+with a fresh `/run/tidefs`. Both commands alternate which build runs
+first for each workload. The diagnostic counters appear in the JSON
+rows when the build provides them.
+
+```sh
+python3 -B validation/owner-cache-scan/mixed-byte.py CONTROL SCRATCH --candidate DIAGNOSTIC --unequal-tail
+python3 -B validation/owner-cache-scan/cache_treatment.py DIAGNOSTIC SCRATCH --baseline CONTROL --post-scan-drop
+```
+
+Four paired rounds on Linux `7.0.0-44-generic` checked 35,976 timed reads,
+including 8,128 traced uniform return reads, and 1,076 file comparisons
+after read-only reimport. The builds agreed on hit, fill, and eviction
+counts and charged bytes in every pair. The weighted fixture also
+matched the residency breakdown. No new timing code runs on `master`.
+
+This table includes phases that searched for victims. Mean planner time
+uses the total number of calls. Each share divides the summed planner
+time by the corresponding summed time in the diagnostic build.
+
+| Workload and phase | Victim searches | Mean planner time | Share of fill time | Share of `pread` time |
+| --- | ---: | ---: | ---: | ---: |
+| Uniform, Linux pages kept through scan, original target: scan | 1,524 | 1.29 µs | 1.67% | 0.028% |
+| Uniform, Linux pages kept through scan, original target: return | 508 | 3.13 µs | 1.24% | 0.060% |
+| Uniform, Linux pages kept through scan, tail target: scan | 1,524 | 1.36 µs | 0.40% | 0.017% |
+| Uniform, page-drop advice throughout, tail target: return | 508 | 1.47 µs | 2.08% | 0.029% |
+| Equal-size mixed set: scan | 120 | 2.06 µs | 3.96% | 0.027% |
+| Equal-size mixed set: scan return | 503 | 1.35 µs | 2.02% | 0.030% |
+| Unequal-size tail: scan return | 508 | 1.30 µs | 1.99% | 0.081% |
+
+The planner did not run on the measured all-hit returns or on the
+scans that bypassed every fill. Removing all measured planner time
+would save less than 0.1% of summed application read time in these
+phases, even if nothing else changed. The clocks and counters can add
+time, and the paired application timings varied. This measurement is
+not a latency bound for a larger or more fragmented cache. It gives
+no reason to change victim order or add planner state for this load.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
