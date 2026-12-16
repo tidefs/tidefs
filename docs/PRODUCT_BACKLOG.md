@@ -33549,8 +33549,11 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
-**Taken — session 1550, distinguish Linux page loss from owner cache loss.**
-Check fixed reopens after discarding selected clean pages on the same mount.
+**Distinguish Linux page discard from owner cache loss.**
+The [fixed reopen check](../validation/owner-cache-scan/README.md#check-fixed-reopens-after-clean-linux-page-discard)
+traced a FUSE read only for each file whose clean pages were discarded.
+Those reads hit retained owner data. Cold remounts still missed and filled;
+the next warm pass sent no payload requests.
 
 **Keep fixed FUSE reopen checks while comparing the native owner.**
 The [mounted authority check](../validation/owner-cache-scan/README.md#check-fixed-reopen-authority)

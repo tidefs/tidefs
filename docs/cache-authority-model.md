@@ -605,10 +605,11 @@ identity. Run the FUSE [authority check][fixed authority check] and the
 native parity, verify that a named reader succeeds and an excluded
 caller gets `EACCES` with warm pages, that a writer gets `EROFS`, and
 that the mount refuses a second owner. Check exact EOF on cold and warm
-reads after remount. Test a read after page eviction and keep the
-selected-record integrity failure test. Keep writable unlink and
-name-reuse checks on the existing carrier; this read-only comparison
-does not qualify native writable inode lifetime.
+reads after remount. Use the [targeted clean-page discard check][fixed page discard]
+to separate a cold page on the same mount from a cold mount. Keep the
+selected-record integrity failure test for the native carrier. Keep
+writable unlink and name-reuse checks on the existing carrier. This
+read-only comparison does not qualify native writable inode lifetime.
 
 Before timing, record carrier identity and verify that neither fell back
 to the other. Compare the same 32-file warm reopen workload and the
@@ -627,6 +628,7 @@ against the native references before claiming parity.
 [fixed authority check]: ../validation/owner-cache-scan/README.md#check-fixed-reopen-authority
 [linux no-open]: https://github.com/torvalds/linux/blob/v7.0/fs/fuse/file.c
 [linux passthrough]: https://docs.kernel.org/6.18/filesystems/fuse/fuse-passthrough.html
+[fixed page discard]: ../validation/owner-cache-scan/README.md#check-fixed-reopens-after-clean-linux-page-discard
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export

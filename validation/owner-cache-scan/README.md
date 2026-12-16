@@ -1019,6 +1019,28 @@ fills once. Four warm reopens then report no payload hits, misses, or
 fills. A fresh read-only import returns the exact contents and ACL. This
 is the FUSE correctness reference, not a native carrier or timing test.
 
+### Check fixed reopens after clean Linux page discard
+
+Run `python3 -B validation/owner-cache-scan/fixed_page_drop.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload) with tracefs available.
+The check starts with a cold managed root on a read-only import. Its
+first pass reads 16 files of 128 KiB and fills the owner cache. A warm
+pass reads the same bytes without sending a FUSE `READ`.
+
+Use `POSIX_FADV_DONTNEED` on the even files, then reopen all 16. Repeat
+with the odd files after the first group warms again. Match the trace
+requests and successful replies to the exact reads, so a no-op hint
+cannot pass. Do not clear the host page cache or remount between groups.
+The untouched files and the next warm pass send no FUSE `READ`.
+
+In two runs on Linux `7.0.0-44-generic` using the release runtime from
+`tidefs/tidefs@29868f8430`, each cold pass missed and filled 16 times.
+Each discard group caused eight owner hits, with no miss, fill, eviction,
+or invalidation. The owner retained 2,098,608 bytes throughout both
+warm and discard passes. The runs checked 192 exact reopens and 32
+files after fresh read-only import. This checks targeted clean-page
+loss, not memory-pressure policy or latency.
+
 ### Check open references across unlink and name reuse
 
 Run `python3 -B validation/owner-cache-scan/open_ref_unlink.py TIDEFSCTL SCRATCH`
