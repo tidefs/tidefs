@@ -1792,6 +1792,17 @@ the bounded inline worker. Before adding another durable scan position,
 separate authentication of a larger envelope from publication and test
 which facts a bounded worker can retain across turns without rescanning.
 
+The private paged-envelope check reads one quoted page per detached turn,
+keeps no page bodies between turns, and does not reread pages for discovery.
+It caps a paged manifest at 16,384 rows for duplicate detection and keeps
+at most 512 descriptor and chunk rows for the existing plan. Nothing in
+that projection can nominate a birth until the complete flat transcript
+matches the signed root. Selection then rechecks the exact page witnesses
+along with the root, index, descriptors and chunks. A changed last page
+failed authentication; a byte-identical receipt renewal after the read
+also refused selection. This is a bounded recovery test, not a way to
+complete arbitrary large manifests or to retire the envelope itself.
+
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
 two for the envelope. Before selecting a plan, the worker compares the

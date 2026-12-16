@@ -521,6 +521,19 @@ reading it; the counts are not member I/O totals. This comparison drove
 the worker on regular files, without foreground load or a refill phase.
 It does not qualify batching for the mounted gate.
 
+The private paged worker (`7a59e4a326`, `6073fe4ea7`) used a file-backed
+singleton with 6,100 directories and three direct data chunks. The worker
+authenticated all five pages in separate detached turns and selected one
+three-subject plan. Cold reopen found both slots of each subject absent
+and preserved the retired root, descriptor, final page and control file.
+A changed final-page body passed directly to the transcript checker was
+rejected before any subject was nominated. In a separate run, a real
+byte-identical page receipt renewal after detached discovery made plan
+selection refuse without moving the append frontier; all three subjects
+remained present. Five focused tests and the separate renewal run passed.
+This test did not mount FUSE, measure refill, or test a corrupt page with
+a valid on-disk receipt through the new worker.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
