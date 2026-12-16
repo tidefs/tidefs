@@ -2040,7 +2040,9 @@ fn prepare_mount(
                     .map_err(|error| format!("retain mounted import for host READ: {error}"))?;
                 let client = tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
                     .map_err(|error| format!("configure host READ: {error}"))?;
-                let retain_manifest = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_MANIFEST").is_some();
+                let retain_pages = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_PAGES").is_some();
+                let retain_manifest = retain_pages || std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_MANIFEST").is_some();
+                let client = if retain_pages { client.with_plain_pages() } else { client };
                 host_read = Some((client, retain_manifest));
             }
         }

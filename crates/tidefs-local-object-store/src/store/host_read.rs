@@ -33,12 +33,22 @@ fn seals() -> SealFlags {
 pub struct HostReadClient {
     directory: PathBuf,
     import: File,
+    retain_plain_pages: bool,
 }
 
 impl HostReadClient {
     pub fn new(directory: PathBuf, import: File) -> io::Result<Self> {
         private_directory(&directory)?;
-        Ok(Self { directory, import })
+        Ok(Self { directory, import, retain_plain_pages: false })
+    }
+
+    pub fn with_plain_pages(mut self) -> Self {
+        self.retain_plain_pages = true;
+        self
+    }
+
+    pub fn retains_plain_pages(&self) -> bool {
+        self.retain_plain_pages
     }
 
     pub(crate) fn post<const N: usize>(&self, member: &File, ranges: [(u64, usize); N]) -> io::Result<PendingRead> {

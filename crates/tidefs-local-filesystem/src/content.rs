@@ -1967,7 +1967,13 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-use tidefs_local_object_store::{pool::{CollectedHostObject, DetachedMemberRead, PostedDetachedObject}, HostReadClient};
+use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject, PostedHostPage}, HostReadClient};
+
+#[cfg(target_os = "linux")]
+enum HostFileReadStage {
+    Object(PostedDetachedObject),
+    Page(PostedHostPage),
+}
 
 /// One aligned FUSE page and its exact, physically pinned input.
 #[cfg(target_os = "linux")]
@@ -1977,7 +1983,7 @@ pub struct PostedOpenRead {
     view: std::sync::Arc<super::OpenFileRead>,
     keyspace: FilesystemObjectKeyspace,
     offset: u64,
-    pending: PostedDetachedObject,
+    pending: HostFileReadStage,
     chunk: Option<(ContentChunkRef, u32)>,
     retain: Option<std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
 }
@@ -2003,46 +2009,85 @@ impl PostedOpenRead {
             Some((chunk, _)) => Self::chunk_target(keyspace, view.file, chunk),
             None => (key, None),
         };
-        let Some(pending) = reader.post_host_object(client, target, expected)? else { return Ok(None); };
+        let Some(pending) = Self::post_chunk_or_object(client, &reader, &view, target, expected, offset, &chunk)?
+        else { return Ok(None); };
         Ok(Some(Self { reader, view, keyspace, offset, pending, chunk, retain }))
     }
 
+    fn post_chunk_or_object(client: &HostReadClient, reader: &DetachedMemberRead, view: &super::OpenFileRead,
+        target: ObjectKey, expected: Option<(u64, u64)>, offset: u64, chunk: &Option<(ContentChunkRef, u32)>,
+    ) -> Result<Option<HostFileReadStage>> {
+        if let Some(binding) = expected.filter(|_| client.retains_plain_pages()) {
+            if let Some((_, grain)) = chunk.as_ref().filter(|(row, grain)| row.len == 128 * 1024 && *grain == row.len) {
+                let ordinal = (offset % u64::from(*grain) / 4096) as usize;
+                if let Some(posted) = view.post_cached_host_page(client, reader, target, ordinal, binding)? {
+                    return Ok(Some(HostFileReadStage::Page(posted)));
+                }
+            }
+        }
+        Ok(reader.post_host_object(client, target, expected)?.map(HostFileReadStage::Object))
+    }
+
     pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
-        self.pending.completion()
+        match &self.pending {
+            HostFileReadStage::Object(read) => read.completion(),
+            HostFileReadStage::Page(read) => read.completion(),
+        }
     }
 
     /// Keep the pinned view while discarding an abandoned request's result.
     pub fn drain(&mut self) -> std::io::Result<bool> {
-        self.pending.drain()
+        match &mut self.pending {
+            HostFileReadStage::Object(read) => read.drain(),
+            HostFileReadStage::Page(read) => read.drain(),
+        }
     }
 
     pub fn terminal(&self) -> bool {
-        self.pending.terminal()
+        match &self.pending {
+            HostFileReadStage::Object(read) => read.terminal(),
+            HostFileReadStage::Page(read) => read.terminal(),
+        }
     }
 
     /// Advance at most one stage, with no fallback reads or Pool lock.
     pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
-        let retain_metadata = self.chunk.is_none() && self.retain.is_some();
-        let Some(CollectedHostObject { bytes, checksum, stamp }) = self.reader.collect_host_object(&mut self.pending, retain_metadata)?
+        let pending = match &mut self.pending {
+            HostFileReadStage::Page(read) => return Ok(self.reader.collect_verified_host_page(read)?),
+            HostFileReadStage::Object(read) => read,
+        };
+        let stamp_metadata = self.chunk.is_none() && self.retain.is_some();
+        let stamp_pages = client.retains_plain_pages() && self.chunk.as_ref()
+            .is_some_and(|(row, grain)| row.len == 128 * 1024 && *grain == row.len);
+        let Some(mut object) = self.reader.collect_host_object(pending, stamp_metadata, stamp_pages)?
         else { return Ok(None); };
         let file = self.view.file;
         if let Some((chunk, grain)) = &self.chunk {
-            let payload = decode_plain_member_chunk(file.inode, chunk, &bytes, checksum)
+            let payload = decode_plain_member_chunk(file.inode, chunk, object.bytes(), object.checksum())
                 .ok_or(FileSystemError::CorruptState { reason: "host READ payload differs from its manifest" })?;
             let start = (self.offset % u64::from(*grain)) as usize;
             let page = payload.get(start..start + 4096).ok_or(FileSystemError::CorruptState {
                 reason: "host READ payload does not contain the requested page",
-            })?;
-            return Ok(Some(page.to_vec()));
+            })?.to_vec();
+            if stamp_pages {
+                let payload_start = (plain_content_frame_len(chunk) - u64::from(chunk.len)) as usize;
+                if let Some(pages) = object.take_verified_pages(payload_start) {
+                    self.view.retain_host_pages(pages);
+                }
+            }
+            return Ok(Some(page));
         }
-        let (chunk, grain) = Self::chunk_at(file, &bytes, self.offset)?;
-        let (key, expected) = Self::chunk_target(self.keyspace, file, &chunk);
-        let pending = self.reader.post_host_object(client, key, expected)?.ok_or_else(Self::unavailable)?;
+        let chunk = Self::chunk_at(file, object.bytes(), self.offset)?;
+        let (key, expected) = Self::chunk_target(self.keyspace, file, &chunk.0);
+        let chunk = Some(chunk);
+        let pending = Self::post_chunk_or_object(client, &self.reader, &self.view, key, expected, self.offset, &chunk)?
+            .ok_or_else(Self::unavailable)?;
         if let Some(stats) = &self.retain {
+            let (bytes, stamp) = object.into_metadata();
             self.view.retain_manifest(bytes, stamp, stats);
         }
         self.pending = pending;
-        self.chunk = Some((chunk, grain));
+        self.chunk = chunk;
         Ok(None)
     }
 

@@ -191,3 +191,17 @@ Proof.
 Qed.
 
 Print Assumptions no_cached_binding_after_a_frame_moves.
+
+(* Borrow a verified page table only under the same owner, manifest view,
+   and receipt generation. Physical checks still use pair_current above. *)
+Definition page_table_current cached_owner owner cached_view view cached_receipt receipt :=
+  (Nat.eqb cached_owner owner && Nat.eqb cached_view view && Nat.eqb cached_receipt receipt)%bool.
+
+Theorem a_cached_page_table_cannot_cross_owner_view_or_receipt co o cv v cr r :
+  page_table_current co o cv v cr r = true -> co = o /\ cv = v /\ cr = r.
+Proof.
+  unfold page_table_current.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intuition.
+Qed.
+
+Print Assumptions a_cached_page_table_cannot_cross_owner_view_or_receipt.

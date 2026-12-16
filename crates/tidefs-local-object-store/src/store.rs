@@ -1177,14 +1177,23 @@ impl RawReadLease {
         Ok(bytes)
     }
 
+    pub(crate) fn collect_plain_page(
+        &self, pending: &mut host_read::PendingRead,
+    ) -> Result<Option<Vec<u8>>> {
+        assert!(self.held, "host READ requires a held raw generation");
+        pending.collect().map_err(|error| io_error("collect host page", &self.path, error))
+    }
+
     pub(crate) fn collect_read_frames(
         &self, pending: &mut host_read::PendingRead, [payload, receipt]: [ObjectLocation; 2],
-    ) -> Result<Option<[(Vec<u8>, IntegrityDigest64); 2]>> {
+        stamp_pages: bool,
+    ) -> Result<Option<([(Vec<u8>, IntegrityDigest64); 2], Option<blake3::Hash>)>> {
         assert!(self.held, "host READ requires a held raw generation");
         let Some(mut bytes) = pending.collect().map_err(|error| io_error("collect host READ", &self.path, error))?
         else { return Ok(None); };
         let split = LocalObjectStore::checked_record_total_len_u64(payload.payload_len) as usize;
         let receipt_bytes = bytes.split_off(split);
+        let header_digest = stamp_pages.then(|| blake3::hash(&bytes[..RECORD_HEADER_LEN]));
         let decode = |location: ObjectLocation, mut bytes: Vec<u8>| {
             let end = location.record_offset + bytes.len() as u64;
             let header_bytes = bytes[..RECORD_HEADER_LEN].try_into().expect("bounded raw header");
@@ -1199,7 +1208,7 @@ impl RawReadLease {
                 .into_verified_record(&self.path, location)?;
             Ok((frame.payload, frame.header.payload_checksum))
         };
-        Ok(Some([decode(payload, bytes)?, decode(receipt, receipt_bytes)?]))
+        Ok(Some(([decode(payload, bytes)?, decode(receipt, receipt_bytes)?], header_digest)))
     }
 }
 

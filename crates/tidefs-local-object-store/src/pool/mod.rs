@@ -2545,13 +2545,85 @@ impl PostedDetachedObject {
     }
 }
 
+/// Released only from the same raw import that verified the whole object.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct VerifiedHostPages {
+    stamp: DetachedMetadataStamp,
+    header: blake3::Hash,
+    start: usize,
+    generation: u64,
+    pages: [blake3::Hash; 32],
+}
+
+/// One exact header and page under the caller's raw pin.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct PostedHostPage {
+    key: ObjectKey,
+    pair: (ObjectLocation, ObjectLocation),
+    header: blake3::Hash,
+    ordinal: usize,
+    digest: blake3::Hash,
+    pending: crate::store::host_read::PendingRead,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedHostPage {
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.pending.completion()
+    }
+
+    pub fn drain(&mut self) -> std::io::Result<bool> {
+        self.pending.drain()
+    }
+
+    pub fn terminal(&self) -> bool {
+        self.pending.terminal()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn host_page_digest(ordinal: usize, page: &[u8]) -> blake3::Hash {
+    let mut hash = blake3::Hasher::new_derive_key("TideFS ephemeral host read page v1");
+    hash.update(&(ordinal as u32).to_le_bytes());
+    hash.update(page);
+    hash.finalize()
+}
+
 /// A whole verified host result; the optional stamp came from that result.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub struct CollectedHostObject {
-    pub bytes: Vec<u8>,
-    pub checksum: IntegrityDigest64,
-    pub stamp: Option<DetachedMetadataStamp>,
+    bytes: Vec<u8>,
+    checksum: IntegrityDigest64,
+    stamp: Option<DetachedMetadataStamp>,
+    // Consumer may derive the page table, but cannot supply its own checksums.
+    page_header: Option<(blake3::Hash, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+impl CollectedHostObject {
+    pub fn bytes(&self) -> &[u8] { &self.bytes }
+
+    pub fn checksum(&self) -> IntegrityDigest64 { self.checksum }
+
+    pub fn into_metadata(self) -> (Vec<u8>, Option<DetachedMetadataStamp>) { (self.bytes, self.stamp) }
+
+    /// Keep a full 128 KiB body only as an ordinal digest table.
+    pub fn take_verified_pages(&mut self, start: usize) -> Option<VerifiedHostPages> {
+        let end = start.checked_add(32 * 4096)?;
+        if end != self.bytes.len() {
+            return None;
+        }
+        let (header, generation) = self.page_header.take()?;
+        let stamp = self.stamp.take()?;
+        let pages = std::array::from_fn(|ordinal| {
+            let at = start + ordinal * 4096;
+            host_page_digest(ordinal, &self.bytes[at..at + 4096])
+        });
+        Some(VerifiedHostPages { stamp, header, start, generation, pages })
+    }
 }
 
 /// Exact indexed copies that backed a checked detached metadata read.
@@ -2597,10 +2669,11 @@ impl DetachedMemberRead {
     /// Check the exact raw frames, placement digest and still-current births.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
-    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject, stamp_metadata: bool)
+    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject, stamp_metadata: bool, stamp_pages: bool)
         -> Result<Option<CollectedHostObject>>
     {
-        let Some([(payload, checksum), (copy, _)]) = self.lease.collect_read_frames(&mut posted.pending, posted.pair)?
+        let Some(([(payload, checksum), (copy, _)], page_header)) = self.lease.collect_read_frames(
+            &mut posted.pending, posted.pair, stamp_pages)?
         else { return Ok(None); };
         let receipt = decode_strict_receipt(&copy, posted.key)?;
         let [target] = receipt.targets.as_slice() else {
@@ -2614,11 +2687,48 @@ impl DetachedMemberRead {
             return Err(StoreError::InvalidOptions { reason: "host READ lost its exact placement" });
         }
         verify_detached_payload(&payload, &receipt)?;
-        let stamp = stamp_metadata.then(|| DetachedMetadataStamp {
+        let stamp = (stamp_metadata || stamp_pages).then(|| DetachedMetadataStamp {
             source: Arc::downgrade(&self.source), key: posted.key,
             payload: posted.pair[0], receipt: posted.pair[1],
         });
-        Ok(Some(CollectedHostObject { bytes: payload, checksum, stamp }))
+        Ok(Some(CollectedHostObject { bytes: payload, checksum, stamp,
+            page_header: page_header.map(|digest| (digest, receipt.generation)),
+        }))
+    }
+
+    /// Recheck the verified pair on this import's pin, then post only its
+    /// header and one page. No page map can grant reads to another owner.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn post_verified_host_page(
+        &self, client: &crate::HostReadClient, key: ObjectKey, pages: &VerifiedHostPages, ordinal: usize, expected: (u64, u64),
+    ) -> Result<Option<PostedHostPage>> {
+        let Some(&digest) = pages.pages.get(ordinal) else { return Ok(None); };
+        if expected != (pages.generation, pages.stamp.payload.payload_len)
+            || !self.metadata_matches(key, &pages.stamp)
+        {
+            return Ok(None);
+        }
+        let pair = (pages.stamp.payload, pages.stamp.receipt);
+        let Some(offset) = pair.0.payload_offset.checked_add((pages.start + ordinal * 4096) as u64)
+        else { return Ok(None); };
+        let ranges = [(pair.0.record_offset, crate::RECORD_HEADER_LEN), (offset, 4096)];
+        Ok(Some(PostedHostPage { key, pair, ordinal, digest, header: pages.header,
+            pending: self.lease.post_read_ranges(client, ranges)? }))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn collect_verified_host_page(&self, posted: &mut PostedHostPage) -> Result<Option<Vec<u8>>> {
+        let Some(mut wire) = self.lease.collect_plain_page(&mut posted.pending)? else { return Ok(None); };
+        let (header, bytes) = wire.split_at(crate::RECORD_HEADER_LEN);
+        if self.metadata_locations(posted.key) != Some(posted.pair)
+            || blake3::hash(header) != posted.header || host_page_digest(posted.ordinal, bytes) != posted.digest
+        {
+            return Err(StoreError::InvalidOptions { reason: "host READ page differs from verified object" });
+        }
+        wire.drain(..crate::RECORD_HEADER_LEN);
+        Ok(Some(wire))
     }
 
     fn select(&self, key: ObjectKey) -> Result<Option<PreparedMemberRead>> {

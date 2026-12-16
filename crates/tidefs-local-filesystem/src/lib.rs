@@ -2870,7 +2870,15 @@ struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
     manifest: Mutex<Option<CachedDirectManifest>>,
+    #[cfg(target_os = "linux")]
+    host_pages: Mutex<Option<Box<CachedHostPages>>>,
     charge: OpenFileReadCharge,
+}
+
+#[cfg(target_os = "linux")]
+struct CachedHostPages {
+    pages: tidefs_local_object_store::pool::VerifiedHostPages,
+    _charge: OpenFileReadCharge,
 }
 
 struct CachedDirectManifest {
@@ -2943,6 +2951,29 @@ impl OpenFileRead {
             stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
             stats: Arc::clone(stats),
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_cached_host_page(&self, client: &tidefs_local_object_store::HostReadClient,
+        reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey, ordinal: usize, expected: (u64, u64),
+    ) -> Result<Option<tidefs_local_object_store::pool::PostedHostPage>> {
+        let slot = self.host_pages.lock().unwrap();
+        let Some(entry) = slot.as_ref() else { return Ok(None); };
+        Ok(reader.post_verified_host_page(client, key, &entry.pages, ordinal, expected)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retain_host_pages(&self, pages: tidefs_local_object_store::pool::VerifiedHostPages) {
+        let credit = &self.charge.credit;
+        let dataset = credit.partition.expect("open read credit is dataset-scoped");
+        let governor = &self.charge.governor;
+        let mut slot = self.host_pages.lock().unwrap();
+        *slot = None;
+        let weight = std::mem::size_of::<CachedHostPages>() as u64;
+        let Ok(credit) = governor.admit_for_partition(dataset, credit.category, weight) else { return; };
+        *slot = Some(Box::new(CachedHostPages { pages,
+            _charge: OpenFileReadCharge { governor: governor.clone(), credit },
+        }));
     }
 
     fn with_pinned_manifest<T>(
@@ -3593,6 +3624,8 @@ impl SharedPoolDatasetOwner {
         let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
         Some(Arc::new(OpenFileRead {
             file, source: Arc::new(source), manifest: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            host_pages: Mutex::default(),
             charge: OpenFileReadCharge { governor, credit },
         }))
     }
