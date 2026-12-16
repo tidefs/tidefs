@@ -7115,6 +7115,11 @@ queue, and replacement stayed intact. The [mounted evidence](../validation/local
 rules out using an empty pending index to drop custody. No completion or
 production behavior changed.
 
+**Taken — snajpagent a013, identify the mounted fixture's surviving covered receipts.**
+Inspect the saved private singleton images read-only. Distinguish exact
+receipt births from their roles in the selected detached graph and queue.
+Do not change the worker, publication, or placement.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
