@@ -36959,7 +36959,7 @@ keep the refusal and the post-selection cases distinct. The exact
 baseline evidence is in `grant-comparison/exact-baseline.sha256`
 (SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
 
-**Taken — session b851, grant-backed raw mirror rebuild on a tight survivor.**
+**Grant-backed raw mirror rebuild on a tight survivor: candidate passed.**
 The observation-only `6bc06a9b3` build replayed two frozen survivor images.
 With both 96 MiB and 128 MiB replacements, the funded image had 10,141,428
 bytes of cold Data credit against 10,015,670 required, spent both grants,
@@ -36969,15 +36969,42 @@ credit, and did not publish the successor topology. The survivor limited
 both rows; 32 MiB more space on the new member did not help. This isolates
 one cutover refusal, not every failure seen after successor selection.
 
-Use the frozen refusing image to check whether the existing retaining
-inventory planner can safely grow the short survivor's append window.
-Keep the cold grant guard in force. If retaining all necessary history
-cannot fit, prove which pre-selection records can safely be retired before
-changing the planner. The QA archive `rebuilt-grant-quote-6bc06a9b3` contains
-both histories: `frozen-results/results.sha256` SHA-256
+A separate replayable 96 MiB image verified 2,512 receipts but had
+9,248,773 bytes of cold Data credit against 10,015,670 required. The
+first checkpoint prototype grew the survivor window and passed the
+uninterrupted rebuild and grant spend. Both the selector-cut trial and
+the unchanged allocator's `ENOSPC` retry exposed a separate defect:
+root reconciliation drained ordinary reclaim before topology cutover,
+removing the live receipt entries for 30 of the 2,512 admitted subjects.
+The historical receipt bytes were still present, but the retry could not
+enumerate the admitted set. The fix leaves that reclaim queued until a
+writable owner is imported; it does not weaken the retry count check.
+
+For an already funded replacement and a short raw survivor, an exclusive
+recovery-only owner with held file grants may run one retaining survivor
+checkpoint. It preserves receipt births and retirements, changes no Pool
+label, and leaves the existing warm/cold credit checks in force. On the
+same 96 MiB image, a whole-VM cut after the first durable inventory selector
+left the original roster readable and the replacement binding pending.
+Rebuild resumed with that same GUID and verified all 2,512 receipts. A
+second cut after both file barriers recovered both exact 8 MiB files, zero
+grant balance for each, 63 acknowledged 1 MiB ublk blocks, and zeros at
+the refused write. The retry-only build remained safely pending on double
+`ENOSPC`. These are development builds and VM cuts, not an installed
+release or physical power-cut acceptance. No new minimum-capacity or
+foreground-progress guarantee is established.
+
+The prior two-image comparison is in the QA archive
+`rebuilt-grant-quote-6bc06a9b3` (`frozen-results/results.sha256`
 `cc3db916a958c6a4570fc83827bd0e3dbcb27dec8bb568ed14bb5bbccab337a6` and
-`frozen-refusal/refusal.sha256` SHA-256
-`03a556d5f4cad747e8704457666bd7c3357228b19b8f79037deef0be57c423c2`.
+`frozen-refusal/refusal.sha256`
+`03a556d5f4cad747e8704457666bd7c3357228b19b8f79037deef0be57c423c2`).
+The independently replayable survivor is in `grant-repack-window-5214cb6b8`
+(`checks.sha256` `6f745bbde9870e4c833c100f16193dd4615caff30c0665cb688850035219c100`).
+The comparison, failed retry trace, exact test inputs, and the 23 focused
+regressions for the combined fix are in `grant-repack-candidate-57825ee4e`
+(`combined/qualified.sha256`
+`e6db50edd415c768aa52b6d060fb320e75aeeeefdca3caee3e967072e1cc4d5a`).
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

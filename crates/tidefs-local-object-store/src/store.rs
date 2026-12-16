@@ -11055,7 +11055,7 @@ impl LocalObjectStore {
             return Ok(0);
         };
         let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(repack))? else {
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(repack), false)? else {
             return Ok(0);
         };
         self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
@@ -11132,6 +11132,21 @@ impl LocalObjectStore {
         &mut self, retirement: Option<[u8; 32]>,
     ) -> Option<RawCheckpointAttempt> {
         self.begin_raw_checkpoint_attempt(retirement, raw_span::TARGET, true)
+    }
+
+    /// One rebuild-only move. Both receipt eras, the retirements and pins
+    /// remain meaningful until the Pool independently selects its new roster.
+    pub(crate) fn checkpoint_raw_for_rebuild_grant(&mut self, demand: u64) -> Result<bool> {
+        if self.pending_filesystem_intent_repair_dataset().is_some() {
+            return Ok(false);
+        }
+        let key = blake3::derive_key("TideFS missing mirror grant window v1", &demand.to_le_bytes());
+        let Some(attempt) = self.begin_raw_grant_checkpoint(key, demand) else { return Ok(false) };
+        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(demand), &[], None, true)? else {
+            return Ok(false);
+        };
+        Ok(self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 != 0)
     }
 
     pub(crate) fn begin_raw_grant_checkpoint(
@@ -11301,7 +11316,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, None)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, None, false)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11349,7 +11364,7 @@ impl LocalObjectStore {
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
-            verified_rebuild_receipts, grant_demand, &[], None)
+            verified_rebuild_receipts, grant_demand, &[], None, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11366,6 +11381,7 @@ impl LocalObjectStore {
         grant_demand: Option<u64>,
         unpublished: &[(ObjectLocation, Option<ObjectLocation>)],
         repack: Option<RawRepack>,
+        retain_history: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -11473,7 +11489,8 @@ impl LocalObjectStore {
             let superseded_usage = current_only_usage.contains(key);
             versions.retain(|version| {
                 let retired = self.retired_raw_births.contains(&version.sequence);
-                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor
+                let keep = retain_history
+                    || (!retired && !obsolete_metadata && !superseded_local_anchor
                     && !superseded_ceiling && !superseded_usage)
                     || Some(version) == current.as_ref()
                     || exact.contains(version)
@@ -11492,8 +11509,10 @@ impl LocalObjectStore {
         });
         // A later PUT of either slot invalidates the old witness, even if
         // that PUT was subsequently hidden by an ordinary delete.
-        mirror_omissions.retain(|key, _| !projected.contains_key(key)
-            && !projected.contains_key(&crate::pool::placement_receipt_object_key(*key)));
+        if !retain_history {
+            mirror_omissions.retain(|key, _| !projected.contains_key(key)
+                && !projected.contains_key(&crate::pool::placement_receipt_object_key(*key)));
+        }
         let limit = self.capacity_bytes();
         let inventory_layout = raw_inventory::Layout::for_member(limit);
         let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {

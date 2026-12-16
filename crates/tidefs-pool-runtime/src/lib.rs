@@ -1273,7 +1273,8 @@ impl PoolRuntime {
         minimum_buffered_claim: tidefs_local_object_store::Result<u64>,
     ) -> Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
         let held = self.held_administrative_payload_bytes();
-        Ok(self.pool.finish_missing_member_rebuild(missing_device_guid, || {
+        let has_selected_file_grant = self.root.file_reservations.total != 0;
+        Ok(self.pool.finish_missing_member_rebuild(missing_device_guid, has_selected_file_grant, || {
             let held = match held {
                 Ok(held) => held,
                 Err(PoolRuntimeError::Store(error)) => return Err(error),

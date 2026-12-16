@@ -9837,6 +9837,13 @@ impl PoolDatasetOwner {
         closing_clean: bool,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
+        if self.store.pool().is_read_only() {
+            // Root reconciliation can publish under a scoped missing-member
+            // owner. A retry still enumerates the predecessor's live receipt
+            // keys: do not hand off their deletion before cutover.
+            self.persist_local_reclaim_queue(true)?;
+            return Ok(ReclaimDrainStats { entries_drained: 0 });
+        }
 
         // Make every current obligation durable before any logical deletion.
         // Receipt-authority preflight below is read-only; entries without
@@ -20606,7 +20613,9 @@ impl PoolDatasetOwner {
             }
         } else if check_erasure_marker {
             self.clear_erasure_orphan_receipt(keyspace.orphan_index())?;
-        } else {
+        } else if !self.store.pool().is_read_only() {
+            // Leave an empty derivative marker for the next writable owner.
+            // A rebuild can still need its live receipt to enumerate retry subjects.
             // The empty derivative index usually has no object to remove.
             let pool = self.store.pool_mut();
             let key = keyspace.orphan_index();
