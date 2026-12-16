@@ -243,3 +243,27 @@ The corresponding p95 values were 1.67 / 2.15 and 3.52 / 0.88 ms.
 These are medians of the two trial percentiles per run. They show lower
 median return latency in both runs, but the measured tail did not
 improve in both runs. The comparison does not rank other filesystems.
+
+
+### Check the returning scan handoff
+
+Add `--handoff` to the matched `--unequal-tail` command. Use
+`tidefs/tidefs@3155546906` as the baseline. This mode requires both
+builds to keep the warmed files through the first scan, then checks
+for 15 refills on the baseline and none on the candidate during the
+first reuse pass after the scan set returns.
+
+Two matched runs on Linux `7.0.0-44-generic` checked 15,656 reads and
+1,136 file comparisons after read-only reimport. In each smaller-tail
+trial, both builds bypassed all 127 first-pass fills, hit all 112 warm
+return reads, and admitted all 127 scan files when they returned.
+The baseline had to refill 15 scan files on the next pass. The
+candidate hit all 127 on that pass. Both builds maintained the
+16,658,704-byte charge and left the uniform-tail results unchanged.
+
+For the first reuse pass, median trial `pread` p50 values were
+0.99 / 0.66 ms for the baseline and 0.78 / 0.66 ms for the
+candidate, in run order. The corresponding p95 values were
+20.15 / 21.74 and 7.38 / 18.34 ms. Two runs do not establish
+a general latency advantage. The repeatable result is 15 fewer refills
+at the same charge.

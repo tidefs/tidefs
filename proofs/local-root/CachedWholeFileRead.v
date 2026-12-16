@@ -2359,3 +2359,39 @@ Qed.
 Print Assumptions weighted_scan_bypass_spends_positive_bytes.
 Print Assumptions weighted_scan_remembered_repeat_or_exhaustion.
 Print Assumptions weighted_scan_epoch_never_spends_more_than_resident_bytes.
+
+(* The first funded refill consumes a prefix of the cold tail. CLOCK
+   has already passed the hot head once. Treat only those old survivors
+   as zero-chance, before appending the new fill. We model queue identity
+   and weight here; the adapter still prices and commits that first refill
+   with the ordinary CLOCK. *)
+Definition handoff_queue (cold aged : list (nat * nat)) fresh :=
+  cold ++ aged ++ [fresh].
+
+Theorem handoff_removes_no_extra_bytes cold aged fresh :
+  fold_right (fun entry bytes => snd entry + bytes) 0 (handoff_queue cold aged fresh) =
+  fold_right (fun entry bytes => snd entry + bytes) 0 (cold ++ aged) + snd fresh.
+Proof.
+  unfold handoff_queue. rewrite app_assoc. remember (cold ++ aged) as residents.
+  clear Heqresidents cold aged. induction residents as [|[id weight] rest IH]; simpl; lia.
+Qed.
+
+(* With no intervening hits, old zero-chance files are selected before
+   any of the new files, including across multi-victim refills. *)
+Fixpoint handoff_old_first A (old fresh : list A) (fills : list A) : list A :=
+  match old, fills with
+  | _ :: survivors, copy :: rest => handoff_old_first A survivors (fresh ++ [copy]) rest
+  | _, _ => old ++ fresh
+  end.
+
+Theorem handoff_keeps_fills_until_old_entries_drain A (old fresh fills : list A) :
+  length fills <= length old ->
+  handoff_old_first A old fresh fills = skipn (length fills) old ++ fresh ++ fills.
+Proof.
+  revert old fresh. induction fills as [|copy rest IH]; intros [|entry old] fresh Enough;
+    simpl in *; try lia; try now rewrite app_nil_r.
+  rewrite IH by lia. now rewrite <- app_assoc.
+Qed.
+
+Print Assumptions handoff_removes_no_extra_bytes.
+Print Assumptions handoff_keeps_fills_until_old_entries_drain.

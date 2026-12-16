@@ -47,7 +47,7 @@ def phase(pool, trial, build, mode, name, readers, bodies, order):
     return counters, after
 
 
-def observe(pool, trial, build, mode, hot, cold, expect_uniform):
+def observe(pool, trial, build, mode, hot, cold, expect_uniform, handoff):
     with ExitStack() as stack:
         readers = [advised(stack.enter_context((pool.mnt / f'{kind}-{i}').open('rb', buffering=0)))
                    for kind, group in (('hot', hot), ('cold', cold)) for i in range(len(group))]
@@ -86,14 +86,17 @@ def observe(pool, trial, build, mode, hot, cold, expect_uniform):
             skipped = WARM - (HOT - WARM)
             assert (scan['fills'], scan['scan_bypasses'], scan['evictions']) == (HOT - skipped, skipped, HOT - skipped), scan
             assert hot['hits'] == WARM, hot
-        elif mode == 'unequal-tail' and build == 'candidate':
+        elif mode == 'unequal-tail' and (build == 'candidate' or handoff):
             assert (scan['fills'], scan['scan_bypasses'], scan['evictions']) == (0, HOT, 0), scan
             assert hot['hits'] == WARM, hot
         returned, _ = read('scan-return', returning)
-        if mode == 'unequal-tail' and build == 'candidate':
+        if mode == 'unequal-tail' and (build == 'candidate' or handoff):
             assert (returned['hits'], returned['fills'], returned['scan_bypasses']) == (0, HOT, 0), returned
         reused, _ = read('scan-reuse', returning)
-        if mode == 'unequal-tail' and build == 'candidate':
+        if mode == 'unequal-tail' and handoff:
+            expected = 0 if build == 'candidate' else HOT - WARM
+            assert (reused['misses'], reused['fills'], reused['scan_bypasses']) == (expected, expected, 0), reused
+        elif mode == 'unequal-tail' and build == 'candidate':
             # Aging the hot head can leave early scan fills ahead of it.
             # Require bounded refills and an all-hit pass after this one.
             assert (reused['misses'] <= HOT - WARM
@@ -105,7 +108,7 @@ def observe(pool, trial, build, mode, hot, cold, expect_uniform):
         assert steady['hits'] == HOT, steady
 
 
-def run(cli, scratch, rounds, candidate, unequal_tail):
+def run(cli, scratch, rounds, candidate, unequal_tail, handoff):
     require_private_runtime()
     configure('one')
     hot, cold = [[contents(kind, i) for i in range(HOT)] for kind in ('hot', 'cold')]
@@ -123,7 +126,7 @@ def run(cli, scratch, rounds, candidate, unequal_tail):
                     pool.cli = binary
                     pool.mount(f'{trial}-{mode}-{build}', '--options', 'noatime')
                     try:
-                        observe(pool, trial, build, mode, hot, cold, unequal_tail)
+                        observe(pool, trial, build, mode, hot, cold, unequal_tail, handoff)
                     finally:
                         pool.export()
         for build, binary in builds:
@@ -146,7 +149,11 @@ if __name__ == '__main__':
     parser.add_argument('--candidate', type=Path, help='require mixed byte scan protection on this build')
     parser.add_argument('--unequal-tail', action='store_true',
                         help='compare uniform and unequal resident sizes; require protection on --candidate')
+    parser.add_argument('--handoff', action='store_true',
+                        help='require an all-hit first reuse pass on --candidate and 15 refills on the baseline')
     args = parser.parse_args()
+    if args.handoff and (not args.unequal_tail or args.candidate is None):
+        parser.error('--handoff requires --unequal-tail and --candidate')
     assert __debug__ and sys.platform == 'linux' and os.sysconf('SC_PAGE_SIZE') == 4096
     run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds,
-        args.candidate.resolve(strict=True) if args.candidate else None, args.unequal_tail)
+        args.candidate.resolve(strict=True) if args.candidate else None, args.unequal_tail, args.handoff)

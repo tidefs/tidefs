@@ -1465,6 +1465,30 @@ control changes. The model checks the byte bound and repeat transition;
 the mounted fixture checks replacement through the actual owner. Scans
 longer than the allowance and partial layouts are outside this protection.
 
+### Hand off the cache after a remembered complete-file return
+
+After the smaller-tail allowance is spent, a remembered file of the
+same width can start a handoff. Require stable table charge and a
+locally funded refill. Existing headroom can pay part of the incoming
+width. Let the clock price and remove its usual victims first. If it passed the old
+warm head once and removed only cold tail entries, spend the remaining
+chance of that aged head before appending the new copy. Old files then
+stand ahead of recent fills during the following refills.
+
+This change touches only the chances of the already aged, equal-width
+survivors. It does not change the first refill's victims, keep an extra
+copy, or spend sibling credit. It is not a new scan mode or a promise to
+protect an old set through repeated scans. Old files can become warm
+again on hits. A new inode after exhaustion, forgotten repeat, changed
+width, table growth, or nonqualifying victim sequence follows the usual
+clock path. Prefer this one-time transition over reordering the queue
+at every byte-limited fill.
+
+Reject the transition if the matched smaller-tail workload loses its
+first-pass warm hits or cannot hit all the reused scan files immediately
+after the return pass. Check that the uniform case and byte charge are
+unchanged. Measure the saved refills separately from wall-clock latency.
+
 ### Remember different offsets in neighboring files
 
 At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots

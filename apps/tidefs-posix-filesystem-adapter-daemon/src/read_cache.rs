@@ -356,12 +356,23 @@ impl HotScan {
         }
     }
 
+    fn group_index(&self, group: u64, generation: u64, len: usize) -> Option<usize> {
+        self.groups[..self.used].iter().position(|g| {
+            (g.group, g.generation, g.len) == (group, generation, len)
+        })
+    }
+
+    fn exhausted_smaller_tail_return(&self, ino: u64, generation: u64, len: usize) -> bool {
+        matches!(self.mode, ScanMode::SmallerTail { bytes_left, width }
+            if width == len && bytes_left < len)
+            && self.group_index(ino / 64, generation, len)
+                .is_some_and(|index| self.groups[index].seen & (1 << (ino % 64)) != 0)
+    }
+
     fn bypass_full(&mut self, ino: u64, generation: u64, len: usize) -> bool {
         let group = ino / 64;
         let bit = 1 << (ino % 64);
-        let matching = self.groups[..self.used].iter().position(|g| {
-            (g.group, g.generation, g.len) == (group, generation, len)
-        });
+        let matching = self.group_index(group, generation, len);
         if matching.is_some_and(|index| self.groups[index].seen & bit != 0) {
             return false;
         }
@@ -2710,6 +2721,8 @@ impl ReadCache {
             self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
             return None;
         }
+        let smaller_tail_return = byte_pressure && !self.data.contains_key(&ino)
+            && self.hot_scan.exhausted_smaller_tail_return(ino, generation, entry_len);
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
         let before = self.current_bytes + old_tables;
@@ -2746,8 +2759,22 @@ impl ReadCache {
                 && self.data.len() == limit && self.data[id].layout == CopyLayout::Complete
         });
         let mut rotated = None;
+        // Existing byte headroom can pay part of the incoming width.
+        // Never age extra survivors when the refill borrows sibling credit.
+        let mut handoff = smaller_tail_return && matches!(funding, FillFunding::Local);
+        let mut aged = 0;
         while self.data.len() >= limit || self.current_bytes > remaining {
             let (bytes, passed) = self.evict();
+            if handoff {
+                // The qualifying refill passes the hot head only on
+                // its way to the first of the smaller cold victims.
+                if rotated.is_none() {
+                    aged = passed;
+                } else if passed != 0 {
+                    handoff = false;
+                }
+                handoff &= bytes < entry_len;
+            }
             rotated = Some(passed);
             self.stats.evictions = self.stats.evictions.saturating_add(1);
             self.stats.evicted_bytes = self.stats.evicted_bytes.saturating_add(bytes as u64);
@@ -2775,6 +2802,9 @@ impl ReadCache {
             }
             _ => 0,
         };
+        if handoff && aged != 0 {
+            self.finish_smaller_tail_handoff(aged, entry_len);
+        }
         self.install_copy(ino, shape, data, generation, tables);
         self.release(before.saturating_sub(after));
         Some(funding)
@@ -2823,6 +2853,23 @@ impl ReadCache {
         self.order.push_back(ino);
         self.hot_scan.reset();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
+    }
+
+    fn finish_smaller_tail_handoff(&mut self, aged: usize, width: usize) {
+        let Some(cold) = self.order.len().checked_sub(aged) else { return };
+        if !self.order.iter().skip(cold).all(|id| {
+            let entry = &self.data[id];
+            entry.layout == CopyLayout::Complete && entry.bytes.len() == width
+                && entry.chances == MAX_CHANCES - 1
+        }) {
+            return;
+        }
+        // The returned copy has paid its full charge. Let the old head
+        // drain before the clock reaches this new fill. These old files
+        // can still earn chances on hits.
+        for id in self.order.iter().skip(cold) {
+            self.data.get_mut(id).expect("queue tracks resident entries").chances = 0;
+        }
     }
 
     // The clock moved older survivors behind the recent fills. Put the
@@ -5977,6 +6024,46 @@ mod tests {
         cache.insert(12, b"new!", 7);
         assert_eq!(cache.stats.evictions, 2);
         assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn remembered_return_after_exhaustion_hands_off_without_evicting_new_fills() {
+        for (repeat, headroom) in [(true, 0), (true, 2), (false, 0)] {
+            let governor = Governor::mounted_read_cache();
+            let mut cache = ReadCache::new(16);
+            assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+            for ino in 1..=4 {
+                cache.insert(ino, b"hot!", 7);
+                for _ in 0..2 {
+                    assert!(cache.get(ino).is_some());
+                }
+            }
+            for ino in 5..=6 {
+                cache.insert(ino, b"ab", 7);
+            }
+            assert_eq!(cache.prepare_tables(7).unwrap().bytes, cache.table_bytes());
+            cache.max_bytes = cache.current_bytes + cache.table_bytes() + headroom;
+            let charge = governor.total_used();
+            for ino in 7..=11 {
+                cache.insert(ino, b"new!", 7);
+            }
+            let first = if repeat { 7 } else { 12 };
+            cache.insert(first, b"new!", 7);
+            if headroom == 0 {
+                assert_eq!(cache.order, [1, 2, 3, 4, first]);
+                assert_eq!(cache.stats.evictions, 2);
+            } else {
+                assert_eq!(cache.order, [6, 1, 2, 3, 4, first]);
+                assert_eq!(cache.stats.evictions, 1);
+                assert_eq!(governor.total_used(), charge + headroom as u64);
+            }
+            assert_eq!(cache.data[&1].chances, u8::from(!repeat));
+            for ino in 8..=11 {
+                cache.insert(ino, b"new!", 7);
+            }
+            assert_eq!(cache.data.contains_key(&first), repeat);
+            assert_eq!(governor.total_used(), charge);
+        }
     }
 
     #[test]

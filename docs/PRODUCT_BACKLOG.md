@@ -32777,9 +32777,12 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
-**Taken — session 1550, keep returning scan fills through the next pass.**
-Test whether a verified return after exhausting the smaller-tail
-allowance can age the old set without increasing its charge.
+**Keep returning scan fills through the next pass.**
+The [matched mounted check](../validation/owner-cache-scan/README.md#check-the-returning-scan-handoff)
+eliminated 15 refills per trial after the smaller-tail scan returned.
+Both builds preserved the original warm hits before the return and
+held the same charge. This applies to a remembered repeat after the
+allowance is exhausted, not to an arbitrary mixed-size fill.
 
 **Protect a warm head ahead of smaller cold files.**
 The [matched mounted check](../validation/owner-cache-scan/README.md#check-the-byte-based-bypass-allowance)
