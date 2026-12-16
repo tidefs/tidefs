@@ -33390,6 +33390,9 @@ matched ten FUSE payload replies across 12 exact reads. The six direct
 reads did not count as cache hits or misses. Linux page hits sent no
 FUSE request. Keep the existing counters and document their scope.
 
+**Taken — session 1550, sample mounted read-cache activity without residency.**
+Keep complete import-scoped counters and skip table walks and charge lookups.
+
 **Identify the import behind mounted cache counters.**
 Use `mounted_read_cache.import_id` with the Pool UUID for rate calculations.
 The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-the-import-identity-of-cache-counters)
