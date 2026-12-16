@@ -36,7 +36,11 @@ pub(crate) struct Member<'a> {
     start: usize,
 }
 
-fn owner(bytes: &[u8]) -> Option<(u64, u64)> {
+pub(crate) fn range(inode: u64) -> u64 {
+    (inode - 1) / MAX_ROWS as u64
+}
+
+pub(crate) fn owner(bytes: &[u8]) -> Option<(u64, u64)> {
     const IDS: usize = 42;
     const ID_BYTES: usize = 28;
     const INLINE_ENTRY_BYTES: usize = 81;
@@ -73,7 +77,7 @@ pub(crate) fn visit<'a, E>(
     for _ in 0..rows.count {
         let bytes = rows.take().ok_or_else(&invalid)?;
         let (inode, birth) = owner(bytes).ok_or_else(&invalid)?;
-        let range = (inode - 1) / MAX_ROWS as u64;
+        let range = range(inode);
         if inode <= previous || *group.get_or_insert(range) != range {
             return Err(invalid());
         }

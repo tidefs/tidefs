@@ -534,6 +534,7 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) inode_writes: BTreeMap<InodeId, ObjectKey>,
     pub(crate) directory_write_ids: BTreeSet<InodeId>,
     pub(crate) extent_map_write_ids: Vec<InodeId>,
+    pub(crate) extent_groups: Vec<crate::transaction_extent_map::SelectedGroup>,
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
@@ -735,6 +736,13 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "a generic filesystem checkpoint cannot move a held raw intent base",
         });
     }
+    let pack_extent_maps = purpose == CheckpointPurpose::Ordinary
+        && matches!(identity, TransactionIdentity::VacantRingSuccessor(_))
+        && mounted_reclaim_queue.is_some()
+        && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
+        && expected_snapshot_predecessors.is_empty()
+        && crate::checkpoint_retirement_enabled(runtime.pool())
+        && runtime.can_protect_ordinary_root();
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let (
@@ -755,6 +763,7 @@ fn stage_filesystem_checkpoint<'q>(
         Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
+        pack_extent_maps,
     )?;
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
@@ -904,6 +913,7 @@ fn stage_filesystem_checkpoint<'q>(
                             inode_writes: writes.inodes,
                             directory_write_ids: writes.directories,
                             extent_map_write_ids: writes.extent_maps,
+                            extent_groups: writes.extent_groups,
                             sealed_metadata,
                         },
                         unwritten_bytes: updates[0].unwritten_bytes,
@@ -957,6 +967,7 @@ fn stage_filesystem_checkpoint<'q>(
         inode_writes: writes.inodes,
         directory_write_ids: writes.directories,
         extent_map_write_ids: writes.extent_maps,
+        extent_groups: writes.extent_groups,
         sealed_metadata,
     }))
 }
@@ -1028,6 +1039,7 @@ pub(crate) fn stage_initial_filesystem_transaction(
         None,
         None,
         false,
+        false,
     )?;
     maybe_inject_sync_failure_after_boundary(
         pool.raw_primary_store(),
@@ -1060,6 +1072,7 @@ struct TransactionMetadataWrites {
     inodes: BTreeMap<InodeId, ObjectKey>,
     directories: BTreeSet<InodeId>,
     extent_maps: Vec<InodeId>,
+    extent_groups: Vec<crate::transaction_extent_map::SelectedGroup>,
 }
 
 // The staged transaction stays private until its exact objects are sealed.
@@ -1091,6 +1104,7 @@ fn prepare_state_with_pool_at_transaction_inner(
         prior,
         chunk_evidence,
         retain_reclaim_evidence,
+        false,
     )?;
     persist_staged_transaction_metadata(pool, &entries)?;
     Ok(prepared)
@@ -1116,6 +1130,7 @@ fn stage_state_with_pool_at_transaction(
     prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
+    pack_extent_maps: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride, fold) = match identity {
@@ -1156,6 +1171,7 @@ fn stage_state_with_pool_at_transaction(
             None,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
+            pack_extent_maps,
         )?;
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
@@ -1274,6 +1290,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         None,
         None,
         None,
+        false,
     )?;
     if stop_after == Some(FilesystemCommitBoundary::TransactionObjectsWritten) {
         return Ok(FilesystemCommitBoundary::TransactionObjectsWritten);
@@ -1616,6 +1633,7 @@ pub(crate) fn persist_received_transaction_objects(
         Some(extent_records),
         None,
         None,
+        false,
     )?;
     let entries = batch.into_entries();
     persist_staged_transaction_metadata(pool, &entries)?;
@@ -1639,6 +1657,7 @@ fn persist_raw_transaction_objects(
         None,
         None,
         None,
+        false,
     )
     .map(|draft| draft.root)
 }
@@ -1676,6 +1695,80 @@ enum ManifestContent<'a> {
 
 // Keep exactly the bytes used to compute this draft root's commitments.
 // Publication can compare its private staged pages directly against them.
+// Keep at most one bounded page in flight. Clean standalone maps and
+// authenticated predecessor pages are not rewritten to fill a new page.
+#[derive(Default)]
+struct ExtentMapPack {
+    rows: Vec<(InodeId, Vec<u8>)>,
+    framed_bytes: usize,
+}
+
+impl ExtentMapPack {
+    const ROOM: usize = crate::extent_map_group_wire::MAX_BYTES
+        - crate::extent_map_group_wire::MAGIC.len() - 2;
+
+    fn fits(bytes: &[u8]) -> bool {
+        bytes.len() + 2 <= Self::ROOM && crate::extent_map_group_wire::owner(bytes).is_some()
+    }
+
+    fn push(
+        &mut self,
+        id: InodeId,
+        bytes: Vec<u8>,
+        store: &mut impl TransactionMetadataStore,
+        keyspace: FilesystemObjectKeyspace,
+        entries: &mut Vec<TransactionManifestEntry>,
+        writes: &mut TransactionMetadataWrites,
+    ) -> Result<()> {
+        use crate::extent_map_group_wire as wire;
+        let framed = bytes.len() + 2;
+        if self.rows.first().is_some_and(|(first, _)| {
+            wire::range(first.get()) != wire::range(id.get())
+                || self.framed_bytes + framed > Self::ROOM
+        }) {
+            self.flush(store, keyspace, entries, writes)?;
+        }
+        self.rows.push((id, bytes));
+        self.framed_bytes += framed;
+        Ok(())
+    }
+
+    fn flush(
+        &mut self,
+        store: &mut impl TransactionMetadataStore,
+        keyspace: FilesystemObjectKeyspace,
+        entries: &mut Vec<TransactionManifestEntry>,
+        writes: &mut TransactionMetadataWrites,
+    ) -> Result<()> {
+        use crate::transaction_extent_map::{encode_group, object_key, SelectedGroup};
+        let (bytes, members) = match self.rows.as_slice() {
+            [] => return Ok(()),
+            [_] => (self.rows.pop().unwrap().1, None),
+            many => {
+                let bodies: Vec<_> = many.iter().map(|(_, body)| body.as_slice()).collect();
+                let page = encode_group(&bodies)?;
+                let members = many.iter().map(|(id, body)| (*id, object_key(keyspace, body))).collect();
+                (page, Some(members))
+            }
+        };
+        let edge = TransactionManifestEntry {
+            role: TransactionManifestObjectRole::TransactionExtentMap,
+            object_key: object_key(keyspace, &bytes),
+            checksum: checksum64(&bytes),
+        };
+        if let Some(members) = members {
+            store.put_extent_page(edge.object_key, &bytes)?;
+            writes.extent_groups.push(SelectedGroup { edge: edge.clone(), members });
+        } else {
+            store.put_transaction_metadata(edge.object_key, &bytes)?;
+        }
+        entries.push(edge);
+        self.rows.clear();
+        self.framed_bytes = 0;
+        Ok(())
+    }
+}
+
 struct EncodedTransaction {
     root: RootCommitRecord,
     manifest: Vec<u8>,
@@ -1692,6 +1785,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     received_extents: Option<&[(ObjectKey, &[u8])]>,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
+    pack_extent_maps: bool,
 ) -> Result<EncodedTransaction> {
     use TransactionManifestObjectRole::TransactionInode;
 
@@ -1946,12 +2040,16 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 }
                 if matches == group.members.len() {
                     manifest_entries.push(group.edge.clone());
+                    if let Some(writes) = writes.as_deref_mut() {
+                        writes.extent_groups.push(group.clone());
+                    }
                     for &(id, _) in &group.members {
                         matching_group_members.insert(id, true);
                     }
                 }
             }
         }
+        let mut pack = ExtentMapPack::default();
         for (&inode_id, extent_map) in extent_maps.iter() {
             let group_member = matching_group_members.get(&inode_id).copied();
             if group_member == Some(true) {
@@ -1980,6 +2078,16 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id);
                 if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
             }
+            if pack_extent_maps
+                && !retained
+                && group_member != Some(false)
+                && encoded.pages.is_empty()
+                && ExtentMapPack::fits(&encoded.root)
+            {
+                let notes = writes.as_deref_mut().expect("mounted pack has write notes");
+                pack.push(inode_id, encoded.root, store, keyspace, &mut manifest_entries, notes)?;
+                continue;
+            }
             for (is_page, bytes) in encoded.pages.iter().map(|p| (true, p)).chain([(false, &encoded.root)]) {
                 let key = crate::transaction_extent_map::object_key(keyspace, bytes);
                 let row = TransactionManifestEntry { role, object_key: key, checksum: checksum64(bytes) };
@@ -1994,6 +2102,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 }
                 manifest_entries.push(row);
             }
+        }
+        if let Some(notes) = writes.as_deref_mut() {
+            pack.flush(store, keyspace, &mut manifest_entries, notes)?;
         }
         drop(extent_maps);
     }
@@ -2227,6 +2338,7 @@ mod prior_manifest_tests {
             let (sealed, entries) = stage_state_with_pool_at_transaction(
                 runtime.pool(), &state, TransactionIdentity::VacantRingSuccessor(tx),
                 auth, Some(&prior), None, true,
+                false,
             ).unwrap();
             let mut candidate = queue.lock().unwrap().clone();
             candidate.insert(entry(2));
@@ -2238,6 +2350,7 @@ mod prior_manifest_tests {
                     inode_writes: sealed.writes.inodes,
                     directory_write_ids: sealed.writes.directories,
                     extent_map_write_ids: sealed.writes.extent_maps,
+                    extent_groups: sealed.writes.extent_groups,
                     sealed_metadata: sealed.sealed_metadata,
                 },
                 unwritten_bytes: state.space_accounting.counters().reserved_bytes,
@@ -2558,6 +2671,7 @@ mod prior_manifest_tests {
             None,
             None,
             None,
+            false,
         )
         .unwrap();
         let signed = sign_root_commit(&draft.root, auth).unwrap();
@@ -2859,6 +2973,7 @@ mod prior_manifest_tests {
                 Some(&prior),
                 None,
                 false,
+                false,
             )
         };
         let (prepared, _) = stage(&candidate).unwrap();
@@ -3091,6 +3206,7 @@ mod prior_manifest_tests {
             let (draft, mut batch) = stage_state_with_pool_at_transaction(
                 fs.pool_runtime().pool(), &fs.filesystem.state,
                 TransactionIdentity::VacantRingSuccessor(tx), auth, None, None, false,
+                false,
             ).unwrap();
             let tx = draft.signed.transaction_id;
             let mut manifest = draft.manifest_rows;
@@ -5408,6 +5524,7 @@ mod prior_manifest_tests {
             auth,
             Some(&prior),
             None,
+            false,
             false,
         )
         .unwrap();

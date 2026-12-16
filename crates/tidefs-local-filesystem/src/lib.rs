@@ -1352,7 +1352,9 @@ impl FileSystemState {
         inode_writes: &BTreeMap<InodeId, ObjectKey>,
         directory_write_ids: &BTreeSet<InodeId>,
         extent_map_write_ids: &[InodeId],
+        extent_groups: Vec<transaction_extent_map::SelectedGroup>,
     ) {
+        self.selected_extent_groups = Arc::new(extent_groups);
         self.committed_inode_keys.extend(inode_writes);
         for &id in directory_write_ids {
             self.committed_directory_keys
@@ -6045,6 +6047,7 @@ impl PoolDatasetOwner {
             &publication.inode_writes,
             &publication.directory_write_ids,
             &publication.extent_map_write_ids,
+            publication.extent_groups,
         );
         Ok(())
     }
@@ -20155,6 +20158,7 @@ impl PoolDatasetOwner {
             &publication.inode_writes,
             &publication.directory_write_ids,
             &publication.extent_map_write_ids,
+            publication.extent_groups,
         )?;
         Ok(publication.root)
     }
@@ -20785,6 +20789,7 @@ impl PoolDatasetOwner {
         inode_writes: &BTreeMap<InodeId, ObjectKey>,
         directory_write_ids: &BTreeSet<InodeId>,
         extent_map_write_ids: &[InodeId],
+        extent_groups: Vec<transaction_extent_map::SelectedGroup>,
     ) -> Result<()> {
         let keyspace = self.object_keyspace();
         self.filesystem.state.record_sealed_metadata_writes(
@@ -20793,6 +20798,7 @@ impl PoolDatasetOwner {
             inode_writes,
             directory_write_ids,
             extent_map_write_ids,
+            extent_groups,
         );
         // Every live dirty map has been projected into this selected root,
         // even if it reused exact committed bytes instead of writing a frame.

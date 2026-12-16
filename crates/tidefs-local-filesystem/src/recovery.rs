@@ -575,6 +575,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
                 &publication.inode_writes,
                 &publication.directory_write_ids,
                 &publication.extent_map_write_ids,
+                publication.extent_groups,
             );
             state.dirty_content.clear();
             state.dirty_inodes.clear();
