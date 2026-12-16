@@ -32684,6 +32684,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, protect a hot head ahead of smaller cold files.**
+Bound the bypass by resident bytes. Keep exact repeat admission, the
+uniform case, the ordinary clock, and the per-Pool charge unchanged.
+
 **A one-pass scan can evict a partially warm cache with unequal file sizes.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#scan-a-cold-tail-of-smaller-files)
 kept the warm files, resident payload bytes, and scan fixed. With
