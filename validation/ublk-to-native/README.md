@@ -257,6 +257,16 @@ The host kills QEMU at the acknowledgment. A fresh guest opens the same
 member through named ublk and compares all 2,048 blocks. This test does
 not cut physical power or require the native writer to reclaim space.
 
+Use `--profile ordinary-native-split` to write 160 large allocations in
+one batch, then overwrite alternating pages in a second batch. The real
+ublk export checks all 6,144 blocks, including holes, before releasing the
+raw member. A fresh guest must read the same bytes from read-only
+`/dev/tidefs`. A separate boot corrupts an overwritten page inside the
+last still-referenced allocation: native attachment must reject the whole
+body and expose no disk. After restoring that byte, a fresh guest must
+read all blocks again. Each native boot checks that it left the member
+unchanged. This is a read-only handoff check, not a write-throughput test.
+
 Use `--profile ordinary-native-write-prefix` to reconstruct the prepared
 append and first-selector states on separate copies of the cut image.
 The fixture restores only the exact predecessor selector bytes. Native

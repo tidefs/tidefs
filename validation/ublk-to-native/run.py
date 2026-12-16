@@ -127,7 +127,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-read', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -553,6 +553,32 @@ def exercise(opts, dst, profile):
             image.truncate(130 * 1024 * 1024)
         sp.run(['sfdisk', '--quiet', '--no-reread', '--no-tell-kernel', disk], check=True,
                text=True, input='label: gpt\nunit: sectors\n\nstart=2048, size=262144\n')
+    if profile == 'ordinary-native-split':
+        boot(opts, dst, disk, 'ordinary-native-split-seed')
+        seed = disk.read_bytes()
+        needle = b''.join(bytes([value]) * 4096 for value in range(160, 176))
+        at = seed.find(needle)
+        if (at < 96 or seed.find(needle, at + 1) != -1 or seed[at - 96:at - 88] != b'VLOSREC1'
+                or struct.unpack_from('<Q', seed, at - 72)[0] != len(needle)):
+            raise SystemExit('seed did not retain the last split 64 KiB allocation')
+        del seed
+        boot(opts, dst, disk, 'ordinary-native-split-check')
+        # Change an unreferenced slice in a selected body near the end. The
+        # full backing record must still be verified, not just its slices.
+        with disk.open('r+b', buffering=0) as raw:
+            offset = at + 4096
+            original = os.pread(raw.fileno(), 1, offset)
+            if len(original) != 1 or os.pwrite(raw.fileno(), bytes([original[0] ^ 0x80]), offset) != 1:
+                raise SystemExit('short split fixture mutation')
+            os.fdatasync(raw.fileno())
+            try:
+                boot(opts, dst, disk, 'ordinary-native-split-corrupt', receipt_fault_offset=at)
+            finally:
+                if os.pwrite(raw.fileno(), original, offset) != 1:
+                    raise SystemExit('short split fixture restoration')
+                os.fdatasync(raw.fileno())
+        boot(opts, dst, disk, 'ordinary-native-split-check', log_name='ordinary-native-split-restored')
+        return
     if profile == 'ordinary-native-read':
         boot(opts, dst, disk, 'ordinary-native-write-error-seed')
         with disk.open('rb') as raw:
@@ -685,8 +711,9 @@ def exercise(opts, dst, profile):
 
 
 def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, receipt_fault_offset=None,
-         blkdebug=None, ordinary_acked=None, failed_sector=None):
-    console = dst / f'{profile}.console'
+         blkdebug=None, ordinary_acked=None, failed_sector=None, log_name=None):
+    log_name = log_name or profile
+    console = dst / f'{log_name}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
             '-cpu', 'host' if opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '768',
@@ -758,6 +785,12 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     lines = console.read_text(errors='replace').splitlines()
     markers = ['M3B:ublk-flushed-verified-detached', 'M3B:stale-digest-refused', 'M3B:active-writer-refused',
                'M3B:native-read-exact-bytes-and-holes', 'M3B:released-native-inode-pin', 'M3B:exit=0']
+    if profile in ('ordinary-native-split-seed', 'ordinary-native-split-check'):
+        markers = ['M3B:ordinary-split-exact blocks=6144', 'M3B:exit=0']
+        if profile.endswith('-check'):
+            markers.append('M3B:ordinary-split-member-unchanged')
+    if profile == 'ordinary-native-split-corrupt':
+        markers = ['M3B:ordinary-split-corruption-refused', 'M3B:ordinary-split-member-unchanged', 'M3B:exit=0']
     if profile in ('ordinary-native-read-cost', 'ordinary-native-read-damage'):
         markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-read-member-unchanged', 'M3B:exit=0']
         if profile == 'ordinary-native-read-cost':
@@ -1046,7 +1079,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     for line in lines:
         if line.startswith('M3B:') or line.startswith('M3B-host:'):
             print(line)
-    with (dst / f'{profile}.sha256.txt').open('x') as out:
+    with (dst / f'{log_name}.sha256.txt').open('x') as out:
         inputs = [opts.cli, opts.kernel, opts.module, console]
         if opts.ublk is not None:
             inputs.append(opts.ublk)

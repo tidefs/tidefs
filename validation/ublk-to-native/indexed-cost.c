@@ -479,8 +479,48 @@ static int ordinary_read_sample(const char *mode, const char *path)
     return 0;
 }
 
+/* Split 160 real 64 KiB allocations into eight surviving slices each.
+ * Their repeated bodies cost >64 MiB if counted once for every slice. */
+static int ordinary_split(const char *mode, const char *path)
+{
+    enum { GROUPS = 160, PAGES = 16, STRIDE = 32 };
+    int seed = !strcmp(mode, "ordinary-split-seed");
+    int fd = open(path, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    uint64_t bytes;
+    if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != 24 * 1024 * 1024)
+        fail("ordinary split open/size");
+    static unsigned char large[PAGES * BLOCK] __attribute__((aligned(BLOCK)));
+    for (unsigned group = 0; group < GROUPS && seed; group++) {
+        off_t start = (off_t)group * STRIDE * BLOCK;
+        for (unsigned i = 0; i < PAGES; i++)
+            memset(large + i * BLOCK, (group + i) % 253 + 1, BLOCK);
+        if (pwrite(fd, large, sizeof(large), start) != sizeof(large)) fail("ordinary split large write");
+    }
+    if (seed) {
+        if (fdatasync(fd)) fail("ordinary split first fdatasync");
+        for (unsigned group = 0; group < GROUPS; group++)
+            for (unsigned i = 1; i < PAGES; i += 2)
+                put(fd, group * STRIDE + i, 0xfd);
+        if (fdatasync(fd)) fail("ordinary split second fdatasync");
+    }
+    if (!seed) {
+        for (unsigned b = 0; b < bytes / BLOCK; b++) {
+            unsigned group = b / STRIDE, i = b % STRIDE;
+            unsigned value = group >= GROUPS || i >= PAGES ? 0 : i % 2 ? 0xfd : (group + i) % 253 + 1;
+            memset(expected, value, BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK || memcmp(expected, actual, BLOCK))
+                fail("ordinary split exact readback");
+        }
+        printf("M3B:ordinary-split-exact blocks=%llu\n", (unsigned long long)(bytes / BLOCK));
+    }
+    if (close(fd)) fail("ordinary split close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-split-seed") || !strcmp(argv[1], "ordinary-split-verify")))
+        return ordinary_split(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-read-cost") || !strcmp(argv[1], "ordinary-read-damaged")))
         return ordinary_read_sample(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-seed") ||
