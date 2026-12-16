@@ -36962,6 +36962,24 @@ keep the refusal and the post-selection cases distinct. The exact
 baseline evidence is in `grant-comparison/exact-baseline.sha256`
 (SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
 
+**Taken — session b851, cold write admission after raw mirror rebuild.**
+The installed `16d9e80c5` bundle passed the 96 MiB grant selector-cut
+replay, but failed the next 17,936 KiB unreserved FUSE loop row: after
+selecting the topology, the first 8 KiB write returned `ENOSPC`. The two
+acknowledged file versions survived exactly. A matched parent/current
+comparison reproduced the unsafe selection in both slots; `a87c89c4d`
+refused safely at 17,936 KiB. Both built revisions passed the 17,952 KiB
+rebuilds and the 17,936 KiB intact control. The comparison also reported
+scratch unmount failure after all rows completed; the namespace exited
+and its mount and loop devices were gone. Evidence lives in
+`exact-candidate-16d9e80c.eDCtZV`: `loop-capacity-sweep/observed-refusal-transition.sha256`
+`55b996ae9b1edfd799271d64a0412baab9c45ebc8b25a319e94126b14d63eb17`
+and `tiny-compare/checks.sha256`
+`224fc5c54d9e6cfbdf75e40b4a3c68a1f5bbbc0197c8444b9681c87a7421295c`.
+Compare the warm/cold cutover quote against the ordinary cold write and
+its preceding writes. Keep the grant recovery result and exact retry
+binding but do not claim installed acceptance or tune a raw byte constant.
+
 **Grant-backed raw mirror rebuild on a tight survivor: candidate passed.**
 The observation-only `6bc06a9b3` build replayed two frozen survivor images.
 With both 96 MiB and 128 MiB replacements, the funded image had 10,141,428
