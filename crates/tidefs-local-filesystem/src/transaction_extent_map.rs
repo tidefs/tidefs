@@ -345,6 +345,38 @@ mod tests {
     }
 
     #[test]
+    fn small_extent_map_removal_keeps_order_bytes_and_births() {
+        use group::Removal;
+        let map = ExtentMap::new();
+        let bodies: Vec<_> = (1..=4)
+            .map(|inode| encode(InodeId::new(inode), 13 - inode, &map).unwrap())
+            .collect();
+        for count in 2..=bodies.len() {
+            let refs: Vec<_> = bodies[..count].iter().map(Vec::as_slice).collect();
+            let page = encode_group(&refs).unwrap();
+            for victim in 0..count {
+                let mut retained = refs.clone();
+                retained.remove(victim);
+                let after = group::removal(&page, victim as u64 + 1).unwrap();
+                match after {
+                    Removal::Standalone(bytes) => {
+                        assert_eq!(retained, [bytes]);
+                        assert_eq!(decode(bytes).unwrap().0.1, if victim == 0 { 11 } else { 12 });
+                    }
+                    Removal::Group { count, prefix, suffix } => {
+                        assert_eq!(usize::from(u16::from_le_bytes(count)), retained.len());
+                        let successor = [group::MAGIC.as_slice(), &count, prefix, suffix].concat();
+                        assert_eq!(successor, encode_group(&retained).unwrap());
+                    }
+                }
+            }
+            assert!(group::removal(&page, 17).is_none());
+            // Even removing the first member must verify the tail.
+            assert!(group::removal(&page[..page.len() - 1], 1).is_none());
+        }
+    }
+
+    #[test]
     fn small_extent_map_group_rejects_bad_membership_or_framing() {
         let map = ExtentMap::new();
         let first = encode(InodeId::new(1), 4, &map).unwrap();
