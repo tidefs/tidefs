@@ -32954,6 +32954,10 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, shorten the mounted cache charge snapshot.**
+Copy only charged bytes while holding the budget lock and sort afterward.
+Check lock time and quiescent full and cache-only status fields.
+
 **Cache status follows the FUSE carrier through detach and drain.**
 The [detached-reader check](../validation/owner-cache-scan/README.md#check-a-detached-cache-with-an-open-reader)
 kept the child charge and counted two hits through an open descriptor
