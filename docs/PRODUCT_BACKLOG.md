@@ -36745,8 +36745,12 @@ on the still-mounted live file. The joined-roster receipt check now keeps
 that mount readable, with the old durable roster still selected. A fresh
 survivor recovers the exact live and retained bytes and pending GUID. The
 space refusal remains; fund the full root publication before admitting a
-near-full rebuild. Raw block copy and matched-reference measurements remain
-open.
+near-full rebuild. The installed raw-loop control isolates a further
+failure: at 17,920 KiB the same new write succeeds before rebuild but
+returns `ENOSPC` on the reported writable successor; both acknowledged
+versions recover. Use the actual append costs and test the refusal and
+writable successor against the matched control. Raw block copy progress
+and matched-reference performance measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

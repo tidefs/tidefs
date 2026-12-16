@@ -147,6 +147,29 @@ not minimum supported capacities. `rebuild-headroom.checks.sha256` under
 `rebuild-development.T0RES6` has SHA-256
 `b9453ca6c52ec250a4ed64f7678c7e2b8f91af9c9228ec3c3a5920c3cfdd5a59`.
 
+The same boundary reproduced on actual loop block devices with the
+[offline-installed `8c4cf41fb` package](../offline-transfer/README.md#offline-verified-8c4cf41fb).
+Each run used fresh raw loop members. The 17,664 and 17,792 KiB runs
+refused before topology commit, kept the current FUSE mount readable and
+read-only, and recovered the live bytes, retained snapshot and pending
+replacement GUID from the survivor. At 17,920 KiB the rebuild committed
+and writable reimport succeeded, but the first new 8 KiB write returned
+`ENOSPC` during `write`, before `fsync`. After terminating that writer, a
+cold read-only import still recovered both acknowledged versions. At
+18,048 KiB and in each larger tested layout, the same write and both
+`fsync`s succeeded and cold import read all three versions exactly.
+
+The matched control used the same package and payloads but no rebuild.
+The 8 KiB write and exact cold readback passed at 17,792, 17,920 and
+18,048 KiB, and the write returned `ENOSPC` at 17,664 KiB. So a full
+pool alone does not explain the regression at 17,920 KiB. No observed
+failure lost acknowledged data. These are fixture geometries, not a
+portable minimum capacity. The sweep and control manifests are
+`loop-capacity/checks.sha256` and `loop-capacity-control/checks.sha256`
+in the `8c4cf41fb` package evidence. Their SHA-256 digests are
+`5eb1fc09c57ad61ff1bd5b542f5a3535719b5e867206a52c04be78faf3f32c9e`
+and `05745e8160fe001c2026975825550cb255a33753cbcd4ea89ac62e5e5aa6ba20`.
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single
