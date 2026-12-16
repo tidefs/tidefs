@@ -33504,6 +33504,9 @@ still missed on all 160. The half-nearby run lost 42 hits. No runtime
 change landed. Test keeping enough room for demanded fills before
 spending it on more speculative pages.
 
+**Taken — session 1550, return unused credit when forward payload preparation fails.**
+Keep the existing demanded-page fallback and mounted forward prefix.
+
 **Forward fills leave space for requested pages.**
 In the [64-file pressure comparison](../validation/local-read-progress/README.md#preserve-demand-headroom-for-forward-fills),
 the allowance prevented eight evictions and preserved all 160 reread
