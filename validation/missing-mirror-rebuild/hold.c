@@ -55,12 +55,30 @@ static int phase_matches(void) {
     return matched == 3;
 }
 
+/* Stop just the exact fallback-root publication caller before the
+   witness write. The ordinary dependency-fsync hold is disabled here. */
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
+    static _Atomic unsigned int held;
+    ssize_t (*real_write)(int,const void*,size_t,off64_t) = dlsym(RTLD_NEXT,"pwrite64");
+    if (!real_write) _exit(196);
+    const char *path = getenv("TIDEFS_TEST_HOLD_CANDIDATE");
+    const char *survivor = getenv("TIDEFS_TEST_HOLD_PHASE_SURVIVOR");
+    const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
+    if (getenv("TIDEFS_TEST_HOLD_SELECTOR") && count == 216 && offset == 290816
+        && path && survivor && gate && (is_member(fd, path) || is_member(fd, survivor))
+        && !atomic_load(&held) && phase_matches() && !atomic_exchange(&held, 1)) {
+        dprintf(STDERR_FILENO, "held before fallback receipt selector witness\n");
+        hold_caller(gate);
+    }
+    return real_write(fd, buf, count, offset);
+}
+
 int fsync(int fd) {
     static _Atomic unsigned int candidate_syncs;
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real_sync) _exit(191);
     int result = real_sync(fd);
-    if (result) return result;
+    if (result || getenv("TIDEFS_TEST_HOLD_SELECTOR")) return result;
     const char *path = getenv("TIDEFS_TEST_HOLD_CANDIDATE");
     const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
     const char *survivor = getenv("TIDEFS_TEST_HOLD_PHASE_SURVIVOR");

@@ -37008,15 +37008,14 @@ fresh plain regular-file candidates. A swapped name or sync error does
 not publish a receipt; a fresh owner reuses the pending GUID. The
 [remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
 must preserve reads during receipt publication and root reconciliation.
-The phase-specific baseline stalled both readers during receipt sync,
-live-root reconciliation and fallback rotation. A private development
-build passes all three unchanged holds using the exact selected view.
-However, killing the owner before the first fallback-root selector write
-or after its first normal-selector barrier exposed two cold retry
-failures on both a clean baseline and the prototype. The cold survivor
-keeps the acknowledged bytes and replacement GUID, but the same-candidate
-retry cannot complete. Fix those cuts before landing the prototype.
-See the [matched holds and selector cuts](../validation/missing-mirror-rebuild/README.md#root-preparation-and-fallback-selector-cuts). Namespace writes stay refused until writable
+The receipt, live-root and fallback-root preparation holds pass on the
+plain regular-file mirror, and neither reader completes while the
+fallback selector write is held. Cold same-candidate retry now completes
+on both sides of that selector barrier with either member missing. See
+[the matched holds and selector cuts](../validation/missing-mirror-rebuild/README.md#root-preparation-and-fallback-selector-cuts).
+Rerun the exact installed package, add cuts during repair itself, and
+measure sustained paced reads at equivalent durability. Raw media still
+uses the serialized path for recovery reads. Namespace writes stay refused until writable
 reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
 on the still-mounted live file. The joined-roster receipt check now keeps

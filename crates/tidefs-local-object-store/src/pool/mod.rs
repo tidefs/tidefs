@@ -27,7 +27,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rand;
@@ -541,6 +542,105 @@ pub struct MissingMemberCopyDevice {
     sealed_before: Option<u64>,
     stamp: fs::Metadata,
     stage_failed: bool,
+}
+
+/// Volatile read scope for a fresh regular-file mirror rebuild. Unlike the
+/// singleton source, this reader cannot use the live Store index, serve an
+/// arbitrary key, or follow a successor placement. The mounted owner must
+/// derive each object's proof from the same authenticated filesystem root.
+#[must_use]
+pub struct MissingMemberReadSource {
+    custody: std::sync::Weak<()>,
+    mutation_gate: std::sync::Weak<RawMutationGate>,
+    root: [u8; 32],
+    roster: [[u8; 16]; 2],
+    epoch: u64,
+    reserved_through: u64,
+    prefix: crate::store::RawHistoryPrefix,
+    accepting: AtomicBool,
+    drain: RwLock<()>,
+}
+
+/// Proof from the admitted filesystem closure, not caller-supplied FUSE
+/// information. Combine this with Pool frame and receipt verification.
+#[derive(Clone, Copy)]
+pub enum MissingMemberObjectProof {
+    ReceiptGeneration(u64),
+    PayloadDigest([u8; 32]),
+    ManifestChecksum(IntegrityDigest64),
+}
+
+impl MissingMemberReadSource {
+    /// Small metadata projections use only the immutable admitted namespace.
+    /// A returned guard orders each such projection before close/drain.
+    pub fn try_project<T>(&self, project: impl FnOnce() -> T) -> Option<T> {
+        if !self.accepting.load(Ordering::Acquire) { return None; }
+        let _active = self.drain.try_read().ok()?;
+        let _custody = self.custody.upgrade()?;
+        let gate = self.mutation_gate.upgrade()?;
+        if !self.accepting.load(Ordering::Acquire) || gate.transition_requires_reopen() {
+            return None;
+        }
+        let _slot = self.prefix.pin()?;
+        Some(project())
+    }
+
+    /// Call before any mutation that could make the selected predecessor
+    /// ambiguous or retire its ranges. No new read can extend the drain;
+    /// each already admitted read owns at most one bounded raw lease.
+    pub fn close(&self) {
+        self.accepting.store(false, Ordering::Release);
+        drop(self.drain.write().unwrap());
+    }
+
+    /// Refusal (including both physical slots occupied) is not absence of
+    /// the semantic object. Never retry by changing the requested identity.
+    pub fn read(
+        &self, root: [u8; 32], key: ObjectKey, proof: MissingMemberObjectProof,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        if root != self.root || !self.accepting.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        // Waiting writers do not need to compete with failed admissions.
+        let Ok(_active) = self.drain.try_read() else { return Ok(None); };
+        let Some(_custody) = self.custody.upgrade() else { return Ok(None); };
+        let Some(gate) = self.mutation_gate.upgrade() else { return Ok(None); };
+        if !self.accepting.load(Ordering::Acquire) || gate.transition_requires_reopen() {
+            return Ok(None);
+        }
+        let Some(read) = self.prefix.pin() else { return Ok(None); };
+        let Some((payload, receipt)) = read.ordinary_pair(key) else { return Ok(None); };
+        if payload.stored_len() > limit.min(Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64)
+            || receipt.stored_len() > 4096
+        {
+            return Ok(None);
+        }
+        let Some(wire) = read.read(&receipt)? else { return Ok(None); };
+        let old = decode_strict_receipt(&wire, key)?;
+        if old.policy != PoolRedundancyPolicy::replicated(2) || old.epoch > self.epoch
+            || old.generation > self.reserved_through
+            || old.payload_len != payload.stored_len()
+            || !old.targets.iter().all(|target| {
+                self.roster.get(target.device_index as usize) == Some(&target.device_guid)
+            })
+            || !match proof {
+                MissingMemberObjectProof::ReceiptGeneration(generation) => old.generation == generation,
+                MissingMemberObjectProof::PayloadDigest(digest) => old.payload_digest == digest,
+                MissingMemberObjectProof::ManifestChecksum(_) => true,
+            }
+        {
+            return Ok(None);
+        }
+        let Some(bytes) = read.read(&payload)? else { return Ok(None); };
+        verify_detached_payload(&bytes, &old)?;
+        if gate.transition_requires_reopen() || matches!(proof,
+            MissingMemberObjectProof::ManifestChecksum(expected) if crate::checksum64(&bytes) != expected)
+        {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
 }
 
 /// One exact predecessor subject. Only the matching private candidate can write it.
@@ -3395,6 +3495,8 @@ pub struct Pool {
     /// Scoped mutation capability held only by the live rebuild command.
     missing_member_rebuild_active: bool,
     missing_member_copy_custody: std::sync::Weak<()>,
+    joined_rebuild_reader_custody: Option<Arc<()>>,
+    joined_rebuild_reader: std::sync::Weak<MissingMemberReadSource>,
     classes: Vec<DeviceClass>,
     devices: Vec<Device>,
     class_map: ClassMap,
@@ -4461,10 +4563,11 @@ impl OpenReceiptCeiling {
         ) else { return Err(conflict()); };
         let key = receipt_generation_high_water_key();
         let locations = store.version_locations(key);
-        let [.., parent, latest] = locations else { return Err(conflict()); };
-        if store.location_of(key) != Some(*latest)
+        let [.., parent, latest] = *locations else { return Err(conflict()); };
+        drop(locations);
+        if store.location_of(key) != Some(latest)
             || latest.sequence.checked_add(1) != store.raw_member_next_record()
-            || decode_receipt_generation_high_water(&store.get_at_location(*parent)?)?
+            || decode_receipt_generation_high_water(&store.get_at_location(parent)?)?
                 != (ReceiptGenerationHighWater { pool_guid, reserved_through: old })
         {
             return Err(conflict());
@@ -5522,6 +5625,8 @@ impl Pool {
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
             missing_member_copy_custody: std::sync::Weak::new(),
+            joined_rebuild_reader_custody: None,
+            joined_rebuild_reader: std::sync::Weak::new(),
             classes,
             devices,
             class_map,
@@ -6511,6 +6616,8 @@ impl Pool {
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
             missing_member_copy_custody: std::sync::Weak::new(),
+            joined_rebuild_reader_custody: None,
+            joined_rebuild_reader: std::sync::Weak::new(),
             classes,
             devices,
             class_map,
@@ -8597,6 +8704,11 @@ impl Pool {
         durability: ReceiptPublicationDurability,
         before_rollback: &mut dyn FnMut(),
     ) -> Result<()> {
+        // The degraded publisher uses per-member selectors, not necessarily
+        // select_canonical_roster_receipt. Close before either route can write.
+        if receipt.object_key == Self::canonical_root_key() {
+            self.close_joined_rebuild_reader();
+        }
         self.validate_placement_receipt_publication(receipt, durability)?;
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let encoded = receipt.encode()?;
@@ -8640,6 +8752,7 @@ impl Pool {
                     // A device write may report an error after the record
                     // reached media. Restore the failing slot too.
                     before_rollback();
+                    self.close_joined_rebuild_reader();
                     if !self.restore_and_sync_device_objects(&previous[..=position]) {
                         return Err(StoreError::InvalidOptions {
                             reason: "placement receipt publication failed and rollback was incomplete",
@@ -8654,6 +8767,8 @@ impl Pool {
             ReceiptPublicationDurability::Immediate { .. } => {
                 for &idx in indices {
                     if let Err(error) = self.devices[idx].sync_strict_pool_authority() {
+                        before_rollback();
+                        self.close_joined_rebuild_reader();
                         if !self.restore_and_sync_device_objects(&previous) {
                             return Err(StoreError::InvalidOptions {
                                 reason: "placement receipt sync failed and rollback was incomplete",
@@ -8680,6 +8795,8 @@ impl Pool {
         match verification {
             Ok(()) => Ok(()),
             Err(error) => {
+                before_rollback();
+                self.close_joined_rebuild_reader();
                 if !self.restore_and_sync_device_objects(&previous) {
                     return Err(StoreError::InvalidOptions {
                         reason: "placement receipt verification failed and rollback was incomplete",
@@ -8758,6 +8875,7 @@ impl Pool {
         overlap_direct_mirror: bool,
     ) -> Result<()> {
         self.ensure_writable("select canonical roster receipt")?;
+        self.close_joined_rebuild_reader();
         self.canonical_root_selection_uncertain = true;
         let result = (|| {
             if overlap_direct_mirror {
@@ -12354,6 +12472,9 @@ impl Pool {
             Some(BatchParent::Checkpoint { plan: &mut plan, serial_member_write: serial_start, secure_external }),
         )?;
         self.finish_canonical_root_dependencies(batch)?;
+        // The held dependency barrier left the same root selected. No
+        // reader remains admitted for the root append or its rollback.
+        self.close_joined_rebuild_reader();
         let bytes = encode(self.raw_member_next_records());
         if bytes.len() != len {
             return Err(StoreError::InvalidOptions {
@@ -17015,6 +17136,8 @@ impl Pool {
 
     /// Drop the scoped rebuild capability while retaining durable retry state.
     pub fn end_missing_member_rebuild_mutation(&mut self) {
+        self.close_joined_rebuild_reader();
+        self.joined_rebuild_reader_custody = None;
         self.missing_member_rebuild_active = false;
         self.raw_store_mutation_allowed
             .set_receipt_allowed(false);
@@ -17117,6 +17240,7 @@ impl Pool {
         authority: &[usize],
         restore_source: Option<usize>,
         sealed_before: Option<u64>,
+        readers: Option<&MissingMemberReadSource>,
     ) -> Result<PlacementReceipt> {
         let key = predecessor.object_key;
         self.ensure_receipt_replay_authority(predecessor)?;
@@ -17159,7 +17283,11 @@ impl Pool {
                 });
             }
         }
-        self.write_placement_receipt(authority, &receipt)?;
+        self.write_placement_receipt_with_durability(
+            authority, &receipt,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
+            &mut || { if let Some(readers) = readers { readers.close(); } },
+        )?;
         Ok(receipt)
     }
 
@@ -17201,11 +17329,101 @@ impl Pool {
         Ok(true)
     }
 
+    /// After every receipt was verified, root reconciliation may have
+    /// begun. The cold recovery mount already chose the survivor's exact
+    /// canonical bytes. Repair the joined pair to that choice, not to the
+    /// highest generation found on either device.
+    fn resume_missing_member_reconciled_root(
+        &mut self, evidence: &DeviceReplacementEvidenceMarker, survivor: usize,
+    ) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "interrupted missing-member root is not bound to the exact selected mirror pair",
+        };
+        let candidate = evidence.device_index;
+        let key = Self::canonical_root_key();
+        let [source, replacement] = [&self.devices[survivor], &self.devices[candidate]];
+        let source_store = source.single_raw_receipt_store().ok_or_else(invalid)?;
+        let candidate_store = replacement.single_raw_receipt_store().ok_or_else(invalid)?;
+        let source_choice = source_store.read_raw_canonical_choice()?.ok_or_else(invalid)?;
+        let candidate_choice = candidate_store.read_raw_canonical_choice()?.ok_or_else(invalid)?;
+        let selected = decode_strict_receipt(&source_choice.bytes, key)?;
+        let other = decode_strict_receipt(&candidate_choice.bytes, key)?;
+        let binds_pair = |receipt: &PlacementReceipt| {
+            receipt.policy == PoolRedundancyPolicy::replicated(2)
+                && receipt.epoch == evidence.topology_epoch
+                && receipt.generation <= self.reserved_placement_receipt_generation_through
+                && receipt.targets.iter().all(|target| {
+                    self.device_guids.get(target.device_index as usize) == Some(&target.device_guid)
+                        && target.stored_digest == receipt.payload_digest
+                })
+        };
+        if !self.missing_member_rebuild_active || self.mutation_requires_reopen()
+            || !evidence.evidence_stable || !binds_pair(&selected) || !binds_pair(&other)
+            || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
+        {
+            return Err(invalid());
+        }
+        let same = source_choice.bytes == candidate_choice.bytes;
+        let has_parent = |choice: &crate::store::RawCanonicalReceiptChoice, parent: &[u8]| {
+            choice.parent.as_ref().and_then(Option::as_deref) == Some(parent)
+        };
+        let candidate_is_lagging = !same && has_parent(&source_choice, &candidate_choice.bytes)
+            && receipt_supersedes(&selected, &other)?;
+        let candidate_is_ahead = !same && has_parent(&candidate_choice, &source_choice.bytes)
+            && receipt_supersedes(&other, &selected)?;
+        if !same && !candidate_is_lagging && !candidate_is_ahead { return Err(invalid()); }
+        let matches = |bytes: &[u8]| bytes.len() as u64 == selected.payload_len
+            && digest32(bytes) == selected.payload_digest;
+        let from_current = |member: &Device| match member.get(key) {
+            Ok(value) => Ok(value.filter(|bytes| matches(bytes))),
+            Err(StoreError::ChecksumMismatch { .. }) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let source_current = from_current(source)?;
+        let candidate_current = from_current(replacement)?;
+        let source_bytes = match &source_current {
+            Some(bytes) => bytes.clone(),
+            None => source_store.read_live_clean_root()?,
+        };
+        if !matches(&source_bytes) { return Err(invalid()); }
+        let candidate_bytes = if candidate_is_ahead {
+            candidate_store.read_live_canonical_parent_root(&source_choice.bytes)?
+        } else if let Some(bytes) = &candidate_current {
+            bytes.clone()
+        } else if same {
+            candidate_store.read_live_clean_root()?
+        } else {
+            return Err(invalid());
+        };
+        if candidate_bytes != source_bytes { return Err(invalid()); }
+
+        // The source is never switched to a different root. Every repair
+        // first restores identical payload bytes, then selects the same wire
+        // beside that append. If interrupted, the same retry remains valid.
+        for (index, restore_payload, repair_receipt) in [
+            (survivor, source_current.is_none(), source_current.is_none()),
+            (candidate, candidate_current.is_none(), !same || candidate_current.is_none()),
+        ] {
+            if restore_payload {
+                self.devices[index].put_prepublication(key, &source_bytes)?;
+                self.devices[index].sync_strict_pool_authority()?;
+                if self.devices[index].get(key)?.as_deref() != Some(&source_bytes) { return Err(invalid()); }
+            }
+            if repair_receipt {
+                self.write_placement_receipt(&[index], &selected)?;
+            }
+        }
+        self.verify_placement_receipt_publication(&[survivor, candidate], &selected)?;
+        self.verify_canonical_roster_targets(&selected)?;
+        Ok(())
+    }
+
     fn rebuild_missing_member_receipts(
         &mut self,
         mut evidence: DeviceReplacementEvidenceMarker,
         survivor_runtime_index: usize,
         sealed_before: Option<u64>,
+        readers: Option<&MissingMemberReadSource>,
     ) -> Result<DeviceReplacementResult> {
         if evidence.old_member_present
             || self.devices.len() != 2
@@ -17299,12 +17517,21 @@ impl Pool {
             });
         }
 
+        // The mounted predecessor remains selected for every ordinary
+        // append. Leave the canonical transaction last so we can withdraw
+        // the immutable view before a selector barrier can go uncertain.
+        // The serial/replay path retains its existing order.
+        let canonical = readers.and_then(|_| baseline_receipts.remove(&Self::canonical_root_key()))
+            .map(|receipt| (Self::canonical_root_key(), receipt));
         let authority_indices = vec![0, 1];
         let mut subjects_completed = 0_u64;
         let mut subjects_failed = 0_u64;
         let mut verified_receipt_count = 0_u64;
         let mut bytes_rebuilt = 0_u64;
-        for (key, predecessor) in baseline_receipts {
+        for (key, predecessor) in baseline_receipts.into_iter().chain(canonical) {
+            if key == Self::canonical_root_key() {
+                if let Some(readers) = readers { readers.close(); }
+            }
             bytes_rebuilt = bytes_rebuilt.saturating_add(predecessor.payload_len);
             let current = self.load_placement_receipt(&authority_indices, key)?;
             let exact_successor = |receipt: &PlacementReceipt| {
@@ -17486,7 +17713,7 @@ impl Pool {
                 }
             };
             let replacement_receipt = match self.copy_missing_replica(
-                &predecessor, &payload, evidence.device_index, &authority_indices, restore_source, sealed_before,
+                &predecessor, &payload, evidence.device_index, &authority_indices, restore_source, sealed_before, readers,
             ) {
                 Ok(receipt) => receipt,
                 // A failed attempt may have started restoring the source.
@@ -17955,6 +18182,37 @@ impl Pool {
         Ok(())
     }
 
+    /// Capture only the pending job's exact predecessor. `root` names the
+    /// authenticated dataset view (the caller still owns namespace admission).
+    /// The caller must withdraw and drain at the end of the append-only turn,
+    /// including all error exits. Replayed jobs retain the serialized path.
+    pub fn missing_member_read_source(
+        &self, candidate: &MissingMemberCopyDevice, root: [u8; 32],
+    ) -> Result<Option<MissingMemberReadSource>> {
+        self.require_missing_member_copy_binding(candidate)?;
+        let [device] = self.devices.as_slice() else { return Ok(None); };
+        let [left, right] = self.durable_device_guids.as_slice() else { return Ok(None); };
+        if !candidate.can_prepare_payloads() || candidate.successor_topology_loaded
+            || self.missing_member_rebuild_active || self.mutation_requires_reopen()
+            || self.locked || self.allocation_fenced_device_guid.is_some()
+            || self.device_removal_marker.is_some() || !self.pending_deletions.is_empty()
+            || self.config.devices[0].encryption.is_some() || self.config.devices[0].compression.is_some()
+            || !device.has_single_raw_receipt_slot()
+            || self.properties.redundancy_policy != PoolRedundancyPolicy::replicated(2)
+        {
+            return Ok(None);
+        }
+        self.verify_live_canonical_receipt_selectors()?;
+        let Some(prefix) = device.store().raw_history_prefix()? else { return Ok(None); };
+        Ok(Some(MissingMemberReadSource {
+            custody: Arc::downgrade(&candidate.custody),
+            mutation_gate: Arc::downgrade(&self.raw_store_mutation_allowed),
+            root, roster: [*left, *right], epoch: self.placement_epoch,
+            reserved_through: candidate.generation_floor, prefix,
+            accepting: AtomicBool::new(true), drain: RwLock::new(()),
+        }))
+    }
+
     /// Capture one authenticated noncanonical payload from the serving survivor.
     /// A sparse page returns progress without requiring a second inventory.
     pub fn next_missing_member_copy_payload(
@@ -17990,6 +18248,30 @@ impl Pool {
     }
 
     pub fn join_missing_member_copy(&mut self, candidate: MissingMemberCopyDevice) -> Result<DeviceReplacementResult> {
+        self.join_missing_member_copy_inner(candidate, None)
+    }
+
+    /// Run only the ordinary receipt prefix with foreground reads. Canonical
+    /// selection, mounted-root reconciliation and reuse stay serialized.
+    pub fn join_missing_member_copy_with_reads(
+        &mut self, candidate: MissingMemberCopyDevice, readers: &MissingMemberReadSource,
+    ) -> Result<DeviceReplacementResult> {
+        let custody = Arc::clone(&candidate.custody);
+        let result = if readers.custody.ptr_eq(&Arc::downgrade(&custody)) {
+            self.join_missing_member_copy_inner(candidate, Some(readers))
+        } else {
+            Err(StoreError::InvalidOptions { reason: "predecessor reader does not own this rebuild scope" })
+        };
+        readers.close();
+        if result.as_ref().is_ok_and(|result| result.objects_failed == 0) {
+            self.joined_rebuild_reader_custody = Some(custody);
+        }
+        result
+    }
+
+    fn join_missing_member_copy_inner(
+        &mut self, candidate: MissingMemberCopyDevice, readers: Option<&MissingMemberReadSource>,
+    ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("join private candidate")?;
         if !self.missing_member_rebuild_active {
             return Err(StoreError::InvalidOptions { reason: "joining a private candidate requires the scoped rebuild owner" });
@@ -18006,7 +18288,7 @@ impl Pool {
         }
         #[cfg(target_os = "linux")]
         self.require_disjoint_lifecycle_candidate(&candidate.config.path, file, capacity, None)?;
-        let MissingMemberCopyDevice { mut evidence, config: new_config, device: mut new_device,
+        let MissingMemberCopyDevice { custody, mut evidence, config: new_config, device: mut new_device,
             resuming, successor_topology_loaded, sealed_before, .. } = candidate;
         new_device.install_pool_raw_mutation_guard(Arc::clone(&self.raw_store_mutation_allowed));
         if new_device.store().capacity_bytes() < self.devices[0].store().capacity_bytes() {
@@ -18030,7 +18312,72 @@ impl Pool {
             self.replacement_evidence = Some(evidence.clone());
             return Ok(evidence.result(false));
         }
-        self.rebuild_missing_member_receipts(evidence, survivor_runtime_index, sealed_before)
+        if resuming && evidence.evidence_stable
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot)
+        {
+            self.resume_missing_member_reconciled_root(&evidence, survivor_runtime_index)?;
+            // Durable counts authorize root repair, not skipping the
+            // receipt-inventory and current readback checks on cold retry.
+        }
+        let result = self.rebuild_missing_member_receipts(evidence, survivor_runtime_index, sealed_before, readers);
+        if let Some(readers) = readers { readers.close(); }
+        drop(custody);
+        result
+    }
+
+    fn close_joined_rebuild_reader(&mut self) {
+        if let Some(reader) = std::mem::take(&mut self.joined_rebuild_reader).upgrade() {
+            reader.close();
+        }
+    }
+
+    /// Admit a new view for the same fresh, completed receipt rebuild. The
+    /// mounted owner supplies the exact current authenticated dataset root.
+    /// A receipt-only canonical restamp can keep the earlier physical quote
+    /// only when it leaves that root unchanged. No candidate payload is read.
+    pub fn joined_missing_member_read_source(
+        &mut self, root: [u8; 32], predecessor: &MissingMemberReadSource,
+    ) -> Result<Option<Arc<MissingMemberReadSource>>> {
+        self.close_joined_rebuild_reader();
+        let Some(custody) = self.joined_rebuild_reader_custody.as_ref() else { return Ok(None); };
+        let Some(evidence) = self.replacement_evidence.as_ref() else { return Ok(None); };
+        let [survivor_index] = self.device_label_indices.as_slice() else { return Ok(None); };
+        let survivor = *survivor_index as usize;
+        let [left, right] = self.device_guids.as_slice() else { return Ok(None); };
+        if !self.missing_member_rebuild_active || !self.missing_member_rebuild_only || !self.read_only
+            || self.mutation_requires_reopen() || self.locked || self.device_removal_marker.is_some()
+            || !self.pending_deletions.is_empty() || evidence.pool_guid != self.pool_guid
+            || evidence.old_member_present || !evidence.evidence_stable
+            || evidence.state != ReplacementRebuildStatusState::Pending
+            || self.persisted_label_epoch.and_then(checked_successor_topology_generation) != Some(evidence.topology_epoch)
+            || self.placement_epoch != evidence.topology_epoch
+            || self.allocation_fenced_device_guid != Some(evidence.old_device_guid)
+            || self.device_guids.get(evidence.device_index) != Some(&evidence.new_device_guid)
+            || self.durable_device_guids.get(evidence.device_index) != Some(&evidence.old_device_guid)
+            || self.device_guids.get(survivor) != self.durable_device_guids.get(survivor)
+            || !predecessor.custody.ptr_eq(&Arc::downgrade(custody))
+            || !predecessor.mutation_gate.ptr_eq(&Arc::downgrade(&self.raw_store_mutation_allowed))
+        {
+            return Ok(None);
+        }
+        self.verify_live_canonical_receipt_selectors()?;
+        let Some(device) = self.devices.get(survivor) else { return Ok(None); };
+        let (prefix, roster, epoch, reserved_through) = if root == predecessor.root {
+            // No fallback to the current receipt if the old birth has been
+            // retired. A raw checkpoint invalidates the captured generation.
+            (predecessor.prefix.clone(), predecessor.roster, predecessor.epoch, predecessor.reserved_through)
+        } else {
+            let Some(prefix) = device.store().raw_history_prefix()? else { return Ok(None); };
+            (prefix, [*left, *right], self.placement_epoch, self.reserved_placement_receipt_generation_through)
+        };
+        let reader = Arc::new(MissingMemberReadSource {
+            custody: Arc::downgrade(custody),
+            mutation_gate: Arc::downgrade(&self.raw_store_mutation_allowed),
+            root, roster, epoch, reserved_through, prefix,
+            accepting: AtomicBool::new(true), drain: RwLock::new(()),
+        });
+        self.joined_rebuild_reader = Arc::downgrade(&reader);
+        Ok(Some(reader))
     }
 
     /// Publish the successor topology after mounted roots use rebuilt receipts.
@@ -18040,6 +18387,7 @@ impl Pool {
         has_selected_file_grant: bool,
         minimum_data_claim: impl FnOnce() -> Result<u64>,
     ) -> Result<DeviceReplacementResult> {
+        self.close_joined_rebuild_reader();
         self.ensure_writable("pool finish missing-member rebuild")?;
         let mut evidence = self
             .replacement_evidence
@@ -20199,21 +20547,20 @@ impl Pool {
         let store = self.devices[idx].store();
         let key = selected.object_key;
         let copy = placement_receipt_object_key(key);
-        let ([body], [old, current]) = (store.version_locations(key), store.version_locations(copy)) else {
-            return Ok(None);
-        };
+        let [body] = *store.version_locations(key) else { return Ok(None); };
+        let [old, current] = *store.version_locations(copy) else { return Ok(None); };
         if !(body.sequence < old.sequence && old.sequence < current.sequence)
-            || store.raw_evidence_locations(key, copy) != Some((*body, *current))
+            || store.raw_evidence_locations(key, copy) != Some((body, current))
             || selected.epoch != e.topology_epoch
             || !selected.targets.iter().all(|t| self.device_guids.get(t.device_index as usize) == Some(&t.device_guid))
         {
             return Ok(None);
         }
-        let predecessor = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+        let predecessor = decode_strict_receipt(&store.get_at_location(old)?, key)?;
         Ok((self.matches_missing_rebuild_source(idx, e, &predecessor)
             && predecessor.generation < selected.generation && predecessor.policy == selected.policy
             && predecessor.payload_len == selected.payload_len && predecessor.payload_digest == selected.payload_digest)
-            .then_some(*old))
+            .then_some(old))
     }
 
     fn visit_raw_named_history<E: From<StoreError>>(
@@ -20224,8 +20571,12 @@ impl Pool {
         mut visit: impl FnMut(PlacementReceipt, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
         let store = self.devices[idx].store();
-        let payloads = store.version_locations(projection.root);
-        if payloads.len() > limit || store.version_locations(projection.receipt).len() > limit {
+        let payloads = {
+            let records = store.version_locations(projection.root);
+            if records.len() > limit { return Ok(false); }
+            records.to_vec()
+        };
+        if store.version_locations(projection.receipt).len() > limit {
             return Ok(false);
         }
         // A durable but unselected prepare can lie between two activated
@@ -20789,8 +21140,8 @@ impl Pool {
                     if store.version_locations(key).is_empty() && store.location_of(key).is_none()
                         && store.location_of(receipt).is_none() && peer.raw_slot_retired_or_missing(key)
                         && peer.raw_slot_retired_or_missing(receipt) {
-                        if let [old] = store.version_locations(receipt) {
-                            let r = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+                        if let [old] = *store.version_locations(receipt) {
+                            let r = decode_strict_receipt(&store.get_at_location(old)?, key)?;
                             if self.matches_missing_rebuild_source(idx, evidence, &r)
                                 && r.policy == self.properties.redundancy_policy
                                 && r.generation <= self.reserved_placement_receipt_generation_through {
@@ -24138,6 +24489,55 @@ mod tests {
     }
 
     #[test]
+    fn missing_member_read_source_quotes_only_the_predecessor_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = test_options();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root_key = Pool::canonical_root_key();
+        let key = ObjectKey::from_name(b"one exact predecessor chunk");
+        let body = b"reachable predecessor payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, body).unwrap();
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"old".to_vec()).unwrap();
+        pool.sync_all().unwrap();
+        let missing = pool.device_guid_for_index(0);
+        drop(pool);
+        std::fs::remove_file(&config.devices[0].path).unwrap();
+        let mut config = config;
+        config.devices.remove(0);
+        let mut recovery = Pool::open_missing_member_rebuild_existing(config, properties, &options).unwrap();
+        let replacement = regular_file_device_config(dir.path().join("replacement.img"));
+        let inspected = recovery.open_missing_member_inspection(missing, &replacement).unwrap().unwrap().inspect().unwrap();
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
+        let candidate = recovery.prepare_missing_member_copy(missing, replacement, &options, Some(inspected)).unwrap().open().unwrap();
+        recovery.end_missing_member_rebuild_mutation();
+        let root = digest32(b"old");
+        let reader = recovery.missing_member_read_source(&candidate, root).unwrap().unwrap();
+        let generation = MissingMemberObjectProof::ReceiptGeneration(receipt.generation);
+        let digest = MissingMemberObjectProof::PayloadDigest(digest32(body));
+        for (root, key, proof, limit) in [
+            (digest32(b"wrong root"), key, generation, 4096),
+            (root, root_key, generation, 4096),
+            (root, key, generation, 2),
+            (root, key, MissingMemberObjectProof::ReceiptGeneration(receipt.generation + 1), 4096),
+            (root, key, MissingMemberObjectProof::PayloadDigest(digest32(b"wrong payload")), 4096),
+        ] {
+            assert!(reader.read(root, key, proof, limit).unwrap().is_none());
+        }
+        assert_eq!(reader.read(root, key, digest, 4096).unwrap().as_deref(), Some(&body[..]));
+        reader.close();
+        assert!(reader.read(root, key, generation, 4096).unwrap().is_none());
+        let reader = recovery.missing_member_read_source(&candidate, root).unwrap().unwrap();
+        drop(candidate);
+        assert!(reader.read(root, key, generation, 4096).unwrap().is_none());
+    }
+
+    #[test]
     fn missing_member_rebuild_restores_two_copy_pool() {
         let root = temp_dir("missing-member-rebuild-two-copy");
         let _ = std::fs::remove_dir_all(&root);
@@ -24881,7 +25281,7 @@ mod tests {
                 // Inventory compaction may move the frame. The birth and
                 // receipt bytes, not its old physical offset, must survive.
                 let store = pool.devices[survivor].store();
-                let [after] = store.version_locations(copy) else { panic!("lost retained receipt"); };
+                let [after] = &*store.version_locations(copy) else { panic!("lost retained receipt"); };
                 assert_eq!((after.key, after.sequence), (before.key, before.sequence));
                 assert_eq!(store.get_at_location(*after).unwrap(), wire);
             }
@@ -38968,12 +39368,12 @@ mod tests {
         assert!(bytes > 0);
         assert!(retired.is_empty());
         assert_eq!(pool.raw_member_next_records(), births);
-        assert_eq!(pool.raw_primary_store().version_locations(ceiling), &[selected]);
+        assert_eq!(&*pool.raw_primary_store().version_locations(ceiling), &[selected]);
         drop(pool);
 
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         assert_eq!(pool.reserved_placement_receipt_generation_through, limit);
-        assert_eq!(pool.raw_primary_store().version_locations(ceiling), &[selected]);
+        assert_eq!(&*pool.raw_primary_store().version_locations(ceiling), &[selected]);
         assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"retained canonical root"[..]));
         let (_, receipt) = pool.put_with_receipt(
             IoClass::Data, ObjectKey::from_name(b"post-checkpoint payload"), b"new",

@@ -26,7 +26,7 @@ p.add_argument('--hold-scan', action='store_true', help="hold the complete blank
 p.add_argument('--swap-candidate', action='store_true', help="substitute a different file while its candidate scan is held")
 p.add_argument('--private-copy-refusal', choices=('swap', 'sync-error'),
                help='refuse and resume a held private payload copy')
-p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root'),
+p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root', 'selector'),
                help='hold a verified survivor fsync by its owner stack (requires ELF symbols)')
 p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
 p.add_argument('--near-full', action='store_true',
@@ -69,6 +69,7 @@ if a.hold_authority:
         'receipts': ('Pool::copy_missing_replica', 'Pool::write_placement_receipt_with_durability'),
         'live-root': ('PoolDatasetOwner>::reconcile_relocated_content_receipts',),
         'fallback-root': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
+        'selector': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
     }[a.hold_authority]
     symbols = sp.check_output(['nm', '-S', '-C', '--defined-only', cli], text=True, timeout=30)
     ranges = []
@@ -157,6 +158,8 @@ def measure(idx, loaded):
                         env.update(TIDEFS_TEST_HOLD_PHASE_SURVIVOR=str(survivor),
                                    TIDEFS_TEST_HOLD_PHASE_BINARY=str(cli),
                                    TIDEFS_TEST_HOLD_PHASE_RANGES=phase_ranges)
+                    if a.hold_authority == 'selector':
+                        env['TIDEFS_TEST_HOLD_SELECTOR'] = '1'
                     if a.hold_scan:
                         env['TIDEFS_TEST_HOLD_SCAN'] = '1'
                     if a.private_copy_refusal == 'sync-error':
@@ -532,7 +535,10 @@ def measure(idx, loaded):
                                        <= fresh_read[0][1] < hold_released)
                 print('exact_reads_completed_while_held=', completed,
                       'fresh_open_and_read_completed_while_held=', fresh_completed, flush=True)
-                if a.require_progress:
+                if a.hold_authority == 'selector':
+                    assert not completed and not fresh_completed, (completed, fresh_completed)
+                    assert fresh_read and any(t >= hold_released for _, _, t in reads)
+                elif a.require_progress:
                     assert completed and fresh_completed, (
                         f'held read progress: pre-opened={completed}, fresh={fresh_completed}')
         finally:

@@ -1072,6 +1072,13 @@ impl PoolRuntime {
         Ok(())
     }
 
+    /// External authorities have independent fencing and cannot use a local
+    /// read-only rebuild projection for session operations.
+    #[must_use]
+    pub fn has_external_mutation_authority(&self) -> bool {
+        self.external_mutation_deadline.is_some()
+    }
+
     /// Refuse an operation after the external writer authority has expired.
     /// Local owners have no installed deadline and remain independent of
     /// membership or lease services.
@@ -1482,6 +1489,22 @@ impl PoolRuntime {
     #[must_use]
     pub fn into_pool(self) -> Pool {
         self.pool
+    }
+
+    /// Recheck that the mounted filesystem reference is still selected on
+    /// media before giving rebuild readers a view outside the writer turn.
+    /// A recoverable prepare is not current authority for a new reader.
+    pub fn verify_missing_member_dataset_root(&self, id: DatasetId) -> Result<Option<DatasetRootRef>> {
+        let Some(reference) = self.dataset_root(id).copied()
+            .filter(|reference| reference.kind == DatasetRootKind::Filesystem) else { return Ok(None); };
+        let Some((bytes, _)) = self.pool.get_with_current_receipt(
+            DeviceIoClass::Data, canonical_pool_root_key(),
+        )? else { return Err(PoolRuntimeError::CorruptRoot("rebuild read admission lost the selected Pool root")); };
+        let selected = decode_pool_root(&bytes)?;
+        if selected.generation != self.root.generation || selected.dataset_roots.get(&id) != Some(&reference) {
+            return Err(PoolRuntimeError::CorruptRoot("rebuild read admission found a different selected dataset root"));
+        }
+        Ok(Some(reference))
     }
 
     /// Load and verify the exact immutable semantic root selected by the Pool

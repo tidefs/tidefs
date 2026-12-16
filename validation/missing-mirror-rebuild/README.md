@@ -313,6 +313,44 @@ recovery or yet tested read exclusion while selection is held.
 | Prototype after-barrier cut fixture log | `20cd017e5a63bba6b86d42fc8e3542b46299d3951cd2401dfa8a6530d592de34` |
 | Clean-baseline selector-cut checks | `05d75e4f4559e841701cf75312fe152affff5a73b31cd3713c03a3e6b8c17bae` |
 
+### Cold retry and selector exclusion after the fix
+
+Build `5bed01e7577947cc4dd7619e811e0e3d0ff84b79` plus patch
+`ce5b7ebd705db89e7258b615b0d97608fd5322f54ba6d060e9dd6ff7d35066b8`
+passed both selector cuts with either original member missing. The cold
+survivor returned the exact file, refused a different blank candidate,
+and resumed the same replacement GUID. The writable successor preserved
+the live file, retained snapshot and a new file synced before export.
+Retry converges the pair on the already mounted survivor's selected
+receipt, then repeats the receipt inventory and readback checks. It does
+not choose the candidate's higher generation.
+
+Use a dynamically linked, unstripped CLI for these additional modes:
+
+```sh
+python3 validation/missing-mirror-rebuild/run.py "$cli" "$scratch" selector-before
+python3 validation/missing-mirror-rebuild/run.py "$cli" "$scratch" selector-after
+python3 validation/missing-mirror-rebuild/foreground.py "$cli" "$scratch" "$selector_log" --direct-reads --hold-authority selector
+```
+
+The selector hold stops only the writer's exact fallback witness write.
+It requires both readers to enter during the hold, neither to finish
+before release, and both to return exact bytes afterward. All unchanged
+preparation holds, blank/prefix owner cuts, 22 near-full rows and 60
+focused Pool/Store tests also passed. These are development results;
+no selector repair cut, device power cut or installed bundle is qualified.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Development build manifest | `61255c61d700a14721f942700079711b58b180994181217695715a252f15b8eb` |
+| Selector cuts, first member missing | `4c2d8775e602d89c641b2cac2e56dac9e08051eae9370fcdbb11a4262e6cb58e` |
+| Selector cuts, second member missing | `4f09cb386f54e89b48d905d9746593f70f87d468c888c677e963b88648f8517c` |
+| Held fallback selector | `e4d37b6a5ee205551d04c39f79a7a11c53ea354b5a52cfc866f94f484ec6b251` |
+| Unchanged preparation holds and refusal controls | `194ab51bb258d7f08335b316a2304db85ea34da9c4f9e51f9534a048bf60e2be` |
+| Near-full sweep | `c1d50a21e1f6f438f5b82a9c87534f82a3410558784dfe5446ff81d2f9362bd8` |
+| Blank and receipt-prefix owner cuts | `7cba37ea06ab4bc36886fc1f9b2aec579ad43c1e6bfb421b0563191ebde66308` |
+| Focused Pool/Store test log | `bb51c0feb26cf57e9001cca8ba1cab6d501a5890dc4725f5188a00d08eef2013` |
+
 ## Signed FUSE repeat on 333038d3e
 
 Both owner cuts passed with the CLI from the [signed, disconnected receiver](../offline-transfer/README.md#offline-verified-333038d3e)

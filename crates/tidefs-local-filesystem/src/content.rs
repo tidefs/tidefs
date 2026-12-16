@@ -5572,7 +5572,7 @@ fn read_content_range_from_write_store<S: ContentWriteStore + ?Sized>(
     })
 }
 
-fn read_content_range_with(
+pub(crate) fn read_content_range_with(
     layout: &ContentLayout,
     offset: u64,
     len: usize,

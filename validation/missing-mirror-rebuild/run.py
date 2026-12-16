@@ -16,7 +16,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description="Cut a local mirror rebuild on fresh regular-file members.")
 parser.add_argument("cli", type=Path, help="installed dynamically linked tidefsctl")
 parser.add_argument("scratch", type=Path, help="existing private scratch directory outside the repo")
-parser.add_argument("mode", choices=("blank", "prefix"))
+parser.add_argument("mode", choices=("blank", "prefix", "selector-before", "selector-after"))
 args = parser.parse_args()
 cli = args.cli.resolve(strict=True)
 mode = args.mode
@@ -53,6 +53,14 @@ def mount(phase, paths, *flags):
         mount_env = dict(env, LD_PRELOAD=str(row/'cut.so'), TIDEFS_TEST_CUT_MODE=mode,
                          TIDEFS_TEST_CUT_READY=str(row/'cut.ready'),
                          TIDEFS_TEST_CUT_CANDIDATE=str(replacement))
+        if mode.startswith('selector-'):
+            symbols = sp.check_output(['nm', '-S', '-C', '--defined-only', cli], text=True, timeout=30)
+            hits = [line.split(maxsplit=3) for line in symbols.splitlines()
+                    if line.endswith('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation')]
+            assert len(hits) == 1 and len(hits[0]) == 4
+            base, size = (int(value, 16) for value in hits[0][:2]); assert size
+            mount_env.update(TIDEFS_TEST_CUT_SURVIVOR=str(survivor), TIDEFS_TEST_CUT_BINARY=str(cli),
+                             TIDEFS_TEST_CUT_RANGE=f'{base:x}:{base+size:x}')
     with log.open('xb') as f:
         owner = sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',mnt,*flags,'--devices',*paths],
                          stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=mount_env)

@@ -10356,7 +10356,7 @@ fn stage_durable_intent_without_drop(root: &Path, publish_replayed_root: bool) -
             &mut fs.filesystem.state,
             fs.store.pool_mut(),
             &committed_base,
-            &mut fs.filesystem.extent_allocator,
+            Arc::make_mut(&mut fs.filesystem.extent_allocator),
         )
         .expect("fold durable intent into staged root");
         fs.filesystem.state.space_accounting.record_replayed_delta(replay.usage_delta)
@@ -11054,7 +11054,7 @@ fn pool_intent_replay_rejects_wrong_selected_base_root_or_manifest() {
             &mut fs.filesystem.state,
             fs.store.pool_mut(),
             wrong_base,
-            &mut fs.filesystem.extent_allocator,
+            Arc::make_mut(&mut fs.filesystem.extent_allocator),
         )
         .expect_err("replay must reject a different selected committed base");
         assert!(matches!(
@@ -11107,7 +11107,7 @@ fn pool_intent_replay_rejects_wrong_inode_base_data_version() {
         &mut fs.filesystem.state,
         fs.store.pool_mut(),
         &committed_base,
-        &mut fs.filesystem.extent_allocator,
+        Arc::make_mut(&mut fs.filesystem.extent_allocator),
     )
     .expect_err("replay must reject a false inode predecessor");
     assert!(matches!(
@@ -11181,7 +11181,7 @@ fn pool_intent_replay_applies_sequential_generations_across_unrelated_live_mutat
         &mut fs.filesystem.state,
         fs.store.pool_mut(),
         &committed_base,
-        &mut fs.filesystem.extent_allocator,
+        Arc::make_mut(&mut fs.filesystem.extent_allocator),
     )
     .expect("replay sequential generations");
     assert_eq!(replayed.entries, 2);
@@ -16630,7 +16630,7 @@ fn lock_paths_use_nonzero_local_mount_identity() {
     fs.setlk(inode, LockRange::write(0, 10, 100))
         .expect("acquire lock");
 
-    let tracker = fs.lock_tracker.borrow();
+    let tracker = fs.lock_tracker.lock().unwrap();
     assert!(
         tracker
             .locks_for_mount_inode(mount_id, inode.get())
@@ -16693,7 +16693,7 @@ fn lock_mount_cleanup_preserves_other_mount_identity() {
     };
 
     {
-        let mut tracker = fs.lock_tracker.borrow_mut();
+        let mut tracker = fs.lock_tracker.lock().unwrap();
         tracker
             .acquire(mount_id, inode.get(), LockRange::write(0, 10, 100))
             .expect("current mount lock");
@@ -16709,7 +16709,7 @@ fn lock_mount_cleanup_preserves_other_mount_identity() {
         "forced cleanup should release only this mount"
     );
 
-    let tracker = fs.lock_tracker.borrow();
+    let tracker = fs.lock_tracker.lock().unwrap();
     assert!(tracker
         .locks_for_mount_inode(mount_id, inode.get())
         .is_none());

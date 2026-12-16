@@ -153,7 +153,10 @@ Three phase-specific FUSE holds now distinguish the remaining failure:
 copy receipt sync, live-root reconciliation and fallback-root rotation.
 The [mounted fixture](../../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
 requires a fresh open and a pre-opened direct read to finish within each
-hold. All three are still red; the candidate payload hold is green.
+hold. The baseline stalled in all three windows; the candidate payload
+hold was already green. The exact-view implementation passes these
+preparation holds on plain regular-file members; the selector hold instead
+requires no foreground completion until the writer resumes.
 
 Do not drop and reacquire the mount lock between arbitrary receipt writes.
 A new receipt can disagree with the generation bound by an unchanged
@@ -201,6 +204,32 @@ small-media rebuilds and the retained live/snapshot bytes after the two
 existing cuts. Add cuts on both sides of selection and an uncertain barrier
 before qualifying read continuity across that selection boundary. Keep the
 raw-device path and full production/release gate unqualified until tested.
+
+#### Cold retry after root reconciliation starts
+
+Fresh rebuild, partial receipt rebuild, and root reconciliation are not
+interchangeable. After receipt evidence is stable but before topology
+selection, the recovery mount chooses the exact survivor's canonical root
+before the candidate joins. Resume that same root. Do not select by the
+highest generation across the old-roster survivor and the joined candidate.
+A newer unselected canonical payload cannot displace the selected birth.
+
+For this turn, require the exact pending member binding, stable evidence
+and a converged receipt ceiling. The two selected raw receipts must be
+identical or immediate physical parent and child on the configured pair.
+Both must authorize exactly that pair. Check the survivor's selected birth
+and the other member's matching bytes before changing either member. A
+candidate with the newer choice must prove the survivor's receipt is its
+immediate retained parent and read that parent's payload, not a search
+by hash. A lagging candidate must already hold the exact selected bytes
+in the prepared append. A shadowing append can be replaced only with the
+bytes already authorized by the survivor. Select the same receipt wire
+again only where repair is needed. A second cut must leave the survivor's
+selection unchanged in meaning and leave the same exact retry available.
+No match means refuse without authorizing another topology or root. This
+is not the healthy-roster rule for finishing a prepared canonical
+transition, nor does it confer authority to read from the candidate while
+a foreground read scope is live.
 
 #### Near-full refusal must leave an exact readable view
 

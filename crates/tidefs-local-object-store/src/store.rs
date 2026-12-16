@@ -286,6 +286,19 @@ impl RawPoolCheckpointProjection {
 
 type StoreIndex = BTreeMap<ObjectKey, ObjectLocation>;
 type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
+
+pub(crate) struct VersionLocations<'a> {
+    history: RwLockReadGuard<'a, StoreHistory>,
+    key: ObjectKey,
+}
+
+impl std::ops::Deref for VersionLocations<'_> {
+    type Target = [ObjectLocation];
+
+    fn deref(&self) -> &Self::Target {
+        self.history.get(&self.key).map_or(&[], Vec::as_slice)
+    }
+}
 // Exact encoded receipt digest, keyed by logical immutable object. A witness
 // owns no physical range and does not authorize ordinary reads or repair.
 pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
@@ -431,7 +444,7 @@ use crate::constants::{
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
 /// Shared by the Pool and its admitted stores. A change in receipt authority
 /// must not clear an uncertain raw layout transition from the same owner.
@@ -912,6 +925,7 @@ pub(crate) struct RawReadLease {
 
 /// A checked source for a raw member's current object locations. Capture it
 /// under the owner; every use still has to pin the captured raw generation.
+#[derive(Clone)]
 pub(crate) struct RawReadSource {
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
@@ -961,6 +975,66 @@ impl RawReadSource {
             location: self.index.read().unwrap().get(&key).copied()?,
             checksum: None,
         })
+    }
+}
+
+/// Physical prefix of one retained raw member, captured under the owner.
+/// This is not a namespace view and cannot grant a historical read. The Pool
+/// must bind the frames to the selected root, exact roster and manifest.
+#[derive(Clone)]
+pub(crate) struct RawHistoryPrefix {
+    raw: RawReadSource,
+    history: Arc<RwLock<StoreHistory>>,
+    retired: Arc<RwLock<BTreeSet<u64>>>,
+    end_birth: u64,
+}
+
+impl RawHistoryPrefix {
+    pub(crate) fn pin(&self) -> Option<RawHistoryRead<'_>> {
+        let lease = self.raw.pin_shared()?;
+        Some(RawHistoryRead { prefix: self, lease })
+    }
+}
+
+/// The two candidate frame addresses never grant authority by themselves.
+/// Keep the same pin across selection and checking of both frames.
+pub(crate) struct RawHistoryRead<'a> {
+    prefix: &'a RawHistoryPrefix,
+    lease: RawReadLease,
+}
+
+impl RawHistoryRead<'_> {
+    pub(crate) fn ordinary_pair(
+        &self, key: ObjectKey,
+    ) -> Option<(LeasedRawRecord, LeasedRawRecord)> {
+        if crate::is_strict_pool_authority_key(key) || crate::is_pool_placement_scan_internal_key(key)
+            || key == crate::pool::Pool::canonical_root_key()
+        {
+            return None;
+        }
+        let (payload, receipt) = {
+            let history = self.prefix.history.try_read().ok()?;
+            let before = |key, birth| {
+                let records = history.get(&key)?;
+                let end = records.partition_point(|record| record.sequence < birth);
+                end.checked_sub(1).map(|i| records[i])
+            };
+            let receipt = before(crate::pool::placement_receipt_object_key(key), self.prefix.end_birth)?;
+            let payload = before(key, receipt.sequence)?;
+            (payload, receipt)
+        };
+        // No fallback past a known retirement or bad frame. The raw
+        // generation pin prevents a checkpoint from reusing these extents.
+        let retired = self.prefix.retired.try_read().ok()?;
+        if retired.contains(&payload.sequence) || retired.contains(&receipt.sequence) {
+            return None;
+        }
+        Some((LeasedRawRecord { location: payload, checksum: None },
+              LeasedRawRecord { location: receipt, checksum: None }))
+    }
+
+    pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        self.lease.read(record)
     }
 }
 
@@ -1122,10 +1196,12 @@ pub struct LocalObjectStore {
     /// authority.
     stats_live_objects: usize,
     stats_live_bytes: u64,
-    history: BTreeMap<ObjectKey, Vec<ObjectLocation>>,
+    // A rebuild reader and the writer consult the same inventory. Hold this
+    // lock only to inspect/copy locations, never across positioned I/O.
+    history: Arc<RwLock<StoreHistory>>,
     raw_intent_shadow: RawIntentShadow,
     // Exact PUT births authorized by committed raw Pool retirement, not by ordinary DELETE.
-    retired_raw_births: BTreeSet<u64>,
+    retired_raw_births: Arc<RwLock<BTreeSet<u64>>>,
     raw_mirror_omissions: RawMirrorOmissions,
     receipt_bound_physical_lifetimes: BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>,
     pub(crate) next_sequence: u64,
@@ -3108,7 +3184,8 @@ impl LocalObjectStore {
 
         if visible_swap_applied {
             let inserted = {
-                let versions = self.history.entry(entry.key).or_default();
+                let mut history = self.history.write().unwrap();
+                let versions = history.entry(entry.key).or_default();
                 if versions.contains(&entry.target_location) {
                     false
                 } else {
@@ -3648,9 +3725,9 @@ impl LocalObjectStore {
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
-            history,
+            history: Arc::new(RwLock::new(history)),
             raw_intent_shadow,
-            retired_raw_births,
+            retired_raw_births: Arc::new(RwLock::new(retired_raw_births)),
             raw_mirror_omissions,
             receipt_bound_physical_lifetimes,
             next_sequence,
@@ -4017,9 +4094,9 @@ impl LocalObjectStore {
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
-            history,
+            history: Arc::new(RwLock::new(history)),
             raw_intent_shadow: RawIntentShadow::new(),
-            retired_raw_births: BTreeSet::new(),
+            retired_raw_births: Arc::new(RwLock::new(BTreeSet::new())),
             raw_mirror_omissions: BTreeMap::new(),
             receipt_bound_physical_lifetimes,
             current_io_class: IoClass::AsyncData,
@@ -4166,7 +4243,7 @@ impl LocalObjectStore {
             let scan_result = crate::dead_segment_scan::scan_dead_segments_on_open(
                 &store.segments_dir,
                 &store.index.read().unwrap(),
-                &store.history,
+                &store.history.read().unwrap(),
             )
             .unwrap_or_else(|e| {
                 tracing::warn!(
@@ -5474,7 +5551,7 @@ impl LocalObjectStore {
         // yet moved to exact physical-lifetime identity.
         let logical_object_key = ObjectKey::from_bytes(reclaim_object_id.0);
         let live_location = self.index_location(&logical_object_key);
-        let dead_segment = self.history.get(&logical_object_key).and_then(|locations| {
+        let dead_segment = self.history.read().unwrap().get(&logical_object_key).and_then(|locations| {
             locations
                 .iter()
                 .rev()
@@ -7149,8 +7226,8 @@ impl LocalObjectStore {
         self.version_locations(key).to_vec()
     }
 
-    pub(crate) fn version_locations(&self, key: ObjectKey) -> &[ObjectLocation] {
-        self.history.get(&key).map_or(&[], Vec::as_slice)
+    pub(crate) fn version_locations(&self, key: ObjectKey) -> VersionLocations<'_> {
+        VersionLocations { history: self.history.read().unwrap(), key }
     }
 
     /// No current slot and no historical birth without a replayed raw
@@ -7158,14 +7235,14 @@ impl LocalObjectStore {
     pub(crate) fn raw_slot_retired_or_missing(&self, key: ObjectKey) -> bool {
         self.location_of(key).is_none()
             && self.version_locations(key).iter()
-                .all(|birth| self.retired_raw_births.contains(&birth.sequence))
+                .all(|birth| self.retired_raw_births.read().unwrap().contains(&birth.sequence))
     }
 
     /// Unlike `raw_slot_retired_or_missing`, this says nothing about older
     /// history. Use only to defer a nomination, never as omission authority.
     pub(crate) fn raw_slot_ends_in_retirement(&self, key: ObjectKey) -> bool {
         self.location_of(key).is_none() && self.version_locations(key).last()
-            .is_some_and(|birth| self.retired_raw_births.contains(&birth.sequence))
+            .is_some_and(|birth| self.retired_raw_births.read().unwrap().contains(&birth.sequence))
     }
 
     /// Receipt births admissible as historical Pool evidence on this member.
@@ -7189,15 +7266,17 @@ impl LocalObjectStore {
         let Some(chosen) = self.raw_receipt_selection.and_then(|s| s.receipt()) else {
             return Ok(Vec::new());
         };
-        let history = self.version_locations(crate::pool::canonical_root_receipt_key());
+        let key = crate::pool::canonical_root_receipt_key();
         let mut sequence = chosen.sequence;
         let mut projected = Vec::new();
         let mut saw_chosen = false;
         while sequence != 0 {
-            let Ok(i) = history.binary_search_by_key(&sequence, |location| location.sequence) else {
-                break;
+            let location = {
+                let history = self.version_locations(key);
+                history.binary_search_by_key(&sequence, |location| location.sequence)
+                    .ok().map(|pos| history[pos])
             };
-            let location = history[i];
+            let Some(location) = location else { break; };
             let mut read = || {
                 let frame = Self::read_raw_record_tail_with_read(
                     &self.current_file, &self.root, self.capacity_bytes(), location,
@@ -7210,7 +7289,7 @@ impl LocalObjectStore {
                         reason: "selected raw canonical receipt digest differs",
                     });
                 }
-                if !self.retired_raw_births.contains(&sequence) {
+                if !self.retired_raw_births.read().unwrap().contains(&sequence) {
                     projected.push(project(location, payload));
                     saw_chosen |= sequence == chosen.sequence;
                 }
@@ -7265,9 +7344,13 @@ impl LocalObjectStore {
         } else {
             current.sequence
         };
-        for &location in self.history.get(&key).into_iter().flatten().rev() {
+        let versions = self.version_locations(key).len();
+        for pos in (0..versions).rev() {
+            // Store is borrowed through this operation: look up the same
+            // position without holding the shared history across a read.
+            let location = self.version_locations(key)[pos];
             if location.sequence >= older_than
-                || (ordinary_receipt.is_some() && self.retired_raw_births.contains(&location.sequence))
+                || (ordinary_receipt.is_some() && self.retired_raw_births.read().unwrap().contains(&location.sequence))
             {
                 continue;
             }
@@ -7291,9 +7374,9 @@ impl LocalObjectStore {
     #[must_use]
     pub fn version_locations_across_stores(&self, key: ObjectKey) -> Vec<Vec<ObjectLocation>> {
         let mut all = Vec::with_capacity(1 + self.replicas.len());
-        all.push(self.history.get(&key).cloned().unwrap_or_default());
+        all.push(self.history.read().unwrap().get(&key).cloned().unwrap_or_default());
         for replica in &self.replicas {
-            all.push(replica.history.get(&key).cloned().unwrap_or_default());
+            all.push(replica.history.read().unwrap().get(&key).cloned().unwrap_or_default());
         }
         all
     }
@@ -7613,7 +7696,7 @@ impl LocalObjectStore {
             // Test-only raw-store accounting fixtures can model new objects.
             self.record_test_current_dataset_write(payload_len);
         }
-        self.history.entry(key).or_default().push(location);
+        self.history.write().unwrap().entry(key).or_default().push(location);
         // Append assigns the physical address; the fingerprint binds only
         // the key, encoded payload length, sequence and checksum.
         debug_assert!(location.key == key && location.payload_len == payload_len
@@ -9220,7 +9303,7 @@ impl LocalObjectStore {
         let tail = self.current_offset;
         let end = tail.checked_add(RECORD_HEADER_LEN_U64).ok_or_else(invalid)?;
         let span = self.raw_span.ok_or_else(invalid)?;
-        let receipt = self.version_locations(crate::pool::canonical_root_receipt_key()).last();
+        let receipt = self.version_locations(crate::pool::canonical_root_receipt_key()).last().copied();
         if !self.supports_raw_retirement()
             || self.raw_span_transition_uncertain
             || !self.prepublication_tail_verification_deferred
@@ -9278,9 +9361,11 @@ impl LocalObjectStore {
         sequence: u64,
     ) -> Result<(ObjectLocation, DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
         let key = crate::pool::canonical_root_receipt_key();
-        let records = self.history.get(&key).map_or(&[][..], Vec::as_slice);
-        let location = records.binary_search_by_key(&sequence, |location| location.sequence)
-            .ok().map(|pos| records[pos]).filter(|_| !self.retired_raw_births.contains(&sequence))
+        let location = {
+            let records = self.version_locations(key);
+            records.binary_search_by_key(&sequence, |location| location.sequence)
+                .ok().map(|pos| records[pos])
+        }.filter(|_| !self.retired_raw_births.read().unwrap().contains(&sequence))
             .ok_or(StoreError::InvalidOptions { reason: "raw canonical receipt birth absent or retired" })?;
         let (decoded, birth) = Self::raw_receipt_birth(&self.current_file, &self.root, self.capacity_bytes(), location)?;
         Ok((location, decoded, birth))
@@ -9312,9 +9397,9 @@ impl LocalObjectStore {
                 // without changing the receipt. This member can still prove
                 // its *current* bytes in a mixed roster decision; it cannot
                 // authorize a successor without its exact retained parent.
-                let history = self.version_locations(crate::pool::canonical_root_receipt_key());
-                if history.binary_search_by_key(&parent, |record| record.sequence).is_ok()
-                    && !self.retired_raw_births.contains(&parent)
+                let contains_parent = self.version_locations(crate::pool::canonical_root_receipt_key())
+                    .binary_search_by_key(&parent, |record| record.sequence).is_ok();
+                if contains_parent && !self.retired_raw_births.read().unwrap().contains(&parent)
                 {
                     Some(Some(self.raw_receipt_at_birth(parent)?.1.payload))
                 } else {
@@ -9337,7 +9422,7 @@ impl LocalObjectStore {
         })?;
         let parent = selection.receipt().map_or(0, |selected| selected.sequence);
         let key = crate::pool::canonical_root_receipt_key();
-        let Some(loc) = self.history.get(&key).and_then(|records| records.last()) else {
+        let Some(loc) = self.history.read().unwrap().get(&key).and_then(|records| records.last().copied()) else {
             return Ok(None);
         };
         if loc.sequence <= parent { return Ok(None); }
@@ -9571,7 +9656,7 @@ impl LocalObjectStore {
         self.next_sequence = next;
         self.remove_index_location(key);
         self.checksums.remove(&key);
-        self.retired_raw_births.insert(location.sequence);
+        self.retired_raw_births.write().unwrap().insert(location.sequence);
         Ok(true)
     }
 
@@ -10008,9 +10093,8 @@ impl LocalObjectStore {
             // retiring history that may still be required for receipt-bound
             // clearance.
             let logical_object_key = ObjectKey::from_bytes(entry.object_id.0);
-            let Some(locations) = self
-                .history
-                .get(&logical_object_key)
+            let history = self.history.read().unwrap();
+            let Some(locations) = history.get(&logical_object_key)
                 .filter(|locations| !locations.is_empty())
             else {
                 return Err(StoreError::InvalidDeadObjectReceipt {
@@ -10084,7 +10168,7 @@ impl LocalObjectStore {
                 tombstone_keys.insert(key);
             }
         }
-        for (key, locations) in &self.history {
+        for (key, locations) in self.history.read().unwrap().iter() {
             if is_public_scan_internal_key(*key) || protected_keys.contains(key) {
                 continue;
             }
@@ -10949,6 +11033,16 @@ impl LocalObjectStore {
         }))
     }
 
+    pub(crate) fn raw_history_prefix(&self) -> Result<Option<RawHistoryPrefix>> {
+        let Some(raw) = self.raw_read_source()? else { return Ok(None); };
+        Ok(Some(RawHistoryPrefix {
+            raw,
+            history: Arc::clone(&self.history),
+            retired: Arc::clone(&self.retired_raw_births),
+            end_birth: self.next_sequence,
+        }))
+    }
+
     pub(crate) fn borrow_checked_raw_read(&self) -> Result<Option<BorrowedRawRead<'_>>> {
         if self.options.replica_count() != 0 {
             return Ok(None);
@@ -11113,7 +11207,7 @@ impl LocalObjectStore {
                 .is_some_and(|(capacity, left)| {
                     active.has_empty_checkpoint(self.current_offset)
                         || (left <= capacity / 2
-                            && (!self.retired_raw_births.is_empty()
+                            && (!self.retired_raw_births.read().unwrap().is_empty()
                                 || data_append_credit(capacity, left) <= demand))
                 })
     }
@@ -11290,7 +11384,8 @@ impl LocalObjectStore {
         &self, key: ObjectKey, receipt: ObjectKey,
     ) -> Option<(ObjectLocation, Option<ObjectLocation>)> {
         let active = self.raw_span?;
-        let [body] = self.version_locations(key) else { return None; };
+        let history = self.history.read().unwrap();
+        let [body] = history.get(&key).map_or(&[][..], Vec::as_slice) else { return None; };
         let append_birth = |loc: ObjectLocation| {
             loc.record_offset >= active.start
                 && loc.record_offset.checked_add(Self::checked_record_total_len_u64(loc.payload_len))
@@ -11298,7 +11393,7 @@ impl LocalObjectStore {
                 && self.location_of(loc.key) == Some(loc)
         };
         if !append_birth(*body) { return None; }
-        let copy = match self.version_locations(receipt) {
+        let copy = match history.get(&receipt).map_or(&[][..], Vec::as_slice) {
             [] if self.location_of(receipt).is_none() => None,
             [copy] if append_birth(*copy)
                 && body.sequence.checked_add(1) == Some(copy.sequence)
@@ -11397,7 +11492,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
-        let mut projected = self.history.clone();
+        let mut projected = self.history.read().unwrap().clone();
         let mut projected_index = self.index.read().unwrap().clone();
         let mut completed = Vec::new();
         for authority in latest {
@@ -11422,8 +11517,10 @@ impl LocalObjectStore {
             // No unverified history may disappear. A retained rebuild source
             // has one exact extra receipt before its indexed successor.
             let indexed = (self.location_of(key), self.location_of(receipt));
-            let receipts = self.version_locations(receipt);
-            let eligible = match (self.version_locations(key), receipts) {
+            let history = self.history.read().unwrap();
+            let lookup = |k| history.get(&k).map_or(&[][..], Vec::as_slice);
+            let receipts = lookup(receipt);
+            let eligible = match (lookup(key), receipts) {
                 ([], []) => indexed == (None, None),
                 ([body], [copy]) => indexed == (Some(*body), Some(*copy)),
                 ([body], [old, current]) => indexed == (Some(*body), Some(*current))
@@ -11488,7 +11585,7 @@ impl LocalObjectStore {
                 && self.dead_object_reclaim_queue.entry(&ReclaimObjectKey(*key.as_bytes())).is_none();
             let superseded_usage = current_only_usage.contains(key);
             versions.retain(|version| {
-                let retired = self.retired_raw_births.contains(&version.sequence);
+                let retired = self.retired_raw_births.read().unwrap().contains(&version.sequence);
                 let keep = retain_history
                     || (!retired && !obsolete_metadata && !superseded_local_anchor
                     && !superseded_ceiling && !superseded_usage)
@@ -11528,7 +11625,7 @@ impl LocalObjectStore {
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
-            self.raw_checkpoint_locations(&self.history)?,
+            self.raw_checkpoint_locations(&self.history.read().unwrap())?,
         )?;
         // A repack may move a tiny survivor set, not just copy one tiny
         // fragment of a largely live member. Include receipts and histories.
@@ -11771,8 +11868,8 @@ impl LocalObjectStore {
         retired_keys.extend(omitted_keys);
         let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
         debug_assert_eq!(removed, completed.len());
-        self.history = projected;
-        self.retired_raw_births = retained_retirements;
+        *self.history.write().unwrap() = projected;
+        *self.retired_raw_births.write().unwrap() = retained_retirements;
         self.raw_mirror_omissions = mirror_omissions;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
@@ -11841,8 +11938,8 @@ impl LocalObjectStore {
             }
         })?;
         if end != self.current_offset
-            || history != self.history
-            || retired != self.retired_raw_births
+            || history != *self.history.read().unwrap()
+            || retired != *self.retired_raw_births.read().unwrap()
             || omissions != self.raw_mirror_omissions
             || intent_shadow != self.raw_intent_shadow
             || sequence != self.next_sequence
@@ -11914,7 +12011,7 @@ impl LocalObjectStore {
             let birth = self.raw_receipt_selection.and_then(|choice| choice.receipt())
                 .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt is absent" })?;
             let location = self.index_location(&crate::pool::canonical_root_receipt_key())
-                .filter(|location| location.sequence == birth.sequence && !self.retired_raw_births.contains(&birth.sequence))
+                .filter(|location| location.sequence == birth.sequence && !self.retired_raw_births.read().unwrap().contains(&birth.sequence))
                 .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt birth is not live" })?;
             let frame = self.read_indexed_raw_frame_once(location)?;
             Self::verify_selected_raw_receipt_birth(frame.header, &frame.payload, birth)?;
@@ -11939,6 +12036,23 @@ impl LocalObjectStore {
         Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
     }
 
+    /// The immediate parent of the *selected* receipt, not any matching
+    /// digest in the member's inventory. Used only by the joined rebuild.
+    pub(crate) fn read_live_canonical_parent_root(&self, wire: &[u8]) -> Result<Vec<u8>> {
+        let invalid = || StoreError::InvalidOptions { reason: "joined member lacks the exact canonical parent payload" };
+        let selected = self.raw_receipt_selection.and_then(|choice| choice.receipt()).ok_or_else(invalid)?;
+        let (_, record, birth) = self.raw_receipt_at_birth(selected.sequence)?;
+        if birth != selected { return Err(invalid()); }
+        let parent = record.header.raw_receipt_parent.filter(|&parent| parent != 0).ok_or_else(invalid)?;
+        let (receipt, record, _) = self.raw_receipt_at_birth(parent)?;
+        if record.payload != wire { return Err(invalid()); }
+        let key = crate::pool::Pool::canonical_root_key();
+        let current = self.location_of(key).ok_or_else(invalid)?;
+        let root = self.raw_selected_root_location(key, current, receipt).ok_or_else(invalid)?;
+        let frame = self.read_indexed_raw_frame_once(root)?;
+        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+    }
+
     fn raw_selected_root_location(
         &self, key: ObjectKey, current: ObjectLocation, receipt: ObjectLocation,
     ) -> Option<ObjectLocation> {
@@ -11954,7 +12068,7 @@ impl LocalObjectStore {
         } else {
             return None;
         };
-        (!self.retired_raw_births.contains(&root.sequence)).then_some(root)
+        (!self.retired_raw_births.read().unwrap().contains(&root.sequence)).then_some(root)
     }
 
     pub(crate) fn fence_raw_checkpoint_predecessor(&mut self) {
@@ -11995,7 +12109,7 @@ impl LocalObjectStore {
                             return true;
                         }
                         let row = dead_object_reclaim_entry_state_key(id);
-                        if self.history.get(&row).is_some_and(|versions| {
+                        if self.history.read().unwrap().get(&row).is_some_and(|versions| {
                             versions.iter().any(|location| exact.contains(location))
                         }) || self
                             .snapshot_extent_pin_set
@@ -12735,9 +12849,8 @@ impl LocalObjectStore {
             // A pre-exact queue row identifies only a logical key. Preserve
             // all of its put history rather than guessing one generation.
             let logical_key = ObjectKey::from_bytes(object_id.0);
-            let Some(locations) = self
-                .history
-                .get(&logical_key)
+            let history = self.history.read().unwrap();
+            let Some(locations) = history.get(&logical_key)
                 .filter(|locations| !locations.is_empty())
             else {
                 return Err(StoreError::InvalidDeadObjectReceipt {
@@ -12931,7 +13044,7 @@ impl LocalObjectStore {
             .map_err(|source| io_error("block_device_compact_sync_all", &self.root, source))?;
 
         self.replace_index(compacted_index);
-        self.history = compacted_history;
+        *self.history.write().unwrap() = compacted_history;
         self.receipt_bound_physical_lifetimes = compacted_lifetimes;
         self.checksums.retain(|key, _| self.index.read().unwrap().contains_key(key));
         self.reclaim_queue.clear();
@@ -13443,7 +13556,7 @@ impl LocalObjectStore {
         write_index_checkpoint(
             &self.segments_dir,
             &self.index.read().unwrap(),
-            &self.history,
+            &self.history.read().unwrap(),
             completed_segment_id,
         )?;
         write_spacemap_checkpoint(&self.segments_dir, &self.free_map, true)?;
@@ -13743,7 +13856,7 @@ impl LocalObjectStore {
         {
             return Err(invalid());
         }
-        for record in self.history.values().flatten() {
+        for record in self.history.read().unwrap().values().flatten() {
             let end = record.record_offset.checked_add(Self::checked_record_total_len_u64(record.payload_len))
                 .filter(|&end| end <= limit).ok_or_else(invalid)?;
             if record.record_offset < range.end && range.start < end {
@@ -13814,7 +13927,7 @@ impl LocalObjectStore {
         let births = [expected.root_birth, expected.receipt_birth];
         let payloads = [expected.root, receipt];
         let mut pair = [None; 2];
-        for &row in self.history.values().flatten() {
+        for &row in self.history.read().unwrap().values().flatten() {
             let len = Self::checked_record_total_len_u64(row.payload_len);
             let end = row.record_offset.checked_add(len).filter(|&end| end <= limit).ok_or_else(invalid)?;
             if row.record_offset >= landing.end || end <= landing.start { continue; }
@@ -13823,7 +13936,7 @@ impl LocalObjectStore {
                 else { return Err(invalid()); };
             if pair[slot].is_some() || row.key != keys[slot] || row.sequence != births[slot]
                 || len > align || row.payload_len != payloads[slot].len() as u64
-                || self.retired_raw_births.contains(&row.sequence)
+                || self.retired_raw_births.read().unwrap().contains(&row.sequence)
             {
                 return Err(invalid());
             }
@@ -13884,7 +13997,7 @@ impl LocalObjectStore {
     #[doc(hidden)]
     pub fn ingest_inventory_bytes_for_test(&self, added_rows: usize) -> Result<u64> {
         let layout = raw_inventory::Layout::for_member(self.capacity_bytes());
-        let len = layout.encoded_len(&self.history, &self.raw_mirror_omissions)
+        let len = layout.encoded_len(&self.history.read().unwrap(), &self.raw_mirror_omissions)
             .and_then(|bytes| bytes.checked_add(added_rows.checked_mul(layout.row_bytes())?))
             .and_then(|bytes| bytes.checked_add(raw_inventory::HOLD_BYTES))
             .ok_or(StoreError::NoSpace)?;
@@ -13909,7 +14022,7 @@ impl LocalObjectStore {
             return Err(StoreError::NoSpace);
         }
         let parent = self.raw_receipt_selection.and_then(|selection| selection.receipt()).ok_or(StoreError::NoSpace)?;
-        let mut history = self.history.clone();
+        let mut history = self.history.read().unwrap().clone();
         let mut index = self.index.read().unwrap().clone();
         let keys = [crate::pool::Pool::canonical_root_key(), crate::pool::canonical_root_receipt_key()];
         let frames = [expected.root, wire].into_iter().enumerate().map(|(i, payload)| {
@@ -13927,7 +14040,7 @@ impl LocalObjectStore {
         }).collect::<Vec<_>>();
         let after = expected.receipt_birth.checked_add(1).ok_or(StoreError::NoSpace)?;
         let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index, &history,
-            &self.retired_raw_births, after, &self.raw_mirror_omissions)?.ok_or(StoreError::NoSpace)?;
+            &self.retired_raw_births.read().unwrap(), after, &self.raw_mirror_omissions)?.ok_or(StoreError::NoSpace)?;
         let transition = active.checkpoint_transition(expected.metadata.start, expected.window.clone(), payload, limit)?;
         if !transition.next.matches_checkpoint_geometry(&expected.metadata, &expected.window) {
             return Err(StoreError::NoSpace);
@@ -13957,7 +14070,7 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions { reason: "fixture requires an unheld raw checkpoint" });
         }
         let limit = self.capacity_bytes();
-        let mut occupied = self.raw_checkpoint_locations(&self.history)?;
+        let mut occupied = self.raw_checkpoint_locations(&self.history.read().unwrap())?;
         occupied.push(hold.clone());
         if let Some(landing) = landing {
             self.check_ingest_workspace_exclusion(&landing)?;
@@ -13965,8 +14078,8 @@ impl LocalObjectStore {
         }
         let staging = active.checkpoint_staging_gaps(self.current_offset, limit, occupied.clone())?;
         let mut payload = raw_inventory::encode(
-            raw_inventory::Layout::for_member(limit), &self.index.read().unwrap(), &self.history,
-            &self.retired_raw_births, self.next_sequence, &self.raw_mirror_omissions,
+            raw_inventory::Layout::for_member(limit), &self.index.read().unwrap(), &self.history.read().unwrap(),
+            &self.retired_raw_births.read().unwrap(), self.next_sequence, &self.raw_mirror_omissions,
         )?.ok_or(StoreError::NoSpace)?;
         raw_inventory::append_hold(&mut payload, hold)?;
         let (descriptor, window) = raw_span::Active::plan_direct_checkpoint(limit, payload.len() as u64, &staging, occupied)
@@ -13994,17 +14107,17 @@ impl LocalObjectStore {
         let frame = Self::checked_record_total_len_u64(from.payload_len).next_multiple_of(raw_span::ALIGN);
         let limit = self.capacity_bytes();
         let gaps = active.checkpoint_staging_gaps(self.current_offset, limit,
-            self.raw_checkpoint_locations(&self.history).unwrap()).unwrap();
+            self.raw_checkpoint_locations(&self.history.read().unwrap()).unwrap()).unwrap();
         let gap = gaps.last().unwrap();
         let at = gap.end - frame;
         let to = ObjectLocation { record_offset: at, payload_offset: at + RECORD_HEADER_LEN_U64, ..from };
-        let mut projected = self.history.clone();
+        let mut projected = self.history.read().unwrap().clone();
         let versions = projected.get_mut(&root).unwrap();
         assert_eq!(versions.last(), Some(&from));
         *versions.last_mut().unwrap() = to;
         let mut index = self.index.read().unwrap().clone();
         assert_eq!(index.insert(root, to), Some(from));
-        let retained_retirements = self.retired_raw_births.clone();
+        let retained_retirements = self.retired_raw_births.read().unwrap().clone();
         let mirror_omissions = self.raw_mirror_omissions.clone();
         let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index,
             &projected, &retained_retirements, self.next_sequence, &mirror_omissions).unwrap().unwrap();
@@ -14047,7 +14160,7 @@ impl LocalObjectStore {
         let limits = self.capacity_bytes();
         let active = self.raw_span.unwrap();
         let gaps = active.checkpoint_staging_gaps(self.current_offset, limits,
-            self.raw_checkpoint_locations(&self.history)?)?;
+            self.raw_checkpoint_locations(&self.history.read().unwrap())?)?;
         let gap = raw_span::largest_gap(&gaps).ok_or(StoreError::NoSpace)?;
         let align = raw_span::ALIGN;
         let split = (gap.start + (gap.end - gap.start) / 2) / align * align;
@@ -14058,13 +14171,13 @@ impl LocalObjectStore {
         if [root, receipt].iter().any(|bytes| Self::checked_record_total_len_u64(bytes.len() as u64) > align) {
             return Err(StoreError::NoSpace);
         }
-        let mut history = self.history.clone();
+        let mut history = self.history.read().unwrap().clone();
         let mut index = self.index.read().unwrap().clone();
-        let retired = &self.retired_raw_births;
+        let retired = self.retired_raw_births.read().unwrap();
         let omissions = &self.raw_mirror_omissions;
         let encode = |index: &StoreIndex, history: &StoreHistory, next| {
             raw_inventory::encode(raw_inventory::Layout::for_member(limits), index, history,
-                retired, next, omissions)?.ok_or(StoreError::NoSpace)
+                &retired, next, omissions)?.ok_or(StoreError::NoSpace)
         };
         let mut i0 = encode(&index, &history, self.next_sequence)?;
         raw_inventory::append_hold(&mut i0, hold.clone())?;
@@ -14093,6 +14206,7 @@ impl LocalObjectStore {
             (loc, header, payload)
         });
         let i1 = encode(&index, &history, after)?;
+        drop(retired);
         let i1_bytes = i1.len().checked_add(raw_inventory::HOLD_BYTES).ok_or(StoreError::NoSpace)?;
         let descriptor = raw_span::Active::checkpoint_metadata_start(&(landing_end..parent_descriptor), i1_bytes as u64)
             .ok_or(StoreError::NoSpace)?;
@@ -17543,12 +17657,12 @@ mod block_device_open_tests {
         let guard = guarded_member_header::guard_range(capacity).unwrap();
         let layout = raw_inventory::Layout::for_member(guard.start);
         let inventory = |history| raw_inventory::encode(
-            layout, &writer.index.read().unwrap(), history, &writer.retired_raw_births,
+            layout, &writer.index.read().unwrap(), history, &writer.retired_raw_births.read().unwrap(),
             writer.next_sequence, &writer.raw_mirror_omissions,
         ).unwrap().unwrap();
-        let payload = inventory(&writer.history);
+        let payload = inventory(&writer.history.read().unwrap());
         let next_sequence = writer.next_sequence;
-        let mut bad_history = writer.history.clone();
+        let mut bad_history = writer.history.read().unwrap().clone();
         // Change only a historical (selector-owned) location. The encoded
         // inventory is valid and checksummed, but the row crosses the guard.
         let row = bad_history.get_mut(&receipt).unwrap().last_mut().unwrap();
@@ -17557,7 +17671,7 @@ mod block_device_open_tests {
         let mut bad_index = writer.index.read().unwrap().clone();
         bad_index.remove(&receipt);
         let bad_payload = raw_inventory::encode(
-            layout, &bad_index, &bad_history, &writer.retired_raw_births, next_sequence,
+            layout, &bad_index, &bad_history, &writer.retired_raw_births.read().unwrap(), next_sequence,
             &writer.raw_mirror_omissions,
         ).unwrap().unwrap();
         drop(writer);
@@ -18056,7 +18170,7 @@ mod block_device_open_tests {
         assert_ne!(active.epoch(), 0);
         let floor = writer.next_sequence;
         let limit = writer.capacity_bytes();
-        let held = writer.raw_checkpoint_locations(&writer.history).unwrap();
+        let held = writer.raw_checkpoint_locations(&writer.history.read().unwrap()).unwrap();
         let staging = raw_span::largest_gap(&active.checkpoint_staging_gaps(
             writer.current_offset, limit, held,
         ).unwrap()).unwrap();
@@ -18109,12 +18223,12 @@ mod block_device_open_tests {
             drop(before_selection);
 
             let mut index = writer.index.read().unwrap().clone();
-            let mut history = writer.history.clone();
+            let mut history = writer.history.read().unwrap().clone();
             index.insert(b.key, b);
             history.insert(b.key, vec![b]);
             let inventory = raw_inventory::encode(
                 raw_inventory::Layout::for_member(limit),
-                &index, &history, &writer.retired_raw_births, floor + 2, &BTreeMap::new(),
+                &index, &history, &writer.retired_raw_births.read().unwrap(), floor + 2, &BTreeMap::new(),
             )
                 .unwrap().unwrap();
             let descriptor = raw_span::Active::checkpoint_metadata_start(&staging, inventory.len() as u64).unwrap();
@@ -18172,7 +18286,7 @@ mod block_device_open_tests {
         let store = pool.raw_primary_store_mut();
         let active = store.raw_span.unwrap();
         let limit = store.capacity_bytes();
-        let mut held = store.raw_checkpoint_locations(&store.history).unwrap();
+        let mut held = store.raw_checkpoint_locations(&store.history.read().unwrap()).unwrap();
         let staging = raw_span::largest_gap(&active.checkpoint_staging_gaps(
             store.current_offset, limit, held.clone(),
         ).unwrap()).unwrap();
@@ -18181,8 +18295,8 @@ mod block_device_open_tests {
         assert!(body_start >= staging.start);
         let inventory = raw_inventory::encode(
             raw_inventory::Layout::for_member(limit),
-            &store.index.read().unwrap(), &store.history,
-            &store.retired_raw_births, store.next_sequence, &BTreeMap::new(),
+            &store.index.read().unwrap(), &store.history.read().unwrap(),
+            &store.retired_raw_births.read().unwrap(), store.next_sequence, &BTreeMap::new(),
         ).unwrap().unwrap();
         assert!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64).unwrap()
             <= staging.end - descriptor);
@@ -18421,7 +18535,7 @@ mod block_device_open_tests {
         drop(writer);
         let mut recovered = reopen();
         assert_eq!(recovered.index_location(&key).unwrap(), chosen);
-        assert_eq!(recovered.history[&key], [chosen, staged]);
+        assert_eq!(recovered.history.read().unwrap()[&key], [chosen, staged]);
         assert_eq!(recovered.get_at_location(staged).unwrap(), newer);
         assert_eq!(recovered.receipt_evidence_locations(key).unwrap(), [chosen]);
         assert_eq!(recovered.get(key).unwrap().as_deref(), Some(&b"selected"[..]));
@@ -18437,7 +18551,7 @@ mod block_device_open_tests {
         drop(recovered);
         let mut recovered = reopen();
         assert_eq!(recovered.index_location(&key).unwrap(), chosen);
-        assert_eq!(recovered.history[&key], [chosen, staged]);
+        assert_eq!(recovered.history.read().unwrap()[&key], [chosen, staged]);
         recovered.put_pool_internal(key, b"successor").unwrap();
         let successor = recovered.index_location(&key).unwrap();
         drop(recovered);
@@ -18714,6 +18828,41 @@ mod block_device_open_tests {
         assert_eq!(read_slots(&disk), (new.0, old.1));
         drop(writer);
         check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+    }
+
+    #[test]
+    fn raw_history_prefix_keeps_ordinary_births_after_later_appends() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, block_options(raw_span::TARGET), id,
+        ).unwrap();
+        let key = ObjectKey::from_name(b"retained predecessor chunk");
+        let receipt = crate::pool::placement_receipt_object_key(key);
+        store.put(key, b"predecessor").unwrap();
+        store.put_pool_internal(receipt, b"predecessor placement").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let source = store.raw_history_prefix().unwrap().unwrap();
+        store.put(key, b"successor").unwrap();
+        store.put_pool_internal(receipt, b"successor placement").unwrap();
+        let successor_only = ObjectKey::from_name(b"successor-only");
+        store.put(successor_only, b"not previously published").unwrap();
+        store.put_pool_internal(crate::pool::placement_receipt_object_key(successor_only), b"new").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let pinned = source.pin().unwrap();
+        assert_eq!(store.get(key).unwrap().as_deref(), Some(&b"successor"[..]));
+        let (body, copy) = pinned.ordinary_pair(key).unwrap();
+        assert_eq!(pinned.read(&body).unwrap().as_deref(), Some(&b"predecessor"[..]));
+        assert_eq!(pinned.read(&copy).unwrap().as_deref(), Some(&b"predecessor placement"[..]));
+        assert!(pinned.ordinary_pair(successor_only).is_none());
+        assert!(pinned.ordinary_pair(crate::pool::Pool::canonical_root_key()).is_none());
+        drop(pinned);
+        // The raw generation changes before checkpoint writes; the old
+        // prefix must not admit another read even when the addresses survive.
+        store.raw_read_generation.fetch_add(RawReadLease::PIN_MASK + 1, Ordering::AcqRel);
+        assert!(source.pin().is_none());
     }
 
     #[test]
@@ -19350,7 +19499,7 @@ mod block_device_open_tests {
         drop(owner);
         let mut owner = open().unwrap();
         assert_eq!(
-            owner.retired_raw_births,
+            *owner.retired_raw_births.read().unwrap(),
             BTreeSet::from([guard.sequence, old.sequence])
         );
         assert!(
@@ -19362,7 +19511,7 @@ mod block_device_open_tests {
         );
         drop(owner);
         let mut owner = open().unwrap();
-        assert_eq!(owner.retired_raw_births, BTreeSet::from([guard.sequence]));
+        assert_eq!(*owner.retired_raw_births.read().unwrap(), BTreeSet::from([guard.sequence]));
         assert!(owner
             .version_locations_of(collected)
             .iter()
@@ -19390,7 +19539,7 @@ mod block_device_open_tests {
         );
         drop(owner);
         let owner = open().unwrap();
-        assert!(owner.retired_raw_births.is_empty());
+        assert!(owner.retired_raw_births.read().unwrap().is_empty());
         assert!(owner.version_locations_of(held).is_empty());
         assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
     }
@@ -19693,7 +19842,7 @@ mod block_device_open_tests {
         // the only remaining staging gap.
         owner.current_file.sync_data().unwrap();
         let old = owner.raw_span.unwrap();
-        let held = owner.raw_checkpoint_locations(&owner.history).unwrap();
+        let held = owner.raw_checkpoint_locations(&owner.history.read().unwrap()).unwrap();
         let gaps = old.checkpoint_staging_gaps(end, limit, held).unwrap();
         assert_eq!(gaps, [aligned_limit - 2 * raw_span::ALIGN..aligned_limit]);
         let plan = owner.plan_raw_checkpoint(&[], false, &[], &[], None, false)
@@ -19805,7 +19954,7 @@ mod block_device_open_tests {
             &writer.current_file, &member, log_frame, header, &log_payload,
         ).unwrap();
         let mut index = writer.index.read().unwrap().clone();
-        let mut history = writer.history.clone();
+        let mut history = writer.history.read().unwrap().clone();
         let frontier = writer.next_sequence + 1;
         let encode = |index: &StoreIndex, history: &StoreHistory| {
             raw_inventory::encode(raw_inventory::Layout::for_member(limit), index, history,
@@ -19938,8 +20087,8 @@ mod block_device_open_tests {
         let limit = writer.capacity_bytes();
         let hold = at + (12 << 20)..at + (40 << 20);
         let mut payload = raw_inventory::encode(
-            raw_inventory::Layout::for_member(limit), &writer.index.read().unwrap(), &writer.history,
-            &writer.retired_raw_births, writer.next_sequence, &writer.raw_mirror_omissions,
+            raw_inventory::Layout::for_member(limit), &writer.index.read().unwrap(), &writer.history.read().unwrap(),
+            &writer.retired_raw_births.read().unwrap(), writer.next_sequence, &writer.raw_mirror_omissions,
         ).unwrap().unwrap();
         raw_inventory::append_hold(&mut payload, hold.clone()).unwrap();
         assert!(raw_inventory_wire::Inventory::decode(&payload).is_err(), "legacy inventory decoder must refuse the fixture");
@@ -19967,7 +20116,7 @@ mod block_device_open_tests {
         let mut writer = open();
         let old = writer.raw_span.unwrap();
         assert_eq!(old.held_workspace(), Some(hold.clone()));
-        let locations = writer.raw_checkpoint_locations(&writer.history).unwrap();
+        let locations = writer.raw_checkpoint_locations(&writer.history.read().unwrap()).unwrap();
         // The same layout without the hold offers it as ordinary space.
         let unheld = raw_span::Active::checkpoint_window(limit, width, at + align, locations.clone()).unwrap();
         assert!(unheld.start <= hold.start && hold.end <= unheld.end);
@@ -20032,7 +20181,7 @@ mod block_device_open_tests {
         let gaps = span.checkpoint_staging_gaps(
             store.current_offset,
             store.capacity_bytes(),
-            store.raw_checkpoint_locations(&store.history).unwrap(),
+            store.raw_checkpoint_locations(&store.history.read().unwrap()).unwrap(),
         ).unwrap();
         let gap = raw_span::largest_gap(&gaps).expect("staging gap beyond the stop header");
         let workspace = gap.start..gap.start + raw_span::ALIGN;
@@ -20092,7 +20241,7 @@ mod block_device_open_tests {
         owner.sync_strict_pool_authority().unwrap();
         let active = owner.raw_span.unwrap();
         let capacity = owner.capacity_bytes();
-        let held = owner.raw_checkpoint_locations(&owner.history).unwrap();
+        let held = owner.raw_checkpoint_locations(&owner.history.read().unwrap()).unwrap();
         let staging = active.checkpoint_staging_gaps(owner.current_offset, capacity, held).unwrap();
         let widest = raw_span::largest_gap(&staging).unwrap();
         assert!(widest.contains(&old.record_offset));
@@ -20213,7 +20362,7 @@ mod block_device_open_tests {
         let selected = owner.plan_raw_checkpoint(&[fixed], true, &[], &retiring, None, false).unwrap().unwrap();
         let moved: BTreeMap<_, _> = selected.copies.iter().copied().collect();
         assert_eq!(moved.keys().copied().collect::<BTreeSet<_>>(), [left, right].into());
-        let staging = predecessor.checkpoint_staging_gaps(owner.current_offset, owner.capacity_bytes(), owner.raw_checkpoint_locations(&owner.history).unwrap()).unwrap();
+        let staging = predecessor.checkpoint_staging_gaps(owner.current_offset, owner.capacity_bytes(), owner.raw_checkpoint_locations(&owner.history.read().unwrap()).unwrap()).unwrap();
         let lane = |record: ObjectLocation| staging.iter().position(|span| span.contains(&record.record_offset)).unwrap();
         assert_ne!(lane(moved[&left]), lane(moved[&right]));
         let before = cold();
@@ -20456,7 +20605,7 @@ mod block_device_open_tests {
             .checkpoint_staging_gaps(
                 store.current_offset,
                 store.capacity_bytes(),
-                store.raw_checkpoint_locations(&store.history).unwrap(),
+                store.raw_checkpoint_locations(&store.history.read().unwrap()).unwrap(),
             )
             .unwrap();
         assert_eq!(staging, vec![limit - (508 << 10)..limit]);

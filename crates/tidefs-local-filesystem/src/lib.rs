@@ -1263,7 +1263,7 @@ struct MutationDelta {
     #[cfg(feature = "policy-observation")]
     old_obligation_ledger: Box<ObligationLedger>,
     old_dirty_pages: BTreeMap<InodeId, Vec<DirtyRange>>,
-    old_extent_allocator: ExtentAllocator,
+    old_extent_allocator: Arc<ExtentAllocator>,
     old_reclaim_queue: BPlusTreeReclaimQueue,
     old_deferred_rewrite_trims: Vec<(ObjectKey, ObjectKey)>,
     intent_log_seq_at_begin: u64,
@@ -2544,7 +2544,7 @@ pub struct FilesystemDatasetEngine {
     quorum_store: Option<QuorumObjectStore>,
     state: FileSystemState,
     allocator_policy: LocalStorageAllocatorPolicy,
-    extent_allocator: ExtentAllocator,
+    extent_allocator: Arc<ExtentAllocator>,
     root_authentication_key: RootAuthenticationKey,
     encryption_key: Option<StoreEncryptionKey>,
     dedup_index: RefCell<DedupIndex>,
@@ -2646,7 +2646,7 @@ pub struct FilesystemDatasetEngine {
     dirty_page_tracker: RefCell<DirtyPageTracker>,
     page_reclaim_stats: RefCell<page_cache::reclaim::ReclaimStats>,
     writeback_range_tracker: Arc<Mutex<crate::dirty_page_tracker::DirtyPageTracker>>,
-    lock_tracker: RefCell<LockTracker>,
+    lock_tracker: Arc<Mutex<LockTracker>>,
     /// Runtime dataset mount/session identifier for local advisory-lock
     /// scoping. Normal mounted operation receives a committed non-zero value.
     dataset_mount_id: u64,
@@ -3429,6 +3429,7 @@ pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
+    missing_member_reads: Arc<RwLock<Option<Arc<vfs_engine_impl::MountedMissingMemberReads>>>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -3479,6 +3480,7 @@ impl SharedPoolDatasetOwner {
         Self {
             worker_budget: owner.worker_budget.clone(),
             published_dataset_space,
+            missing_member_reads: Arc::default(),
             read_wake: owner.store.mounted_read_wake(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
@@ -4715,6 +4717,7 @@ impl SharedPoolDatasetOwner {
             owner: Arc::clone(&self.owner),
             read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
+            missing_member_reads: Arc::clone(&self.missing_member_reads),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
@@ -6777,7 +6780,7 @@ impl PoolDatasetOwner {
     /// process, or `None` if the range is free.
     #[must_use]
     pub fn getlk(&self, inode: InodeId, requested: LockRange) -> Option<LockConflict> {
-        self.filesystem.lock_tracker.borrow().query_conflict(
+        self.filesystem.lock_tracker.lock().unwrap().query_conflict(
             self.filesystem.dataset_mount_id,
             inode.get(),
             requested,
@@ -6795,7 +6798,7 @@ impl PoolDatasetOwner {
         }
         self.filesystem
             .lock_tracker
-            .borrow_mut()
+            .lock().unwrap()
             .acquire(self.filesystem.dataset_mount_id, inode.get(), requested)
             .map_err(|conflict| FileSystemError::AdvisoryLockConflict { conflict })
     }
@@ -6806,7 +6809,7 @@ impl PoolDatasetOwner {
     pub fn release_locks_by_pid(&self, pid: u32) {
         self.filesystem
             .lock_tracker
-            .borrow_mut()
+            .lock().unwrap()
             .release_by_pid(self.filesystem.dataset_mount_id, pid);
     }
 
@@ -6814,14 +6817,14 @@ impl PoolDatasetOwner {
     pub fn release_all_locks_for_mount(&self) -> usize {
         self.filesystem
             .lock_tracker
-            .borrow_mut()
+            .lock().unwrap()
             .release_all_for_mount(self.filesystem.dataset_mount_id)
     }
 
     /// Get the number of inodes with active locks.
     #[must_use]
     pub fn lock_inode_count(&self) -> usize {
-        self.filesystem.lock_tracker.borrow().inode_count()
+        self.filesystem.lock_tracker.lock().unwrap().inode_count()
     }
 
     /// Wait for a byte-range lock to become available (`F_SETLKW`).
@@ -6845,7 +6848,7 @@ impl PoolDatasetOwner {
                 self.ensure_mounted_fence("wait for mounted advisory lock")?;
             }
             let result = {
-                let mut tracker = self.filesystem.lock_tracker.borrow_mut();
+                let mut tracker = self.filesystem.lock_tracker.lock().unwrap();
                 tracker.acquire(self.filesystem.dataset_mount_id, inode.get(), requested)
             };
             match result {
@@ -8434,7 +8437,7 @@ impl PoolDatasetOwner {
             quorum_store: None,
             state,
             allocator_policy,
-            extent_allocator,
+            extent_allocator: Arc::new(extent_allocator),
             root_authentication_key,
             encryption_key: key_for_struct,
             dedup_index: RefCell::new(DedupIndex::new()),
@@ -8506,7 +8509,7 @@ impl PoolDatasetOwner {
             writeback_range_tracker: Arc::new(Mutex::new(
                 crate::dirty_page_tracker::DirtyPageTracker::new(),
             )),
-            lock_tracker: RefCell::new(LockTracker::new()),
+            lock_tracker: Arc::new(Mutex::new(LockTracker::new())),
             dataset_mount_id,
             write_buffers: BTreeMap::new(),
             read_only_overwrites: BTreeMap::new(),
@@ -11351,8 +11354,7 @@ impl PoolDatasetOwner {
                     }
                 })?;
                 if len > 0 {
-                    let _ = self
-                        .extent_allocator
+                    let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                         .allocate_extent(inode_id.0, 0, len, None);
                     recorded = true;
                 }
@@ -11365,8 +11367,7 @@ impl PoolDatasetOwner {
                     let offset = content_chunk_start(manifest.chunk_size, chunk_ref.chunk_index)?;
                     let len = u64::from(chunk_ref.len);
                     if len > 0 {
-                        let _ = self
-                            .extent_allocator
+                        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                             .allocate_extent(inode_id.0, offset, len, None);
                         recorded = true;
                     }
@@ -12060,7 +12061,7 @@ impl PoolDatasetOwner {
             .authenticated_content_allocation_cache
             .invalidate();
         self.filesystem.state = restored;
-        self.filesystem.extent_allocator = allocator;
+        self.filesystem.extent_allocator = Arc::new(allocator);
         self.filesystem.dataset_capacity = restored_capacity;
         // Clear stale write buffers so queued overwrites do not corrupt the restored state.
         self.filesystem.write_buffers.clear();
@@ -13444,7 +13445,7 @@ impl PoolDatasetOwner {
         let blake3_hash = blake3::hash(&bytes);
         let result = self.replace_content(inode_id, record, bytes.to_vec())?;
         let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = self.filesystem.extent_allocator.finalize_data_extent(
+        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
             inode_id.0,
             0,
             content_len,
@@ -13556,7 +13557,7 @@ impl PoolDatasetOwner {
             let data_len = data.len() as u64;
             let blake3_hash = blake3::hash(&data);
             let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-            let _ = self.filesystem.extent_allocator.finalize_data_extent(
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
                 inode_id.0,
                 offset,
                 data_len,
@@ -15288,8 +15289,7 @@ impl PoolDatasetOwner {
         // PendingData must exist before a threshold-triggered foreground
         // writeback can finalize this accepted range. Allocating it after the
         // flush would replace the finalized extent with a new pending extent.
-        let _ = self
-            .extent_allocator
+        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
             .allocate_extent(inode_id.0, offset, bytes_len, None);
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
 
@@ -15535,12 +15535,11 @@ impl PoolDatasetOwner {
                 u64::try_from(bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
-            let _ = self
-                .extent_allocator
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                 .allocate_extent(inode_id.0, *offset, bytes_len, None);
             let blake3_hash = blake3::hash(bytes);
             let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-            let _ = self.filesystem.extent_allocator.finalize_data_extent(
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
                 inode_id.0,
                 *offset,
                 bytes_len,
@@ -16086,7 +16085,7 @@ impl PoolDatasetOwner {
     fn release_truncated_allocation(
         &mut self, inode_id: InodeId, size: u64, length: u64, data: u64, reserved: u64,
     ) -> Result<()> {
-        self.extent_allocator.free_extent(inode_id.0, size, length)
+        Arc::make_mut(&mut self.filesystem.extent_allocator).free_extent(inode_id.0, size, length)
             .map_err(|_| FileSystemError::CorruptState {
                 reason: "could not remove accounted truncated extents",
             })?;
@@ -16146,8 +16145,7 @@ impl PoolDatasetOwner {
 
         // Free logical extents in the extent allocator.
         let freed =
-            match self
-                .extent_allocator
+            match Arc::make_mut(&mut self.filesystem.extent_allocator)
                 .free_extent(inode_id.0, byte_offset, effective_length)
             {
                 Ok(()) => effective_length,
@@ -16382,8 +16380,7 @@ impl PoolDatasetOwner {
             if data_bytes != 0 && rewrite.is_none() {
                 self.record_reclaim_delta(inode_id, data_bytes);
             }
-            let _ = self
-                .extent_allocator
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                 .free_extent(inode_id.0, offset, length);
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
             self.filesystem.state.space_accounting
@@ -16753,10 +16750,9 @@ impl PoolDatasetOwner {
 
         let birth = self.filesystem.commit_group.current_commit_group().0;
         if replaces_data {
-            let _ = self
-                .extent_allocator
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                 .free_extent(inode_id.0, offset, length);
-            let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
+            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).allocate_unwritten_extent(
                 inode_id.0,
                 offset,
                 length,
@@ -16765,9 +16761,7 @@ impl PoolDatasetOwner {
             );
         } else {
             for (start, len) in reservation_ranges {
-                let _ = self
-                    .filesystem
-                    .extent_allocator
+                let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                     .allocate_unwritten_extent(inode_id.0, start, len, None, birth);
             }
         }
@@ -16900,8 +16894,7 @@ impl PoolDatasetOwner {
         self.record_reclaim_delta(inode_id, effective_length);
         // collapse_range is a shrinking operation: no capacity reservation needed.
         let result = self.replace_content(inode_id, record, new_content)?;
-        let _ = self
-            .extent_allocator
+        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
             .free_extent(inode_id.0, offset, effective_length);
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
         self.filesystem
@@ -17058,12 +17051,11 @@ impl PoolDatasetOwner {
             .space_accounting
             .track_physical_write(length);
         // Capacity reservation was committed inline before replace_content.
-        let _ = self
-            .extent_allocator
+        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
             .allocate_extent(inode_id.0, offset, length, None);
         // Finalize inserted extents with BLAKE3 hash of the new content.
         let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = self.filesystem.extent_allocator.finalize_data_extent(
+        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
             inode_id.0,
             offset,
             length,
@@ -18897,9 +18889,7 @@ impl PoolDatasetOwner {
                     .accumulate_delta(SpaceDelta::new_reservation(bytes));
                 let birth = self.filesystem.commit_group.current_commit_group().0;
                 for &(offset, length) in ranges {
-                    let _ = self
-                        .filesystem
-                        .extent_allocator
+                    let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
                         .allocate_unwritten_extent(inode_id.0, offset, length, None, birth);
                 }
                 self.filesystem.state.dirty_extent_maps.insert(inode_id);
@@ -20226,7 +20216,7 @@ impl PoolDatasetOwner {
                 self.arm_mutation_reopen_fence();
             } else if !self.mutation_requires_reopen() {
                 if let Some(undo) = attempt.replay_undo {
-                    undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+                    undo.restore(&mut self.filesystem.state, Arc::make_mut(&mut self.filesystem.extent_allocator));
                 }
                 self.invalidate_mounted_replay_cache(&attempt.replayed_data_inodes);
                 // Keep accepted work in the same group without signaling durability.
@@ -20365,7 +20355,7 @@ impl PoolDatasetOwner {
                 &mut self.filesystem.state,
                 self.store.pool_mut(),
                 &committed_root,
-                &mut self.filesystem.extent_allocator,
+                Arc::make_mut(&mut self.filesystem.extent_allocator),
             )?;
             intent_fold = fold;
             attempt.replay_undo = replay.undo;
@@ -20992,8 +20982,7 @@ impl PoolDatasetOwner {
             .state
             .last_extent_map_write_tx
             .remove(&inode_id);
-        self.filesystem
-            .extent_allocator
+        Arc::make_mut(&mut self.filesystem.extent_allocator)
             .remove_inode(inode_id.get());
         self.filesystem
             .state

@@ -482,6 +482,133 @@ Proof.
   destruct c; simpl; try discriminate. intro H.
   apply Nat.eqb_eq in H. auto.
 Qed.
+(* Pick a quote from the history of the retained survivor, not the current
+   index. The frontier is exclusive and is captured before a private writer
+   can publish successor frames. For ordinary data, the receipt follows its
+   payload. Namespace and manifest authentication provide an expected quote;
+   a frontier alone does not authenticate a root, record, or receipt. *)
+Definition in_predecessor_history frontier (q : Quote) : bool :=
+  (payload_birth q <? receipt_birth q) && (receipt_birth q <? frontier).
+
+Definition admit_historical c frontier expected observed frames_checked lease :=
+  in_predecessor_history frontier observed &&
+  admit (recover c) expected observed frames_checked lease.
+
+Theorem admitted_history_precedes_writer c frontier expected observed checked lease :
+  admit_historical c frontier expected observed checked lease = true ->
+  observed = expected /\ payload_birth observed < receipt_birth observed /\
+  receipt_birth observed < frontier /\ checked = true /\ lease = true.
+Proof.
+  unfold admit_historical, in_predecessor_history.
+  rewrite !andb_true_iff. intros [[Hp Hr] Ha].
+  apply Nat.ltb_lt in Hp. apply Nat.ltb_lt in Hr.
+  apply no_mixed_predecessor_admission in Ha as [_ [Heq [Hv Hl]]].
+  auto.
+Qed.
+
+Theorem writer_append_cannot_supply_a_predecessor_birth c frontier expected observed checked lease :
+  frontier <= receipt_birth observed ->
+  admit_historical c frontier expected observed checked lease = false.
+Proof.
+  intros Hlater. destruct (admit_historical c frontier expected observed checked lease) eqn:H; auto.
+  apply admitted_history_precedes_writer in H as [_ [_ [Hbound _]]]. lia.
+Qed.
+
+(* Close read admission before attempting a selector or a reclaim transition
+   that cannot preserve predecessor allocations. Already admitted readers
+   keep their leases; closing admission is not permission to reuse ranges. *)
+Theorem close_before_uncertain_selection frontier expected observed checked lease pins :
+  admit_historical SelectionUncertain frontier expected observed checked lease = false /\
+  can_reuse (recover SelectionUncertain) pins = false.
+Proof.
+  unfold admit_historical. simpl. now rewrite andb_false_r.
+Qed.
+
+(* The caller closes admission before waiting for raw leases. There are
+   two shared physical slots, not a drain request per object. A completion
+   step is an event: this does not put a wall-clock bound on device I/O. *)
+Definition acquire open pins : option nat :=
+  if open && (pins <? 2) then Some (S pins) else None.
+Definition complete pins := Nat.pred pins.
+
+Theorem no_replenishment_during_drain pins : acquire false pins = None.
+Proof. reflexivity. Qed.
+
+Theorem shared_admission_preserves_capacity open pins next :
+  acquire open pins = Some next -> next <= 2.
+Proof.
+  unfold acquire. destruct (open && (pins <? 2)) eqn:H; try discriminate.
+  apply andb_true_iff in H as [_ H]. apply Nat.ltb_lt in H.
+  inversion 1. lia.
+Qed.
+
+Theorem at_most_two_completions_drain_closed_admission pins :
+  pins <= 2 -> complete (complete pins) = 0.
+Proof.
+  intros H. destruct pins as [|[|[|pins]]]; simpl; auto; lia.
+Qed.
+
+Print Assumptions no_replenishment_during_drain.
+Print Assumptions shared_admission_preserves_capacity.
+Print Assumptions at_most_two_completions_drain_closed_admission.
+Print Assumptions admitted_history_precedes_writer.
+Print Assumptions writer_append_cannot_supply_a_predecessor_birth.
+Print Assumptions close_before_uncertain_selection.
+(* Read-only close does not acknowledge a storage write. It may release
+   session-local locks without entering the publisher, but its no-op FLUSH
+   must still have a live admission and an exact handle. External fencing
+   must remain on the ordinary path unless it is represented in the view. *)
+Definition readonly_close open local valid fenced :=
+  open && local && valid && negb fenced.
+
+Theorem readonly_close_needs_live_local_handle open local valid fenced :
+  readonly_close open local valid fenced = true ->
+  open = true /\ local = true /\ valid = true /\ fenced = false.
+Proof.
+  unfold readonly_close. rewrite !andb_true_iff.
+  intros [[[Ho Hl] Hv] Hf]. apply negb_true_iff in Hf. auto.
+Qed.
+Print Assumptions readonly_close_needs_live_local_handle.
+(* The writer may seal dependencies while this exact view is selected.
+   Canonical selection closes admission, even for an equivalent composition.
+   Only a strict observation, before any more mutation, can rearm it. A
+   changed selection needs a new authority rather than reopening the old one.
+   The observation itself and its media barriers are outside this model. *)
+Inductive Turn := Preparing (selected : nat) | Selecting | Verified (selected : nat) | Faulted.
+
+Definition may_serve turn captured :=
+  match turn with
+  | Preparing selected => Nat.eqb selected captured
+  | Selecting | Verified _ | Faulted => false
+  end.
+
+Definition rearm turn observed :=
+  match turn with
+  | Verified selected => if Nat.eqb selected observed then Preparing observed else Faulted
+  | _ => Faulted
+  end.
+
+Theorem no_reads_during_selection_or_fault captured :
+  may_serve Selecting captured = false /\ may_serve Faulted captured = false.
+Proof. auto. Qed.
+
+Theorem rearm_only_serves_verified_exact_root turn observed captured :
+  may_serve (rearm turn observed) captured = true ->
+  turn = Verified observed /\ captured = observed.
+Proof.
+  destruct turn; simpl; try discriminate.
+  destruct (selected =? observed) eqn:H; simpl; try discriminate.
+  apply Nat.eqb_eq in H. intros H2. apply Nat.eqb_eq in H2. subst. auto.
+Qed.
+
+Theorem verified_replacement_cannot_rearm_predecessor earlier later :
+  earlier <> later -> may_serve (rearm (Verified later) later) earlier = false.
+Proof.
+  intro H. simpl. rewrite Nat.eqb_refl. apply Nat.eqb_neq. auto.
+Qed.
+Print Assumptions no_reads_during_selection_or_fault.
+Print Assumptions rearm_only_serves_verified_exact_root.
+Print Assumptions verified_replacement_cannot_rearm_predecessor.
 End PredecessorPublicationView.
 
 (* A joined but unpublished roster is not the selected namespace view.
@@ -499,3 +626,34 @@ Proof.
   intros [[[[Hr Ho] Hs] Hf] Hm].
   apply negb_true_iff in Hf. apply negb_true_iff in Hm. auto.
 Qed.
+
+(* On the explicit cold missing-member retry, the survivor's selected wire
+   is already mounted. Repair targets cannot choose the mounted composition.
+   The mapping must prove both exact wires and physical parent/bytes; natural
+   numbers here represent equality of authenticated wire identities only. *)
+Module ColdFallbackRetry.
+Inductive Relation := Same | CandidateHasParent | CandidateHasChild | Unrelated.
+
+Definition recover bound stable bytes relation survivor : option nat :=
+  match bound, stable, bytes, relation with
+  | true, true, true, Same | true, true, true, CandidateHasParent
+  | true, true, true, CandidateHasChild => Some survivor
+  | _, _, _, _ => None
+  end.
+
+Theorem completed_retry_keeps_mounted_authority b s d r survivor selected :
+  recover b s d r survivor = Some selected -> selected = survivor.
+Proof. destruct b, s, d, r; simpl; congruence. Qed.
+
+Theorem unrelated_choice_never_authorizes_repair b s d survivor :
+  recover b s d Unrelated survivor = None.
+Proof. destruct b, s, d; reflexivity. Qed.
+
+Theorem repeat_after_candidate_repair b s d r survivor :
+  recover b s d r survivor = Some survivor ->
+  recover b s d Same survivor = Some survivor.
+Proof. destruct b, s, d, r; simpl; congruence. Qed.
+Print Assumptions completed_retry_keeps_mounted_authority.
+Print Assumptions unrelated_choice_never_authorizes_repair.
+Print Assumptions repeat_after_candidate_repair.
+End ColdFallbackRetry.
