@@ -1843,17 +1843,6 @@ replayable replies disabled until the whole cycle works on a real carrier.
 
 ## Mounted truncate and refill
 
-**Use the same preparation for exhausted successor windows.** The Store can
-already stage exact retirement from an exhausted checkpoint inventory, but
-the zero-length mounted write only asks it when the serial window is selected.
-Use zero real Data credit and existing checkpoint eligibility, not allocator
-epoch, for this request. A funded window has no extra preparation. When an
-exhausted window cannot be replaced, normal admission still refuses the write;
-settling an already acknowledged truncate does not approve any new bytes.
-Do not change the retirement nomination, detached read pins, or the inventory
-transition. Check a refill after a nonzero inventory generation, a refused
-successor, and both whole-copy owner-loss gates without adding application syncs.
-
 Keep ordinary FUSE writes on the existing authenticated Pool root selector.
 The protected-ingest fixtures above do not give mounted admission a range
 or enable early replies. In the pinned 256 MiB mixed-tree run on

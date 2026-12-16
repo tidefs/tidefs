@@ -48905,13 +48905,27 @@ planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
-**Taken — session three, exhausted successor window before replacement.**
-Extend the existing zero-length singleton file-write preparation to selected
-raw inventories, not just the serial predecessor. Keep the existing batch,
-root verification, fresh admission, recovery reserve and selector barriers.
-This does not take the idle scheduler or manifest encoding. Compare the
-unchanged pinned Strict and Writeback copies on VM 104. Reject a first-copy
-regression or a refill that does not recover the exact synced tree.
+**Not shipped — prepare writes on exhausted successor windows.** The private
+`7d5f57c2ca` build asked for the existing verified retirement path on a
+zero-length file when the selected raw window had no ordinary Data credit,
+regardless of allocator epoch. The [unchanged pinned gate](../validation/fuse-full-copy-reuse/README.md#pinned-generic077-with-a-mixed-file-tree)
+on VM 104 still failed both profiles:
+
+| Profile | First copy (bytes / complete files) | Second copy (bytes / complete files) | Shorter paths after second copy |
+| --- | ---: | ---: | ---: |
+| Strict | 244,662,594 / 184 | 217,797,340 / 181 | 25 |
+| Writeback | 246,642,727 / 183 | 221,527,259 / 183 | 27 |
+
+Both recovered all 231 synced paths with exact bytes and metadata on a fresh
+read-only loop import after owner kill. Both started below the reference
+first-copy lengths. The earlier unmodified build accepted 243,807,017 bytes
+on the first copy in both profiles, then 187,506,478 Strict and 178,477,489
+Writeback; these are separate runs, not a paired performance comparison.
+The allocator epoch was a useful eligibility check to isolate, but lifting
+it does not fund the full sequence. Keep the existing reserve and selectors;
+first-copy capacity and sustained refill stay open. Strict and Writeback log
+SHA-256: `bd533235e71b71ce66f3470506f5a9e89a563b478bad3a8230f38947d75c361c`
+and `45f274d694a139077d46fa733f9f08d9565ed053c358fae9d2a102c7c319a476`.
 
 **Mounted `generic/077` — check new bytes on the second copy.**
 The pinned test output alone does not establish sustained reuse: it does
