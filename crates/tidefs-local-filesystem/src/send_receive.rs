@@ -3792,6 +3792,128 @@ mod tests {
         );
     }
 
+    // Build a stream fixture without enabling grouped-map writes in any
+    // mounted carrier. The send/receive APIs still consume real Pool media.
+    fn group_transferred_extent_maps(
+        export: &mut ChangedRecordExport,
+        key: RootAuthenticationKey,
+    ) -> (ObjectKey, Vec<u8>) {
+        use crate::transaction_extent_map::{encode_group, object_key};
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let current = RootIdentity::from_summary(&export.current_root);
+        let mut current_page = None;
+        for stream_root in &mut export.roots {
+            let identity = RootIdentity::from_summary(&stream_root.source_root);
+            let mut root = root_commit_from_summary(&stream_root.source_root);
+            let manifest_key = keyspace.transaction_manifest(root.transaction_id);
+            let superblock = changed_record_payload_for_fixture(
+                stream_root, keyspace.transaction_superblock(root.transaction_id),
+            );
+            let mut manifest = decode_transaction_manifest(&changed_record_payload_for_fixture(
+                stream_root, manifest_key,
+            )).unwrap();
+            let extent_role = TransactionManifestObjectRole::TransactionExtentMap;
+            let old_keys: Vec<_> = manifest.entries.iter().filter(|e| e.role == extent_role)
+                .map(|e| e.object_key).collect();
+            let records: Vec<_> = old_keys.iter()
+                .map(|&key| changed_record_payload_for_fixture(stream_root, key)).collect();
+            assert_eq!(records.len(), 2);
+            let bytes = encode_group(&[&records[0], &records[1]]).unwrap();
+            let page_key = object_key(keyspace, &bytes);
+            let start = manifest.entries.iter().position(|row| row.role == extent_role).unwrap();
+            manifest.entries.retain(|row| row.role != extent_role);
+            manifest.entries.insert(start, TransactionManifestEntry {
+                role: extent_role, object_key: page_key, checksum: checksum64(&bytes),
+            });
+            let transcript = encode_transaction_manifest(&manifest);
+            root.manifest_checksum = checksum64(&transcript);
+            root.manifest_entry_count = manifest.entries.len() as u64;
+            root.root_authentication = Some(root_authentication_record_for_bytes(
+                &superblock, Some(&transcript),
+            ));
+            stream_root.source_root = sign_root_commit(&root, key).unwrap().summary();
+            if identity == current {
+                export.current_root = stream_root.source_root.clone();
+                current_page = Some((page_key, bytes.clone()));
+            }
+            if export.from_root.as_ref().is_some_and(|base| RootIdentity::from_summary(base) == identity) {
+                export.from_root = Some(stream_root.source_root.clone());
+            }
+            stream_root.records.retain(|record| !old_keys.contains(&record.object_key));
+            let marker = stream_root.records.iter_mut().find(|r| r.object_key == manifest_key).unwrap();
+            marker.payload = transcript;
+            marker.checksum = root.manifest_checksum;
+            stream_root.records.push(ChangedObjectRecord {
+                role: ChangedRecordObjectRole::TransactionExtentMap,
+                object_key: page_key, checksum: checksum64(&bytes), payload: bytes,
+            });
+        }
+        export.total_records = export.roots.iter().map(|root| root.records.len() as u64).sum();
+        export.payload_bytes = export.roots.iter().flat_map(|root| &root.records)
+            .map(|record| record.payload.len() as u64).sum();
+        current_page.unwrap()
+    }
+
+    fn changed_record_payload_for_fixture(root: &ChangedRecordRoot, key: ObjectKey) -> Vec<u8> {
+        root.records.iter().find(|record| record.object_key == key).unwrap().payload.clone()
+    }
+
+    #[test]
+    fn full_and_incremental_receive_keep_exact_grouped_extent_pages() {
+        let source_root = tempfile::tempdir().unwrap();
+        let target_root = tempfile::tempdir().unwrap();
+        let target = target_root.path().join("received");
+        let options = StoreOptions::test_fast();
+        let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
+        let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
+        let mut source = LocalFileSystem::open_with_root_authentication_key(
+            source_root.path(), options.clone(), source_key,
+        ).unwrap();
+        source.create_file("/left", 0o600).unwrap();
+        source.create_file("/right", 0o600).unwrap();
+        source.write_file("/left", 0, &[1; 4096]).unwrap();
+        source.write_file("/right", 0, &[2; 4096]).unwrap();
+        source.sync_all().unwrap();
+        let base = source.create_snapshot("base").unwrap().source_root;
+        let mut full = source.export_changed_records().unwrap();
+        let before = group_transferred_extent_maps(&mut full, source_key);
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &target, options.clone(), &full, target_key, [0;16], [0;16], None,
+        ).unwrap();
+        let verify = |first, page: &(ObjectKey, Vec<u8>)| {
+            let mut received = LocalFileSystem::open_with_root_authentication_key(
+                &target, options.clone(), target_key,
+            ).unwrap();
+            assert_eq!(received.read_file("/left").unwrap(), &[first; 4096]);
+            assert_eq!(received.read_file("/right").unwrap(), &[2; 4096]);
+            let selected = received.export_changed_records().unwrap();
+            let records = &selected.roots.iter().find(|root|
+                RootIdentity::from_summary(&root.source_root) == RootIdentity::from_summary(&selected.current_root)
+            ).unwrap().records;
+            let maps: Vec<_> = records.iter().filter(|r| r.role == ChangedRecordObjectRole::TransactionExtentMap)
+                .map(|r| (r.object_key, r.payload.as_slice())).collect();
+            assert_eq!(maps, [(page.0, page.1.as_slice())]);
+        };
+        verify(1, &before);
+
+        source.write_file("/left", 0, &[3; 4096]).unwrap();
+        source.sync_all().unwrap();
+        let mut delta = source.export_incremental_changed_records(&base).unwrap();
+        let after = group_transferred_extent_maps(&mut delta, source_key);
+        assert_ne!(before, after);
+        let mut damaged = delta.clone();
+        damaged.roots.iter_mut().flat_map(|root| &mut root.records)
+            .find(|record| record.object_key == after.0).unwrap().payload.pop();
+        assert!(LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target, options.clone(), &damaged, target_key, [0;16], [0;16], None, None,
+        ).is_err());
+        verify(1, &before);
+        LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target, options.clone(), &delta, target_key, [0;16], [0;16], None, None,
+        ).unwrap();
+        verify(3, &after);
+    }
+
     #[test]
     fn full_and_incremental_receive_preserve_paged_extent_maps_and_grants() {
         let source_root = tempfile::tempdir().unwrap();
