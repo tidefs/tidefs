@@ -63816,8 +63816,26 @@ digest identity and SIMD leaf equivalence; they do not prove Linux I/O
 or the digest code. Block run log and mounted console archive SHA-256:
 `8e38d9668f9add0103fde399b3a2643d3d1e75b24185d804da374d86c8908701`,
 `fa6618c6ed857f3bfa674025ce13bf7334732969a66607c8096ec417bd6f1925`.
-The updated same-kernel zvol bracket is separate; the required parity
-is not established by this stock-versus-fixed comparison.
+The same Ubuntu Linux 7.0.0-44 bracket described above then repeated with
+this implementation on the same compatibility overlay and OpenZFS build.
+All timed boots checked the same bytes and left their members unchanged.
+
+| Request / arm | IOPS by trial | p95 µs by trial | Median IOPS / p95 µs | Spread IOPS / p95 |
+| --- | --- | --- | ---: | ---: |
+| 4 KiB TideFS | 10946 / 10888 / 11075 | 124.4 / 131.0 / 134.3 | 10946 / 131.0 | 1.71% / 7.50% |
+| 4 KiB zvol | 22275 / 23948 / 22562 | 74.2 / 66.6 / 73.1 | 22562 / 73.1 | 7.41% / 10.41% |
+| 128 KiB TideFS | 5108 / 5153 / 5218 | 241.1 / 242.5 / 236.7 | 5153 / 241.1 | 2.14% / 2.43% |
+| 128 KiB zvol | 3981 / 4016 / 4046 | 339.4 / 336.3 / 321.4 | 4016 / 336.3 | 1.62% / 5.36% |
+
+128 KiB beat both reference medians, but zvol p95 spread was above the
+5% limit. At 4 KiB, TideFS reached 48.5% of reference throughput and
+179.3% of reference p95. The gate remains open. A 4 KiB request still
+reads and checks an entire 64 KiB backing in this trace; the next useful
+change should remove that amplification rather than tuning the SIMD leaf.
+Comparison module, log and console archive SHA-256:
+`1b095cd5e5436675f63c34cd56a052691edb0985bcdd311b2f8c9cdb7bb42364`,
+`b10a9c5250a6b98d17c9c348e1d6b610a212e050bff7f9e33b5d701bd5719ea1`,
+`d0e1a84942e707c436da5852ce8f6a323fd9800198cbacc2eccd059c54594023`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
