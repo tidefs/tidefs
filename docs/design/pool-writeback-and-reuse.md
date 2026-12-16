@@ -1571,6 +1571,34 @@ gap is still outside its measured noise, review the whole backing read
 unit or provider path rather than increasing the reference or workspace
 budget. This does not qualify reads from a working set larger than RAM.
 
+#### Detach a fragmented standalone block read as one verified range
+
+Keep the 64 KiB local volume writer. On pinned Linux, a narrower writer
+helped native 4 KiB reads but made ublk fall from 3,014 to 2,027 IOPS at
+128 KiB. The old ordinary ublk range plan left the read under the owner
+lock when three or more immutable objects backed a sparse layout. Later
+edits can produce that fragmentation without changing the writer or
+format.
+
+For the clean standalone singleton path, keep the current 16-span
+scatter limit and select each distinct object once. Pool owns exact
+published payload and receipt births, before opening one shared member
+pin for the plan. The stored length and digest still come from the
+verified map; repeated keys must agree on both. Retain the Pool byte
+budget and verify every full record and receipt. After a successful
+read, each slice's ordinal indexes the corresponding checked result.
+If any result refuses, publish no bytes and leave the existing strict
+retry in charge. A verified hole alone becomes zeros. Do not duplicate
+verification in ublk or change mirrored selection or dirty overlay
+ordering. The contiguous one- and two-record cases remain direct.
+
+Check this on ordinary `block attach` with a 128 KiB fragmented range
+created by distinct durable writes, including a leaf boundary and
+holes. Compare with the guarded control; include an out-of-request
+byte of a later selected allocation and a restored read. A faster
+native path alone did not justify the writer change, and faster
+fragmented ublk alone does not close the product performance gate.
+
 #### Keep destroyed filesystem data owned until reclaim finishes
 
 Linux FUSE reproduced the gap using `1f1fca2a3` plus the detached-root

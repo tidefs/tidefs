@@ -64063,12 +64063,32 @@ All timed replies were exact. The same-kernel zvol comparison did not
 meet the noise bound. Keep the 64 KiB default; the experimental writer
 is not on `master`.
 
-**Taken — session three, bounded standalone ublk reads of fragmented ranges.**
-Use one receipt-bound Pool member read plan for a clean Linux request
-covering more than two existing Store objects. Verify the whole request
-before returning bytes. Keep mirror routing and corrupt-read lifecycle
-unchanged. Compare a fragmented 128 KiB request against the guarded read
-and verify exact bytes and refusal on the actual device.
+**Bounded standalone ublk reads of fragmented ranges.** On pinned Linux
+7.3.8, the clean standalone `block attach` path reads a fragmented
+128 KiB range across four durable allocations and two map leaves with
+one shared Pool plan. Both arms returned exact data and holes. Median
+throughput rose from 2,048 to 2,653 IOPS; p95 fell from 518 to 432 µs
+(three fresh boots per arm). The candidate throughput spread was 10.8%,
+so this result does not qualify the product performance gate. On the
+existing range fixture, medians on nine boots per arm were 4,875 to
+4,906 IOPS at 4 KiB and 3,014 to 3,044 IOPS at 128 KiB, with p95
+remaining at about 248 and 390 µs. Some spreads exceeded 5%; no
+regression was observed, but this is not a qualified parity result.
+
+A live change to an unrequested page in the fourth selected allocation
+returned `EIO` without changing the caller's 128 KiB buffer. After host
+restoration and a new boot, the same request again returned exact data.
+The candidate also passed the unchanged native lower-I/O error fixture.
+The local writer, mirror routing and corrupt-read lifecycle did not
+change. Rocq checked ordered selection and all-or-nothing refusal under
+the exact-observation assumption; it did not verify Rust or Linux I/O.
+
+| VM104 evidence | SHA-256 |
+| --- | --- |
+| Control scatter consoles | `c58f9eae9e9618ed2b808827c9d8f0f07758a716ddaa8dc1fd6598b41540eb3d` |
+| Candidate scatter consoles | `be3b8038fa901e544f13de8ab911e35fece303fb6261738172704e6d38b0b1b3` |
+| Existing-range comparison | `5decf66a3c2072708d21ad622ccb2c3bac8ce7b7f24f904326c1780944f3d8d5` |
+| Native lower-I/O failure | `80a2fb7e077aeb0be2ac435fcad7c2381357f959f4414c8af2cdfa14eaa8055d` |
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire

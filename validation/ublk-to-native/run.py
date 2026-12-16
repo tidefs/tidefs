@@ -133,7 +133,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-ublk-scatter', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -627,6 +627,20 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'ordinary-native-split-check', log_name='ordinary-native-split-restored')
         boot(opts, dst, disk, 'ordinary-native-split-live-damage', receipt_fault_offset=at + 4096)
         return
+    if profile == 'ordinary-ublk-scatter':
+        boot(opts, dst, disk, profile + '-seed')
+        for trial in range(1, 4):
+            boot(opts, dst, disk, profile + '-cost', log_name=f'{profile}-cost-{trial}')
+        body = b''.join(bytes([value]) * 4096 for value in (0x89, 0x8a, 0x8b))
+        media = disk.read_bytes()
+        at = media.find(body)
+        if (at < 96 or media.find(body, at + 1) != -1 or media[at-96:at-88] != b'VLOSREC1'
+                or struct.unpack_from('<Q', media, at - 72)[0] != len(body)):
+            raise SystemExit('fixture did not bind the fourth allocation')
+        del media
+        boot(opts, dst, disk, profile + '-damage', receipt_fault_offset=at + 2 * 4096)
+        boot(opts, dst, disk, profile + '-cost', log_name=f'{profile}-restored')
+        return
     if profile == 'ordinary-native-range-io-error':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
         boot(opts, dst, disk, profile)
@@ -838,7 +852,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
     elif profile in ('ordinary-native-read-damage', 'ordinary-native-range-damage'):
         ordinary_read_damage(argv, console, disk, range_test=profile == 'ordinary-native-range-damage')
-    elif profile == 'ordinary-native-split-live-damage':
+    elif profile in ('ordinary-native-split-live-damage', 'ordinary-ublk-scatter-damage'):
         mutate_during_read(argv, console, disk, {'body': receipt_fault_offset})
     else:
         with console.open('xb') as log:
@@ -846,6 +860,15 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     lines = console.read_text(errors='replace').splitlines()
     markers = ['M3B:ublk-flushed-verified-detached', 'M3B:stale-digest-refused', 'M3B:active-writer-refused',
                'M3B:native-read-exact-bytes-and-holes', 'M3B:released-native-inode-pin', 'M3B:exit=0']
+    if profile.startswith('ordinary-ublk-scatter-'):
+        markers = ['M3B:ordinary-scatter-exact', 'M3B:exit=0']
+        if profile.endswith('-damage'):
+            markers.append('M3B:ordinary-scatter-damaged-no-bytes')
+        if profile.endswith('-cost'):
+            samples = [line for line in lines if re.fullmatch(
+                r'M3B:ordinary-scatter-cost reads=2048 elapsed_ns=[1-9]\d* p95_ns=[1-9]\d*', line)]
+            if len(samples) != 1:
+                raise SystemExit(f'incomplete scatter timings; see {console}')
     if profile in ('ordinary-native-split-seed', 'ordinary-native-split-check'):
         markers = ['M3B:ordinary-split-exact blocks=6144', 'M3B:exit=0']
         if profile.endswith('-check'):

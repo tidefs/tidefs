@@ -271,6 +271,14 @@ pre-range module to require its 4 KiB queue ceiling and skip the fault
 case, which requires one 128 KiB block request. This is a local matched
 comparison, not an OpenZFS or cold-read benchmark.
 
+Use `--profile ordinary-ublk-scatter` to check the named ublk device
+with a 128 KiB request crossing four independently synced allocations,
+holes and a map-leaf boundary. The runner checks exact bytes in three
+fresh timing boots. Then it corrupts an unrequested page in the fourth
+allocation using the disposable backing image. The read must return
+`EIO` without changing the caller's buffer. After restoration, a fresh
+attach must return the original bytes and holes again.
+
 Pass `--compare-ordinary-read-zvol --accel kvm --spl SPL --zfs ZFS
 --zfs-userspace ROOT` instead of `--profile` to run the same warm workload
 on native TideFS and an OpenZFS zvol. Both arms use the supplied kernel;

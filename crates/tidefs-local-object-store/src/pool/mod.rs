@@ -13457,14 +13457,14 @@ impl Pool {
         }))
     }
 
-    /// Select up to two published raw allocations whose immutable parents
+    /// Select a bounded batch of published raw allocations whose immutable parents
     /// authenticate their digests and full lengths. No bytes are read during
     /// selection. The caller must use the strict path if the plan refuses.
     pub fn prepare_published_member_reads_by_digest(
         &self,
         keys: &[(ObjectKey, [u8; 32], u64)],
     ) -> Result<Option<PreparedMemberReads>> {
-        if !(1..=2).contains(&keys.len()) {
+        if !(1..=16).contains(&keys.len()) {
             return Ok(None);
         }
         let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
@@ -40213,7 +40213,19 @@ mod tests {
         assert_eq!(rows, [adjacent, bytes]);
         assert!(pair(&[first, (second, next.1, 8191)]).is_none());
         assert!(pair(&[first, (second, [0; 32], 8192)]).unwrap().read(None).is_none());
-        assert!(pair(&[first, next, first]).is_none());
+        let third = ObjectKey::from_name(b"third volume allocation");
+        let tail = vec![0x4c; 4096];
+        pool.put(IoClass::Data, third, &tail).unwrap();
+        pool.sync_all().unwrap();
+        let batch = |keys: &[(ObjectKey, [u8; 32], u64)]| pool.prepare_published_member_reads_by_digest(keys).unwrap();
+        let last = (third, digest32(&tail), 4096);
+        let rows = batch(&[next, first, last]).unwrap().read(None).unwrap()
+            .into_iter().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(rows[2], tail);
+        assert_eq!(rows[0][0], 0x4b);
+        assert_eq!(rows[1][0], 0x4a);
+        assert!(batch(&[next, first, (third, [0; 32], 4096)]).unwrap().read(None).is_none());
+        assert!(batch(&[first; 17]).is_none());
     }
 
     #[test]

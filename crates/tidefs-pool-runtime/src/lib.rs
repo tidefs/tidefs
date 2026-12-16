@@ -5572,7 +5572,7 @@ enum VolumeReadOutput {
 struct VolumeReadSlice {
     offset: usize,
     source: std::ops::Range<usize>,
-    second: bool,
+    allocation: usize,
 }
 
 struct ReadPadding {
@@ -5746,27 +5746,25 @@ impl VolumeReadPlan {
         let Some(rows) = rows else {
             return Ok(None);
         };
-        let mut rows = rows.into_iter();
-        let mut payload = rows.next().expect("first prepared volume allocation")?;
         let (first, second, padding) = match self.output {
             VolumeReadOutput::Range { first, second, padding } => (first, second, padding),
             VolumeReadOutput::Scatter { len, slices } => {
-                let second = rows.next().transpose()?;
+                // Resolve all observations before copying any part of the range.
+                let rows = rows.into_iter().collect::<std::result::Result<Vec<_>, _>>()?;
                 let mut output = vec![0; len];
                 for slice in slices {
-                    let bytes = if slice.second {
-                        second.as_deref().expect("second prepared volume allocation")
-                    } else {
-                        &payload
-                    };
-                    let bytes = bytes.get(slice.source).ok_or(PoolRuntimeError::InvalidVolume(
-                        "prepared volume read exceeds its authenticated allocation",
-                    ))?;
+                    let bytes = rows.get(slice.allocation)
+                        .and_then(|row| row.get(slice.source))
+                        .ok_or(PoolRuntimeError::InvalidVolume(
+                            "prepared volume read exceeds its authenticated allocation",
+                        ))?;
                     output[slice.offset..slice.offset + bytes.len()].copy_from_slice(bytes);
                 }
                 return Ok(Some(output));
             }
         };
+        let mut rows = rows.into_iter();
+        let mut payload = rows.next().expect("first prepared volume allocation")?;
         retain_volume_slice(&mut payload, &first)?;
         if let Some((gap, range)) = second {
             let second = rows.next().expect("second prepared volume allocation")?;
@@ -6854,27 +6852,23 @@ impl PoolVolume {
         &self,
         pool: &Pool,
         range: std::ops::Range<usize>,
-        mut spans: impl Iterator<Item = (&'s volume_ranges::Span, usize)> + Clone,
+        spans: impl Iterator<Item = (&'s volume_ranges::Span, usize)> + Clone,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let count = spans.clone().take(PAYLOAD_BLOCKS + 1).count();
-        if count > PAYLOAD_BLOCKS { return Ok(None); }
-        let Some(first) = spans.next() else { return Ok(None); };
-        let Some(binding) = volume_span_read_binding(first.0) else { return Ok(None); };
-        let mut bindings = [binding; 2];
-        let mut used = 1;
+        if count == 0 || count > PAYLOAD_BLOCKS { return Ok(None); }
+        let mut bindings: Vec<(ObjectKey, [u8; 32], u64)> = Vec::with_capacity(count);
         let mut slices = Vec::with_capacity(count);
-        for (span, leaf) in std::iter::once(first).chain(spans) {
+        for (span, leaf) in spans {
             let Some(binding) = volume_span_read_binding(span) else { return Ok(None); };
-            let index = match bindings[..used].iter().position(|row| row.0 == binding.0) {
+            let index = match bindings.iter().position(|row| row.0 == binding.0) {
                 Some(index) if bindings[index] == binding => index,
                 Some(_) => return Ok(None),
-                None if used < bindings.len() => {
-                    bindings[used] = binding;
-                    used += 1;
-                    used - 1
+                None => {
+                    let index = bindings.len();
+                    bindings.push(binding);
+                    index
                 }
-                None => return Ok(None),
             };
             let origin = leaf + usize::from(span.start) * BLOCK;
             let start = range.start.max(origin);
@@ -6883,10 +6877,10 @@ impl PoolVolume {
             slices.push(VolumeReadSlice {
                 offset: start - range.start,
                 source: source..source + end - start,
-                second: index == 1,
+                allocation: index,
             });
         }
-        let Some(plan) = pool.prepare_published_member_reads_by_digest(&bindings[..used])?
+        let Some(plan) = pool.prepare_published_member_reads_by_digest(&bindings)?
         else { return Ok(None); };
         Ok(Some(PreparedLocalVolumeRead {
             _volume: self,
@@ -14148,21 +14142,18 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             let map = volume.prepare_volume_map_read(&pool, 0, count, true)
                 .unwrap().unwrap().read().unwrap();
-            if block == 2 {
-                let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
-                    panic!("expected a pinned pair for the interleaved allocations");
-                };
-                assert!(matches!(&read.read.output, VolumeReadOutput::Scatter { slices, .. }
-                    if slices.len() == PAYLOAD_BLOCKS && slices[1].second && !slices[2].second));
-                assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, 0, count).unwrap());
-            } else {
-                assert!(map.finish(&pool, true).unwrap().is_none());
-            }
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                panic!("expected a pinned scatter for the interleaved allocations");
+            };
+            assert!(matches!(&read.read.output, VolumeReadOutput::Scatter { slices, .. }
+                if slices.len() == PAYLOAD_BLOCKS && slices[1].allocation == 1
+                    && slices[2].allocation == if block == 2 { 0 } else { 2 }));
+            assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, 0, count).unwrap());
         }
     }
 
     #[test]
-    fn prepared_volume_read_full_padding_keeps_the_two_allocation_limit() {
+    fn prepared_volume_read_full_padding_detaches_three_allocations() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -14189,7 +14180,11 @@ mod tests {
         volume.write_blocks(&pool, 2 * count - 2, &[9; 2 * BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned fragmented range");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, count, count).unwrap());
     }
 
     #[test]
@@ -14343,7 +14338,11 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count / 2, count - 2, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned fragmented range");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, count / 2, count - 2).unwrap());
     }
 
     #[test]
@@ -14387,7 +14386,11 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             let map = volume.prepare_volume_map_read(&pool, start, count, true)
                 .unwrap().unwrap().read().unwrap();
-            assert!(map.finish(&pool, true).unwrap().is_none());
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                panic!("expected a pinned fragmented range");
+            };
+            assert!(read.defers_range_receipt());
+            assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
         }
     }
 
@@ -14427,7 +14430,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_volume_read_full_cross_leaf_scatter_keeps_both_limits() {
+    fn prepared_volume_read_full_cross_leaf_scatter_retains_span_limit() {
         use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -14454,14 +14457,18 @@ mod tests {
         let map = volume.prepare_volume_map_read(&pool, start, count, true)
             .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
-        // Drop one leading span: now the count fits but the third key still doesn't.
+        // Drop one leading span: now the three objects fit the span budget.
         let map = volume.prepare_volume_map_read(&pool, start + 1, count - 1, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned fragmented range");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start + 1, count - 1).unwrap());
     }
 
     #[test]
-    fn prepared_volume_read_full_cross_leaf_pair_requires_one_span_in_each_leaf() {
+    fn prepared_volume_read_full_cross_leaf_detaches_clipped_spans() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -14485,7 +14492,11 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, start, count, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned fragmented range");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
     }
 
     #[test]

@@ -614,8 +614,73 @@ static int ordinary_range(const char *mode, const char *path)
     return 0;
 }
 
+/* Four allocations and intervening holes in one 128 KiB request. The
+ * fourth object extends past the request, across an immutable map leaf. */
+static int ordinary_scatter(const char *mode, const char *path)
+{
+    enum { SAMPLES = 2048, GROUPS = 7, LEAF = 256, PAGES = 32 };
+    const unsigned offsets[] = {0, 7, 18, 30};
+    const int seed = !strcmp(mode, "ordinary-scatter-seed");
+    const int damage = !strcmp(mode, "ordinary-scatter-damaged");
+    uint64_t latency[SAMPLES];
+    static unsigned char payload[PAGES * BLOCK] __attribute__((aligned(BLOCK)));
+    static unsigned char result[sizeof(payload)] __attribute__((aligned(BLOCK)));
+    int fd = open(path, (seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    uint64_t bytes;
+    if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY)
+        fail("ordinary scatter open/size");
+    if (seed) {
+        for (unsigned group = 0; group < GROUPS; group++) {
+            for (unsigned part = 0; part < 4; part++) {
+                for (unsigned i = 0; i < 3; i++)
+                    memset(payload + i * BLOCK, 0x80 + group * 16 + part * 3 + i, BLOCK);
+                off_t at = (off_t)((group + 1) * LEAF - 16 + offsets[part]) * BLOCK;
+                if (pwrite(fd, payload, 3 * BLOCK, at) != 3 * BLOCK || fdatasync(fd))
+                    fail("ordinary scatter seed and sync");
+            }
+        }
+    } else if (damage) {
+        memset(payload, 0x5e, sizeof(payload));
+        memset(result, 0x5e, sizeof(result));
+        if (pread(fd, result, sizeof(result), (LEAF - 16) * BLOCK) != -1 || errno != EIO)
+            fail("ordinary scatter damage read");
+        if (memcmp(result, payload, sizeof(result))) fail("ordinary scatter damage copied bytes");
+        puts("M3B:ordinary-scatter-damaged-no-bytes");
+    } else {
+        const int time = !strcmp(mode, "ordinary-scatter-cost");
+        uint64_t begin = stamp();
+        for (unsigned n = 0; n < (time ? SAMPLES : GROUPS); n++) {
+            unsigned group = n % GROUPS;
+            off_t at = (off_t)((group + 1) * LEAF - 16) * BLOCK;
+            memset(payload, 0, sizeof(payload));
+            for (unsigned part = 0; part < 4; part++)
+                for (unsigned i = 0; i < 3 && offsets[part] + i < PAGES; i++)
+                    memset(payload + (offsets[part] + i) * BLOCK,
+                           0x80 + group * 16 + part * 3 + i, BLOCK);
+            uint64_t start = stamp();
+            if (pread(fd, result, sizeof(result), at) != sizeof(result)) fail("ordinary scatter read");
+            if (time) latency[n] = stamp() - start;
+            if (memcmp(result, payload, sizeof(result))) fail("ordinary scatter exact bytes");
+        }
+        if (time) {
+            uint64_t elapsed = stamp() - begin;
+            qsort(latency, SAMPLES, sizeof(*latency), cmp);
+            printf("M3B:ordinary-scatter-cost reads=%u elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+                   SAMPLES, elapsed, latency[(95 * SAMPLES + 99) / 100 - 1]);
+        }
+        puts("M3B:ordinary-scatter-exact");
+    }
+    if (close(fd)) fail("ordinary scatter close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-scatter-seed") ||
+                      !strcmp(argv[1], "ordinary-scatter-cost") ||
+                      !strcmp(argv[1], "ordinary-scatter-verify") ||
+                      !strcmp(argv[1], "ordinary-scatter-damaged")))
+        return ordinary_scatter(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-cost") ||
                       !strcmp(argv[1], "ordinary-range-verify") || !strcmp(argv[1], "ordinary-range-damaged")))
         return ordinary_range(argv[1], argv[2]);
