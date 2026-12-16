@@ -309,7 +309,7 @@ impl PoolExportCompletion {
     fn for_fuse_mount(
         mountpoint: Option<&Path>,
         primary: &SharedPoolDatasetOwner,
-        root_profile: Option<CoherencyProfile>,
+        root_policy: Option<ManagedRootPolicy>,
         exit_on_unmount: bool,
         initial: Option<SecondaryFilesystemMount>,
     ) -> Result<Self, String> {
@@ -323,7 +323,7 @@ impl PoolExportCompletion {
                 let mut mounts = SecondaryFilesystemMounts {
                     primary: primary.clone(),
                     primary_mount,
-                    root_profile,
+                    root_policy,
                     exit_on_unmount,
                     mounts: Vec::new(),
                     pressure: this.clone(),
@@ -339,7 +339,7 @@ impl PoolExportCompletion {
             state.secondary = Some(registry);
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (mountpoint, primary, root_profile, exit_on_unmount, initial);
+        let _ = (mountpoint, primary, root_policy, exit_on_unmount, initial);
         Ok(completion)
     }
 
@@ -755,12 +755,12 @@ impl SecondaryFilesystemMount {
         dataset: &str,
         path: &Path,
         requested_read_only: bool,
-        root_profile: Option<CoherencyProfile>,
+        root_policy: Option<ManagedRootPolicy>,
     ) -> Result<Self, crate::MountStartupError> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 
-        let root = root_profile.is_some();
+        let root = root_policy.is_some();
         let selected = if root {
             owner.clone()
         } else {
@@ -806,8 +806,8 @@ impl SecondaryFilesystemMount {
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()
                 .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
-            if let Some(profile) = root_profile {
-                adapter = adapter.with_coherency_profile(profile);
+            if let Some(policy) = root_policy {
+                adapter = adapter.with_coherency_profile(policy.profile);
             } else {
                 // A child uses the daemon's inode generation for EOF. Even
                 // a read-only attachment does not imply a fixed Pool import.
@@ -815,6 +815,11 @@ impl SecondaryFilesystemMount {
             }
             if read_only {
                 adapter = adapter.with_read_only();
+            }
+            // Reapply the original import decision after marking the new
+            // carrier read-only. Its requested mode alone is not authority.
+            if root_policy.is_some_and(|policy| policy.fixed_read_cache) {
+                adapter = adapter.with_local_read_cache_retention(true);
             }
             let options = [
                 if read_only {
@@ -1061,7 +1066,7 @@ impl MountedCacheReport {
 struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: Option<FuseExportUnmount>,
-    root_profile: Option<CoherencyProfile>,
+    root_policy: Option<ManagedRootPolicy>,
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
     retired: RetiredCacheActivity,
@@ -1317,9 +1322,9 @@ impl SecondaryFilesystemMounts {
         dataset: &str,
         path: &Path,
         read_only: bool,
-        root_profile: Option<CoherencyProfile>,
+        root_policy: Option<ManagedRootPolicy>,
     ) -> Result<SecondaryFilesystemMount, String> {
-        SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_profile)
+        SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_policy)
             .map_err(|error| match error.close_error {
                 Some(close) => {
                     let close = format!("close filesystem '{dataset}' after failed startup: {close}");
@@ -1423,13 +1428,19 @@ pub fn start_fuse_owner(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ManagedRootPolicy {
+    pub(crate) profile: CoherencyProfile,
+    pub(crate) fixed_read_cache: bool,
+}
+
 pub(crate) enum RootCarrierStartup<'a> {
     Legacy,
     Managed {
         session: Option<fuser::BackgroundSession>,
         path: &'a Path,
         exit_on_unmount: bool,
-        profile: CoherencyProfile,
+        policy: ManagedRootPolicy,
     },
 }
 
@@ -1449,13 +1460,13 @@ pub(crate) fn start_local_fuse_owner(
                 ..
             }
         );
-    let (root_profile, mountpoint, exit_on_unmount, initial) = match startup {
+    let (root_policy, mountpoint, exit_on_unmount, initial) = match startup {
         RootCarrierStartup::Legacy => (None, Some(config.mountpoint.as_path()), false, None),
         RootCarrierStartup::Managed {
             session,
             path,
             exit_on_unmount,
-            profile,
+            policy,
         } => {
             #[cfg(target_os = "linux")]
             let initial = if let Some(session) = session {
@@ -1491,13 +1502,13 @@ pub(crate) fn start_local_fuse_owner(
                 let _ = (session, path);
                 None
             };
-            (Some(profile), None, exit_on_unmount, initial)
+            (Some(policy), None, exit_on_unmount, initial)
         }
     };
     let completion = PoolExportCompletion::for_fuse_mount(
         mountpoint,
         &pool_owner,
-        root_profile,
+        root_policy,
         exit_on_unmount,
         initial,
     )?;
@@ -2096,7 +2107,7 @@ fn dispatch_request(
             let Ok(mounts) = mounts.lock() else {
                 return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
             };
-            if let Some(operation) = mounted_mutation.filter(|_| mounts.root_profile.is_some()) {
+            if let Some(operation) = mounted_mutation.filter(|_| mounts.root_policy.is_some()) {
                 // Preserve the typed refusal for an explicitly read-only import.
                 if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
                     return response;
@@ -2198,7 +2209,7 @@ fn dispatch_request(
                     }
                     // Report only a visible path. An owner with a hidden
                     // carrier can still have mounted filesystems.
-                    mounts.root_profile.map(|_| {
+                    mounts.root_policy.map(|_| {
                         let mut current = manifest.clone();
                         current.mountpoint = mounts.mounts.iter()
                             .find(|mount| {
@@ -5134,8 +5145,8 @@ fn mount_secondary_filesystem_request(
         if let Err(error) = inspect_mount_directory(path, true) {
             return LivePoolAdminResponse::error(1, error);
         }
-        let root_profile = if dataset == "root" { mounts.root_profile } else { None };
-        if let Err(error) = mounts.finish_detached_carrier(dataset, root_profile.is_some(), shutdown) {
+        let root_policy = if dataset == "root" { mounts.root_policy } else { None };
+        if let Err(error) = mounts.finish_detached_carrier(dataset, root_policy.is_some(), shutdown) {
             return LivePoolAdminResponse::error(1, error);
         }
         return match mounts.open_carrier(
@@ -5143,7 +5154,7 @@ fn mount_secondary_filesystem_request(
             dataset,
             path,
             read_only,
-            root_profile,
+            root_policy,
         ) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();

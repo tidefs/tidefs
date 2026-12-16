@@ -203,3 +203,20 @@ Proof. unfold retire_manifest. rewrite Nat.eqb_refl. apply release_manifest_keep
 Theorem joining_sibling_preserves_manifest dataset owner bytes :
   owner <> dataset -> retire_manifest true dataset (Some (owner, bytes)) = Some (owner, bytes).
 Proof. intro different; unfold retire_manifest; apply Nat.eqb_neq in different; now rewrite different. Qed.
+
+(* Replacing a carrier is not a new import. Reuse fixed authority only
+   when the original managed root was admitted, and the new one is RO. *)
+Definition managed_remount_fixed (root import_fixed carrier_read_only : bool) :=
+  andb root (andb import_fixed carrier_read_only).
+
+Theorem remounted_fixed_root_preserves_policy :
+  managed_remount_fixed true true true = true.
+Proof. reflexivity. Qed.
+
+Theorem remount_cannot_promote_a_mutable_import root read_only :
+  managed_remount_fixed root false read_only = false.
+Proof. destruct root; reflexivity. Qed.
+
+Theorem fixed_remount_requires_root_and_read_only root fixed read_only :
+  managed_remount_fixed root fixed read_only = true -> root = true /\ read_only = true.
+Proof. destruct root, fixed, read_only; simpl; intuition discriminate. Qed.

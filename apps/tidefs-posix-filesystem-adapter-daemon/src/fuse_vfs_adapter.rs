@@ -3751,6 +3751,11 @@ impl FuseVfsAdapter {
         self
     }
 
+    /// Import admission is independent of one carrier's effective mode.
+    pub(crate) fn has_fixed_read_cache_policy(&self) -> bool {
+        self.local_read_retention == LocalReadRetention::ReadOnlyImport
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn with_offline_snapshot_pages(mut self) -> Self {
         debug_assert!(self.read_only);

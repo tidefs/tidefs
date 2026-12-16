@@ -786,6 +786,25 @@ the Pool was exported, the query refused to return cache stats. Each
 run compared three files byte for byte after read-only reimport.
 
 
+### Preserve fixed page retention on root remount
+
+Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The fixture reads
+a 64 KiB file through repeated buffered opens, unmounts and remounts the
+managed root on the same imported Pool, and repeats the opens. On a
+fixed read-only import, Linux must answer them without owner READs. It
+then opens the Pool writable, changes and syncs the bytes, and checks
+that both the writable root and a read-only replacement carrier still
+send owner reads. A fresh read-only import must return the changed file.
+
+On Linux `7.0.0-44-generic`, the build tested for
+`tidefs/tidefs@596efe42de` reported eight misses and fills after the
+fixed root remounted. With the fix, the initial root and replacement
+both reported zero owner reads across eight warm reopens. The writable
+root and its read-only replacement each still sent eight owner reads.
+The changed bytes matched after fresh read-only import. This validates
+request elimination and authority selection, not throughput.
+
 ### Retire a buffered manifest when the root carrier joins
 
 Run `python3 -B validation/owner-cache-scan/manifest_detach.py TIDEFSCTL SCRATCH`

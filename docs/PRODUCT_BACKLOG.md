@@ -33474,8 +33474,10 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
-**Taken — session 1550, preserve fixed read cache policy on managed root remount.**
-Check warm buffered reopens on the same import and keep writable imports out of the fixed policy.
+**Preserve fixed read cache policy on managed root remount.**
+The replacement carrier now reuses the original read-only import decision
+after entering read-only mode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
+keeps warm reopens in Linux and leaves writable imports daemon-coherent.
 
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),

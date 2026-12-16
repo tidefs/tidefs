@@ -2298,6 +2298,7 @@ fn start_mount(
     } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root, false)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
+    let fixed_read_cache = adapter.has_fixed_read_cache_policy();
     let live_owner_engine = adapter.engine_handle();
     let dataset_replacement = adapter.dataset_replacement_handle();
     let queue_depth_engine = Arc::clone(&live_owner_engine);
@@ -2450,7 +2451,10 @@ fn start_mount(
                                 session: session.take(),
                                 path: &config.mountpoint,
                                 exit_on_unmount,
-                                profile: config.coherency_profile,
+                                policy: live_owner::ManagedRootPolicy {
+                                    profile: config.coherency_profile,
+                                    fixed_read_cache,
+                                },
                             }
                         } else {
                             live_owner::RootCarrierStartup::Legacy

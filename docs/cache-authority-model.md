@@ -536,6 +536,27 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Preserve fixed import policy when the managed root remounts
+
+The original adapter selects the fixed read-only import policy from the
+local Pool import, not from an individual carrier requesting read-only
+access. Keep that decision with the managed root coherency profile.
+After a successful root close, a new root carrier remains eligible for
+that policy on the same import. Its kernel cache still starts empty.
+Do not infer fixed authority from the effective mode in the owner
+manifest: an otherwise mutable import can open a read-only carrier.
+Child carriers and offline snapshot exports retain their existing rules.
+Use the same existing adapter selector, with no change to the open
+checks, forced direct I/O, or the separately admitted manifest slot.
+
+Warm the initial and replacement read-only root on the same Pool UUID.
+Check exact bytes and zero owner READs across buffered reopens in both
+cases. Change the data through a writable import, then verify both its
+ordinary root and its read-only replacement continue to send owner
+reads. Check the changed bytes after a fresh read-only import. Count
+removed requests separately from throughput; this repair does not
+qualify the broader performance path.
+
 ### Reopen on an offline Linux snapshot export
 
 The export holds the exclusive read-only Pool claim through unmount and
