@@ -33149,6 +33149,9 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — session 1550, split FUSE delivery from warm owner read processing.**
+Match daemon receive and reply boundaries for verified warm reads.
+
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)
 showed more CPU time reported for both TideFS tasks on 128 KiB hits
