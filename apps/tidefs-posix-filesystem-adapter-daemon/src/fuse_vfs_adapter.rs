@@ -8174,14 +8174,26 @@ impl FuseVfsAdapter {
     fn settle_parked_file_sync(&mut self, forced: Option<Errno>) {
         let Some(pending) = &self.parked_file_sync else { return; };
         let owner = self.native_owner.as_ref().expect("native selector owner");
-        let abort = forced.or_else(|| pending.abort.is_aborted().then_some(Errno::EINTR));
+        let abort = forced.or_else(|| pending.abort.is_aborted().then_some(Errno::EINTR))
+            .or_else(|| (std::time::Instant::now() >= pending.deadline).then_some(Errno::EIO));
         let result = match abort {
             Some(error) => {
                 owner.abandon_posted_open_file_sync();
                 Err(error)
             }
             None => match owner.try_finish_posted_open_file_sync() {
-                Ok(false) => return,
+                Ok(false) => match owner.posted_open_file_sync_completion() {
+                    Ok((fd, deadline)) => {
+                        let parked = self.parked_file_sync.as_mut().expect("parked file sync");
+                        parked.fd = fd;
+                        parked.deadline = parked.deadline.min(deadline);
+                        return;
+                    }
+                    Err(error) => {
+                        owner.abandon_posted_open_file_sync();
+                        Err(error)
+                    }
+                },
                 Ok(true) => Ok(()),
                 Err(error) => Err(error),
             },

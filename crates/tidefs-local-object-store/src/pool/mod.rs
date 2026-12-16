@@ -2394,6 +2394,8 @@ struct SharedCheckpoint<'a> {
     before_unscoped: &'a mut dyn FnMut(),
 }
 
+#[derive(Debug)]
+
 struct PreparedSharedCheckpoint {
     bytes: Vec<u8>,
     receipt: PlacementReceipt,
@@ -2401,6 +2403,17 @@ struct PreparedSharedCheckpoint {
     prepared: Vec<(usize, u64)>,
     obsolete: Vec<ObsoletePhysicalPlacement>,
     inventory_owns_mirror_predecessor: bool,
+    #[cfg(target_os = "linux")]
+    posted_prepare: Option<RawDependencyBirth>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+
+struct PostedSharedPrepare {
+    root: PreparedSharedCheckpoint,
+    birth: RawDependencyBirth,
+    inputs: Vec<(PlacementReceipt, IntegrityDigest64, Vec<u8>, bool)>,
 }
 
 /// The prepared singleton returned without completing its host selector.
@@ -3774,6 +3787,8 @@ pub struct Pool {
     canonical_root_selection_uncertain: bool,
     #[cfg(target_os = "linux")]
     posted_shared_checkpoint: Option<PostedSharedCheckpoint>,
+    #[cfg(target_os = "linux")]
+    posted_shared_prepare: Option<Box<PostedSharedPrepare>>,
     #[cfg(target_os = "linux")]
     host_plain_mapping: Option<Box<host_plain_unit::SelectedPlainMapping>>,
     /// Shared fail-closed gate consulted by public raw-store mutations.
@@ -5875,6 +5890,8 @@ impl Pool {
             #[cfg(target_os = "linux")]
             posted_shared_checkpoint: None,
             #[cfg(target_os = "linux")]
+            posted_shared_prepare: None,
+            #[cfg(target_os = "linux")]
             host_plain_mapping: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
@@ -6867,6 +6884,8 @@ impl Pool {
             canonical_root_selection_uncertain: false,
             #[cfg(target_os = "linux")]
             posted_shared_checkpoint: None,
+            #[cfg(target_os = "linux")]
+            posted_shared_prepare: None,
             #[cfg(target_os = "linux")]
             host_plain_mapping: None,
             #[cfg(any(feature = "distributed-repair", test))]
@@ -11786,6 +11805,17 @@ impl Pool {
                 return Err(error);
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(birth) = shared_root.as_ref().and_then(|root| root.posted_prepare) {
+            let inputs = expected_payloads.iter().map(|(&key, &(payload, checksum))| {
+                (expected_receipts.remove(&key).expect("staged or reused receipt"), checksum,
+                    payload.to_vec(), newly_staged.contains(&key))
+            }).collect();
+            self.posted_shared_prepare = Some(Box::new(PostedSharedPrepare {
+                root: shared_root.take().expect("posted shared root"), birth, inputs,
+            }));
+            return Ok(Some(PreparedDependencyBatch { placements: Vec::new(), direct_member_frontier: None, shared_root: None }));
+        }
         let readback_result = (|| {
             for (&key, &(payload, _payload_checksum)) in &expected_payloads {
                 if newly_staged.contains(&key) {
@@ -11997,6 +12027,8 @@ impl Pool {
             }
             prepared.push((idx, birth));
         }
+        #[cfg(target_os = "linux")]
+        let mut posted_prepare = None;
         if let [(0, birth)] = prepared.as_slice() {
             let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
             let first = starts[&self.device_guid_for_index(0)];
@@ -12015,7 +12047,8 @@ impl Pool {
             let hosted = false;
             #[cfg(target_os = "linux")]
             if hosted {
-                store.seal_hosted_mapping_prefix(*birth, &encoded, first, end)?;
+                store.post_hosted_mapping_prefix(*birth, &encoded, first, end)?;
+                posted_prepare = shared.mapping.map(SharedMappingBirth::birth);
             }
             if !hosted && witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
@@ -12063,6 +12096,8 @@ impl Pool {
         Ok(PreparedSharedCheckpoint {
             bytes, receipt, encoded, prepared, obsolete,
             inventory_owns_mirror_predecessor: shared.inventory_owns_mirror_predecessor,
+            #[cfg(target_os = "linux")]
+            posted_prepare,
         })
     }
 
@@ -12106,7 +12141,7 @@ impl Pool {
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<SharedCheckpointStart> {
         let PreparedSharedCheckpoint {
-            bytes, receipt, encoded, prepared, obsolete, inventory_owns_mirror_predecessor,
+            bytes, receipt, encoded, prepared, obsolete, inventory_owns_mirror_predecessor, ..
         } = shared;
         if let [(0, birth)] = prepared.as_slice() {
             let birth = *birth;
@@ -12155,6 +12190,9 @@ impl Pool {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn posted_shared_checkpoint_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, std::time::Instant)> {
+        if self.posted_shared_prepare.is_some() {
+            return self.devices[0].store().posted_mapping_prefix_completion();
+        }
         self.posted_shared_checkpoint.as_ref()?;
         self.devices[0].store().posted_receipt_completion()
     }
@@ -12164,6 +12202,9 @@ impl Pool {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn try_finish_posted_shared_checkpoint(&mut self) -> Result<bool> {
+        if self.posted_shared_prepare.is_some() {
+            return self.collect_posted_shared_prepare();
+        }
         if self.posted_shared_checkpoint.is_none() {
             return Err(StoreError::InvalidOptions { reason: "no posted shared checkpoint" });
         }
@@ -12183,6 +12224,41 @@ impl Pool {
         result.map(|()| true)
     }
 
+    #[cfg(target_os = "linux")]
+    fn collect_posted_shared_prepare(&mut self) -> Result<bool> {
+        let seal = self.devices[0].store_mut().try_finish_posted_mapping_prefix();
+        if matches!(seal, Ok(false)) {
+            return Ok(false);
+        }
+        let PostedSharedPrepare { root, birth, inputs } = *self.posted_shared_prepare.take().expect("posted shared prepare");
+        let bytes = root.bytes.len();
+        let result = seal.and_then(|_| {
+            for (receipt, _, payload, staged) in &inputs {
+                let key = receipt.object_key;
+                if *staged {
+                    self.verify_prepublication_batch_readback(IoClass::Data, &[0], key, payload, receipt)?;
+                } else if self.get_with_current_receipt(IoClass::Data, key)?.as_ref()
+                    .is_none_or(|(current, observed)| current != payload || observed != receipt)
+                {
+                    return Err(StoreError::InvalidOptions { reason: "hosted prepare changed a reused dependency" });
+                }
+            }
+            self.verify_shared_mapping_readback(birth, inputs.iter().map(|(receipt, checksum, ..)| (receipt, *checksum)))?;
+            let [(0, birth)] = root.prepared.as_slice() else { unreachable!("posted singleton"); };
+            let birth = *birth;
+            self.verify_single_raw_checkpoint(&root.bytes, &root.receipt)?;
+            if !self.devices[0].store().full_sync_only_barriers_raw_member()
+                || !self.post_single_raw_checkpoint_selector(birth, &root.encoded)?
+            {
+                return Err(StoreError::InvalidOptions { reason: "hosted prepare cannot post its selector" });
+            }
+            self.posted_shared_checkpoint = Some(PostedSharedCheckpoint { receipt: root.receipt, birth, bytes });
+            Ok(false) // The next poll uses the new selector receipt socket.
+        });
+        if result.is_err() { self.finish_single_raw_checkpoint_attempt(bytes, false); }
+        result
+    }
+
     /// Do not recycle member bytes after losing a delegated read's terminal
     /// state. A queued or live worker retains the independent import claim.
     #[cfg(target_os = "linux")]
@@ -12195,6 +12271,10 @@ impl Pool {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn abandon_posted_shared_checkpoint(&mut self) {
+        if let Some(posted) = self.posted_shared_prepare.take() {
+            self.devices[0].store_mut().abandon_posted_mapping_prefix();
+            self.finish_single_raw_checkpoint_attempt(posted.root.bytes.len(), false);
+        }
         if let Some(posted) = self.posted_shared_checkpoint.take() {
             self.devices[0].store_mut().abandon_posted_receipt_selection();
             self.finish_single_raw_checkpoint_attempt(posted.bytes, false);
@@ -12206,6 +12286,11 @@ impl Pool {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn wait_posted_shared_checkpoint_ready(&mut self) -> Result<()> {
+        if self.posted_shared_prepare.is_some() {
+            return self.devices[0].store().wait_posted_mapping_prefix_ready().inspect_err(|_| {
+                self.abandon_posted_shared_checkpoint();
+            });
+        }
         if self.posted_shared_checkpoint.is_none() {
             return Err(StoreError::InvalidOptions { reason: "no posted shared checkpoint" });
         }
@@ -13703,6 +13788,21 @@ impl Pool {
         self.start_shared_checkpoint_impl(entries, len, protected_data, false, write_started, &mut || {}, &mut encode, Some(mapping))
     }
 
+    fn verify_shared_mapping_readback<'a>(
+        &self, birth: RawDependencyBirth,
+        mut placements: impl Iterator<Item = (&'a PlacementReceipt, IntegrityDigest64)>,
+    ) -> Result<()> {
+        let observed = self.raw_receipt_identity_at(birth.key).map(|pair| pair.stable_coordinates());
+        if observed != Some((birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence))
+            || !placements.any(|(receipt, checksum)| receipt.object_key == birth.key
+                && receipt.generation == birth.receipt_generation && receipt.payload_digest == birth.payload_digest
+                && receipt.payload_len == birth.payload_len && checksum == birth.payload_checksum)
+        {
+            return Err(StoreError::InvalidOptions { reason: "shared checkpoint did not seal the planned mapping birth" });
+        }
+        Ok(())
+    }
+
     fn start_shared_checkpoint_impl(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
@@ -13715,6 +13815,14 @@ impl Pool {
         mapping: Option<&SharedMappingBirth>,
     ) -> Result<SharedCheckpointStart> {
         let quote = MappingPhase::start(mapping.is_some(), "raw_checkpoint_quote");
+        #[cfg(target_os = "linux")]
+        if mapping.is_some() && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && entries.iter().try_fold(0u64, |sum, (_, bytes)| sum.checked_add(bytes.len() as u64))
+                .is_none_or(|len| len > MAX_SHARED_PREPARE_BYTES)
+        {
+            return Ok(SharedCheckpointStart::Unchanged);
+        }
+
         self.ensure_writable("start shared checkpoint")?;
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
@@ -13807,20 +13915,16 @@ impl Pool {
         );
         drop(prepare);
         let result = result.and_then(|batch| {
+            #[cfg(target_os = "linux")]
+            if self.posted_shared_prepare.is_some() {
+                return Ok(SharedCheckpointStart::Posted);
+            }
             let _post = MappingPhase::start(mapping.is_some(), "verify_and_post_selector");
             let shared = batch.shared_root.ok_or(StoreError::InvalidOptions {
                 reason: "shared checkpoint did not prepare a root",
             })?;
             if let Some(mapping) = mapping {
-                let birth = mapping.birth;
-                let observed = self.raw_receipt_identity_at(birth.key).map(|pair| pair.stable_coordinates());
-                if observed != Some((birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence))
-                    || !batch.placements.iter().any(|(receipt, checksum)| receipt.object_key == birth.key
-                        && receipt.generation == birth.receipt_generation && receipt.payload_digest == birth.payload_digest
-                        && receipt.payload_len == birth.payload_len && *checksum == birth.payload_checksum)
-                {
-                    return Err(StoreError::InvalidOptions { reason: "shared checkpoint did not seal the planned mapping birth" });
-                }
+                self.verify_shared_mapping_readback(mapping.birth, batch.placements.iter().map(|(receipt, checksum)| (receipt, *checksum)))?;
             }
             self.select_shared_checkpoint(indices, shared, before_unscoped)
         });

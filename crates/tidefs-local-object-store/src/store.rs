@@ -440,6 +440,17 @@ struct PostedReceiptSelection {
     index: Option<ObjectLocation>,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PostedMappingPrefix {
+    pending: host_selector::PendingSeal,
+    span: raw_span::Active,
+    witness: raw_receipt_selection::WrittenWitness,
+    start: u64,
+    first: u64,
+    end: u64,
+}
+
 /// Shared by the Pool and its admitted stores. A change in receipt authority
 /// must not clear an uncertain raw layout transition from the same owner.
 #[derive(Debug)]
@@ -1383,6 +1394,8 @@ pub struct LocalObjectStore {
     host_selector: Option<host_selector::HostSelector>,
     #[cfg(target_os = "linux")]
     posted_receipt_selection: Option<PostedReceiptSelection>,
+    #[cfg(target_os = "linux")]
+    posted_mapping_prefix: Option<PostedMappingPrefix>,
     funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
@@ -3852,6 +3865,8 @@ impl LocalObjectStore {
             host_selector: None,
             #[cfg(target_os = "linux")]
             posted_receipt_selection: None,
+            #[cfg(target_os = "linux")]
+            posted_mapping_prefix: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -4228,6 +4243,8 @@ impl LocalObjectStore {
             host_selector: None,
             #[cfg(target_os = "linux")]
             posted_receipt_selection: None,
+            #[cfg(target_os = "linux")]
+            posted_mapping_prefix: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -9248,14 +9265,17 @@ impl LocalObjectStore {
     }
 
     // The Rust fdatasync path can bypass libc interposition. Keep this
-    // private hold just before the real syscall, inside the owner circuit.
+    // private hold just before the actual prepare syscall.
     #[cfg(target_os = "linux")]
-    fn hold_prepared_mapping_barrier(&self) -> Result<()> {
+    fn hold_prepared_mapping_barrier() -> Result<()> {
         let Some(dir) = std::env::var_os("TIDEFS_EXPERIMENT_HOLD_MAPPING_BARRIER").map(PathBuf::from) else { return Ok(()); };
         if !dir.join("prefix-arm").is_file() { return Ok(()); }
         let reached = dir.join("prefix-held");
-        std::fs::OpenOptions::new().write(true).create_new(true).open(&reached)
+        let mut marker = std::fs::OpenOptions::new().write(true).create_new(true).open(&reached)
             .map_err(|source| io_error("mark prepared barrier hold", &reached, source))?;
+        let thread = std::thread::current();
+        writeln!(marker, "{}", thread.name().unwrap_or("owner"))
+            .map_err(|source| io_error("identify prepared barrier hold", &reached, source))?;
         let release = dir.join("prefix-release");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         while !release.is_file() {
@@ -9285,7 +9305,7 @@ impl LocalObjectStore {
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_tail_verification_deferred = false;
             #[cfg(target_os = "linux")]
-            self.hold_prepared_mapping_barrier()?;
+            Self::hold_prepared_mapping_barrier()?;
             once.sync_data(&self.current_file).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
@@ -9301,10 +9321,9 @@ impl LocalObjectStore {
         result
     }
 
-    /// Join the bounded host prefix at the existing owner boundary. This
-    /// first consumer proves the transport, not independent mounted progress.
+    /// Transfer the exact prepared range; retain the owner's copy for readback.
     #[cfg(target_os = "linux")]
-    pub(crate) fn seal_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64) -> Result<()> {
+    pub(crate) fn post_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64) -> Result<()> {
         let result = (|| {
             let invalid = || StoreError::InvalidOptions { reason: "host mapping prepare requires a settled genesis span and receipt" };
             self.ensure_writable("prepare hosted mapping prefix")?;
@@ -9321,15 +9340,43 @@ impl LocalObjectStore {
             let start = self.prepublication_append_start.ok_or_else(invalid)?;
             let receipt_at = self.version_locations(crate::pool::canonical_root_receipt_key()).last().ok_or_else(invalid)?.record_offset;
             let host = self.host_selector.as_ref().ok_or_else(invalid)?;
+            if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| !gate.admit_selector()) {
+                return Err(invalid());
+            }
             let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes)
                 .map_err(|source| io_error("submit hosted mapping prefix", &self.root, source))?;
-            loop {
-                host_selector::wait_ready(std::os::fd::AsFd::as_fd(&pending), pending.deadline())
-                    .map_err(|source| io_error("wait hosted mapping prefix", &self.root, source))?;
-                if pending.try_finish().map_err(|source| io_error("collect hosted mapping prefix", &self.root, source))?.is_some() {
-                    break;
-                }
+            self.posted_mapping_prefix = Some(PostedMappingPrefix { pending, span, witness, start, first, end });
+            Ok(())
+        })();
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+            self.complete_selector_admission();
+        }
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn posted_mapping_prefix_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, Instant)> {
+        use std::os::fd::AsFd;
+        let pending = &self.posted_mapping_prefix.as_ref()?.pending;
+        Some((pending.as_fd(), pending.deadline()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_finish_posted_mapping_prefix(&mut self) -> Result<bool> {
+        let result = (|| {
+            let invalid = || StoreError::InvalidOptions { reason: "posted mapping prefix lost its reserved frontier" };
+            let posted = self.posted_mapping_prefix.as_ref().ok_or_else(invalid)?;
+            if self.raw_span_transition_uncertain || self.raw_member_next_record() != Some(posted.end)
+                || self.prepublication_append_start != Some(posted.start) || !self.prepublication_tail_verification_deferred
+                || self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| {
+                    !gate.selector_is_posted() || !gate.receipt_is_admitted() || gate.transition_requires_reopen()
+                })
+            { return Err(invalid()); }
+            if posted.pending.try_finish().map_err(|source| io_error("collect hosted mapping prefix", &self.root, source))?.is_none() {
+                return Ok(false);
             }
+            let PostedMappingPrefix { span, witness, start, first, end, .. } = self.posted_mapping_prefix.take().ok_or_else(invalid)?;
             span.verify_settled_selectors(&self.current_file, &self.root)?;
             let activation = witness.verify_hosted_prepared(&self.current_file, &self.root)?;
             self.prepublication_readback_range = Some((start, self.prepublication_append_bytes.len()));
@@ -9342,10 +9389,31 @@ impl LocalObjectStore {
             self.prepublication_tail_verification_deferred = false;
             self.prepublication_checksums_dirty = false;
             self.prepared_receipt_activation = Some(activation);
-            Ok(())
+            self.complete_selector_admission();
+            Ok(true)
         })();
-        if result.is_err() { self.fence_raw_checkpoint_predecessor(); }
+        if result.is_err() {
+            self.abandon_posted_mapping_prefix();
+            self.fence_raw_checkpoint_predecessor();
+            self.complete_selector_admission();
+        }
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn abandon_posted_mapping_prefix(&mut self) {
+        if self.posted_mapping_prefix.take().is_some() {
+            self.fence_raw_checkpoint_predecessor();
+            self.complete_selector_admission();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_posted_mapping_prefix_ready(&self) -> Result<()> {
+        let (fd, deadline) = self.posted_mapping_prefix_completion().ok_or(StoreError::InvalidOptions {
+            reason: "no posted mapping prefix",
+        })?;
+        host_selector::wait_ready(fd, deadline).map_err(|source| io_error("wait hosted mapping prefix", &self.root, source))
     }
 
     /// This mirror publication still needs a reclaim row. Keep the
@@ -10158,6 +10226,7 @@ impl LocalObjectStore {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn clear_host_selector(&mut self) {
+        self.abandon_posted_mapping_prefix();
         self.abandon_posted_receipt_selection();
         self.host_selector = None;
     }

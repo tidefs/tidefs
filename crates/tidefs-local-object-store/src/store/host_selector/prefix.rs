@@ -5,7 +5,7 @@ use super::{invalid, HostSelector, PendingSeal, PreparedSelectorIo, LEN, PREFIX,
 use crate::store::{checked_record_range, checksum64, decode_header, raw_member_wire, raw_span,
     raw_span_wire, BlockStoreIdentity, LocalObjectStore, RawPositionedIo, RecordKind,
     BLOCK_DATA_FORMAT_HEADER_SIZE, BLOCK_DEVICE_DATA_REGION_OFFSET, POOL_LABEL_SIZE, RECORD_HEADER_LEN};
-use rustix::fs::{fcntl_add_seals, fcntl_get_seals, memfd_create, MemfdFlags, SealFlags};
+use rustix::fs::{fcntl_add_seals, fcntl_get_seals, fcntl_getfl, memfd_create, MemfdFlags, OFlags, SealFlags};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
@@ -63,6 +63,10 @@ impl PrefixRequest {
     }
 
     pub(super) fn write_and_seal(self, member: &mut File) -> io::Result<()> {
+        let access = fcntl_getfl(&*member)?;
+        if access & OFlags::ACCMODE != OFlags::RDWR || access.intersects(OFlags::DIRECT) {
+            return Err(invalid("prepared prefix requires the buffered read-write member"));
+        }
         let data_end = member.seek(SeekFrom::End(0))?.checked_sub(POOL_LABEL_SIZE as u64)
             .ok_or_else(|| invalid("raw append member is too short"))?;
         let end = self.start.checked_add(self.len as u64).ok_or_else(|| invalid("raw prefix offset overflow"))?;
@@ -84,6 +88,7 @@ impl PrefixRequest {
         self.selector.write_prepare_witness(member, Path::new("delegated member")).map_err(io::Error::other)?;
         once.write_at(member, &bytes, self.start)?;
         verify_guard(member, tail)?;
+        LocalObjectStore::hold_prepared_mapping_barrier().map_err(io::Error::other)?;
         once.sync_data(member)?;
         verify_guard(member, tail)
     }
