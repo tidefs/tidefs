@@ -1928,6 +1928,18 @@ needs its envelope. Price the added append bytes, memory, and replay work
 before choosing how much detail to keep. Keep the existing retirement and
 placement rules unchanged during that comparison.
 
+The read-only singleton trial groups tagged receipts by dataset and
+attempt during the existing validated import pass. The selected frontier
+splits covered from pending receipts; neither count classifies envelope
+dependencies. The summary needs no extra member reads or append records.
+It discards the whole result on overflow and reports no total while a
+handoff is pending. This tests reconstruction, not live maintenance.
+Before testing a live handoff, show that adding a verified birth and
+retiring that exact birth update the same attempt at the existing
+barriers. A handoff whose receipt is already absent on replay must not
+subtract a second time. Compare both routes with the same closed receipt
+inventory, including reuse of the same key with identical bytes.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

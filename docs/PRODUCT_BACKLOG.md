@@ -7235,6 +7235,19 @@ and `2eecff0708` do not qualify this scan for retirement. The
 is to compare a bounded owner-keyed summary, not to extend the scan deadline.
 No retirement authority or reusable capacity changed.
 
+**One singleton replay can count tagged receipts by attempt.** The private
+read-only summary matched all five saved Linux images. Each original and
+each paced image had four covered receipts for the old attempt and none
+pending; the extra-receipt control had one pending, which the full census
+classified as unresolved. The paced copies had 3,136 and 3,141 receipt
+slots at reopen. The summary needed no reads after the existing import
+pass and added no append bytes. The cap was 128 attempts (8 KiB of key
+and count data, plus map overhead). At 129 attempts, or with an unfinished
+handoff at either tested cut, it returned unavailable without disrupting
+normal recovery. Private commits `898a5e6ee5` and `e304d2b258` are evidence
+for replay and lookup only; they do not track live mutations, classify
+untagged debt, or release an envelope.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
