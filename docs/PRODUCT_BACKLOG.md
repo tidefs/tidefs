@@ -21938,11 +21938,12 @@ the blocked sync.
 **Taken — snajpagent, park the prepared singleton selector barrier.**
 The [historical host-lane control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#read-exact-bytes-during-selector-sync)
 returned exact bytes on the same mount during a held selector sync.
-Carry the handoff to the current prepared selector without changing its
-media order or adding a mount-local executor. Keep the one Pool
-publisher, and test the current held barrier, lone completion, and
-exact recovery on ordinary Linux FUSE. General mutation scheduling and
-matched performance qualification remain open.
+The [current prepared selector trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#delegate-the-current-prepared-selector)
+kept the media order and recovered exact state on both worker-loss
+boundaries. It still joined the host WRITE worker in the callback. Park
+the owned attempt, keep the one Pool publisher, and test an exact
+same-mount read and a lone completion on this path. General mutation
+scheduling and matched performance qualification remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

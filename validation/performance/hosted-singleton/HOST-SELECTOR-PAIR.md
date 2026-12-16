@@ -307,6 +307,43 @@ measure cross-Pool capacity or power-loss recovery.
 | Linux host I/O provider | `a1cec510b01b841825d7b4a5317dc15bd6fdc2b8feb6e51ff7fa10a213adb32d` |
 | Paired test log | `d17687b38aa3a1594bc811a8b9a3f7f8111e3a887acabbe59b01c15c5d5bc7c1` |
 
+### Delegate the current prepared selector
+
+A private Linux singleton mount delegated the current selector's two
+normal writes, one `fdatasync`, and three readbacks to a separate host
+WRITE process. The worker received the open member and import claim.
+The Pool owner joined the result before installing the verified choice.
+The FUSE callback still waited, so this does not demonstrate same-mount
+progress on the current writer.
+
+The fixture used four files on a disposable loop-backed member. It held
+only the named host worker, either before the first normal write or after
+both normal writes and before the barrier. Both loss runs returned `EIO`
+on the original `fsync()` and on retry through the same file descriptor.
+The retry left the selector bytes unchanged.
+
+| Arm | Read-only reopen |
+| --- | --- |
+| Release after both normal writes | All four files held the exact new bytes after successful sync and export. |
+| Kill the worker before the first normal write | Both normal choices stayed at the predecessor. Cold reopen found all four names with their original empty contents. |
+| Kill the worker after both normal writes, before sync | Both new normal copies were visible. Cold reopen after an owner process cut found all four new bodies byte-exact. |
+
+A process cut does not discard the device cache. The last row verifies
+selection and replay with the observed records, not device durability
+before acknowledgement. The trial does not qualify shared-lane capacity
+across Pool processes, the READ path, or matched OpenZFS performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `732b9846139533fd0819a421fe721597e7360627` |
+| Mounted fixture | `1d58bef49c09cf88682ab3965a368af023e34221` |
+| Linux CLI | `c41dc1910e1292663981ac06d10c124db85bbadfcb4ea9b5347ef242cd7b14fa` |
+| Linux WRITE service | `d972ac443d8a7daf53e6f72763c5fdf96f8b5d49e213ba727c053b353634dbfe` |
+| Release log | `b71ae0a8be93c963a3cc70f1d4e8f7ca2da9958890c559958b802d3295e200df` |
+| Before normal writes log | `55e3578488bb26cf8926250ff427f0028cda8f231b9ace2696dd356011c27a6d` |
+| Before barrier log | `a207939187bb2a29c0f669da3f008709a0c1e29bcd3fad64b5a4e737664f0365` |
+| Rocq compile and kernel check | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
