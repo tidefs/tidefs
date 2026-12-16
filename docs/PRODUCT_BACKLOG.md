@@ -7153,6 +7153,11 @@ a different dataset, a non-older transaction, and a manifest over the
 read limit. Private commit `c6de7271eb` verifies a candidate only; the
 worker still does not authorize retirement of that inode.
 
+**Taken — snajpagent a013, hand off one verified historical inode for detached retirement.**
+Bind the private singleton's off-owner proof to its exact receipt and
+current detached root and queue. Refuse changed evidence at handoff and
+retain the historical envelope. Do not select completion or change stock.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
