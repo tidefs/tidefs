@@ -3711,7 +3711,7 @@ impl PoolRuntime {
 
     /// Advance one bounded prefix of an already selected release plan.
     pub fn resume_mounted_volume_reclaim(&mut self, limit: usize) -> Result<usize> {
-        volume_retirement::resume_mounted_release(self, limit)
+        volume_retirement::resume_bounded_release(self, limit)
     }
 
     /// A mirror inventory or reclaim turn must leave held append credit alone.
@@ -3912,6 +3912,13 @@ impl PoolRuntime {
     /// draining an admitted checkpoint must not contend with a new selector.
     pub fn service_standalone_raw_idle(&mut self) -> Result<()> {
         if self.standalone_turn.closed() {
+            return Ok(());
+        }
+        // A destroy or writable reopen may finish only one bounded handoff.
+        // Give the selected cursor a turn before ordinary inventory work.
+        if self.pool.has_single_raw_checkpoint_inventory()
+            && volume_retirement::resume_bounded_release(self, 16)? != 0
+        {
             return Ok(());
         }
         if self.checkpoint_idle_named_volume_retirement()? == 0 {
@@ -11843,6 +11850,42 @@ mod tests {
                 .unwrap(),
             vec![0xa5; 4096],
         );
+    }
+
+    #[test]
+    fn standalone_idle_releases_selected_volume_debt_after_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "released", 43);
+        create_volume(&mut owner, "live", 44);
+        {
+            let mut released = owner.open_volume("released").unwrap();
+            released.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
+            released.flush(&mut owner).unwrap();
+        }
+        let mut live = owner.open_volume("live").unwrap();
+        live.write_blocks(&owner, 0, &[0x44; 4096]).unwrap();
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+        let generation = owner.generation();
+        let frontier = owner.pool().raw_member_next_records();
+        owner.service_standalone_raw_idle().unwrap();
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(owner.pending_volume_reclaim_objects(), candidates.len() as u64);
+
+        live.flush(&mut owner).unwrap();
+        for _ in 0..=candidates.len() {
+            if owner.volume_reclaim_debt().pending_plans == 0 {
+                break;
+            }
+            owner.service_standalone_raw_idle().unwrap();
+        }
+        assert_eq!(owner.volume_reclaim_debt().pending_plans, 0);
+        assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        assert_eq!(live.read_blocks(&owner, 0, 1).unwrap(), [0x44; 4096]);
+        for key in candidates {
+            assert!(owner.pool().get(DeviceIoClass::Data, key).unwrap().is_none());
+        }
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option
     }
 }
 
-pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) -> Result<usize> {
+pub(super) fn resume_bounded_release(runtime: &mut PoolRuntime, limit: usize) -> Result<usize> {
     if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
         return Ok(0);
     }
