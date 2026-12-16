@@ -3027,6 +3027,59 @@ mod prior_manifest_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "creates disposable exported member images for nested native QA"]
+    fn seed_exported_grouped_native_unlink_members() {
+        use crate::{LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner};
+        use std::{fs::OpenOptions, path::PathBuf};
+        use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_import::pool_export;
+
+        let parent = PathBuf::from(std::env::var_os("TIDEFS_GROUPED_QA_OUTPUT").unwrap());
+        let output = tempfile::Builder::new().prefix("grouped-native-").tempdir_in(parent).unwrap();
+        // Match the native QEMU runner's public QA key, not a deployment key.
+        let auth = RootAuthenticationKey::from_bytes32([0x42; 32]);
+        for count in [2, 3] {
+            let dir = output.path().join(format!("members-{count}"));
+            std::fs::create_dir(&dir).unwrap();
+            let devices = [dir.join("member.img")];
+            OpenOptions::new().write(true).create_new(true).open(&devices[0]).unwrap()
+                .set_len(96 << 20).unwrap();
+            let mut primary = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &dir, &devices, "nativeqa", PoolRedundancyPolicy::default(),
+                StoreOptions::default(), auth, RecoveryPolicy::default(),
+            ).unwrap();
+            primary.stop_background_scheduler();
+            let id = DatasetId::from_bytes([count as u8; 16]);
+            primary.create_filesystem_dataset(
+                "home", id, Vec::new(), DatasetFlags::default_create(), SyncGuarantee::Local,
+            ).unwrap();
+            let primary = SharedPoolDatasetOwner::new(primary);
+            let child = primary.attach_filesystem("home", false).unwrap();
+            let mut fs = child.borrow_mut();
+            fs.set_auto_commit(false).unwrap();
+            fs.begin_transaction().unwrap();
+            for i in 0..count {
+                let path = format!("/file{i}");
+                fs.create_file(&path, 0o600).unwrap();
+                fs.write_file(&path, 0, &[0x30 + i as u8; 4096]).unwrap();
+            }
+            fs.commit_transaction().unwrap();
+            fs.sync_all().unwrap();
+            let keyspace = FilesystemObjectKeyspace::new(id);
+            let runtime = fs.pool_runtime_mut("seed exported grouped native QA").unwrap();
+            publish_grouped_extent_fixture(runtime, keyspace, auth, count);
+            let guid = runtime.pool().pool_guid();
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            pool_export(&devices, &dir.join("locks"), guid, "nativeqa", false).unwrap();
+        }
+        println!("GROUPED_NATIVE_QA_OUTPUT={}", output.keep().display());
+    }
+
     // Seed only the fixture. The mounted writer still emits standalone maps.
     #[cfg(target_os = "linux")]
     fn publish_grouped_extent_fixture(
