@@ -869,6 +869,16 @@ impl DatasetReplacementHandle {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn read_cache_activity(&self) -> Option<crate::read_cache::ReadCacheStats> {
+        self.page_cache.try_lock().ok().map(|cache| cache.activity())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn getattr_cache_activity(&self) -> Option<crate::getattr_cache::GetattrActivity> {
+        self.getattr_cache.try_lock().ok().map(|cache| cache.activity())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn release_joined_read_caches(&self) {
         // The owner can still hold a clone of the first root adapter.
         // Drop its charged read projections without touching writeback.
@@ -37943,6 +37953,28 @@ mod tests {
             "missing inode should return ESTALE, not ENOENT"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cache_retirement_reads_only_activity_without_waiting() {
+        let fixture = adapter_fixture();
+        let adapter = &fixture.adapter;
+        let handle = adapter.dataset_replacement_handle();
+        adapter.page_cache.lock().unwrap().record_probe_time(true, Duration::from_nanos(10));
+        assert!(adapter.getattr_cache.lock().unwrap().get(1, std::time::Instant::now()).is_none());
+        let reads = handle.read_cache_stats().unwrap().activity;
+        let attrs = handle.getattr_cache_stats().unwrap().activity;
+        assert_ne!(reads, crate::read_cache::ReadCacheStats::default());
+        assert_ne!(attrs, crate::getattr_cache::GetattrActivity::default());
+        {
+            let _guard = adapter.getattr_cache.lock().unwrap();
+            assert!(handle.getattr_cache_activity().is_none());
+            assert_eq!(handle.read_cache_activity(), Some(reads));
+        }
+        let _guard = adapter.page_cache.lock().unwrap();
+        assert!(handle.read_cache_activity().is_none());
+        assert_eq!(handle.getattr_cache_activity(), Some(attrs));
     }
 
     #[test]

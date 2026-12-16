@@ -33486,8 +33486,11 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
-**Taken — session 1550, copy retired cache tally without a residency scan.**
-Fold final activity after carrier join and leave live status sampling unchanged.
+**Copy retired cache activity without scanning residency.**
+The carrier close path now copies only the final counters that the Pool
+keeps. In the [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts),
+all three retirements preserved the import totals and released residency.
+A busy cache still makes its tally unavailable.
 
 **Retire inactive mmap registrations.**
 The [adapter regression and mounted check](../validation/owner-cache-scan/README.md#retire-mmap-invalidation-rows-at-last-close)

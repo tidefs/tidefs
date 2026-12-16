@@ -1876,6 +1876,11 @@ impl ReadCache {
         *total = total.saturating_add(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn activity(&self) -> ReadCacheStats {
+        self.stats
+    }
+
     pub(crate) fn sample(&self) -> ReadCacheSample {
         // Sample entry metadata only at status time, not on the read path.
         // The mounted table holds at most MAX_MOUNT_SLOTS entries. Never touch payloads.

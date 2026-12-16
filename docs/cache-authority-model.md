@@ -387,6 +387,17 @@ one busy lock doesn't hide the other report. An entry can expire before
 a probe or sweep removes it. Report occupied slots without scanning for
 expiry, along with table bytes already charged to the inode budget.
 
+### Copy final activity after a carrier joins
+
+A retiring carrier contributes only its activity since mount. Copy the
+counters under each existing cache lock without inspecting resident
+entries or admission history. Keep lock attempts independent. A failed
+sample leaves that Pool's retired activity incomplete, not zero. Fold
+once after join and before clearing caches or returning storage custody.
+Live status still samples residency and history; the retirement path
+adds no work to cache hits. `MountedReadResidency.v` checks that folding
+retired activity does not depend on residency.
+
 ### Reuse a fixed GETATTR reply in Linux
 
 At `tidefs/tidefs@5964a9558` a buffered open, random 4 KiB read and

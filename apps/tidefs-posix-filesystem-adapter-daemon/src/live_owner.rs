@@ -920,10 +920,10 @@ impl SecondaryFilesystemMount {
     ) -> Result<(), String> {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
         // Fold once, after the last callback and before releasing the registry.
-        retired.reads = retired.reads.zip(self.dataset_replacement.read_cache_stats())
-            .map(|(previous, last)| previous.plus(last.activity));
-        retired.attrs = retired.attrs.zip(self.dataset_replacement.getattr_cache_stats())
-            .map(|(previous, last)| previous.plus(last.activity));
+        retired.reads = retired.reads.zip(self.dataset_replacement.read_cache_activity())
+            .map(|(previous, last)| previous.plus(last));
+        retired.attrs = retired.attrs.zip(self.dataset_replacement.getattr_cache_activity())
+            .map(|(previous, last)| previous.plus(last));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if self.primary {

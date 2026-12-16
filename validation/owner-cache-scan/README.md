@@ -786,6 +786,13 @@ the Pool was exported, the query refused to return cache stats. Each
 run compared three files byte for byte after read-only reimport.
 
 
+With `--detached-drain`, the control and counter-only retirement builds
+both reported six hits and three fills with zero retained bytes after
+all three carriers joined. The peer Pool's activity stayed unchanged,
+and all three files matched after fresh import. An adapter test held
+each cache lock in turn and confirmed that retirement still copied the
+other cache's counters without waiting. These checks do not time close.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`

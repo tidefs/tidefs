@@ -74,6 +74,11 @@ impl GetattrCache {
         self.budget = Some((governor, dataset));
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn activity(&self) -> GetattrActivity {
+        self.activity
+    }
+
     pub(crate) fn sample(&self) -> GetattrSample {
         // Count occupied slots, including expired replies awaiting removal.
         GetattrSample {

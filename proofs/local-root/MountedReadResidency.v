@@ -220,3 +220,17 @@ Proof. destruct root; reflexivity. Qed.
 Theorem fixed_remount_requires_root_and_read_only root fixed read_only :
   managed_remount_fixed root fixed read_only = true -> root = true /\ read_only = true.
 Proof. destruct root, fixed, read_only; simpl; intuition discriminate. Qed.
+
+(* Retirement folds only activity. None records a missed final sample. *)
+Definition fold_retired (prior final : option nat) : option nat :=
+  match prior, final with
+  | Some total, Some activity => Some (total + activity)
+  | _, _ => None
+  end.
+
+Theorem retired_activity_ignores_residency prior (final : option (nat * nat)) :
+  (match prior, final with
+   | Some total, Some (activity, _) => Some (total + activity)
+   | _, _ => None
+   end) = fold_retired prior (option_map fst final).
+Proof. destruct prior, final as [[activity residency]|]; reflexivity. Qed.
