@@ -1497,13 +1497,19 @@ output directory:
 | None | After the acknowledged rename and sync, cut the leader and then the whole quorum. Verify the retained descriptor, cold bytes and acknowledged return to a FUSE successor. |
 | `--minority` | Warm both names before cutting two voters. Refuse stat on either name, held-file read and stat, and both syncs. Restore quorum and verify the original descriptor and clean return. |
 | `--native-owner-loss` | Kill the controller with the protected rename reply held in the test switch. Deliver it only after the cut and refuse stale observations and a second writer. |
+| `--directory-cursor --minority` | Read 24-byte dot records, test a destination spanning two Linux pages, and preserve the pre-rename cursor across a real minority refusal and a cold restart. Only a new open sees the renamed entry. |
+| `--native-recall drain` or `--native-recall retain` | Stop directory observations after detach. Closing the old description within the drain window allows handback; holding it past the deadline leaves the old grant held. |
+| `--native-recall fault` | Hold the real `getdents64` destination fault using a separate private FUSE file. Begin recall only after its read request arrives; release it only after TideFS detaches. Check the original bytes and cursor, then close and verify clean FUSE handback. |
 | `--native-staged-stop` | Stop the real controller at the exit of a successful rename staging ioctl. Stop its kernel endpoint, then require `ESHUTDOWN` when publishing that same ticket. Cut the controller and verify the old mount and a replacement both refuse service. |
 
 Every row verifies exactly one rename on all three reopened members. The
 staged test uses a parent tracer and a duplicate of the child's
 control descriptor inside the VM; it does not change the production binary
-or expose an operator fault flag. These rows do not qualify independent
-platform fencing, retained directory cursors or full clustered POSIX.
+or expose an operator fault flag. The fault row uses the kernel's ordinary
+copy-on-write path; it requires neither userfaultfd nor a product test
+hook. The native directory ABI is `getdents64` in the matching packaged
+kernel; legacy actors still refuse. These rows do not qualify independent
+platform fencing, timing or full clustered POSIX.
 
 ### FUSE rename, overwrite and resize
 

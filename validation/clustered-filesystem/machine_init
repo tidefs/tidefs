@@ -88,7 +88,7 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop|native-recall-drain|native-recall-retain|directory-cursor) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop|native-recall-drain|native-recall-retain|native-recall-fault|directory-cursor|native-directory-cursor) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     replacement|status|recall-successor|recall-refused) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
@@ -227,10 +227,11 @@ else
     set --
 fi
 case "$mode" in
-    native-recall-drain|native-recall-retain)
+    native-recall-drain|native-recall-retain|native-recall-fault)
         [ "$native" = 1 ] || fail 'recall requires a native mount'
         mkfifo /run/consumer-command || fail 'recall consumer FIFO'
-        consumer native-recall "$operation" </run/consumer-command &
+        test "$mode" = native-recall-fault && consumer_mode=native-recall-fault || consumer_mode=native-recall
+        consumer "$consumer_mode" "$operation" </run/consumer-command &
         probe=$!
         exec 3>/run/consumer-command
         read -r command && [ "$command" = MUTATE ] || fail 'recall MUTATE command'

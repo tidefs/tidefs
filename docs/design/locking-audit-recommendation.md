@@ -414,9 +414,8 @@ returns. Wrapping `dir_emit` in the endpoint mutex would block STOP on
 userspace page faults and would still leave the final cookie outside
 the gate. Prefaulting alone does not pin the mapping. `fault_in_writeable`
 also writes bytes; using it for preparation would clobber the caller's
-buffer even when STOP wins. Native iteration currently refuses with
-`EOPNOTSUPP`; that is a known missing operation, not a successful empty
-listing.
+buffer even when STOP wins. The original implementation therefore refused with
+`EOPNOTSUPP`; that refusal was not a successful empty listing.
 
 Use the clustered FUSE cursor as the semantic reference. The flat root
 captures one authenticated view per open directory description. The
@@ -470,8 +469,10 @@ not block the real recall from closing publication, and resolving it must
 not leak the old capture or advance its cookie. Use `FilesystemMount.v`
 for authority over a retained capture and `NativeFilesystemPublication.v`
 for stop ordering. Extend the model to include prepared bytes, the last
-cookie and failed copy before enabling the ABI. These are design and test
-conditions, not implemented guarantees.
+cookie and failed copy before enabling the ABI. The matching packaged kernel now opts in this carrier, and the mounted
+checks are in [clustered-filesystem validation](../../validation/clustered-filesystem/README.md#clustered-native-vfs-rename-and-stop).
+Neither the model nor the bounded VM cases establish correspondence for
+all Linux paths or qualify same-contract performance.
 
 ## Earliest safe work, in order
 

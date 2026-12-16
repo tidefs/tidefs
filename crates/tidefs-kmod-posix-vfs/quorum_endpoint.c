@@ -18,7 +18,21 @@
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 #include <linux/wait.h>
+#include <linux/unaligned.h>
 #include "quorum_endpoint.h"
+
+/* The immutable handle is one Format-1 Names frame or less. Account
+ * for its 4 KiB allocator class, not only the filled rows. */
+#define TQV_NAME_ROW 272
+#define TQV_DIRECTORY_ROWS 14
+#define TQV_DIRECTORY_HANDLES 64
+#define TQV_NODE_DIRECTORY_HANDLES 128
+static atomic_t tqv_node_directories = ATOMIC_INIT(0);
+struct tqv_directory {
+	u32 rows;
+	u8 data[TQV_DIRECTORY_ROWS * TQV_NAME_ROW];
+};
+static_assert(sizeof(struct tqv_directory) <= 4096);
 
 struct tqv_endpoint {
 	struct kref refs;
@@ -27,6 +41,7 @@ struct tqv_endpoint {
 	wait_queue_head_t changed;
 	struct tqv_arm identity;
 	struct tqv_message slot, reply;
+	atomic_t directories;
 	u64 cursor;
 	unsigned long expires;
 	bool used, attached, stopped, active, taken, staged, ready;
@@ -63,6 +78,7 @@ static int tqv_open(struct inode *inode, struct file *file)
 	if (!ep)
 		return -ENOMEM;
 	kref_init(&ep->refs);
+	atomic_set(&ep->directories, 0);
 	mutex_init(&ep->serial);
 	mutex_init(&ep->gate);
 	init_waitqueue_head(&ep->changed);
@@ -118,6 +134,10 @@ static bool tqv_matches(const struct tqv_message *slot, const struct tqv_message
 			return !r->bytes;
 		return r->bytes == (r->offset < r->size ?
 			min_t(u64, r->count, (u64)r->size - r->offset) : 0);
+	case TQV_DIRECTORY:
+		return !r->found && !r->size && !r->links &&
+		       r->bytes <= TQV_DIRECTORY_ROWS * TQV_NAME_ROW &&
+		       r->bytes % TQV_NAME_ROW == 0;
 	case TQV_BARRIER:
 	case TQV_RENAME:
 		return !r->bytes && !r->found && !r->size && !r->links;
@@ -453,16 +473,14 @@ static int tqv_getattr(struct mnt_idmap *idmap, const struct path *path,
 static int tqv_open_inode(struct inode *inode, struct file *file)
 {
 	struct tqv_endpoint *ep = inode->i_sb->s_fs_info;
-	bool dir = inode->i_ino == 1;
 	int rc;
 
 	if ((file->f_mode & FMODE_WRITE) || (file->f_flags & O_DIRECT))
 		return -EOPNOTSUPP;
-	rc = tqv_request(ep, dir ? TQV_BARRIER : TQV_INODE,
-			 dir ? 0 : inode->i_ino, 0, 0, NULL, NULL);
+	rc = tqv_request(ep, TQV_INODE, inode->i_ino, 0, 0, NULL, NULL);
 	if (rc)
 		return rc;
-	if (!dir && !ep->reply.found)
+	if (!ep->reply.found)
 		rc = -ESTALE;
 	tqv_done(ep);
 	return rc;
@@ -504,12 +522,117 @@ static ssize_t tqv_read(struct kiocb *iocb, struct iov_iter *to)
 	return done;
 }
 
-/* An arbitrary getdents actor can fault under the publication gate. Until
- * there is a bounded prefaulted actor, refuse iteration rather than serving a
- * stale snapshot or blocking stop on a userspace page fault. */
+static bool tqv_valid_directory(const struct tqv_directory *dir)
+{
+	const u8 *prev = NULL;
+	unsigned int prior_len = 0;
+	u32 i;
+
+	for (i = 0; i < dir->rows; ++i) {
+		const u8 *row = dir->data + i * TQV_NAME_ROW;
+		const u8 *name = row + 8;
+		unsigned int len = get_unaligned_le16(row);
+		u64 ino = get_unaligned_le64(row + 264);
+
+		if (ino <= 1 || ino > ULONG_MAX || !len || len > NAME_MAX ||
+		    memchr_inv(row + 2, 0, 6) || memchr_inv(name + len, 0, 256 - len) ||
+		    memchr(name, 0, len) || memchr(name, '/', len) ||
+		    (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.'))))
+			return false;
+		if (prev) {
+			int order = memcmp(prev, name, min(prior_len, len));
+
+			if (order > 0 || (!order && prior_len >= len))
+				return false;
+		}
+		prev = name;
+		prior_len = len;
+	}
+	return true;
+}
+
+static int tqv_open_directory(struct inode *inode, struct file *file)
+{
+	struct tqv_endpoint *ep = inode->i_sb->s_fs_info;
+	struct tqv_directory *dir;
+	int rc = -EMFILE;
+
+	if ((file->f_mode & FMODE_WRITE) || (file->f_flags & O_DIRECT))
+		return -EOPNOTSUPP;
+	if (!atomic_add_unless(&ep->directories, 1, TQV_DIRECTORY_HANDLES))
+		return -EMFILE;
+	if (!atomic_add_unless(&tqv_node_directories, 1, TQV_NODE_DIRECTORY_HANDLES))
+		goto uncharge_mount;
+	dir = kmalloc(sizeof(*dir), GFP_KERNEL_ACCOUNT);
+	if (!dir) {
+		rc = -ENOMEM;
+		goto uncharge_node;
+	}
+	rc = tqv_request(ep, TQV_DIRECTORY, 0, 0, 0, NULL, NULL);
+	if (rc)
+		goto free_dir;
+	dir->rows = ep->reply.bytes / TQV_NAME_ROW;
+	memcpy(dir->data, ep->reply.data, ep->reply.bytes);
+	if (tqv_valid_directory(dir))
+		file->private_data = dir;
+	else
+		rc = -EIO;
+	tqv_done(ep);
+	if (!rc)
+		return 0;
+free_dir:
+	kfree(dir);
+uncharge_node:
+	atomic_dec(&tqv_node_directories);
+uncharge_mount:
+	atomic_dec(&ep->directories);
+	return rc;
+}
+
+static int tqv_release_directory(struct inode *inode, struct file *file)
+{
+	struct tqv_endpoint *ep = inode->i_sb->s_fs_info;
+
+	kfree(file->private_data);
+	atomic_dec(&tqv_node_directories);
+	atomic_dec(&ep->directories);
+	return 0;
+}
+
 static int tqv_iterate(struct file *file, struct dir_context *ctx)
 {
-	return -EOPNOTSUPP;
+	struct tqv_endpoint *ep = file_inode(file)->i_sb->s_fs_info;
+	const struct tqv_directory *dir = file->private_data;
+	int rc;
+
+	/* Legacy and in-kernel actors do not own a prepared syscall output. */
+	if (!dirent64_prepared(ctx))
+		return -EOPNOTSUPP;
+	if (READ_ONCE(ep->stopped))
+		return -ESHUTDOWN;
+	if (ctx->pos < 0 || ctx->pos > dir->rows + 2)
+		return -EINVAL;
+	if (dir_emit_dots(file, ctx)) {
+		while (ctx->pos < dir->rows + 2) {
+			const u8 *row = dir->data + (ctx->pos - 2) * TQV_NAME_ROW;
+
+			if (!dir_emit(ctx, row + 8, get_unaligned_le16(row),
+				      get_unaligned_le64(row + 264), DT_REG))
+				break;
+			++ctx->pos;
+		}
+	}
+	/* Preparation can block on user faults, but owns no endpoint locks.
+	 * The old capture supplies bytes, never permission to copy them. */
+	rc = dirent64_prepare_user(ctx);
+	if (rc)
+		return rc;
+	rc = tqv_request(ep, TQV_BARRIER, 0, 0, 0, NULL, NULL);
+	if (rc)
+		return rc;
+	rc = dirent64_publish(file, ctx);
+	tqv_done(ep);
+	return rc;
 }
 
 static int tqv_rename(struct mnt_idmap *idmap, struct inode *from_dir, struct dentry *from,
@@ -568,7 +691,9 @@ static const struct inode_operations tqv_file_iops = {
 	.permission = tqv_permission, .getattr = tqv_getattr, .setattr = tqv_no_setattr,
 };
 static const struct file_operations tqv_dir_fops = {
-	.open = tqv_open_inode, .iterate_shared = tqv_iterate, .fsync = tqv_fsync,
+	.fop_flags = FOP_PREPARED_DIRENTS,
+	.open = tqv_open_directory, .release = tqv_release_directory,
+	.iterate_shared = tqv_iterate, .llseek = default_llseek, .fsync = tqv_fsync,
 	.lock = tqv_no_lock, .flock = tqv_no_lock,
 };
 static const struct file_operations tqv_file_fops = {

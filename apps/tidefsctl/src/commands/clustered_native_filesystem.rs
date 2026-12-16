@@ -19,14 +19,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tidefs_canonical_frame::MAX_PAYLOAD;
+use tidefs_canonical_frame::{MAX_PAYLOAD, namespace_wire::encode_name};
 use tidefs_delegation_rpc::{GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::{Client, FilesystemQueue, FilesystemResult, RecallPoll};
 use tidefs_posix_filesystem_adapter_daemon::HandoffSignals;
 use tokio::io::{Interest, unix::AsyncFd};
 
 use tidefs_linux_fsverity::native_vfs_endpoint::{
-    Arm, BARRIER, Endpoint, INODE, LOOKUP, Message, READ, RENAME, WIRE_BYTES,
+    Arm, BARRIER, DIRECTORY, Endpoint, INODE, LOOKUP, Message, READ, RENAME, WIRE_BYTES,
 };
 
 pub(super) fn open() -> io::Result<Endpoint> {
@@ -94,6 +94,26 @@ async fn dispatch(queue: &mut FilesystemQueue<'_>, request: &Message) -> io::Res
         let observed = match request.operation {
             BARRIER => {
                 queue.check_mounted_view().await?;
+                return Ok(());
+            }
+            DIRECTORY
+                if request.inode == 0
+                    && request.offset == 0
+                    && request.count == 0
+                    && request.bytes == 0 =>
+            {
+                // Reuse the canonical Names row codec for the private kernel
+                // capture. No second view or Linux record format lives here.
+                let mut end = 0;
+                for (name, inode) in queue.capture_directory().await? {
+                    let row = encode_name(&name, inode).map_err(|_| wire_error())?;
+                    if inode == Nz::MIN || end + row.len() > MAX_PAYLOAD {
+                        return Err(wire_error());
+                    }
+                    reply.data[end..end + row.len()].copy_from_slice(&row);
+                    end += row.len();
+                }
+                reply.bytes = end as u32;
                 return Ok(());
             }
             LOOKUP => queue.lookup(name(request.bytes)?).await?,

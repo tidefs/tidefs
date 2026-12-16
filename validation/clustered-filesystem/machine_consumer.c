@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <dirent.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -117,6 +118,8 @@ static int stopped(const char *op, ssize_t rc)
     return -1;
 }
 
+static int blocked_directory(int dir, int recalled);
+
 static int native_owner_loss(void)
 {
     struct stat attr;
@@ -138,7 +141,9 @@ static int native_owner_loss(void)
     return 0;
 }
 
-static int native_recall(void)
+#include "fault-native-dirent.h"
+
+static int native_recall(int fault)
 {
     int fd = open(SOURCE, O_RDONLY);
     int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
@@ -150,7 +155,9 @@ static int native_recall(void)
         || after_edit(fd, RENAME) || close(fd))
         return 1;
     marker("FS-ACKED-EDIT");
-    if (require_command("DETACHED\n") || stopped("detached directory sync", fsync(dir)))
+    if ((fault ? deferred_dirent_fault(dir) : require_command("DETACHED\n"))
+        || stopped("detached directory sync", fsync(dir))
+        || blocked_directory(dir, 1))
         return 1;
     marker("FS-NATIVE-DETACHED-DIR-REFUSED");
     if (require_command("CLOSE\n") || close(dir))
@@ -189,19 +196,55 @@ static int one_entry(int dir, const char *want, unsigned char type, uint64_t ino
     return 0;
 }
 
-static int blocked_directory(int dir)
+static int blocked_directory(int dir, int recalled)
 {
     unsigned char bytes[32];
+    const off_t prior = recalled ? 0 : lseek(dir, 0, SEEK_CUR);
+    if (prior < 0)
+        return -1;
     memset(bytes, 0xa5, sizeof(bytes));
-    if (rejected("held getdents64", syscall(SYS_getdents64, dir, bytes, sizeof(bytes))))
+    const ssize_t result = syscall(SYS_getdents64, dir, bytes, sizeof(bytes));
+    if (recalled ? stopped("held getdents64", result) : rejected("held getdents64", result))
         return -1;
     for (size_t i = 0; i < sizeof(bytes); ++i)
         if (bytes[i] != 0xa5)
             return -1;
-    return 0;
+    return recalled || lseek(dir, 0, SEEK_CUR) == prior ? 0 : -1;
 }
 
-static int directory_cursor(void)
+/* The dot record crosses two pages. Neither needs to be present in the
+ * destination beforehand, and faulting its tail must not consume a cookie. */
+static int directory_user_pages(int dir, uint64_t ino)
+{
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page < 24)
+        return -1;
+    char *map = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED)
+        return -1;
+    char *dest = map + page - 8;
+    int rc = -1;
+    if (mprotect(map + page, page, PROT_NONE))
+        goto out;
+    errno = 0;
+    if (syscall(SYS_getdents64, dir, dest, 24) != -1 || errno != EFAULT
+        || lseek(dir, 0, SEEK_CUR) != 0 || mprotect(map + page, page, PROT_READ | PROT_WRITE))
+        goto out;
+    if (syscall(SYS_getdents64, dir, dest, 24) != 24)
+        goto out;
+    struct record64 *r = (void *)dest;
+    if (r->ino != ino || r->type != DT_DIR || r->len != 24 || r->next != 1
+        || r->name[0] != '.' || r->name[1] || lseek(dir, 0, SEEK_SET) != 0)
+        goto out;
+    rc = 0;
+out:
+    if (munmap(map, 2 * page))
+        return -1;
+    return rc;
+}
+
+static int directory_cursor(int native)
 {
     int64_t cookie = 0;
     char bytes[32];
@@ -209,7 +252,7 @@ static int directory_cursor(void)
     int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
 
     if (dir < 0 || fstat(dir, &root) || stat(SOURCE, &attr)
-        || one_entry(dir, ".", DT_DIR, root.st_ino, &cookie)
+        || (native && directory_user_pages(dir, root.st_ino)) || one_entry(dir, ".", DT_DIR, root.st_ino, &cookie)
         || one_entry(dir, "..", DT_DIR, root.st_ino, &cookie))
         return 1;
     const int64_t resume = cookie;
@@ -217,7 +260,7 @@ static int directory_cursor(void)
     if (require_command("MUTATE\n") || rename(SOURCE, DEST) || fsync(dir))
         return 1;
     marker("FS-ACKED-EDIT");
-    if (require_command("MINORITY\n") || blocked_directory(dir))
+    if (require_command("MINORITY\n") || blocked_directory(dir, 0))
         return 1;
     marker("FS-MINORITY-REFUSED");
     if (require_command("CHECK\n") || one_entry(dir, "source", DT_REG, attr.st_ino, &cookie)
@@ -264,9 +307,13 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "native-owner-loss"))
         return native_owner_loss();
     if (!strcmp(argv[1], "directory-cursor"))
-        return directory_cursor();
+        return directory_cursor(0);
+    if (!strcmp(argv[1], "native-directory-cursor"))
+        return directory_cursor(1);
     if (!strcmp(argv[1], "native-recall"))
-        return native_recall();
+        return native_recall(0);
+    if (!strcmp(argv[1], "native-recall-fault"))
+        return native_recall(1);
     if (!strcmp(argv[1], "replacement")) {
         if (after_edit(-1, operation))
             return 3;

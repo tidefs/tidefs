@@ -898,7 +898,7 @@ def workload(opts):
             m.start(leader, 'rotated', root_cut=initial_cut)
             m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
             leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
-        mode = ('directory-cursor' if opts.directory_cursor else
+        mode = (('native-directory-cursor' if opts.native_holder else 'directory-cursor') if opts.directory_cursor else
                 f'native-recall-{opts.native_recall}' if opts.native_recall else
                 'native-staged-stop' if opts.native_staged_stop else
                 'native-owner-loss' if opts.native_owner_loss else
@@ -910,10 +910,16 @@ def workload(opts):
             require(m.heard(4, 'FS-STAGE native tidefs mounted'), 'first holder was not native')
             m.send(4, 'MUTATE')
             m.wait('synced exact rename before recall', lambda: m.heard(4, 'FS-ACKED-EDIT'))
+            if opts.native_recall == 'fault':
+                m.wait('a FUSE-backed destination has faulted',
+                       lambda: m.heard(4, 'FS-NATIVE-DIRENT-FAULT-HELD'))
             m.start(5, 'recall', 'recall-refused' if retain else 'recall-successor')
             m.wait('the recalled native mount detaches and stops the retained directory',
                    lambda: m.heard(4, 'FS-NATIVE-RECALL-DETACHED')
                    and m.heard(4, 'FS-NATIVE-DETACHED-DIR-REFUSED'))
+            if opts.native_recall == 'fault':
+                require(m.heard(4, 'FS-NATIVE-DIRENT-FAULT-REFUSED'),
+                        'the resumed fault wrote stale dirents or consumed a cookie')
             if retain:
                 m.wait('declared drain failure and queued successor withdrawal',
                        lambda: m.heard(4, 'FS-NATIVE-DRAIN-UNCONFIRMED') and 5 not in m.active)
@@ -1172,7 +1178,7 @@ def main():
     edit.add_argument('--resize', dest='operation', action='store_const', const='resize')
     p.set_defaults(operation='rename')
     stop = p.add_mutually_exclusive_group()
-    stop.add_argument('--native-recall', choices=('drain', 'retain'),
+    stop.add_argument('--native-recall', choices=('drain', 'retain', 'fault'),
                       help='recall a native holder while its detached directory is still referenced')
     stop.add_argument('--native-staged-stop', action='store_true',
                       help='stop the native endpoint after kernel STAGE but before PUBLISH')

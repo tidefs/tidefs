@@ -1,0 +1,141 @@
+--- a/fs/readdir.c
++++ b/fs/readdir.c
+@@ -12,0 +13,2 @@
++#include <linux/pagemap.h>
++#include <linux/slab.h>
+@@ -115 +117,3 @@
+-		file->f_pos = ctx->pos;
++		/* Prepared dirents commit f_pos with their only user copy. */
++		if (!(file->f_op->fop_flags & FOP_PREPARED_DIRENTS))
++			file->f_pos = ctx->pos;
+@@ -388,0 +393,115 @@
++/* Private kernel batch; this actor never touches the caller's mapping. */
++struct prepared_dirent64 {
++	struct dir_context ctx;
++	struct linux_dirent64 __user *dst;
++	void *data;
++	struct linux_dirent64 *last;
++	loff_t start;
++	unsigned int used;
++	int error;
++	bool prepared, published;
++};
++
++static bool fill_prepared_dirent64(struct dir_context *ctx, const char *name,
++				  int len, loff_t offset, u64 ino, unsigned int type)
++{
++	struct prepared_dirent64 *b = container_of(ctx, struct prepared_dirent64, ctx);
++	struct linux_dirent64 *entry;
++	int reclen;
++
++	b->error = verify_dirent_name(name, len);
++	if (b->error)
++		return false;
++	reclen = ALIGN(dirent_size(entry, len + 1), sizeof(u64));
++	if (reclen > ctx->count) {
++		b->error = -EINVAL;
++		return false;
++	}
++	if (b->used && signal_pending(current) && !(type & FILLDIR_FLAG_NOINTR))
++		return false;
++	entry = b->data + b->used;
++	if (b->last)
++		b->last->d_off = offset;
++	entry->d_ino = ino;
++	entry->d_reclen = reclen;
++	entry->d_type = type & S_DT_MASK;
++	memcpy(entry->d_name, name, len);
++	entry->d_name[len] = '\0';
++	b->used += reclen;
++	b->last = entry;
++	ctx->count -= reclen;
++	return true;
++}
++
++bool dirent64_prepared(const struct dir_context *ctx)
++{
++	return ctx->actor == fill_prepared_dirent64;
++}
++EXPORT_SYMBOL_GPL(dirent64_prepared);
++
++/* Call without a publication/stop lock. No user bytes are written here. */
++int dirent64_prepare_user(struct dir_context *ctx)
++{
++	struct prepared_dirent64 *b;
++
++	if (!dirent64_prepared(ctx))
++		return -EOPNOTSUPP;
++	b = container_of(ctx, struct prepared_dirent64, ctx);
++	if (b->prepared)
++		return -EINVAL;
++	if (!b->used && b->error)
++		return b->error;
++	if (b->last)
++		b->last->d_off = ctx->pos;
++	if (b->used && (!access_ok(b->dst, b->used) ||
++		       fault_in_safe_writeable((const char __user *)b->dst, b->used)))
++		return -EFAULT;
++	b->prepared = true;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(dirent64_prepare_user);
++
++/* The filesystem calls this under its publication gate, with a freshly
++ * admitted observation. A concurrent remap may still fault; neither the
++ * syscall nor the filesystem may retry a copy outside that gate.
++ */
++int dirent64_publish(struct file *file, struct dir_context *ctx)
++{
++	struct prepared_dirent64 *b;
++
++	if (!dirent64_prepared(ctx))
++		return -EOPNOTSUPP;
++	b = container_of(ctx, struct prepared_dirent64, ctx);
++	if (!b->prepared || b->published || file->f_pos != b->start)
++		return -EINVAL;
++	if (b->used && copy_to_user_nofault(b->dst, b->data, b->used))
++		return -EFAULT;
++	file->f_pos = ctx->pos;
++	b->published = true;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(dirent64_publish);
++
++static int get_prepared_dirent64(struct file *file, struct linux_dirent64 __user *dst,
++				 unsigned int count)
++{
++	struct prepared_dirent64 b = {
++		.ctx.actor = fill_prepared_dirent64,
++		.ctx.count = min_t(unsigned int, count, PAGE_SIZE),
++		.dst = dst,
++		.start = file->f_pos,
++	};
++	int ret;
++
++	b.data = kzalloc(b.ctx.count, GFP_KERNEL);
++	if (!b.data)
++		return -ENOMEM;
++	ret = iterate_dir(file, &b.ctx);
++	if (b.published)
++		ret = b.used;
++	else if (ret >= 0)
++		ret = -EIO;
++	kfree(b.data);
++	return ret;
++}
++
+@@ -402,0 +522,3 @@
++
++	if (fd_file(f)->f_op->fop_flags & FOP_PREPARED_DIRENTS)
++		return get_prepared_dirent64(fd_file(f), dirent, count);
+--- a/include/linux/fs.h
++++ b/include/linux/fs.h
+@@ -1985,0 +1986,8 @@
++/* getdents64 publishes complete records through the filesystem's gate. */
++#define FOP_PREPARED_DIRENTS	((__force fop_flags_t)(1 << 9))
++
++/* A filesystem with FOP_PREPARED_DIRENTS must reject other actors. */
++bool dirent64_prepared(const struct dir_context *ctx);
++int dirent64_prepare_user(struct dir_context *ctx);
++int dirent64_publish(struct file *file, struct dir_context *ctx);
++

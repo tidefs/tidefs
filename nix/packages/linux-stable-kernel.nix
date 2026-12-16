@@ -43,6 +43,10 @@ in
       name = "block-direct-only";
       patch = ./patches/block-direct-only.patch;
     }
+    {
+      name = "prepared-getdents64";
+      patch = ./patches/prepared-getdents64.patch;
+    }
   ];
 
   # Merge our QEMU config fragment via extraConfig string

@@ -16086,24 +16086,41 @@ Coq 8.20.1 checked the delegation suite and existing close/drain properties with
 only the temporary standard-library import mapping. Proof log:
 `88d7fe129ccca675d73086506c322c2a255e774b1d43686c14c54f87e11a5454`.
 
-**Taken — session b851, clustered native directory observations.** Find the
-Linux publication boundary for held `getdents` buffers and cookies; compare
-normal, minority and recalled descriptors with the existing clustered FUSE
-carrier. This claim does not cover local listing, new namespace mutations or
-settlement of unresolved edits. The [Linux syscall audit and proposed output
-boundary](design/locking-audit-recommendation.md#publish-clustered-native-directory-entries-at-the-syscall-boundary)
-keep native iteration disabled rather than publishing through a faulting
-actor or writing the last cookie after STOP. On pinned Linux 7.3.8 the
-same 24-byte `getdents64` probe failed on the native mount with
-`EOPNOTSUPP` and passed on FUSE. FUSE preserved a pre-rename cursor,
-returned `EIO` without touching the supplied buffer with one voter left,
-resumed on the same descriptor after the voters restarted, and showed the
-renamed entry on a new open. All three cold members had one rename at
-index 3. VM evidence for the native refusal and FUSE success respectively:
-`e8640ce20d7610f3725b514e025bdd39f7299fc9facc848daf0b78e32ca15cc3`,
-`13c4dc7b462de6a76b1af50963ee96235e13d2f45636ee341d09d24c6656eab6`.
-The fixture ran against the `b37a64cd8` CLI, kernel and module; no runtime
-or performance change is claimed.
+**Implemented — clustered native `getdents64` on the matching Linux kernel.**
+The flat-root cursor preserves the authenticated Names capture of its open
+file description across a rename. A fresh majority is required for every
+successful batch, including EOF. The kernel packs the final cookie before
+copying to userspace and commits the descriptor position under the mount's
+publication lock. The [Linux syscall audit](design/locking-audit-recommendation.md#publish-clustered-native-directory-entries-at-the-syscall-boundary)
+explains why `dir_emit` alone cannot provide this boundary.
+
+The native cursor, minority, rename, owner-loss, staged STOP, and both
+recall-drain and retained-reference rows passed using the CLI, kernel and
+module built from `1516a1157d7648143188f6e40d7926c2ad22db53`. Linux rejected a
+page-crossing output with `EFAULT` without advancing the cursor, then
+succeeded on the same mapping after both pages became writable. In the
+stalled-fault row the matching binaries used a separate FUSE test file to
+hold the destination fault. Recall detached the mount before that file
+returned a page. After the fault resolved, `getdents64` failed without
+altering a byte or advancing the cursor; after close, a FUSE successor
+saw the exact rename. Three cold-reopened voters each contained one rename
+at index 3. Cursor and stalled-fault evidence manifests respectively:
+`8f45184d299cdb4f644e6dcc12ab66f75e08bbd5dc57eec06136eb570454e1f8`,
+`22e74e82819e4f4bd26493db1c4b4062c7460f0f15452ee78730854e32d1afe5`.
+On `3dbf7b30a54a2f9cbb24328dd7961c3abde0cdaa`, all eight native rows
+passed again using the complete archived tree, without an overlay. A
+ninth row on the same build reproduced the retained cursor and minority
+refusal with FUSE. Evidence manifests for the rebuilt native cursor,
+stalled fault and FUSE cursor respectively:
+`a86feabb0d547bfde6ba5395952fa8aa95018d11c0efa13d67e4e3ebb9d77a93`,
+`8a0af2aa19c661399150e30695825f0c286a6e1c6f30a3c9df9f6b5716fab4d9`,
+`72836299d523315f3820dce73965b0bd48eea4ad26fe651090d1d8f3643aed89`.
+The final rebase kept the changed carrier code, tests and model unchanged;
+these hashes identify the tested tree, not a release bundle from `master`.
+
+The retained-directory and stop-ordered copy models do not prove Linux
+correspondence. Legacy directory actors remain unsupported; these VM rows
+are not timing, full clustered POSIX, or physical fencing acceptance.
 
 Still open: held directory cursors, verified settlement with an unresolved
 edit, fenced re-admission, and the full M5 operations and performance gates. Nested VMs on one physical host do not supply independent
