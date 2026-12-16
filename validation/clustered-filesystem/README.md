@@ -1284,7 +1284,15 @@ before a new host FUSE holder verifies the name and bytes. The fixture
 checks the exact committed edit sequence and each raw member's applied
 position. The VMs share a physical host; this is not physical loss.
 
-The other virtiofs histories below use separate voter processes.
+Use `--retry` with a fresh output directory to withhold the reply to a
+committed guest edit and kill its voter VM. The write reports `EIO` and
+`fsync` on the same descriptor resolves the edit from the surviving
+majority. The fixture checks the surviving members before and after the
+retry for a duplicate publication. All three original journals and raw
+members then cold-reopen with one copy of the exact edit, and a fresh
+FUSE holder verifies the resulting bytes.
+
+The `voter.py` histories below use separate voter processes.
 
 Run this fixture as root in a disposable Linux guest with `/dev/fuse`,
 QEMU for AArch64, a static AArch64 cross compiler, and an ARM64 kernel

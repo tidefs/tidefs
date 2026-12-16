@@ -183,8 +183,9 @@ class Relay(ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, slot, offers_alpn, cutting, result, streams, hold):
+    def __init__(self, slot, offers_alpn, cutting, result, streams, hold, upstream):
         self.slot = slot
+        self.upstream = upstream
         self.offers_alpn = offers_alpn
         self.cutting = cutting
         self.result = result
@@ -235,7 +236,7 @@ class Exchange(BaseRequestHandler):
                     relay.hold.poll.set()
                     if not relay.hold.allow_poll.wait(timeout=6):
                         return
-            with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
+            with closing(create_connection(relay.upstream, timeout=6)) as server:
                 server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                 server.sendall(hello)
                 protected = Event()
@@ -330,11 +331,12 @@ class Exchange(BaseRequestHandler):
 
 
 @contextmanager
-def relays(slots, offers_alpn, cutting, result, streams=None, hold=None):
+def relays(slots, offers_alpn, cutting, result, streams=None, hold=None, *, upstream=None):
     live = []
     try:
         for slot in slots:
-            relay = Relay(slot, offers_alpn, cutting, result, streams, hold)
+            target = ('127.0.0.1', 17660 + slot) if upstream is None else upstream(slot)
+            relay = Relay(slot, offers_alpn, cutting, result, streams, hold, target)
             thread = Thread(target=relay.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
             live.append((relay, thread))
             thread.start()

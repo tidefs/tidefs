@@ -40908,7 +40908,7 @@ not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered virtiofs on the signed host-handoff package
 
-**Taken — session b851, clustered virtiofs across independent voter kernels.**
+**Tested — clustered virtiofs across independent voter kernels.**
 The new independent-voter fixture passed minority refusal and exact
 FUSE handback against the unchanged QA-signed `d265928c6` runtime, with
 only the validation scripts replaced. Two voter VM cuts left one voter;
@@ -40921,9 +40921,16 @@ existing warm FUSE lost-reply test also passed with the updated fixture.
 Evidence: `m5-b851-virtiofs-cold-linux.dYrGjx/checks.sha256`, SHA-256
 `2b170249b3dd32ac0e87a86ce516e37a6ba87901aef6b718d13fce7cd71ec728`.
 
-Next in this slice: cut a voter after a committed virtiofs edit but before
-its reply and verify that retry neither appends nor republishes the edit.
-These VMs share one physical host.
+The lost-reply row killed the leader VM before forwarding its protected
+reply to the fourth edit. The write returned `EIO`. The two surviving
+voters had selected the same edit exactly once. `fsync` on the same
+guest descriptor recovered it without another publication. Cold reboot
+of all three voters left four edits through index 6, and a fresh FUSE
+holder read the exact final bytes. The independent minority and existing
+process-voter retry rows passed again with the same scripts. These VMs
+share one physical host; the tests do not qualify physical fencing.
+Evidence: `m5-b851-virtiofs-final-linux.1z3lYt/checks.sha256`, SHA-256
+`716bdbe0fccf28c8f2f37ab46a0ab3991d0803243766bce76f4d8c2f4729932d`.
 
 The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
 package passed four [clustered virtiofs histories](../validation/clustered-filesystem/README.md#clustered-virtiofs)

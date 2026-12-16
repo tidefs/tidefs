@@ -14,7 +14,8 @@ from seed import DATA, require
 HERE = Path(__file__).resolve().parent
 
 
-def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry=None):
+def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry=None,
+        *, before_unknown_edit=None):
     patch = b'persisted by virtiofs'
     expected = (patch + DATA[len(patch):]).ljust(640, b'\0')
     reset = runpy.run_path(str(HERE.parent / 'guest-virtiofs/reset.py'))
@@ -98,6 +99,8 @@ def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry
                             arm, committed, settled = retry
                             arm()
                             send('drop-reply-retry')
+                            if before_unknown_edit is not None:
+                                before_unknown_edit()
                             wait('unknown-edit', vm, wt)
                             committed()
                             send('retry')
