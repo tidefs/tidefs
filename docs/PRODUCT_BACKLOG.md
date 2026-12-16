@@ -63682,14 +63682,44 @@ stock module, fixed module, same CLI, and complete VM log SHA-256:
 `c6092c9ef65fadd0fbe4e018b6cedbf8ee539fa0a50102b97f85a2110afa821d`,
 `524926e4240d92b1d849df535b9188e252754bfe9f10f581146bca8a1908a724`.
 
-**Taken — session three, bounded clean native block range reads.**
-Replace the 4 KiB request ceiling only for clean read-only `/dev/tidefs`.
-Authenticate each intersected extent's full fresh record once per
-bounded request, stage the entire result, and scatter it only after the
-last extent succeeds. Check 4 KiB and larger direct reads, holes, late
-corruption, and unchanged media through the installed block device.
-Measure against stock and, on a common kernel, an equivalent zvol;
-keep writable, active-intent and clustered paths outside this change.
+**Bounded clean native block range reads.** Clean, immutable ordinary
+read-only `/dev/tidefs` now accepts a 128 KiB block request. Each
+intersected extent reads and authenticates a fresh full backing record
+once for its slice; holes are zeroed. The ordered worker publishes no
+bytes to the Linux request until all reads and layout checks succeed.
+It holds 128 KiB of private scratch per clean disk, not a payload cache.
+Writable, unsettled and clustered registration retain the 4 KiB limit.
+
+On VM104 with Linux 7.3.8, matched modules and the same CLI seed, each
+of three fresh boots per arm verified every block of an 8 MiB volume
+with 64 KiB backing records and holes. The same QD1 trace then checked
+2,048 direct reads per size per boot. Throughput includes byte comparison;
+p95 measures `pread` only.
+
+| Request | Stock median IOPS / p95 | Fixed median IOPS / p95 |
+| --- | ---: | ---: |
+| 4 KiB | 4,181 / 265.3 µs | 4,208 / 265.2 µs |
+| 128 KiB | 250 / 6.294 ms | 2,493 / 0.507 ms |
+
+Throughput and p95 spreads were below 5% for both sizes and arms. With
+the fixed disk attached, damage in the second record of a 128 KiB
+request returned `EIO` and left the whole caller buffer unchanged. The
+same disk read exactly after restoration; the member checksum matched.
+Existing single-block live body/trailer faults, split-allocation cold
+recovery and prepared/first-normal native-to-ublk recovery also passed.
+This comparison measures warm local reads, not OpenZFS parity, cold load
+latency or physical power loss.
+
+Rocq 9.3.0 and `rocqchk` checked `NativeBlockReadRange.v` before coding
+(SHA-256 `ca4b2c9eb989cd93a23db04f45404e79bfeb7ff0a73b0bb55631641c20a83ec4`).
+The model assumes exact authenticated tiles and separates staging from
+publication; it is not a proof of Rust, Linux's request iterator, or I/O.
+Fixture: `validation/ublk-to-native --profile ordinary-native-range`.
+Matched stock module, fixed module, same CLI, and complete log SHA-256:
+`21e0a45ad0c2988d6ca82831fa9e3d1f79e1406428a933427e199ca82e478dbc`,
+`a7d7bdc6e5b0bd32fd36bed768b7fd8f98589b735967780f63bbe2c49e4eea5b`,
+`d1282e83752f76705d22a750845e4707e8f5fc2643577fa8973c01bf542617d0`,
+`54b6d3ed44ac9310cf943b0062ab4566df99bbdf528cacad8557d6bf22731a4e`.
 
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
