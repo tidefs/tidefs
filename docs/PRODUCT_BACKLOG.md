@@ -36598,6 +36598,14 @@ matched performance gate, or physical power loss. Evidence manifest
 
 ### M3: host-carrier handoff on the installed guest-carrier package
 
+**Taken — session b851, host owner-loss and native write recovery on the next signed package.**
+Build the current integrated revision after the Clang and mirrored cut
+fixes. From an empty disconnected install, repeat owner SIGKILL with
+pending FUSE and ublk requests, the ordinary native writer cut back to
+ublk, and the native VFS filesystem handoff/recovery rows. This claim
+covers the installed correctness gate, not the wide-volume handoff,
+new datapath work, or comparative timings.
+
 The archived `598684abd0773b4a650c16e15181009df7646042` source resolved to
 both previously built native module derivations and outputs. An offline
 Nix build resolved those outputs without recompiling. Both derivations
