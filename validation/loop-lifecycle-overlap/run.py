@@ -44,6 +44,15 @@ def settle():
     sp.run(['udevadm', 'settle'], check=True, timeout=30)
 
 
+def mount_id(path):
+    # Read the kernel inventory without sending another request to the carrier.
+    escaped = str(path).replace('\\', r'\134').replace(' ', r'\040').replace('\t', r'\011').replace('\n', r'\012')
+    rows = (line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines())
+    ids = [row[0] for row in rows if row[4] == escaped]
+    assert len(ids) <= 1, (path, ids)
+    return ids[0] if ids else None
+
+
 def test(kind, alias):
     case = f"{kind}-{alias}"
     row = root / case
@@ -103,6 +112,29 @@ def test(kind, alias):
         ctl('pool', 'export', pool)
         assert owner.wait(timeout=12) == 0 and not os.path.ismount(mnt)
         owner = None
+
+    def unmount(dataset, path):
+        original = mount_id(path)
+        assert original is not None, path
+        deadline = time.monotonic() + 3
+        retries = 0
+        while True:
+            reply = ctl('filesystem', 'umount', dataset, '--json', success=None)
+            result = json.loads(reply.stdout)
+            if reply.returncode == 0:
+                assert result.get('ok') is True and result.get('operation') == 'unmount', reply
+                assert result.get('dataset') == dataset and mount_id(path) is None, reply
+                if retries:
+                    print(f'{dataset}: unmount admission retried {retries} times', flush=True)
+                return
+            # No retry after an uncertain or partly completed teardown.
+            assert reply.returncode == 1 and result.get('ok') is False, reply
+            assert result.get('kind') == 'owner_busy' and result.get('retryable') is True, reply
+            assert result.get('command') == 'filesystem' and result.get('operation') == 'unmount', reply
+            assert mount_id(path) == original and owner.poll() is None, reply
+            assert time.monotonic() < deadline, reply
+            retries += 1
+            time.sleep(.025)
 
     def roster():
         data = json.loads(ctl('device', 'status', pool, '--json').stdout)
@@ -301,14 +333,14 @@ def test(kind, alias):
                 status = wait_live_status()
                 assert owner.poll() is None and status['pid'] == pid, status
 
-            ctl('filesystem', 'umount', pool)
+            unmount(pool, mnt)
             assert not os.path.ismount(mnt)
             refuse_without_writable_root()
             ctl('filesystem', 'mount', pool, mnt, '--read-only')
             opts = sp.check_output(['findmnt', '-n', '-o', 'OPTIONS', '-M', mnt], text=True, timeout=6)
             assert 'ro' in opts.strip().split(',') and path.read_bytes() == payload
             refuse_without_writable_root()
-            ctl('filesystem', 'umount', pool)
+            unmount(pool, mnt)
             ctl('filesystem', 'mount', pool, mnt)
             assert os.path.ismount(mnt) and path.read_bytes() == payload
             cover = row / 'cover'
@@ -351,7 +383,7 @@ def test(kind, alias):
                 assert path.read_bytes() == payload and guard.read_bytes() == guard_bytes
                 assert os.path.ismount(mnt) and os.path.ismount(child_mnt)
             finally:
-                ctl('filesystem', 'umount', child)
+                unmount(child, child_mnt)
             assert not os.path.ismount(child_mnt) and os.path.ismount(mnt)
             status = wait_live_status()
             assert owner.poll() is None and status['pid'] == pid, status

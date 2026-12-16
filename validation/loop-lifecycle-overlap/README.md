@@ -30,7 +30,9 @@ root unmounted, read-only, or covered by a different kernel mount. It then
 mounts a child filesystem and syncs independent guard bytes. The live owner
 must refuse without changing either image, the roster, or either file. The
 same request must succeed through that same owner after unmounting only the
-child. Run with `--with-ublk` and a Linux ublk control device to also verify
+child. These unmounts may retry for up to three seconds after a structured
+`owner_busy` refusal, which precedes detach. Each refusal must leave the
+same kernel mount ID in place. Any other error fails the row. Run with `--with-ublk` and a Linux ublk control device to also verify
 refusal while a named volume is attached, successful replacement after
 acknowledged detach, and exact block data on a cold reopen.
 
