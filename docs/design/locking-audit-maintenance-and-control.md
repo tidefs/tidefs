@@ -270,6 +270,18 @@ installed archive, in `diagnostic-rebuild-cold-quote-1fe24b6b03d8537da3217c3f689
 on the same archive volume. SHA-256 of `run-and-proof.sha256`:
 `9e33fc459e317ec28114fa2f57344ff1bd7b544f14d6d1b767abda58d92888b1`.
 
+The existing no-omission inventory checkpoint planner found no safe
+window on the short member for either failing geometry, at cutover or
+immediately after the receipts, snapshot, and live-root phases. The
+observed member was checkpoint-ready and had no active Store read pin.
+The phase estimates came from this workload's measured append costs;
+no checkpoint was installed and the tests still failed at the same
+write boundary. Do not rely on that planner to restore the missing
+credit after spending the root closure. The separate `checks.sha256`
+for the cutover-only and multi-phase observations are respectively
+`ccb7bcc0d9029472615a76fdb9fc4873c4f20eafde505e670160fd9fa3f043a2`
+and `27ca3d90e61a8c5e9ca439eb60df3ba4219728388a666217678bf630ced4c91a`.
+
 The next implementation experiment should quote the actual successor
 closure under the existing exclusive rebuild permit. Inspect the selected
 live and retained roots, immutable metadata batches, reusable exact
