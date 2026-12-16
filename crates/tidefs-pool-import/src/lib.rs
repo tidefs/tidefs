@@ -1896,6 +1896,21 @@ pub fn pool_export(
             let size = member.handle.redundant_label_copy_offsets()?.member_size;
             verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
+        if let [member] = admitted.as_mut_slice() {
+            // Discovery chose one label. Check its redundant copy on the
+            // retained member under the claim, even for an idempotent export.
+            let handle = &mut member.handle;
+            let selected = tidefs_pool_scan::scan_open_labels_with_offsets(std::iter::once((
+                handle.device_path.as_path(), &mut handle.file,
+            )))
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+            verify_selected_label_feature_agreement(&selected)?;
+            if selected.offsets.get(&handle.device_path) != Some(&handle.label_offset) {
+                return Err(ImportError::Assembly {
+                    msg: "singleton label selection changed before offline export".into(),
+                });
+            }
+        }
         export_admitted_labels(admitted, force)
     }, |release| ImportError::ExportedLabelsClaimRelease {
         release: Box::new(release),
