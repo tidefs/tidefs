@@ -21850,9 +21850,12 @@ passed both survivor shapes, exact cold recovery, and damaged prepared
 map refusal on Linux 7.3.8. The [ordinary writer trial](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#pack-new-small-maps-before-the-pool-quote)
 cut the 48-file quote to 101–105 objects and admitted all eight waves
 under the wider QA-only queue allowance. With the stock 64 KiB guard,
-all packed waves still took the separate publication path. Replacement
-groups for single-file edits, grouped replacement rename, and mounted
-recovery of writer-produced pages remain open.
+all packed waves still took the separate publication path. The
+[reclaim overlay](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#stage-reclaim-changes-within-64-kib)
+then combined both packed widths under the unchanged budget and kept
+fresh selected-page verification. Replacement groups for single-file
+edits, grouped replacement rename, and mounted cut recovery of the
+combined writer remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

@@ -693,3 +693,49 @@ The prototype stays off `master`. Before enabling the format, qualify
 writer-generated pages under mounted failure and recovery, native
 replacement rename, and the complete named profile under production
 limits. Compare the full durable cycle with matched OpenZFS.
+
+### Stage reclaim changes within 64 KiB
+
+The ordinary singleton checkpoint no longer needs to clone the live reclaim
+queue to prepare a combined checkpoint. The experimental encoder merges
+sorted additions with live rows and charges the existing 64 KiB staging
+budget for the additions, new index, and rewritten page bodies. The Pool
+still verifies each selected predecessor page. It selects the root and
+queue together before the owner applies the additions to the live tree.
+The on-disk format and the Pool append limits are unchanged.
+
+One instrumented CLI ran both mounted policies on Linux 7.0.0-44 with
+map packing enabled and the 64 KiB budget in both arms. Every arm synced
+all files and reopened byte-exact after export. The control still needed
+to copy the full queue and never reached the combined Pool quote.
+
+| Files per wave | Old queue bytes | Overlay index + rewritten page bytes | Pool objects with overlay | Combined, control → overlay | Median first `fsync()`, control → overlay |
+| --- | ---: | ---: | ---: | --- | --- |
+| 32 | 69,848–80,138 | 18,834–21,564 | 71–75 | 0/8 → 8/8 | 185 → 206 ms |
+| 48 | 114,284–129,278 | 31,854–35,760 | 101–105 | 0/8 → 8/8 | 148 → 87 ms |
+
+The index and page column excludes the in-memory edit rows: 35 for the
+32-file waves and 51 for the 48-file waves. The overlay still walks the
+queue, encodes candidate pages and verifies the selected predecessor.
+These measurements qualify the staging gate. The timing differences do
+not establish a production speedup or a benchmark against OpenZFS.
+
+All 16 focused tests passed. The new file-backed check matched the
+full-copy encoder's exact index and pages, including replacement of an
+existing row. One byte less than the exact staging charge refused the
+candidate. Damage to an untouched page also refused it. Neither refusal
+changed the selected generation or member frontier. Restoring the page
+allowed the exact queue update to select.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Overlay and focused check | `ce57ad6dccbac160d3eecec695486ab42fc1b5bf` |
+| Focused Linux executable | `81437df6962d81dd50e4d59566261fa41e0b3dd3cf846b522861047f638ab228` |
+| Focused Linux log | `60dfa9756e86687c652eaffef6d5f2e7deb298c910036f43fe4c6623cc8dd0e8` |
+| Instrumented writer | `dd1033985556d9c5a8675065ca24a003eff258af` |
+| Mounted CLI | `73ca71ac3fd205aa784168ab0250d0958ae1c4476e613640b1f2a0f7c492b8e4` |
+| Paired mounted log | `00aa020cb2976aaf4005f60d5b68f9f94718ddf0f16a9eb1b3c9cad0eead2713` |
+
+The prototype stays off `master`. The next qualification must exercise
+a process cut before and after the combined selection on a mounted
+writer, and compare the exact recovered queue as well as file bytes.

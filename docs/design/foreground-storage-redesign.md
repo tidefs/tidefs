@@ -4133,9 +4133,11 @@ reservation or stage metadata behind the queue limit to make the trial pass.
 The [ordinary writer trial](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#pack-new-small-maps-before-the-pool-quote)
 confirmed the smaller quote. With the test-only queue allowance, all
 eight packed 48-file waves combined. With the stock guard, the same
-workload still passed through the separate publication path. The next
-queue trial must price only the exact affected reclaim pages instead of
-raising the whole-queue copy allowance.
+workload still passed through the separate publication path. The
+[reclaim overlay trial](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#stage-reclaim-changes-within-64-kib)
+priced additions, the index and rewritten pages within that stock budget.
+Both packed widths combined in all eight waves. The trial kept fresh
+predecessor verification and still traverses the full queue.
 
 Reject the design if mounted files that pass the existing funding checks
 still exceed the Pool's object limit, or if page rewrites shift the cost
