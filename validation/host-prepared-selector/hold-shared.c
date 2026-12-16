@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+
+static int member(int fd, const char *role)
+{
+    char comm[16], proc_fd[40], path[PATH_MAX];
+    if (prctl(PR_GET_NAME, comm) || strncmp(comm, role, strlen(role))) return -1;
+    snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", fd);
+    ssize_t len = readlink(proc_fd, path, sizeof path - 1);
+    if (len < 0) return -1;
+    path[len] = '\0';
+    const char *a = getenv("TIDEFS_TEST_COHORT_A"), *b = getenv("TIDEFS_TEST_COHORT_B");
+    return a && !strcmp(path, a) ? 0 : b && !strcmp(path, b) ? 1 : -1;
+}
+
+static void hold(const char *ready_key, const char *release_key)
+{
+    const char *ready = getenv(ready_key), *release = getenv(release_key);
+    int marker = ready ? open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : -1;
+    if (marker < 0 || !release || close(marker)) _exit(191);
+    for (int i = 0; i < 800; i++) {
+        if (!access(release, F_OK)) return;
+        usleep(10000);
+    }
+    _exit(192);
+}
+
+static void record(char lane, int slot, off64_t offset, size_t count, ssize_t got)
+{
+    const char *name = getenv("TIDEFS_TEST_COHORT_TRACE");
+    char row[128];
+    int n = snprintf(row, sizeof row, "%c %c %d %d %lld %zu %zd\n", lane,
+        'A' + slot, getpid(), gettid(), (long long)offset, count, got);
+    int trace = name ? open(name, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600) : -1;
+    if (trace < 0 || n <= 0 || (size_t)n >= sizeof row || write(trace, row, n) != n || close(trace)) _exit(193);
+}
+
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    if (!real) _exit(194);
+    ssize_t n = real(fd, buf, count, offset);
+    int saved = errno;
+    const char *arm = getenv("TIDEFS_TEST_COHORT_ARM");
+    if (arm && n == 216 && (offset == 282624 || offset == 286720) && !access(arm, F_OK)) {
+        int slot = member(fd, "tidefs-write-");
+        if (slot >= 0) {
+            static atomic_uint copies[2];
+            record('W', slot, offset, count, n);
+            if (++copies[slot] == 2) {
+                hold(slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE" : "TIDEFS_TEST_COHORT_B_WRITE",
+                     slot == 0 ? "TIDEFS_TEST_COHORT_A_WRITE_RELEASE" : "TIDEFS_TEST_COHORT_B_WRITE_RELEASE");
+            }
+        }
+    }
+    errno = saved;
+    return n;
+}
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(195);
+    ssize_t n = real(fd, buf, count, offset);
+    int saved = errno;
+    int slot = member(fd, "tidefs-read-");
+    if (slot >= 0) {
+        record('R', slot, offset, count, n);
+        if (slot == 0 && n > 8192) hold("TIDEFS_TEST_COHORT_A_READ", "TIDEFS_TEST_COHORT_A_READ_RELEASE");
+    }
+    errno = saved;
+    return n;
+}
