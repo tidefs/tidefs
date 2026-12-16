@@ -1042,7 +1042,19 @@ fn resize_exported_volume(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    finish_offline_dataset_edit(|_| "resize committed".into(), resized, owner.export_offline())
+    finish_offline_dataset_edit(
+        |result| format!(
+            "volume '{}/{}' ({source_id}): size_bytes={} block_size_bytes={} generation={} resize_generation={}; resize committed",
+            target.pool,
+            target.dataset,
+            result.geometry.capacity_bytes,
+            result.geometry.block_size_bytes,
+            result.generation,
+            result.resize_generation,
+        ),
+        resized,
+        owner.export_offline(),
+    )
 }
 
 #[cfg(test)]
