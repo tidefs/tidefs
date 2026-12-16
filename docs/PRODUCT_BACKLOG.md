@@ -36684,12 +36684,32 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M5: installed deployment generator and clustered recovery
 
-**Taken — session b851, clustered native recovery on the QA-signed host bundle.**
-Repeat the mounted native VFS and native block correctness histories from
-`d265928c6`, the exact runtime used for the host, guest and clustered
-handoff runs. Check lost replies, minority refusal, recall and the exact
-handoff to the host userspace carriers. This does not claim standalone
-ublk cold read, broader clustered native semantics or performance.
+The clustered native block and VFS histories ran against the same
+QA-signed `d265928c6` runtime as the host and guest runs. Both lanes
+installed the bundle into an empty, disconnected Nix store.
+
+* Native block passed handback through ublk, direct native writes,
+  minority read and write refusal, holder loss, lost-reply recovery,
+  and recall. After the leader cut the holder settled the lost reply
+  without a second data submission. An authenticated recall refused a
+  staged read with `EIO` and left its destination unchanged.
+* Native VFS passed mounted rename and handback through FUSE, minority
+  refusal, transport loss with a committed rename, staged STOP, both
+  recall outcomes with a held directory, and recall during a user-page
+  fault. The retained cursor refused `getdents64` without quorum; after
+  cold reboot the three journals agreed on the exact rename. The first
+  cursor invocation was rejected before boot because the wrapper omitted
+  `--minority`. The corrected run used the same bundle and in-tree fixture.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `m5-b851-native-post-headers.c2Vd4H/block/checks.sha256` | `6af35cb72c4cd6825a338aba212868b88e382d732dd9f97c82d8d614e155aed1` |
+| `m5-b851-native-post-headers.c2Vd4H/vfs/checks.sha256` (includes the rejected invocation) | `b568ef5483819b0c01769547bf7b7569586c418bad85239fae2e06a7419d3282` |
+| `m5-b851-native-post-headers-cursor.vo2Oor/checks.sha256` | `581a6ba5ff855934ee3d44325e8e49837fb9d8cb79e18137079c81042fdf4cc0` |
+
+These runs do not qualify standalone ublk cold read, the broader POSIX
+surface on clustered native VFS, comparative performance, or physical
+fencing.
 
 Eight clustered rows passed on the same QA-signed `d265928c6` bundle as
 the local host and guest runs. Each lane reinstalled it into an empty,
