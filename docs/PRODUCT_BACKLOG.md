@@ -46177,6 +46177,18 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, preserve a complete named successor in the selected allocation view.**
+Under the raw body/control turnover claim, use the whole single-volume
+geometry to reserve a fresh selecting turn on the current private mapped
+branch. Test the actual successor gaps after both an ordinary immutable
+file batch and a selecting commit. Staging uses only predecessor-free
+ranges; after selection, recalculate the same bound from the selected
+member and preserve the existing reserve and other live claims. A bound on
+one dry-run named edit does not fund all file publications. Keep session
+five's mounted admission, session eight's signed manifest and the shipped
+media unchanged. Compare the unchanged first fill, all refill passes,
+named progress, and a new turn after owner loss before expanding scope.
+
 **Measured — packing detached dependencies does not preserve the default refill.**
 On VM 104, the current private mapped singleton with a separate control
 lane and a contiguous dependency cohort kept all 61 complete files in
