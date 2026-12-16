@@ -32886,10 +32886,12 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, rotate the mounted warm-return scan comparison.**
-Recheck TideFS, OpenZFS, and both CephFS carriers with short and long
-scans on the same guest. Report cache sizes and operation counters
-separately from application timing.
+**OpenZFS still led warm return in the rotated scan comparison.**
+TideFS served all 1,016 return reads from its owner cache at the same
+charge. In the [four-carrier comparison](../validation/owner-cache-scan/README.md#rotate-the-four-mounted-carriers),
+OpenZFS had lower return p50 and p95 at both lengths. TideFS had lower
+return p50 than both CephFS carriers, but not lower return p95 than
+CephFS/FUSE after the short scan. The cache budgets were not matched.
 
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)

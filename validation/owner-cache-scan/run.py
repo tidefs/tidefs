@@ -67,7 +67,7 @@ def ceph_stats(socket):
     return {key: row[key] for key in ('osdop_read', 'osdop_sparse_read', 'op_send')}
 
 
-def measure(root, carrier, trial, scan, stats, verify_protection=False):
+def measure(root, carrier, trial, scan, stats, verify_protection=False, *, verify_reuse=True):
     want = [data(i) for i in range(HOT + scan)]
     with ExitStack() as stack:
         fds = []
@@ -92,7 +92,7 @@ def measure(root, carrier, trial, scan, stats, verify_protection=False):
             final = stats()
             counters = {key: final[key] - initial[key] for key in final
                         if key not in ('size', 'c', 'c_min', 'c_max') and not key.endswith('_bytes')}
-            assert min(counters.values()) >= 0, (initial, final)
+            assert all(value >= 0 for value in counters.values()), (initial, final)
             times.sort()
             print(json.dumps(dict(carrier=carrier, trial=trial, scan_files=scan, phase=name,
                                   requests=len(times), elapsed_ns=elapsed,
@@ -118,6 +118,8 @@ def measure(root, carrier, trial, scan, stats, verify_protection=False):
             assert scanned['retained_bytes'] == warm['retained_bytes'], (warm, scanned)
             assert warm['limit_bytes'] == 32 << 20 and warm['dataset_limit_bytes'] == 16 << 20, warm
             assert warm['retained_bytes'] <= warm['dataset_limit_bytes'] < warm['retained_bytes'] + WIDTH
+            if not verify_reuse:
+                return
             # Reuse the tail of the scan, not its first observed group.
             # Keep the original open files and owner; change request order.
             replacement = list(range(scan, HOT + scan))

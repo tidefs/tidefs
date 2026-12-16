@@ -74,6 +74,62 @@ budget. These samples do not establish which cache would retain more
 at equal memory, describe a high-availability deployment, or rank the
 filesystems across workloads.
 
+## Rotate the four mounted carriers
+
+Use the [disposable CephFS reference launcher](../local-read-progress/fixed-ceph-reference.sh)
+in a private mount and network namespace. The guest must have no other
+imported ZFS Pools. Create a private `/run` as above, then pass absolute
+paths to the TideFS binary and scratch directory:
+
+```sh
+bash validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 4 --owner-cache-scan
+```
+
+The fixture alternates short and long scans in each round and rotates
+carrier order for each length. It imports fresh TideFS and OpenZFS mounts
+and starts a fresh CephFS mount for each trial. The trial mounts serve
+ordinary buffered reads. The CephFS clients mount one disposable
+filesystem read-only; the other two mounts use writable imports. It
+checks the same bytes and page-drop advice as the original comparison.
+It checks all 508 files through each carrier again after a read-only
+reimport or remount. The two CephFS carriers share the server and its
+caches. No trial forces equivalent lower-layer page residency.
+
+Four rounds checked 28,448 timed reads and 2,032 file comparisons after
+reimport or remount. The Linux `7.0.0-44-generic` guest had nine vCPUs
+and about 23.5 GiB RAM. It ran `tidefs/tidefs@0c4f748185`, OpenZFS
+userspace `2.2.2-0ubuntu9.5` with module `2.4.1-1ubuntu5.1`, CephFS/FUSE
+`19.2.3`, and the CephFS client from that kernel. OpenZFS used a single
+file-backed Pool with 128 KiB records, BLAKE3, and no compression. CephFS
+used one local file-backed OSD with replication set to one.
+
+Values are medians of four per-trial `pread` percentiles, in ms. The
+scan columns cover cold files. The return columns cover the original
+warm set after each scan.
+
+| Carrier | Scan 127, p50 / p95 | Scan 381, p50 / p95 | Return after 127, p50 / p95 | Return after 381, p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 1.58 / 5.75 | 1.74 / 15.97 | 0.66 / 6.87 | 0.79 / 6.66 |
+| OpenZFS | 1.31 / 8.02 | 1.57 / 30.95 | 0.52 / 0.72 | 0.53 / 0.67 |
+| CephFS/FUSE | 5.76 / 63.95 | 10.08 / 92.96 | 1.35 / 3.10 | 1.45 / 9.57 |
+| CephFS/kernel | 5.38 / 59.50 | 4.99 / 63.04 | 3.80 / 34.27 | 4.20 / 30.47 |
+
+TideFS retained all 127 warm files through each scan at a fixed
+16,657,680-byte charge, with no scan fills or evictions. OpenZFS also
+counted 127 demand-data ARC hits per return. Its ARC target was about
+751 MiB, and the host ARC held 97.6–99.9 MiB after the long scans.
+The CephFS/FUSE client reported a 200 MiB `client_oc_size` and no object
+read operations on return. Those counters are client requests, not
+physical reads. The kernel CephFS arm reports application timing only.
+
+OpenZFS led return p50 and p95 at both lengths. TideFS had lower return
+p50 than both CephFS clients, and lower p95 than both after the long
+scan. CephFS/FUSE had lower return p95 than TideFS after the short scan.
+These are application results on this guest with different cache
+budgets and storage stacks. They do not prove a general lead or a
+memory-normalized advantage.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
