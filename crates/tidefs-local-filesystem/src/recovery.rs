@@ -311,6 +311,27 @@ pub(crate) fn load_latest_committed_state(
     policy: RecoveryPolicy,
 ) -> Result<Option<FileSystemState>> {
     let selection = select_latest_committed_root(store, root_authentication_key)?;
+    finish_load_committed_state(store, selection, policy)
+}
+
+/// The offline diagnostic must report a bad highest quorum candidate,
+/// even when ordinary raw recovery can materialize an older root.
+pub(crate) fn load_committed_state_for_fsck(
+    store: &mut LocalObjectStore,
+    root_authentication_key: RootAuthenticationKey,
+    policy: RecoveryPolicy,
+) -> Result<Option<FileSystemState>> {
+    let selection = select_committed_root_from_source(
+        store, root_authentication_key, CandidateScope::Newest,
+    )?;
+    finish_load_committed_state(store, selection, policy)
+}
+
+fn finish_load_committed_state(
+    store: &mut LocalObjectStore,
+    selection: RootSelection,
+    policy: RecoveryPolicy,
+) -> Result<Option<FileSystemState>> {
     match selection.report.outcome {
         RecoveryProbeOutcome::SelectedCommittedRoot => {
             let mut state = selection.state.ok_or(FileSystemError::CorruptState {
@@ -2807,6 +2828,20 @@ fn select_latest_committed_root_from_source<S: CommittedRootRecoverySource>(
     source: &mut S,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<RootSelection> {
+    select_committed_root_from_source(source, root_authentication_key, CandidateScope::Recoverable)
+}
+
+#[derive(Clone, Copy)]
+enum CandidateScope {
+    Recoverable,
+    Newest,
+}
+
+fn select_committed_root_from_source<S: CommittedRootRecoverySource>(
+    source: &mut S,
+    root_authentication_key: RootAuthenticationKey,
+    scope: CandidateScope,
+) -> Result<RootSelection> {
     let mut report = RecoveryProbeReport::empty_with_replay_tail(
         source.raw_store().replay_report().repaired_tail_bytes,
     );
@@ -2836,7 +2871,8 @@ fn select_latest_committed_root_from_source<S: CommittedRootRecoverySource>(
                     }
                     selected = Some((candidate.root, state));
                 }
-                Err(err) if is_skippable_recovery_error(&err) => {
+                Err(err) if matches!(scope, CandidateScope::Recoverable)
+                    && is_skippable_recovery_error(&err) => {
                     report.skipped_root_candidates =
                         report.skipped_root_candidates.saturating_add(1);
                 }
