@@ -3189,10 +3189,14 @@ mod prior_manifest_tests {
     #[ignore = "creates disposable exported member images for nested native QA"]
     fn seed_exported_grouped_native_unlink_members() {
         use crate::{LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner};
-        use std::{fs::OpenOptions, path::PathBuf};
+        use std::{fs::OpenOptions, os::unix::fs::FileExt, path::PathBuf};
         use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
         use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
-        use tidefs_pool_import::pool_export;
+        use tidefs_pool_import::{
+            create::{PoolCreateConfig, PoolCreator, RedundancyPolicy},
+            pool_export,
+        };
+        use tidefs_types_pool_label_core::{decode_label, PoolState, POOL_LABEL_SIZE};
 
         let parent = PathBuf::from(std::env::var_os("TIDEFS_GROUPED_QA_OUTPUT").unwrap());
         let output = tempfile::Builder::new().prefix("grouped-native-").tempdir_in(parent).unwrap();
@@ -3204,6 +3208,13 @@ mod prior_manifest_tests {
             let devices = [dir.join("member.img")];
             OpenOptions::new().write(true).create_new(true).open(&devices[0]).unwrap()
                 .set_len(96 << 20).unwrap();
+            let created = PoolCreator::create_pool(&devices, &PoolCreateConfig {
+                pool_name: "nativeqa".into(),
+                pool_guid: None,
+                redundancy: RedundancyPolicy::replicated(1),
+                encryption_key: None,
+                clustered: false,
+            }).unwrap();
             let mut primary = LocalFileSystem::open_with_block_devices_and_recovery_policy(
                 &dir, &devices, "nativeqa", PoolRedundancyPolicy::default(),
                 StoreOptions::default(), auth, RecoveryPolicy::default(),
@@ -3232,7 +3243,20 @@ mod prior_manifest_tests {
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
+            assert_eq!(guid, created.pool_guid);
             pool_export(&devices, &dir.join("locks"), guid, "nativeqa", false).unwrap();
+            let member = std::fs::File::open(&devices[0]).unwrap();
+            let capacity = member.metadata().unwrap().len();
+            let mut leading = [0; 4096];
+            let mut trailing = [0; 4096];
+            member.read_exact_at(&mut leading, 0).unwrap();
+            member.read_exact_at(&mut trailing, capacity - POOL_LABEL_SIZE as u64).unwrap();
+            assert_eq!(leading, trailing);
+            let label = decode_label(&leading).unwrap();
+            assert_eq!(label.pool_guid, created.pool_guid);
+            assert_eq!(label.pool_state, PoolState::Exported);
+            assert_eq!(label.device_capacity_bytes, capacity);
+            assert_eq!(label.system_area_pointer + label.system_area_size, 270_336);
         }
         println!("GROUPED_NATIVE_QA_OUTPUT={}", output.keep().display());
     }
