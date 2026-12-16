@@ -656,6 +656,50 @@ interrupt and deadline regression runs also recovered exact files.
 | 4 KiB chunks | `fae18373bd3a46886559eacbbbecb1938df04a483be658b00ffc80044d09390d` |
 | Rocq compile and kernel check | `c04113218e61621e6ae288bbc2211491308d8d99c572c277b4f50e50d1801713` |
 
+#### Price smaller chunks through export
+
+In four rotated rounds, TideFS with 4 KiB chunks halved typical repeat-read
+latency relative to its 128 KiB control. It also wrote 47% more loop-member
+bytes during replacement and took longer through export in all four pairs.
+The 16 KiB arm wrote 15% more bytes than the 128 KiB arm; its replacement
+wall time varied across rounds. Keep the existing default. OpenZFS with
+128 KiB records had the lowest median initial write and replacement times.
+
+Each arm used a fresh, preallocated 512 MiB loop member backed by the same
+disposable ext4 disk. A single client wrote twelve 256 KiB files, called
+`fsync()` on each file and the directory, and exported. After reopening
+and checking every byte, it overwrote and synced the same files, exported,
+and verified the successors on a read-only import. The timed read test used
+a fresh writable import and one pre-opened file. It issued 64 shuffled 4 KiB
+`O_DIRECT` reads, then repeated the same order four times. Every read was
+compared byte for byte. TideFS used the same binary for all arms, with one
+host READ worker and manifest retention for the read phase. No WRITE
+service or tracing was enabled. The OpenZFS singleton used `ashift=12`,
+`recordsize=128K`, `checksum=blake3`, `sync=standard`, and had atime,
+compression, deduplication and encryption off.
+
+| Arm | Initial write and export (s) | Replace and export (s) | Replace member writes (MiB) | Replace flushes | First read median / p95 (µs) | Repeat read median / p95 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS 128 KiB | 1.113 | 2.035 | 3.60 | 49 | 1,610 / 5,847 | 1,581 / 1,837 |
+| TideFS 16 KiB | 1.299 | 1.659 | 4.14 | 56 | 843 / 1,034 | 880 / 2,181 |
+| TideFS 4 KiB | 1.312 | 3.142 | 5.31 | 60 | 734 / 1,158 | 777 / 1,319 |
+| OpenZFS 128 KiB | 0.442 | 1.022 | 4.83 | 22 | 740 / 4,976 | 735 / 2,604 |
+
+Each cell is the median of four per-run results. All 16 runs passed exact
+checks; the OpenZFS controls on this guest used tools `2.2.2-0ubuntu9.5`
+and module `2.4.1-1ubuntu5.1`. The loop reported zero read-sector bytes for
+TideFS during both read phases but reported reads for OpenZFS. The two paths
+did not bypass the same caches. Use the read latencies as observations of
+this setup, not as cold-device or throughput rankings. The write phase
+includes export; the benchmark does not isolate reclaim, exercise scrub,
+fill a Pool, or simulate a crash.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted fixture | `4e5a21930cbaf52d1f69a4d539464c280ac9b80a` |
+| Runtime (same as the byte-count trial) | `19eb77d4af3255d11671167bc0eedaaabe246821` |
+| Four rotated rounds and exact checks | `f082a90cfdfbc655afe14df99714862907e31f54da59b4cc12051710e9693cb1` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

@@ -21993,9 +21993,11 @@ also routes a clean direct page without a pending publication. Timeout
 and interrupt retain its physical pin until worker completion; owner
 loss retains the import claim. The [read-byte comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-manifest-traffic-from-chunk-verification)
 removed two metadata calls on a cache hit but still had to verify the whole
-128 KiB chunk. Independently verified smaller units are the next control.
-General routing, fair admission, overlapping mutation, and matched performance
-remain open.
+128 KiB chunk. The [write-and-export comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-smaller-chunks-through-export)
+found that 4 KiB chunks increase replacement writes by 47% in this workload.
+Test smaller verification units inside larger allocations before changing
+chunk defaults. General routing, fair admission, overlapping mutation, and
+production performance qualification remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

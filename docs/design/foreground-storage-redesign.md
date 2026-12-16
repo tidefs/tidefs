@@ -4946,6 +4946,11 @@ manifest. These results do not set a new default chunk size. The existing
 whole-record integrity trailer and placement receipt cannot authenticate a
 slice of a larger chunk on their own.
 
+The [write-and-export comparison](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-smaller-chunks-through-export)
+rejects a blanket switch to 4 KiB for this workload: the replacement pass
+wrote 47% more member bytes and took longer in all four paired runs. Keep
+that cost in the acceptance gate for grouping independently verified units.
+
 Use the existing independently framed chunks as the control for a design that
 keeps larger allocation and write batches. A selected mapping must bind each
 verification unit's exact address, birth, length, ordinal and digest. Keep
