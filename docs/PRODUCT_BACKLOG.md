@@ -32942,9 +32942,12 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, check what the owner retains after buffered warmup.**
-Drop Linux pages only on return. Compare independent visits to the
-original set and the scan tail after the same cold scan.
+**Linux's page cache hid the original file reuse from the owner.**
+In the [post-scan page-drop comparison](../validation/owner-cache-scan/README.md#drop-linux-pages-only-after-the-scan),
+the original set missed and the scan tail hit when Linux served the
+repeat warmup. The control that sent warmup reads to the owner showed
+the reverse. Each missing set refilled on the first return and hit on
+the next pass. The charge alone did not reveal which files survived.
 
 **The owner cache shortened the FUSE interval when Linux dropped its pages.**
 In the [reserved and bypassed comparison](../validation/owner-cache-scan/README.md#compare-owner-cache-admission-with-and-without-page-drop-advice),

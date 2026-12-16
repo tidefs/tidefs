@@ -263,6 +263,46 @@ pages after the scan to test whether those evictions would affect a
 later read.
 
 
+### Drop Linux pages only after the scan
+
+Add `--post-scan-drop` to the same mounted fixture to compare what the
+reserved owner cache retains after a scan. The four cases combine two
+warmup and scan treatments with two return targets. One treatment
+keeps Linux pages through warmup and the scan. The other gives page-drop
+advice throughout. Both give page-drop advice for the two timed return
+passes. Each trial starts from a fresh import and returns to either the
+original 127 files or the last 127 scan files. Testing the targets on
+separate imports prevents one return pass from changing the other's
+cache state.
+
+Four rounds on `tidefs/tidefs@0c4f748185` and Linux `7.0.0-44-generic`
+checked 4,064 timed reads, each matched to a successful FUSE request.
+All 508 files matched after read-only reimport. The visible owner
+charge stayed at 16,657,680 bytes in all cases. With Linux pages left
+in place during warmup, the owner saw no hits on the two repeat passes
+and replaced 381 entries during the scan. With page-drop advice during
+warmup, the owner saw 254 hits before the scan and bypassed all 381
+cold fills.
+
+The table shows owner hit counts per trial and the medians of four
+per-trial timing percentiles for the first return. Application p95s
+varied, so use the counts to distinguish residency from latency noise.
+
+| Page-drop advice before return | Return target | First / repeat owner hits | First `pread` p50 / p95 | First FUSE p50 / p95 |
+| --- | --- | ---: | ---: | ---: |
+| No | Original | 0 / 127 | 1.55 / 3.77 ms | 1.31 / 1.78 ms |
+| No | Tail | 127 / 127 | 0.69 / 7.88 ms | 0.44 / 5.09 ms |
+| Yes | Original | 127 / 127 | 0.81 / 18.48 ms | 0.44 / 5.65 ms |
+| Yes | Tail | 0 / 127 | 1.59 / 7.80 ms | 1.33 / 1.81 ms |
+
+The first return to a missing set made 127 fills and 127 evictions.
+That pass restored the original files after Linux had served repeat
+warmup reads. In the control, it admitted the returning scan tail
+instead. The result shows the cost of the missing reuse signal and the
+value of the entries that replaced the original set. It does not show
+that preserving first-touch entries would improve both workloads.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
