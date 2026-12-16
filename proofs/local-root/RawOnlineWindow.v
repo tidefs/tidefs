@@ -49,3 +49,30 @@ Qed.
 Print Assumptions idle_repack_does_not_spend_held_credit.
 Print Assumptions idle_repack_cannot_grant_before_verified_selection.
 Print Assumptions idle_repack_keeps_reserve_and_gains.
+
+(* The durable discard is only an idle scheduling hint. A refused edit's
+   append claim is retried against the resulting selected layout, not paid
+   out of the prospective omission. An uncertain selector fences the retry.
+   Authentication of the omitted keys and physical I/O remain external. *)
+Definition retry_append (p : publication) (hold old new reserve claim : nat) : bool :=
+  match p with
+  | Uncertain => false
+  | _ => reserve + hold + claim <=? selectable_credit p old new
+  end.
+
+Theorem unselected_retirement_cannot_pay_refused_claim p hold old new reserve claim :
+  p <> Verified -> old < reserve + hold + claim ->
+  retry_append p hold old new reserve claim = false.
+Proof.
+  intros NotSelected RefusedOld. destruct p; simpl.
+  - now apply Nat.leb_gt.
+  - reflexivity.
+  - contradiction.
+Qed.
+
+Theorem selected_retirement_retries_with_same_reserve hold old new reserve claim :
+  retry_append Verified hold old new reserve claim = true <->
+  reserve + hold + claim <= new.
+Proof. simpl. apply Nat.leb_le. Qed.
+Print Assumptions unselected_retirement_cannot_pay_refused_claim.
+Print Assumptions selected_retirement_retries_with_same_reserve.

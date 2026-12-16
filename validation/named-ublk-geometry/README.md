@@ -26,3 +26,29 @@ case directory. Its log must end with `NAMED-UBLK-OFFLINE-GEOMETRY-PASS` and
 
 This test does not qualify online resize, general discard behavior, crash
 durability, clustered carriers, or performance.
+
+## Discard and refill a nearly full raw singleton
+
+On the same authorized Linux QA host, use a CLI built with `block-volume`
+and run the two modes serially. The mounted mode also requires FUSE and
+an existing `/run/tidefs` (the runner uses a private tmpfs there).
+
+```sh
+for carrier in standalone mounted; do
+  unshare --mount --propagation private bash \
+    validation/named-ublk-geometry/discard-refill.sh "$CLI" "$SCRATCH" "$carrier"
+done
+```
+
+The test uses one disposable 256 MiB loop member per case. It keeps an
+independently synced 256 KiB guard, fills with incompressible O_DIRECT
+writes, then performs 256 KiB Linux discards with an `fsync` after each
+and no pacing delay between requests. After ten seconds idle, every
+accepted discard must read as zero and the same descriptor must refill
+at least as far as the first fill. It kills the writer and compares the
+entire volume, including the guard and untouched tail: standalone uses
+Linux user recovery on the same disk incarnation; mounted opens a new
+read-only Pool owner and block-device incarnation. Look for
+`NAMED-UBLK-DISCARD-REFILL-PASS` and `CASE-EXIT=0` in each `result.log`.
+This is process-recovery evidence, not a physical power-cut or performance
+qualification. It does not cover mirrors, held snapshots, or mapped zeroout.
