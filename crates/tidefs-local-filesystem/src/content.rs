@@ -148,6 +148,32 @@ impl ContentWriteOutcome {
         }
     }
 
+    /// Call only after a strict Pool batch checked these exact submitted bytes.
+    /// A redirect or compressed frame still needs the ordinary strict read.
+    fn retain_checked_batch_chunks<'a>(
+        &mut self,
+        store: &impl ContentWriteStore,
+        record: &InodeRecord,
+        chunks: impl IntoIterator<Item = &'a PreparedChunk>,
+    ) {
+        let Some(ContentLayout::Chunked(manifest)) = self.receipted_layout() else {
+            return;
+        };
+        self.checked_batch_chunks = chunks.into_iter().filter_map(|chunk| {
+            let birth = store.current_raw_birth(chunk.key)?;
+            let reference = find_chunk_in_manifest(manifest, chunk.index)?;
+            let frame = crate::encoding::decode_content_chunk_frame(&chunk.encoded).ok()?;
+            (chunk.key == content_chunk_object_key_for_version(record.inode_id, record.data_version, chunk.index)
+                && !reference.is_hole()
+                && frame.algorithm == ContentCompressionAlgorithm::None
+                && frame.inode_id == record.inode_id
+                && frame.data_version == reference.data_version
+                && frame.chunk_index == reference.chunk_index
+                && frame.payload.len() == reference.len as usize)
+                .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
+        }).collect();
+    }
+
     pub(crate) fn receipted_layout(&self) -> Option<&ContentLayout> {
         self.has_persisted_receipt_authority.then_some(&self.layout)
     }
@@ -1004,6 +1030,11 @@ impl PublicationChunkEvidence {
             entries.clear();
         }
         entries.insert(key, (reference.clone(), birth));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_sealed(&self, key: ObjectKey) -> bool {
+        self.sealed.contains_key(&key)
     }
 
     pub(crate) fn record_checked_batch(&mut self, write: &mut ContentWriteOutcome) {
@@ -4199,7 +4230,12 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
         Ok(manifests
             .into_iter()
             .zip(receipts)
-            .map(|(manifest, receipt)| ContentWriteOutcome::chunked(manifest, receipt))
+            .zip(files)
+            .map(|((manifest, receipt), file)| {
+                let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
+                outcome.retain_checked_batch_chunks(self, &file.record, file.chunk.iter());
+                outcome
+            })
             .collect())
     }
 }
@@ -4249,25 +4285,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
         );
     }
     let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
-    // Strict Pool batch success means readback verified these exact submitted
-    // bytes. The parent used the checksum returned for the same input slot,
-    // not a cached value from another birth. Redirects and compressed frames
-    // still get the strict read.
-    if let Some(ContentLayout::Chunked(manifest)) = outcome.receipted_layout() {
-        outcome.checked_batch_chunks = chunk_batch.iter().filter_map(|chunk| {
-            let birth = store.current_raw_birth(chunk.key)?;
-            let reference = find_chunk_in_manifest(manifest, chunk.index)?;
-            let frame = crate::encoding::decode_content_chunk_frame(&chunk.encoded).ok()?;
-            (chunk.key == content_chunk_object_key_for_version(record.inode_id, record.data_version, chunk.index)
-                && !reference.is_hole()
-                && frame.algorithm == ContentCompressionAlgorithm::None
-                && frame.inode_id == record.inode_id
-                && frame.data_version == reference.data_version
-                && frame.chunk_index == reference.chunk_index
-                && frame.payload.len() == reference.len as usize)
-                .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
-        }).collect();
-    }
+    outcome.retain_checked_batch_chunks(store, record, &chunk_batch);
     Ok(outcome)
 }
 
