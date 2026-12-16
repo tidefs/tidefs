@@ -422,6 +422,15 @@ use crate::constants::{
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PostedReceiptSelection {
+    activation: raw_receipt_selection::PostedActivation,
+    frontier: u64,
+    // Present when selection must also install the exact staged index row.
+    index: Option<ObjectLocation>,
+}
+
 /// Shared by the Pool and its admitted stores. A change in receipt authority
 /// must not clear an uncertain raw layout transition from the same owner.
 #[derive(Debug)]
@@ -430,6 +439,8 @@ pub(crate) struct RawMutationGate(AtomicU8);
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    #[cfg(target_os = "linux")]
+    const SELECTOR_POSTED: u8 = 4;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -447,8 +458,28 @@ impl RawMutationGate {
         self.0.load(Ordering::Acquire) == Self::RECEIPT_ALLOWED
     }
 
+    pub(crate) fn receipt_is_admitted(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::RECEIPT_ALLOWED != 0
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn selector_is_posted(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::SELECTOR_POSTED != 0
+    }
+
     pub(crate) fn transition_requires_reopen(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
+    }
+
+    #[cfg(target_os = "linux")]
+    fn admit_selector(&self) -> bool {
+        self.0.compare_exchange(Self::RECEIPT_ALLOWED, Self::RECEIPT_ALLOWED | Self::SELECTOR_POSTED,
+            Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_selector(&self) {
+        self.0.fetch_and(!Self::SELECTOR_POSTED, Ordering::Release);
     }
 
     fn fence_transition(&self) {
@@ -1250,6 +1281,8 @@ pub struct LocalObjectStore {
     prepared_receipt_activation: Option<raw_receipt_selection::PreparedActivation>,
     #[cfg(target_os = "linux")]
     host_selector: Option<host_selector::HostSelector>,
+    #[cfg(target_os = "linux")]
+    posted_receipt_selection: Option<PostedReceiptSelection>,
     funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
@@ -3717,6 +3750,8 @@ impl LocalObjectStore {
             prepared_receipt_activation: None,
             #[cfg(target_os = "linux")]
             host_selector: None,
+            #[cfg(target_os = "linux")]
+            posted_receipt_selection: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -4091,6 +4126,8 @@ impl LocalObjectStore {
             prepared_receipt_activation: None,
             #[cfg(target_os = "linux")]
             host_selector: None,
+            #[cfg(target_os = "linux")]
+            posted_receipt_selection: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -9315,7 +9352,9 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
-    pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+    fn verify_raw_canonical_prepare(
+        &mut self, sequence: u64, payload: &[u8],
+    ) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
             return Err(StoreError::InvalidOptions {
@@ -9347,9 +9386,25 @@ impl LocalObjectStore {
                     }
                 })?;
         }
-        self.set_raw_receipt_selection(Some(birth))?;
-        self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
-        Ok(())
+        Ok((location, birth))
+    }
+
+    pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+        let (location, birth) = self.verify_raw_canonical_prepare(sequence, payload)?;
+        self.select_raw_receipt(Some(birth), Some(location))
+    }
+
+    /// In the hosted prepared path, hand off the two normal writes and own
+    /// the pending receipt locally. Unavailable is distinct from an error.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<bool> {
+        self.ensure_writable("post prepared canonical receipt")?;
+        if self.host_selector.is_none() || self.prepared_receipt_activation.is_none() {
+            return Ok(false);
+        }
+        let (location, birth) = self.verify_raw_canonical_prepare(sequence, payload)?;
+        self.post_raw_receipt_selection(Some(birth), Some(location))?;
+        Ok(true)
     }
 
     pub(crate) fn has_unselected_raw_genesis(&self) -> bool {
@@ -9925,6 +9980,7 @@ impl LocalObjectStore {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn configure_host_selector(&mut self, directory: PathBuf, import: File) -> Result<()> {
+        self.ensure_writable("configure host prepared selector")?;
         let host = host_selector::HostSelector::new(directory, import)
             .map_err(|error| io_error("configure host prepared selector", &self.root, error))?;
         self.host_selector = Some(host);
@@ -9933,6 +9989,7 @@ impl LocalObjectStore {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn clear_host_selector(&mut self) {
+        self.abandon_posted_receipt_selection();
         self.host_selector = None;
     }
 
@@ -9940,22 +9997,22 @@ impl LocalObjectStore {
         &mut self,
         birth: Option<raw_receipt_selection::ReceiptBirth>,
     ) -> Result<()> {
-        let activation = self.prepared_receipt_activation.take();
-        self.activate_raw_receipt(birth, activation)
+        self.select_raw_receipt(birth, None)
     }
 
-    fn activate_raw_receipt(
+    fn select_raw_receipt(
         &mut self,
         birth: Option<raw_receipt_selection::ReceiptBirth>,
-        activation: Option<raw_receipt_selection::PreparedActivation>,
+        index: Option<ObjectLocation>,
     ) -> Result<()> {
+        self.ensure_writable("select raw receipt")?;
+        #[cfg(target_os = "linux")]
+        if self.host_selector.is_some() && self.prepared_receipt_activation.is_some() {
+            self.post_raw_receipt_selection(birth, index)?;
+            return self.join_posted_receipt_selection();
+        }
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
-        let result = match activation {
-            #[cfg(target_os = "linux")]
-            Some(activation) if self.host_selector.is_some() => selection.activate_prepared_host(
-                &self.current_file, &self.root, birth, activation,
-                self.host_selector.as_ref().expect("configured host selector"),
-            ),
+        let result = match self.prepared_receipt_activation.take() {
             Some(activation) => selection.activate_prepared(&self.current_file, &self.root, birth, activation),
             None => selection.activate(&self.current_file, &self.root, birth),
         };
@@ -9963,8 +10020,109 @@ impl LocalObjectStore {
             self.fence_raw_checkpoint_predecessor();
             return Err(error);
         }
-        self.raw_span_transition_uncertain = false;
+        self.install_raw_receipt_index(index);
         Ok(())
+    }
+
+    fn install_raw_receipt_index(&mut self, index: Option<ObjectLocation>) {
+        self.raw_span_transition_uncertain = false;
+        if let Some(location) = index {
+            self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_raw_receipt_selection(
+        &mut self,
+        birth: Option<raw_receipt_selection::ReceiptBirth>,
+        index: Option<ObjectLocation>,
+    ) -> Result<()> {
+        self.ensure_writable("post hosted prepared selector seal")?;
+        if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| !gate.admit_selector()) {
+            return Err(StoreError::InvalidOptions { reason: "host selector has no settled mutation authority" });
+        }
+        let activation = self.prepared_receipt_activation.take().expect("prepared selector");
+        let recorded = self.raw_receipt_selection.as_ref().expect("raw receipt selector");
+        let host = self.host_selector.as_ref().expect("configured host selector");
+        match recorded.post_prepared_host(&self.current_file, &self.root, birth, activation, host) {
+            Ok(activation) => {
+                self.posted_receipt_selection = Some(PostedReceiptSelection {
+                    activation, frontier: self.next_sequence, index,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.fence_raw_checkpoint_predecessor();
+                self.complete_selector_admission();
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn posted_receipt_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, Instant)> {
+        use std::os::fd::AsFd;
+        let seal = &self.posted_receipt_selection.as_ref()?.activation.seal;
+        Some((seal.as_fd(), seal.deadline()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_finish_posted_receipt_selection(&mut self) -> Result<bool> {
+        let Some(posted) = &self.posted_receipt_selection else {
+            return Err(StoreError::InvalidOptions { reason: "no posted prepared selector" });
+        };
+        let result = match self.raw_receipt_selection.as_mut() {
+            Some(selection) if self.next_sequence == posted.frontier
+                && !self.raw_span_transition_uncertain && !self.read_only
+                && self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| {
+                    gate.receipt_is_admitted() && !gate.transition_requires_reopen() && gate.selector_is_posted()
+                }) =>
+                posted.activation.try_accept(selection, &self.root),
+            _ => Err(StoreError::InvalidOptions { reason: "posted prepared selector lost its exact frontier" }),
+        };
+        match result {
+            Ok(false) => Ok(false), // No result yet; retain the exact attempt.
+            Ok(true) => {
+                let settled = self.posted_receipt_selection.take().expect("accepted receipt selector");
+                self.install_raw_receipt_index(settled.index);
+                self.complete_selector_admission();
+                Ok(true)
+            }
+            Err(error) => {
+                self.abandon_posted_receipt_selection();
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn abandon_posted_receipt_selection(&mut self) {
+        if self.posted_receipt_selection.take().is_some() {
+            self.fence_raw_checkpoint_predecessor();
+            self.complete_selector_admission();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_selector_admission(&self) {
+        if let Some(gate) = &self.pool_raw_mutation_allowed {
+            gate.complete_selector();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn join_posted_receipt_selection(&mut self) -> Result<()> {
+        loop {
+            let (fd, deadline) = self.posted_receipt_completion().expect("posted receipt selector");
+            let wait = host_selector::wait_ready(fd, deadline);
+            if let Err(source) = wait {
+                self.abandon_posted_receipt_selection();
+                return Err(io_error("wait for hosted prepared selector", &self.root, source));
+            }
+            if self.try_finish_posted_receipt_selection()? {
+                return Ok(());
+            }
+        }
     }
 
     pub fn compact_retaining(
@@ -14188,6 +14346,10 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions {
                 reason: "raw span transition requires reopening the Pool member",
             });
+        }
+        #[cfg(target_os = "linux")]
+        if self.posted_receipt_selection.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "prepared receipt selection still in flight" });
         }
         Ok(())
     }

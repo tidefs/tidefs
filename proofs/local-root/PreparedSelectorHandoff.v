@@ -83,3 +83,39 @@ Qed.
 
 Print Assumptions no_local_retry_after_posting.
 Print Assumptions settlement_requires_exact_terminal.
+
+(* The live writer closes admission while old immutable data stays readable.
+   Loss is different from a still-pending attempt. *)
+Inductive admission := Available | Pending (attempt : nat) | Reopen.
+Inductive completion := NotReady | ConnectionLost | Terminal (attempt : nat) (durable : bool).
+
+Definition collect a c :=
+  match a, c with
+  | Pending _, NotReady => a
+  | Pending _, ConnectionLost => Reopen
+  | Pending expected, Terminal received durable =>
+      if (expected =? received) && durable then Available else Reopen
+  | _, _ => a
+  end.
+
+Definition admits_mutation a :=
+  match a with Available => true | _ => false end.
+
+Theorem no_ready_status_keeps_admission_closed attempt :
+  collect (Pending attempt) NotReady = Pending attempt /\
+  admits_mutation (Pending attempt) = false.
+Proof. split; reflexivity. Qed.
+
+Theorem collecting_cannot_reopen_failed_admission c :
+  collect Reopen c = Reopen.
+Proof. now destruct c. Qed.
+
+Theorem pending_can_only_open_after_exact_durable_result attempt c :
+  collect (Pending attempt) c = Available -> c = Terminal attempt true.
+Proof.
+  destruct c as [| |received durable]; simpl; try discriminate.
+  destruct ((attempt =? received) && durable) eqn:H; [|discriminate].
+  apply andb_true_iff in H as [E D]. apply Nat.eqb_eq in E. now subst.
+Qed.
+
+Print Assumptions pending_can_only_open_after_exact_durable_result.
