@@ -13,15 +13,8 @@
 #   - rustc 1.78+ with rust-src component
 
 obj-m := tidefs_posix_vfs.o
-tidefs_posix_vfs-y := tidefs_posix_vfs_main.o tidefs_posix_vfs_shim.o read_blake3.o quorum_endpoint.o
-tidefs_posix_vfs-$(CONFIG_X86_64) += read_blake3_avx2.o
-CFLAGS_REMOVE_read_blake3_avx2.o += -mno-sse -mno-sse2 -mno-avx
-# Kernel -nostdinc omits the compiler's own intrinsic headers too.
-ifeq ($(CONFIG_X86_64),y)
-TIDEFS_AVX2_INCLUDE ?= $(shell $(CC) -print-file-name=include)
-CFLAGS_read_blake3_avx2.o += $(CC_FLAGS_FPU) -mavx2 -ffreestanding \
-    -isystem $(TIDEFS_AVX2_INCLUDE)
-endif
+tidefs_posix_vfs-y := tidefs_posix_vfs_main.o tidefs_posix_vfs_shim.o quorum_endpoint.o
+include $(src)/../../kmod/src/ordinary/read_blake3.mk
 # Rust-generated code may trigger false-positive objtool fall-through
 # warnings. Suppress objtool on the Rust object until the toolchain matures.
 OBJECT_FILES_NON_STANDARD_tidefs_posix_vfs_main.o := y

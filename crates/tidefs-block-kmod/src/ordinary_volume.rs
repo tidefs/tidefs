@@ -35,10 +35,15 @@ enum Backing {
 }
 
 impl Backing {
-    fn read(&self, member: &Member) -> Result<KVVec<u8>> {
+    fn copy(&self, member: &Member, from: usize, out: &mut [u8]) -> Result<()> {
+        let end = from.checked_add(out.len()).ok_or(code::EIO)?;
+        let mut copy = |body: &[u8]| {
+            out.copy_from_slice(body.get(from..end).ok_or(code::EIO)?);
+            Ok(())
+        };
         match self {
-            Self::Selected(object) => object.read(member, |_, _, _| false),
-            Self::Full(object) => object.read(member, CHUNK),
+            Self::Selected(object) => object.with_body(member, copy),
+            Self::Full(object) => copy(&object.read(member, CHUNK)?),
         }
     }
 }
@@ -227,11 +232,9 @@ impl Verified {
             let start = next.max(extent.start);
             let end = stop.min(extent.end);
             out[(next - byte) as usize..(start - byte) as usize].fill(0);
-            let payload = self.backings[extent.backing].read(member)?;
             let from = extent.offset + (start - extent.start) as usize;
-            let count = (end - start) as usize;
-            out[(start - byte) as usize..(end - byte) as usize]
-                .copy_from_slice(payload.get(from..from + count).ok_or(code::EIO)?);
+            self.backings[extent.backing].copy(member, from,
+                &mut out[(start - byte) as usize..(end - byte) as usize])?;
             next = end;
             if next == stop {
                 return Ok(());

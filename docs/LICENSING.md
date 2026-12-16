@@ -44,7 +44,7 @@ The current workspace license exceptions are:
 | `crates/tidefs-fuser/examples/notify_inval_inode.rs` | `fuser` example | `GPLv2` | Vendored upstream example translated from libfuse `example/notify_{inval_inode,store_retrieve}.c`; the file-local notice is preserved. |
 | `crates/tidefs-fuser/examples/poll.rs` | `fuser` example | `GPLv2` | Vendored upstream example translated from libfuse `example/poll.c`; the file-local notice is preserved. |
 | `crates/tidefs-fuser/examples/poll_client.rs` | `fuser` example | `GPLv2` | Vendored upstream example translated from libfuse `example/poll_client.c`; the file-local notice is preserved. |
-| `crates/tidefs-kmod-posix-vfs/read_blake3_avx2.c` | BLAKE3 | `CC0-1.0` | Eight-lane primitive from BLAKE3 1.5.5 `c/blake3_avx2.c`. Kept under its upstream CC0 option; text in `LICENSES/preferred/CC0-1.0`. |
+| `kmod/src/ordinary/read_blake3_avx2.c` | BLAKE3 | `CC0-1.0` | Eight-lane primitive from BLAKE3 1.5.5 `c/blake3_avx2.c`. Kept under its upstream CC0 option; text in `LICENSES/preferred/CC0-1.0`. |
 
 ## Kernel Module Notices
 
@@ -60,7 +60,7 @@ than the workspace package license string.
 | `crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs` | `GPL-2.0` | TideFS Kbuild-only POSIX VFS intent-log writer. |
 | `crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs` | `GPL-2.0` / `GPL` | TideFS POSIX VFS Rust-for-Linux module entry point. |
 | `crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c` | `GPL-2.0` | TideFS POSIX VFS C registration shim. |
-| `crates/tidefs-kmod-posix-vfs/read_blake3.c`, `crates/tidefs-kmod-posix-vfs/read_blake3.h` | `GPL-2.0` | TideFS-owned CPU capability checks and kernel FPU boundary. |
+| `kmod/src/ordinary/read_blake3.c`, `kmod/src/ordinary/read_blake3.h` | `GPL-2.0` | TideFS-owned CPU capability checks and kernel FPU boundary. |
 | `kmod/smoke_module/rust_tidefs_smoke.rs` | `GPL-2.0` / `GPL` | TideFS Rust-for-Linux smoke fixture. |
 
 ## VM Runtime Helper Notices

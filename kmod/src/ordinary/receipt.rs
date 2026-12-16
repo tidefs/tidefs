@@ -911,17 +911,19 @@ impl RecordEnvelope {
         member.read_exact(range.footer_offset, &mut self.footer)
     }
 
-    #[inline(never)]
-    pub(crate) fn matches(&self, member: &Member, range: CheckedRecordRange) -> Result<()> {
-        let mut observed = Self::EMPTY;
-        observed.read_frame(member, range)?;
-        member.read_exact(range.integrity_trailer_offset.ok_or(dirty())?, &mut observed.trailer)?;
-        if observed.header != self.header || observed.footer != self.footer
-            || observed.trailer != self.trailer
+    pub(crate) fn selected_frame(
+        &self, member: &Member, range: CheckedRecordRange, len: usize,
+    ) -> Result<(KVVec<u8>, core::ops::Range<usize>)> {
+        let layout = PlainFrame::new(range, len)?;
+        let mut frame = KVVec::from_elem(0u8, layout.total, GFP_KERNEL)?;
+        member.read_exact(layout.at, &mut frame)?;
+        if frame[..RECORD_HEADER_LEN] != self.header
+            || frame[layout.end..layout.trailer] != self.footer
+            || frame[layout.trailer..] != self.trailer
         {
             return Err(corrupt(range.payload_offset, "selected record envelope changed"));
         }
-        Ok(())
+        Ok((frame, RECORD_HEADER_LEN..layout.end))
     }
 }
 
@@ -950,6 +952,30 @@ pub(crate) fn read_checked_envelope(
     Ok((payload, envelope))
 }
 
+struct PlainFrame {
+    at: u64,
+    end: usize,
+    trailer: usize,
+    total: usize,
+}
+
+impl PlainFrame {
+    fn new(range: CheckedRecordRange, len: usize) -> Result<Self> {
+        let at = range.payload_offset.checked_sub(RECORD_HEADER_LEN_U64).ok_or(dirty())?;
+        let end = RECORD_HEADER_LEN.checked_add(len).ok_or(dirty())?;
+        let trailer = end.checked_add(RECORD_FOOTER_LEN).ok_or(dirty())?;
+        let total = trailer.checked_add(INTEGRITY_TRAILER_V2_LEN).ok_or(dirty())?;
+        if at.checked_add(end as u64) != Some(range.payload_end_offset)
+            || range.payload_end_offset != range.footer_offset
+            || at.checked_add(trailer as u64) != range.integrity_trailer_offset
+            || at.checked_add(total as u64) != Some(range.end_offset)
+        {
+            return Err(dirty());
+        }
+        Ok(Self { at, end, trailer, total })
+    }
+}
+
 #[inline(never)]
 fn read_small_frame(
     member: &Member,
@@ -957,17 +983,7 @@ fn read_small_frame(
     range: CheckedRecordRange,
     len: usize,
 ) -> Result<Option<(KVVec<u8>, RecordEnvelope)>> {
-    let at = range.payload_offset.checked_sub(RECORD_HEADER_LEN_U64).ok_or(dirty())?;
-    let end = RECORD_HEADER_LEN + len;
-    let trailer = end + RECORD_FOOTER_LEN;
-    let total = trailer + INTEGRITY_TRAILER_V2_LEN;
-    if at.checked_add(end as u64) != Some(range.payload_end_offset)
-        || range.payload_end_offset != range.footer_offset
-        || at.checked_add(trailer as u64) != range.integrity_trailer_offset
-        || at.checked_add(total as u64) != Some(range.end_offset)
-    {
-        return Err(dirty());
-    }
+    let PlainFrame { at, end, trailer, total } = PlainFrame::new(range, len)?;
     let Ok(mut frame) = KVVec::from_elem(0u8, total, GFP_KERNEL) else { return Ok(None) };
     if member.read_exact(at, &mut frame).is_err() {
         return Ok(None);

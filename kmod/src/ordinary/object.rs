@@ -246,18 +246,25 @@ pub(crate) struct SelectedObject {
 
 impl SelectedObject {
     #[inline(never)]
-    pub(crate) fn read(
-        &self, member: &Member,
-        batch: impl FnMut(&blake3::ChunkBatch, u64, &mut blake3::LeafBatch) -> bool,
-    ) -> Result<KVVec<u8>> {
-        self.envelope.matches(member, self.range)?;
-        let mut body = KVVec::from_elem(0u8, self.len, GFP_KERNEL)?;
-        member.read_exact(self.range.payload_offset, &mut body)?;
-        if *blake3::hash_with_leaf_batches(&body, batch).as_bytes() != self.digest {
+    pub(crate) fn with_body<T>(
+        &self, member: &Member, with: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        let (frame, body) = self.envelope.selected_frame(member, self.range, self.len)?;
+        let body = &frame[body];
+        if *blake3::hash_with_leaf_batches(body, read_leaves).as_bytes() != self.digest {
             return Err(corrupt(self.range.payload_offset, "selected object body changed"));
         }
-        Ok(body)
+        with(body)
     }
+}
+
+fn read_leaves(data: &blake3::ChunkBatch, counter: u64, out: &mut blake3::LeafBatch) -> bool {
+    unsafe extern "C" {
+        fn tidefs_blake3_read_leaves(data: *const u8, counter: u64, out: *mut [u32; 8]) -> bool;
+    }
+    // SAFETY: data covers eight full chunks, and out has room for all eight
+    // disjoint chaining values. The C wrapper owns the CPU-state checks.
+    unsafe { tidefs_blake3_read_leaves(data.as_ptr(), counter, out.as_mut_ptr()) }
 }
 
 impl Object {

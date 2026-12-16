@@ -20,6 +20,8 @@
 
 obj-m := tidefs_block_kmod.o
 tidefs_block_kmod-y := tidefs_block_main.o canonical_member.o canonical_rw.o ordinary_member.o cluster_mailbox.o
+include $(src)/../../kmod/src/ordinary/read_blake3.mk
+
 
 # Strict warning policy: -Wall -Wextra enables broad diagnostics; -Werror
 # promotes warnings to errors so the CI gate catches regressions.
