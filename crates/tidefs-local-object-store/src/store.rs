@@ -9301,6 +9301,53 @@ impl LocalObjectStore {
         result
     }
 
+    /// Join the bounded host prefix at the existing owner boundary. This
+    /// first consumer proves the transport, not independent mounted progress.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn seal_hosted_mapping_prefix(&mut self, birth: u64, payload: &[u8], first: u64, end: u64) -> Result<()> {
+        let result = (|| {
+            let invalid = || StoreError::InvalidOptions { reason: "host mapping prepare requires a settled genesis span and receipt" };
+            self.ensure_writable("prepare hosted mapping prefix")?;
+            self.ensure_pool_raw_mutation_allowed()?;
+            let span = self.raw_span.filter(|span| !span.needs_repair() && span.selector() == raw_span_wire::Selector::GENESIS)
+                .ok_or_else(invalid)?;
+            self.prepared_witness_tail(birth, payload.len())?;
+            let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair() && choice.intent().is_none())
+                .ok_or_else(invalid)?;
+            let parent = selection.receipt().ok_or_else(invalid)?.sequence;
+            let witness = raw_receipt_selection::WrittenWitness::plan(selection, Some(
+                raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload),
+            ))?;
+            let start = self.prepublication_append_start.ok_or_else(invalid)?;
+            let receipt_at = self.version_locations(crate::pool::canonical_root_receipt_key()).last().ok_or_else(invalid)?.record_offset;
+            let host = self.host_selector.as_ref().ok_or_else(invalid)?;
+            let pending = host.submit_prefix(&self.current_file, &witness.hosted_plan(), start, receipt_at, &self.prepublication_append_bytes)
+                .map_err(|source| io_error("submit hosted mapping prefix", &self.root, source))?;
+            loop {
+                host_selector::wait_ready(std::os::fd::AsFd::as_fd(&pending), pending.deadline())
+                    .map_err(|source| io_error("wait hosted mapping prefix", &self.root, source))?;
+                if pending.try_finish().map_err(|source| io_error("collect hosted mapping prefix", &self.root, source))?.is_some() {
+                    break;
+                }
+            }
+            span.verify_settled_selectors(&self.current_file, &self.root)?;
+            let activation = witness.verify_hosted_prepared(&self.current_file, &self.root)?;
+            self.prepublication_readback_range = Some((start, self.prepublication_append_bytes.len()));
+            self.verify_raw_checkpoint_prefix(first, end)?;
+            if self.prepublication_readback_bytes != self.prepublication_append_bytes {
+                return Err(StoreError::InvalidOptions { reason: "hosted mapping prefix bytes changed after prepare" });
+            }
+            self.prepublication_append_bytes.clear();
+            self.prepublication_append_start = None;
+            self.prepublication_tail_verification_deferred = false;
+            self.prepublication_checksums_dirty = false;
+            self.prepared_receipt_activation = Some(activation);
+            Ok(())
+        })();
+        if result.is_err() { self.fence_raw_checkpoint_predecessor(); }
+        result
+    }
+
     /// This mirror publication still needs a reclaim row. Keep the
     /// strict barrier and withhold the activation token until it
     /// finishes and the exact witness is read back.

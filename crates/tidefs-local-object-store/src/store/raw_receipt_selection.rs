@@ -55,9 +55,30 @@ impl WrittenWitness {
         predecessor: Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>,
         write: RawPositionedIo,
     ) -> Result<Self> {
+        Self::plan(predecessor, receipt)?.write(file, path, write)
+    }
+
+    pub(super) fn plan(predecessor: Selection, receipt: Option<ReceiptBirth>) -> Result<Self> {
         let next = predecessor.choice.successor(receipt)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
-        Self::stage(predecessor, file, path, next, write)
+        Ok(Self { predecessor, next })
+    }
+
+    fn write(self, file: &File, path: &Path, write: RawPositionedIo) -> Result<Self> {
+        self.predecessor.verify_checkpoint_predecessor(file, path)?;
+        Selection::write_choice(file, path, WITNESS, &self.next.encode(self.predecessor.id), write)?;
+        Ok(self)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn hosted_plan(&self) -> PreparedSelectorIo {
+        PreparedSelectorIo { id: self.predecessor.id, predecessor: self.predecessor.choice, next: self.next }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_hosted_prepared(self, file: &File, path: &Path) -> Result<PreparedActivation> {
+        self.predecessor.verify_predecessor(file, path, 1 << WITNESS)?;
+        self.verify_prepared(file, path)
     }
 
     /// The caller has staged a complete frame at the proposed end and
@@ -75,9 +96,7 @@ impl WrittenWitness {
     fn stage(
         predecessor: Selection, file: &File, path: &Path, next: Choice, write: RawPositionedIo,
     ) -> Result<Self> {
-        predecessor.verify_checkpoint_predecessor(file, path)?;
-        Selection::write_choice(file, path, WITNESS, &next.encode(predecessor.id), write)?;
-        Ok(Self { predecessor, next })
+        Self { predecessor, next }.write(file, path, write)
     }
 
     /// The caller must complete its prepare barrier before handing over
@@ -132,6 +151,13 @@ impl PreparedActivation {
 }
 
 impl PreparedSelectorIo {
+    #[cfg(target_os = "linux")]
+    pub(super) fn write_prepare_witness(&self, file: &File, path: &Path) -> Result<()> {
+        let live = Selection { id: self.id, choice: self.predecessor, repair_mask: 0, intent_repair: None };
+        live.verify_checkpoint_predecessor(file, path)?;
+        Selection::write_choice(file, path, WITNESS, &self.next.encode(self.id), RawPositionedIo::SingleAttempt)
+    }
+
     fn write_normals(&self, file: &File, path: &Path) -> Result<[u8; LEN]> {
         // Recheck the two live choices and witness before changing either
         // normal. Only serial recovery can use a lone witness.

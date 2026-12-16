@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One bounded prepared-selector operation on the host WRITE service.
+//! Bounded checkpoint operations on one host WRITE service.
 
 use super::raw_receipt_selection::PreparedSelectorIo;
 use super::raw_receipt_wire::{Choice, LEN};
@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 const HEADER: [u8; 4] = *b"TPS1";
 const SIZE: usize = 36 + 2 * LEN;
+const PREFIX: [u8; 4] = *b"TPP1";
+const PREFIX_SIZE: usize = SIZE + 24;
+
+mod prefix;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -58,23 +62,26 @@ impl HostSelector {
     }
 
     pub(super) fn submit(&self, member: &File, plan: &PreparedSelectorIo) -> io::Result<PendingSeal> {
-        let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-        connect(&socket, &SocketAddrUnix::new(self.directory.join("write"))?)?;
-        root_peer(&socket)?;
         let mut frame = [0; SIZE];
         frame[..4].copy_from_slice(&HEADER);
         frame[4..20].copy_from_slice(&plan.id.pool_guid);
         frame[20..36].copy_from_slice(&plan.id.device_guid);
         frame[36..36 + LEN].copy_from_slice(&plan.predecessor.encode(plan.id));
         frame[36 + LEN..].copy_from_slice(&plan.next.encode(plan.id));
-        let fds = [member.as_fd(), self.import.as_fd()];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+        self.send_request(&frame, &[member.as_fd(), self.import.as_fd()])
+    }
+
+    fn send_request(&self, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<PendingSeal> {
+        let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+        connect(&socket, &SocketAddrUnix::new(self.directory.join("write"))?)?;
+        root_peer(&socket)?;
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
         let mut control = SendAncillaryBuffer::new(&mut space);
-        if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+        if !control.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(invalid("could not carry the member and import descriptors"));
         }
-        let sent = sendmsg(&socket, &[IoSlice::new(&frame)], &mut control, SendFlags::NOSIGNAL)?;
+        let sent = sendmsg(&socket, &[IoSlice::new(frame)], &mut control, SendFlags::NOSIGNAL)?;
         if sent != frame.len() {
             return Err(invalid("incomplete prepared selector submission"));
         }
@@ -141,15 +148,20 @@ pub(crate) fn wait_ready(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<()
     }
 }
 
-fn take_request(socket: &OwnedFd) -> io::Result<(PreparedSelectorIo, File, File)> {
-    let mut frame = [0; SIZE];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+enum WriteRequest {
+    Select(PreparedSelectorIo),
+    Prefix(prefix::PrefixRequest),
+}
+
+fn take_request(socket: &OwnedFd) -> io::Result<(WriteRequest, File, File)> {
+    let mut frame = [0; PREFIX_SIZE];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let message = recvmsg(socket, &mut [IoSliceMut::new(&mut frame)], &mut control,
         RecvFlags::CMSG_CLOEXEC)?;
-    if message.bytes != SIZE || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-        || frame[..4] != HEADER
-    {
+    let prepares = message.bytes == PREFIX_SIZE && frame[..4] == PREFIX;
+    if !(prepares || message.bytes == SIZE && frame[..4] == HEADER)
+        || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid("malformed prepared selector request"));
     }
     let mut messages = control.drain();
@@ -158,6 +170,9 @@ fn take_request(socket: &OwnedFd) -> io::Result<(PreparedSelectorIo, File, File)
     };
     let member = File::from(fds.next().ok_or_else(|| invalid("missing prepared selector member"))?);
     let import = File::from(fds.next().ok_or_else(|| invalid("missing prepared selector import claim"))?);
+    let body = if prepares {
+        Some(File::from(fds.next().ok_or_else(|| invalid("missing sealed checkpoint prefix"))?))
+    } else { None };
     if fds.next().is_some() {
         return Err(invalid("extra prepared selector descriptors"));
     }
@@ -178,12 +193,17 @@ fn take_request(socket: &OwnedFd) -> io::Result<(PreparedSelectorIo, File, File)
     };
     let predecessor = Choice::decode(frame[36..36 + LEN].try_into().expect("fixed predecessor field"), id)
         .ok_or_else(|| invalid("invalid prepared selector predecessor"))?;
-    let next = Choice::decode(frame[36 + LEN..].try_into().expect("fixed successor field"), id)
+    let next = Choice::decode(frame[36 + LEN..SIZE].try_into().expect("fixed successor field"), id)
         .ok_or_else(|| invalid("invalid prepared selector successor"))?;
     if next.receipt.is_none() || predecessor.successor(next.receipt) != Some(next) {
         return Err(invalid("prepared selector is not a canonical receipt successor"));
     }
-    Ok((PreparedSelectorIo { id, predecessor, next }, member, import))
+    let plan = PreparedSelectorIo { id, predecessor, next };
+    let request = match body {
+        Some(body) => WriteRequest::Prefix(prefix::PrefixRequest::decode(plan, &frame[SIZE..], body)?),
+        None => WriteRequest::Select(plan),
+    };
+    Ok((request, member, import))
 }
 
 fn serve_request(socket: &OwnedFd) {
@@ -193,10 +213,14 @@ fn serve_request(socket: &OwnedFd) {
     {
         return;
     }
-    let outcome = take_request(socket).and_then(|(plan, member, import)| {
-        let result = plan.write_and_seal(&member, Path::new("delegated member"));
+    let outcome = take_request(socket).and_then(|(request, mut member, import)| {
+        let result = match request {
+            WriteRequest::Select(plan) => plan.write_and_seal(&member, Path::new("delegated member"))
+                .map_err(|error| io::Error::other(error.to_string())),
+            WriteRequest::Prefix(plan) => plan.write_and_seal(&mut member),
+        };
         drop((member, import));
-        result.map_err(|error| io::Error::other(error.to_string()))
+        result
     });
     let status = outcome.map_or_else(|err| err.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), |()| 0);
     let _ = send(socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);

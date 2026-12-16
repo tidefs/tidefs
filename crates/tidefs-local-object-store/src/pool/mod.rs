@@ -12008,14 +12008,25 @@ impl Pool {
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
             let append_barrier = MappingPhase::start(shared.mapping.is_some(), "append_and_prepare_barrier");
-            if witness {
+            #[cfg(target_os = "linux")]
+            let hosted = shared.mapping.is_some() && witness
+                && std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE").as_deref() == Some(std::ffi::OsStr::new("1"));
+            #[cfg(not(target_os = "linux"))]
+            let hosted = false;
+            #[cfg(target_os = "linux")]
+            if hosted {
+                store.seal_hosted_mapping_prefix(*birth, &encoded, first, end)?;
+            }
+            if !hosted && witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
-            } else {
+            } else if !hosted {
                 store.sync_raw_checkpoint_prepare()?;
             }
             drop(append_barrier);
-            let _readback = MappingPhase::start(shared.mapping.is_some(), "readback_raw_prefix");
-            store.verify_raw_checkpoint_prefix(first, end)?;
+            if !hosted {
+                let _readback = MappingPhase::start(shared.mapping.is_some(), "readback_raw_prefix");
+                store.verify_raw_checkpoint_prefix(first, end)?;
+            }
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
                 return Err(StoreError::InvalidOptions {
