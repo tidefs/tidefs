@@ -3664,6 +3664,17 @@ impl PoolRuntime {
             || (!self.raw_mirror_checkpoint_waits_for_payload_claims() && self.mounted_mirror_near_scan_limit())
     }
 
+    /// Only a new named write can offer an early mounted singleton turn.
+    /// Nothing has earned the incoming claim yet; held claims or file
+    /// reservations retain their existing placement and ownership.
+    pub fn mounted_singleton_before_volume_write_due(&self) -> bool {
+        self.may_drain_mounted_volume()
+            && self.pending_payload.total() == 0
+            && self.root.file_reservations.total == 0
+            && self.pool.has_single_raw_checkpoint_inventory()
+            && self.pool.has_raw_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
+    }
+
     fn mounted_mirror_near_scan_limit(&self) -> bool {
         self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
     }
@@ -3699,12 +3710,13 @@ impl PoolRuntime {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        before_volume_write: bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
         self.checkpoint_raw_retirement(
             latest,
             files,
             permits_file_payload,
-            volume_retirement::CheckpointCaller::Mounted,
+            volume_retirement::CheckpointCaller::Mounted { before_volume_write },
         )
     }
 

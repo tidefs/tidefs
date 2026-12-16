@@ -3101,20 +3101,22 @@ impl SharedPoolOwnerGuard<'_> {
         &mut self, edit: &mut tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
     ) -> Result<()> {
         let owner = &mut self.owner;
-        if !owner.store.pool().has_complete_raw_protection_mirror() {
+        let open_reads = self.open_reads;
+        if owner.store.pool().has_complete_raw_protection_mirror() {
+            if let Some(prefix) = edit.mounted_prefix_for_writeback(&owner.store) {
+                let retire = owner.mounted_mirror_owns_predecessors();
+                let runtime = owner.volume_runtime_mut("drain mounted volume prefix")?;
+                prefix.flush_local_with_withdrawal(runtime, retire, &mut || {
+                    open_reads.lock().unwrap().fill(None);
+                })?;
+            }
+            if !owner.store.has_mounted_raw_checkpoint_work() {
+                return Ok(());
+            }
+        } else if !owner.store.mounted_singleton_before_volume_write_due() {
             return Ok(());
         }
-        let open_reads = self.open_reads;
-        if let Some(prefix) = edit.mounted_prefix_for_writeback(&owner.store) {
-            let retire = owner.mounted_mirror_owns_predecessors();
-            let runtime = owner.volume_runtime_mut("drain mounted volume prefix")?;
-            prefix.flush_local_with_withdrawal(runtime, retire, &mut || {
-                open_reads.lock().unwrap().fill(None);
-            })?;
-        }
-        if !owner.store.has_mounted_raw_checkpoint_work()
-            || owner.mounted_mutation_quiescence_failure().is_some()
-        {
+        if owner.mounted_mutation_quiescence_failure().is_some() {
             return Ok(());
         }
         for _ in 0..8 {
@@ -9227,10 +9229,14 @@ impl PoolDatasetOwner {
     }
 
     pub fn has_idle_reclaim_work(&self) -> bool {
+        self.has_reclaim_work_for(IdleReclaimTrigger::Ordinary)
+    }
+
+    fn has_reclaim_work_for(&self, trigger: IdleReclaimTrigger) -> bool {
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
             && (self.reclaim_queue_depth() != 0
-                || self.store.has_mounted_raw_checkpoint_work()
+                || self.has_raw_checkpoint_work_for(trigger)
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -9238,6 +9244,12 @@ impl PoolDatasetOwner {
                 .has_data_placement_width()
                 .is_ok_and(|ready| ready)
             && self.mounted_mutation_quiescence_failure().is_none()
+    }
+
+    fn has_raw_checkpoint_work_for(&self, trigger: IdleReclaimTrigger) -> bool {
+        self.store.has_mounted_raw_checkpoint_work()
+            || (matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
+                && self.store.mounted_singleton_before_volume_write_due())
     }
 
     /// Advance the authenticated protection plan or hand off a small batch.
@@ -9268,7 +9280,7 @@ impl PoolDatasetOwner {
         trigger: IdleReclaimTrigger,
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
-        if max_items == 0 || !self.has_idle_reclaim_work()
+        if max_items == 0 || !self.has_reclaim_work_for(trigger)
             || self.store.raw_mirror_checkpoint_waits_for_payload_claims()
         {
             return Ok(IdleReclaimSlice::default());
@@ -9307,7 +9319,7 @@ impl PoolDatasetOwner {
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
-        let checkpoint_due = self.store.has_mounted_raw_checkpoint_work()
+        let checkpoint_due = self.has_raw_checkpoint_work_for(trigger)
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
         let authority = self
             .filesystem
@@ -9365,6 +9377,7 @@ impl PoolDatasetOwner {
                         // A redirect still needs the ordered dedup handoff.
                         !extent_candidates.contains(&key) || !encoding::is_dedup_redirect(bytes)
                     },
+                    matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite),
                 )
             {
                 Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 || !retired.is_empty() => {

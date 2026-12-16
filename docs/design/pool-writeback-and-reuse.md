@@ -2401,6 +2401,27 @@ prove the physical placement or device barriers. The
 [ublk ext4 gate](../../validation/ublk-to-native/README.md#sustain-mounted-ext4-on-ordinary-ublk)
 checks the mounted write, journal recovery and retained snapshot.
 
+#### Check mounted singleton named writes before the history cap
+
+The shared FUSE owner can reach the same failure for different workloads.
+In a 64 MiB singleton KVM guest, sustained ext4 `fsync` on a named volume
+built 4,818 root and receipt births before the first attempted scan. That
+is above the 1,024 limit. The earlier mounted FUSE-only copy/refill trace
+peaked below 300; this is not a remedy for that capacity problem.
+
+At the mounted volume's existing pre-write maintenance entry, check the
+same 896–1,024 birth window and 32-birth retry spacing as standalone. A
+singleton with a dirty append claim or a durable file reservation cannot
+take this early turn. The filesystem owner must still be quiescent and
+uses its existing bounded maintenance walk, including cached-reader
+withdrawal. Check the same pressure again when choosing the planner;
+standalone, mounted mirrors, byte-pressure admission and file-only
+maintenance do not change. No new flush of dirty data is required just
+for the count. The exact publication path still owns eligibility to omit
+anything: authenticated ancestry, selected/held graphs, disjoint funded
+staging, and durable selection. An early hint is not a space grant or a
+promise of progress when an owner cannot settle.
+
 #### What survives a volume flush
 
 At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)

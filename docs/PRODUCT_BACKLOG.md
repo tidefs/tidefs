@@ -58328,14 +58328,32 @@ clean-close rollback, not an interrupted restore or a clone test.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
-**Taken — session three, sustain ext4 journal writes on a FUSE-owned ublk.**
-Repeat the standalone fixed-working-set reuse gate with a named volume
-attached to the ordinary mounted singleton owner. Keep a FUSE file and a
-named-volume snapshot live, check sustained fsync and physical turnover on
-one attachment, then reopen both datasets exactly after owner loss. If
-journal writes stop, fix the shared-owner retirement boundary without
-changing the standalone publisher, FUSE file admission, native writers,
-or the pinned near-full FUSE copy gate.
+**Landed — sustained ext4 reuse through a mounted FUSE owner.**
+On a 64 MiB singleton in Linux 7.3.8 KVM, stock Strict returned `ENOSPC`
+on the 4,091st ext4 overwrite; stock Writeback finished the writes but
+failed the selected inventory check. In a separate traced Writeback run,
+the first scan saw 4,818 root and receipt births, above the 1,024 limit.
+The mounted named-write entry now uses the existing early scan window
+when the FUSE owner is quiescent and has no competing append claim or
+file reservation. This does not change file-only refill admission.
+
+The [mounted ext4 gate](../validation/ublk-to-native/README.md#sustain-mounted-ext4-on-ordinary-ublk)
+passed 4,096 synced 4 KiB replacements through one attachment in Strict and
+Writeback. The selected span advanced from 1 to 7, with 281,752 and 283,024
+lower sectors written. Fresh boots after QEMU `SIGKILL` recovered the
+exact ext4 data and metadata and independent FUSE guard, passed `e2fsck`,
+and restored the original volume snapshot. Standalone singleton and
+mirror controls passed. This does not establish physical power-loss
+coverage, capacity under active competing FUSE writes, or performance parity.
+
+| VM 104 evidence | SHA-256 |
+| --- | --- |
+| Stock Strict failed cut console | `525e0af14a117c8f3acfcc1eec41c3d6ca59f2852e2b52a8b7f26bb5a1afd39c` |
+| Stock traced Writeback failed cut console | `591bd4983624d4f86476a33c01521b8a0a66cb85785e583d5925eb2d837fe0bb` |
+| Strict recovery | `02c1ee514e6227c8bc29f72b58d157ad7d31e8fbd6495f0ba410a1f195999f66` |
+| Writeback recovery | `45cf73f94c699d611786e377a42ef11ab3d73d500c89d87b83efd0b6d4f2bdf2` |
+| Standalone singleton | `d79976b2f68fe3aa53b613a0a25bc146f2e0e6e3ded54ce08a14b2761420f35c` |
+| Standalone mirror | `60c871dd94be2f25008728c8f04e76b97e1edf260144fd4388b77b0b26c296d1` |
 
 **Landed — sustained ext4 reuse through ordinary named singleton ublk.**
 On Linux 7.3.8 KVM the stock `e1486ccd58` build reached overwrite 3,210

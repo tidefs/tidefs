@@ -138,6 +138,8 @@ def main():
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--ordinary-ext4-mirror', action='store_true', help='use two mirrored raw members for the ordinary ublk ext4 reuse test')
+    p.add_argument('--ordinary-ext4-mounted', choices=('strict', 'writeback'),
+                   help='attach ext4 to the live FUSE owner and retain an independent FUSE guard')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
     p.add_argument('--expect-native-zero-refusal', action='store_true',
@@ -190,6 +192,9 @@ def main():
         p.error('--expect-native-shape-refusal requires --profile native-ext4-cut')
     if opts.ordinary_ext4_mirror and opts.profile != ['ordinary-ublk-ext4-reuse-cut']:
         p.error('--ordinary-ext4-mirror requires only --profile ordinary-ublk-ext4-reuse-cut')
+    if opts.ordinary_ext4_mounted and (opts.ordinary_ext4_mirror or
+                                       opts.profile != ['ordinary-ublk-ext4-reuse-cut']):
+        p.error('--ordinary-ext4-mounted requires only --profile ordinary-ublk-ext4-reuse-cut and one member')
     if ext4 != bool(opts.ext4_tools):
         p.error('supply --ext4-tools exactly when testing an ext4 cut')
     if ext4:
@@ -914,6 +919,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
             + (' tidefs_m3b_ordinary_write_refusal=1' if opts.expect_ordinary_native_write_refusal else '')
             + (' tidefs_m3b_ext4_mirror=1' if peer is not None else '')
+            + (f' tidefs_m3b_ext4_mounted={opts.ordinary_ext4_mounted}'
+               if opts.ordinary_ext4_mounted else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_ordinary_attribution=1' if opts.ordinary_attribution and
                profile == 'ordinary-native-reuse-cut' else '')
@@ -1305,6 +1312,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             'retained': ['M3B:ext4-verify-seed-files-exact', 'M3B:ext4-fsck-clean', 'M3B:exit=0'],
         }
         markers = boundary[profile.rsplit('-', 1)[1]]
+        if opts.ordinary_ext4_mounted:
+            markers += ['M3B:ext4-mounted-fuse-guard-exact']
     if profile in ('native-ext4-recovery', 'ordinary-ext4-recovery'):
         markers = ['M3B:ext4-journaled-volume-remounted', 'M3B:ext4-fsck-clean',
                    'M3B:ext4-verify-files-exact', 'M3B:exit=0']

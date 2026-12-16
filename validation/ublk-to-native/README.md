@@ -171,6 +171,11 @@ writes totaling more than twice the 64 MiB member size, and checks that
 the settled raw span advanced repeatedly to a selected inventory.
 Add `--ordinary-ext4-mirror` to run the same workload on a complete mirror
 and require those checks on each 64 MiB member.
+Use `--ordinary-ext4-mounted strict` or `--ordinary-ext4-mounted writeback`
+instead to attach the singleton volume through a live FUSE owner. Those
+arms also sync an independent guard through FUSE during setup and check
+its data and metadata before the cut, after reopening, and after volume
+rollback. They require built-in FUSE in the guest kernel.
 
 QEMU is killed after file and directory `fsync`, without unmount. Another
 boot replays the journal, runs `e2fsck -fn`, and verifies both files and

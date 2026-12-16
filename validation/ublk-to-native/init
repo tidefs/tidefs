@@ -176,14 +176,44 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         echo M3B:ordinary-read-checked-body
         read -r go; [ "$go" = restored ]
     }
+    ext4_mounted=$($bb sed -n 's/.* tidefs_m3b_ext4_mounted=\(strict\|writeback\).*/\1/p' /proc/cmdline)
+    ext4_fuse_guard() {
+        [ -n "$ext4_mounted" ] || return 0
+        ext4-files verify-seed /sibling >/ext4-fuse-guard
+        [ ! -e /sys/module/tidefs_block_kmod ]
+    }
     ublk_check() {
-        tidefsctl block attach "$target" --devices /dev/vda ${peer:+"$peer"} --queue-depth 8 \
-            --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
+        if [ -n "$ext4_mounted" ]; then
+            $bb mkdir /sibling
+            tidefsctl pool import ordinary --foreground --coherency "$ext4_mounted" \
+                --mountpoint /sibling --devices /dev/vda >/ext4-fuse-owner 2>&1 &
+            fuse_owner=$!
+            n=0
+            until $bb grep -q ' /sibling .* - fuse' /proc/self/mountinfo; do
+                n=$((n+1))
+                if [ "$n" -ge 400 ] || ! kill -0 "$fuse_owner"; then $bb cat /ext4-fuse-owner; return 1; fi
+                $bb sleep 0.05
+            done
+            if [ "$mode" = ordinary-ublk-ext4-reuse-seed ]; then
+                ext4-files seed /sibling >/ext4-fuse-guard
+            fi
+            ext4_fuse_guard
+            carrier_log=/ext4-fuse-owner
+            tidefsctl block attach "$target" --queue-depth 8 --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
+        else
+            carrier_log=/ordinary-carrier
+            tidefsctl block attach "$target" --devices /dev/vda ${peer:+"$peer"} --queue-depth 8 \
+                --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
+        fi
         owner=$!
         n=0
-        until [ -b /dev/ublkb0 ] && $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /ordinary-carrier; do
+        until [ -b /dev/ublkb0 ] && $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' "$carrier_log"; do
             n=$((n+1))
-            if [ "$n" -ge 600 ] || ! kill -0 "$owner"; then $bb cat /ordinary-carrier; return 1; fi
+            if [ "$n" -ge 600 ] || ! kill -0 "$owner"; then
+                $bb cat /ordinary-carrier
+                if [ -n "$ext4_mounted" ]; then $bb cat "$carrier_log"; fi
+                return 1
+            fi
             $bb sleep 0.05
         done
         for command in "$@"; do
@@ -207,7 +237,14 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
             echo M3B:ordinary-wide-flush-acked
             while :; do $bb sleep 60; done
         fi
-        if [ "$mode" = ordinary-ublk-scatter-damage ]; then
+        if [ -n "$ext4_mounted" ]; then
+            ext4_fuse_guard
+            echo M3B:ext4-mounted-fuse-guard-exact
+            tidefsctl volume detach "$target"
+            wait "$owner"
+            tidefsctl pool export ordinary
+            wait "$fuse_owner"
+        elif [ "$mode" = ordinary-ublk-scatter-damage ]; then
             # Media rejection may already have stopped the owner.
             kill -TERM "$owner" 2>/dev/null || :
             wait "$owner" || :
@@ -245,6 +282,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
         if [ -n "$peer" ]; then peer_before=$(ext4_sectors vdb); fi
         if ! ext4-files reuse /mnt; then
             $bb cat /ordinary-carrier
+            if [ -n "$ext4_mounted" ]; then $bb cat /ext4-fuse-owner; fi
             $bb dmesg | $bb tail -40
             return 1
         fi
@@ -256,6 +294,8 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-ublk-ext4-reuse-*|ordinary-nat
             echo "M3B:ext4-reuse-peer-sectors=$sectors"
             [ "$sectors" -gt "$(($($bb cat /sys/class/block/vdb/size) * 2))" ]
         fi
+        ext4_fuse_guard
+        if [ -n "$ext4_mounted" ]; then echo M3B:ext4-mounted-fuse-guard-exact; fi
         echo M3B:ext4-reuse-cut-ready
         while :; do $bb sleep 60; done
     }

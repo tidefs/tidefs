@@ -2,7 +2,7 @@
 From Stdlib Require Import Arith Bool List Lia.
 Import ListNotations.
 
-(* One settled standalone singleton under its Pool owner. A birth count is
+(* A settled complete roster under its Pool owner. A birth count is
    the larger of the root and receipt histories. Byte pressure is separate.
    A hint does not authorize an omission, or even guarantee staging space. *)
 Definition due limit lead retry epoch births (last : option (nat * nat)) :=
@@ -79,3 +79,22 @@ Qed.
 
 Print Assumptions mirror_hint_keeps_both_histories_bounded.
 Print Assumptions mirror_missing_either_plan_preserves_both_predecessors.
+
+(* Only the mounted named-write entry adds an early singleton turn.
+   Filesystem quiescence is checked by the existing maintenance entry;
+   Store/roster readiness precedes the count. The hint is not authority. *)
+Definition mounted_singleton_turn named_write ready claims_empty grants_empty quiescent pressure :=
+  named_write && ready && claims_empty && grants_empty && quiescent && pressure.
+
+Theorem mounted_singleton_requires_named_settled_admission named_write ready claims_empty grants_empty quiescent pressure :
+  mounted_singleton_turn named_write ready claims_empty grants_empty quiescent pressure = true ->
+  named_write = true /\ ready = true /\ claims_empty = true /\ grants_empty = true /\ quiescent = true.
+Proof. unfold mounted_singleton_turn. rewrite !andb_true_iff. tauto. Qed.
+
+Theorem mounted_singleton_enters_the_existing_scan_window limit lead retry epoch births last :
+  mounted_singleton_turn true true true true true (due limit lead retry epoch births last) = true ->
+  births <= limit.
+Proof. cbn [mounted_singleton_turn]. apply due_within_scan_limit. Qed.
+
+Print Assumptions mounted_singleton_requires_named_settled_admission.
+Print Assumptions mounted_singleton_enters_the_existing_scan_window.

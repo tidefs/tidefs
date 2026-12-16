@@ -923,7 +923,7 @@ pub(super) mod tests {
         pool.sync_all().unwrap();
         assert!(pool.has_raw_online_checkpoint_work());
         assert!(pool.get_with_current_receipt(DeviceIoClass::Data, obsolete).unwrap().is_some());
-        let (bytes, acknowledged) = fs.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false).unwrap();
+        let (bytes, acknowledged) = fs.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false, false).unwrap();
         assert!(bytes > 0);
         assert!(acknowledged.is_empty());
         // Bypass destructor flushes: the raw checkpoint itself must persist the result.

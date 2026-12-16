@@ -157,7 +157,7 @@ pub(super) fn resume_protected_release(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CheckpointCaller {
-    Mounted,
+    Mounted { before_volume_write: bool },
     Standalone,
     OfflineRollback,
 }
@@ -176,10 +176,12 @@ pub(super) fn checkpoint(
     if runtime.pending_metadata.is_some() {
         return Ok((0, Vec::new()));
     }
+    let early_singleton = matches!(caller, CheckpointCaller::Mounted { before_volume_write: true })
+        && runtime.mounted_singleton_before_volume_write_due();
     let ordinary_due = match caller {
-        CheckpointCaller::Mounted => runtime.has_mounted_raw_checkpoint_work(),
+        CheckpointCaller::Mounted { .. } => early_singleton || runtime.has_mounted_raw_checkpoint_work(),
         CheckpointCaller::Standalone => runtime.pool.has_raw_online_checkpoint_work()
-            || runtime.pool.has_raw_standalone_birth_checkpoint_work(MAX_ROOT_BIRTHS),
+            || runtime.pool.has_raw_birth_checkpoint_work(MAX_ROOT_BIRTHS),
         CheckpointCaller::OfflineRollback => runtime.pool.has_raw_online_checkpoint_work(),
     };
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
@@ -206,10 +208,10 @@ pub(super) fn checkpoint(
     let mut permits_file_payload = permits_file_payload;
     match select(
         runtime,
-        caller == CheckpointCaller::Mounted,
+        matches!(caller, CheckpointCaller::Mounted { .. }),
         match caller {
-            CheckpointCaller::Mounted => RawNamedHistoryPressure::MountedMirror,
-            CheckpointCaller::Standalone => RawNamedHistoryPressure::Standalone,
+            CheckpointCaller::Mounted { .. } if !early_singleton => RawNamedHistoryPressure::MountedMirror,
+            CheckpointCaller::Mounted { .. } | CheckpointCaller::Standalone => RawNamedHistoryPressure::CompleteRoster,
             CheckpointCaller::OfflineRollback => RawNamedHistoryPressure::Bytes,
         },
         root_birth_limit,
