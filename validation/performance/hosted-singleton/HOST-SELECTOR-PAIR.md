@@ -1755,6 +1755,58 @@ fallback after tentative layout preparation, and power loss remain open.
 | Rocq 9.3.0 compile and check | `e2d1fd043a09378bc03467ebd7fb0045072a8bb52c587633cfac1f21bcfb2e8c` |
 | Six matched rounds | `01c7c90dfff3d60e8a67240f8990ea698d5d6a69d9597b24b3462e8655b5444e` |
 
+#### Measure the first sync separately
+
+In six more matched rounds, the first sync committed the ready pair in
+TideFS. The second sync found a clean inode. Report each position
+separately instead of mixing the two in one distribution. Each round had
+six samples per position, so its nearest-rank p95 is its maximum. The
+following table reports medians across the six rounds, in milliseconds.
+Every run verified the recovered files and original snapshot.
+
+| Arm | First median | First p95 | Second median | Second p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS, pair disabled | 320.03 | 474.95 | 2.05 | 4.51 |
+| TideFS, two ready edits | 297.14 | 459.30 | 2.72 | 4.17 |
+| OpenZFS | 19.22 | 331.78 | 12.00 | 49.27 |
+
+TideFS's paired first sync beat its control on the median in five of six
+rounds but on p95 in only two. OpenZFS led both first-sync measures in
+all six rounds. Guest CPU steal varied across the arms. The paired arm
+wrote a median 1.85 MB to the member during the active window versus
+0.72 MB for OpenZFS; both used 13 member flushes per run.
+
+A separate three-round TideFS trace measured monotonic elapsed time and
+thread CPU time. The table shows medians for the paired arm. Some phases
+include others; do not add their medians or subtract one clock from the
+other to infer I/O or scheduler time.
+
+| Paired phase | Elapsed (ms) | Thread CPU (ms) |
+| --- | ---: | ---: |
+| Materialize first edit and prepare sync | 37.19 | 34.50 |
+| Materialize peer edit | 31.94 | 31.94 |
+| Close commit group through prepare submission | 94.23 | 94.22 |
+| ↳ Sign and stage filesystem checkpoint | 20.36 | 20.36 |
+| ↳ Plan reclaim queue | 25.88 | 25.89 |
+| ↳ Stage raw prefix through submission | 19.45 | 19.45 |
+| ↳ Submit sealed prefix | 0.45 | 0.45 |
+| WRITE worker validates and then writes prefix (separate phases) | 0.32 / 0.21 | 0.32 / 0.21 |
+| WRITE worker prepare barrier | 21.45 | 0.29 |
+| Owner verifies prefix readback | 1.44 | 1.45 |
+| WRITE worker selector barrier and readback | 10.59 | 0.12 |
+
+Reduce owner work before submission. The reclaim planner reads every
+selected page before walking and encoding the next queue. The mapping
+signer reads the retained leaf after materialization has checked it.
+Measure those repeated operations under the exact predecessor before
+changing either check. Keep both barriers and the owner readback.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trace and per-position runner | `5c474029d763ef0d3c1037c4c95c93e02e0d73bb` |
+| Untraced six-round comparison | `4ab2a4c85ec8fbb2eb68903901966ddff62ab613376806602beb0a0732fb93fd` |
+| Three-round TideFS phase trace | `813505609f9502fabcc15ae9d761b13f9dfe44572c919e3929ba57419812820c` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

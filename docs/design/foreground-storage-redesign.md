@@ -5180,11 +5180,13 @@ tentative layout failures, not a production retry contract.
 
 The [two-edit commit trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-two-ready-mapping-edits-under-one-selector)
 shared those two barriers across already-buffered edits. It matched
-OpenZFS's active flush count while leaving a wider p95 gap. Retain the
-prepare-before-selector ordering. Measure the first sync's work before
-selection separately from its following clean sync. Do not widen the
-cohort until the quote can refuse without changing the tentative layout
-and the measured first sync justifies more work per commit.
+OpenZFS's active flush count while missing the sync latency target. The
+[first-sync trace](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#measure-the-first-sync-separately)
+found substantial owner CPU time before submission, including reclaim
+planning and signing. Keep prepare-before-selector ordering. Reduce
+repeated predecessor verification and staging work before widening the
+cohort. A wider cohort also needs a quote that can refuse without leaving
+a tentative live layout.
 
 #### Remove truncated mappings before publishing the new size
 

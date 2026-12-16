@@ -22082,8 +22082,10 @@ barrier. The owner still verifies the exact prefix before posting
 selection. The [two-Pool trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-prepare-and-read-capacity-across-pools)
 verified shared capacity on both qualified lanes. The [matched run](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-parked-prepare-with-openzfs)
 missed the performance gate. A [two-edit commit](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-two-ready-mapping-edits-under-one-selector)
-matched OpenZFS's member flush count for the ready-pair workload, but its
-sync tail still lagged. Keep the runtime off `master`. Queue overload,
+matched OpenZFS's member flush count for the ready-pair workload, but the
+[first sync](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#measure-the-first-sync-separately)
+still spent substantial owner CPU time before handing off to WRITE.
+Keep the runtime off `master`. Queue overload,
 bounded large-file replay, grant conversion, and power-loss recovery
 remain open.
 
