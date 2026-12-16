@@ -5190,11 +5190,14 @@ a tentative live layout.
 
 The [reclaim phase split](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-selected-page-checks-from-queue-encoding)
 put selected-page verification ahead of successor encoding as a cost
-worth reducing. A bounded exact reader still walked the selected pages
-and slowed the check. Test a publication that authenticates only the
-changed paths, using [the existing path-quote design](#price-the-exact-changed-paths).
-Keep strict verification of the full inherited tree on cold reopen and
-keep the current format's foreground damage checks unchanged.
+worth reducing. A bounded exact reader slowed the check. The
+[packed-page trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#pack-reclaim-pages-without-weakening-the-sync-check)
+cut the page count but did not cut median verification CPU time or meet
+the OpenZFS target. Keep the [foreground damage check](#preserve-file-sync-damage-refusal).
+The [changed-path design](#price-the-exact-changed-paths) can reduce fold
+preparation work, but its inherited references cannot replace a fresh
+check of selected media before a file-sync reply. Measure the actual
+verified frames and bound selected bytes before another layout trial.
 
 #### Remove truncated mappings before publishing the new size
 

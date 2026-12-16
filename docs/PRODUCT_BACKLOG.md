@@ -22089,7 +22089,9 @@ matched OpenZFS's member flush count for the ready-pair workload, but the
 still spent substantial owner CPU time before handing off to WRITE.
 A [reclaim phase split](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-selected-page-checks-from-queue-encoding)
 found that a bounded exact reader made the selected-page check slower.
-Keep both prototypes off `master`. Queue overload,
+[Packing the pages](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#pack-reclaim-pages-without-weakening-the-sync-check)
+reduced the number of checks but did not improve their median CPU time
+or meet the OpenZFS target. Keep these prototypes off `master`. Queue overload,
 bounded large-file replay, grant conversion, and power-loss recovery
 remain open.
 

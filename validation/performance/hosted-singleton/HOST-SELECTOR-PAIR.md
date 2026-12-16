@@ -1851,6 +1851,57 @@ pages. Do not remove the all-page verification from the current format.
 | Six mounted phase runs | `5436ae79d2f9790ba8833c5f6275d8274fd180c244fae1b2d6f6b5d263386ddc` |
 | Linux focused tests | `e7271fd59e01645e0664b8dcf4a138535ccc552e12c5f5ce96c3a7ddc50e9f85` |
 
+#### Pack reclaim pages without weakening the sync check
+
+The paired writer grouped reclaim rows by the first five key bits and
+split each group after 128 rows. The control used all eight bits and a
+1,024-row split. Both used the same `VLFSRQI1` reader. The owner still
+verified each selected page and its receipt before the paired checkpoint.
+The [earlier 16-range trial](../../mounted-successor-ingress/README.md#pack-reclaim-rows-into-fewer-pages)
+reduced reads but rewrote more bytes in the separate overwrite workload.
+This trial tests the tradeoff within the two-edit hosted commit.
+
+Three traced rounds matched the reclaim counts to each paired checkpoint.
+The medians across the 18 checkpoints in each arm were:
+
+| Measure | Ordinary pages | Packed pages |
+| --- | ---: | ---: |
+| Selected pages checked | 101.5 | 31 |
+| New page bodies (bytes, before framing) | 840 | 2,289 |
+| New index plus page bodies (bytes, before framing) | 4,507 | 3,351 |
+| Selected-page check (owner thread CPU, ms) | 6.39 | 7.06 |
+
+The lower page count did not reduce median owner CPU time for the check.
+These rounds also did not establish a steady-state bound on queue bytes.
+
+Six untraced rounds compared both TideFS layouts and OpenZFS with the
+same two-edit workload. All 18 runs checked exact file and snapshot
+bytes after reopen. The following are medians across runs, in milliseconds:
+
+| Arm | First `fsync()` median | First `fsync()` p95 |
+| --- | ---: | ---: |
+| TideFS, ordinary pages | 295.99 | 505.34 |
+| TideFS, packed pages | 272.47 | 428.70 |
+| OpenZFS | 51.49 | 234.40 |
+
+Packing beat the TideFS control on the first-sync median in two of six
+rounds and on p95 in four. OpenZFS led both first-sync measures in every
+round. Guest CPU steal varied. Keep the packed writer off `master`.
+
+A separate Linux mount accepted two edits before the fixture damaged a
+selected packed page. The first `fsync()` returned `EIO` and left all
+three selector copies unchanged. After the owner stopped and the fixture
+restored the byte, cold checks found the exact predecessor queue and
+files. This is a process-cut check, not a power-loss qualification.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture | `23da627df6db158a00a5f8d6f79f34afc62f63cf` |
+| Mounted CLI | `1baf3ee7d1a1a3d05ab44b13a6011b9d80a81ae0f59241f327b5982472170d70` |
+| Untraced six-round comparison | `7d2a9ab8789ef59bdbab97e2813506f239bdcdd2949324562cf95c4908117049` |
+| Three-round trace with per-checkpoint counts | `3d1e26ebee81b67ca3c14411292c7860fbd011f227060828b8192a3dad9d6dc9` |
+| Mounted damage refusal | `80320bede67bfff592b4d97c72efd354ec999bed4a76a08dc1069fea4edf11ab` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
