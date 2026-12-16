@@ -377,6 +377,31 @@ mod tests {
     }
 
     #[test]
+    fn small_extent_map_unlink_stages_or_checks_an_exact_predecessor_pair() {
+        use group::{placement, Placement::*};
+        let both = [true, true];
+        let pair = [Some(3), Some(4)];
+        let anchor = Some(8);
+        assert_eq!(placement(both, pair, anchor, None), Some(CheckExisting));
+        assert_eq!(placement(both, pair, anchor, Some(12)), Some(CheckExisting));
+        assert_eq!(placement([false; 2], [None; 2], anchor, None), Some(Stage));
+        // Both candidate records can be visible in the scanner, but were not
+        // in the predecessor prefix and are not an inherited object.
+        assert_eq!(placement([false; 2], [Some(12), Some(13)], anchor, Some(12)), Some(Stage));
+        for (occupied, sequence, page, before) in [
+            ([true, false], pair, anchor, None),
+            ([false, true], pair, anchor, None),
+            (both, [None, Some(4)], anchor, None),
+            (both, [Some(4), Some(3)], anchor, None),
+            (both, pair, None, None),
+            (both, pair, Some(4), None),
+            (both, pair, anchor, Some(4)),
+        ] {
+            assert_eq!(placement(occupied, sequence, page, before), None);
+        }
+    }
+
+    #[test]
     fn small_extent_map_group_rejects_bad_membership_or_framing() {
         let map = ExtentMap::new();
         let first = encode(InodeId::new(1), 4, &map).unwrap();

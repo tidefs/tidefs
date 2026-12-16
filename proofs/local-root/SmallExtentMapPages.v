@@ -138,3 +138,32 @@ Proof.
   intro Other. apply Nat.eqb_neq in Other.
   unfold select_removal, remove_member. simpl. now rewrite Nat.eqb_refl, Other.
 Qed.
+
+(* An object and receipt must both be in the predecessor prefix and older
+   than the selected source page. Bytes and receipt validity are separate
+   evidence; sequence arithmetic does not authenticate a replacement. *)
+Definition reuse_prefix (object receipt page first : nat) : bool :=
+  (object <? receipt) && (receipt <? page) && (receipt <? first).
+
+Theorem reuse_cannot_borrow_a_prepared_receipt object receipt page first :
+  first <= receipt -> reuse_prefix object receipt page first = false.
+Proof.
+  intro Late. unfold reuse_prefix. apply Nat.ltb_ge in Late.
+  now rewrite Late, andb_false_r.
+Qed.
+
+Theorem reuse_cannot_borrow_a_pair_newer_than_the_page object receipt page first :
+  page <= receipt -> reuse_prefix object receipt page first = false.
+Proof.
+  intro Late. unfold reuse_prefix. apply Nat.ltb_ge in Late.
+  now rewrite Late, andb_false_r.
+Qed.
+
+Theorem valid_pair_is_independent_of_later_staging object receipt page first :
+  object < receipt -> receipt < page -> page <= first ->
+  reuse_prefix object receipt page first = true.
+Proof.
+  intros Ordered Anchored Cut.
+  assert (receipt < first) as Old by (eapply Nat.lt_le_trans; eassumption).
+  unfold reuse_prefix. now apply Nat.ltb_lt in Ordered, Anchored, Old; rewrite Ordered, Anchored, Old.
+Qed.
