@@ -3563,6 +3563,8 @@ pub struct Pool {
     canonical_root_selection_uncertain: bool,
     #[cfg(target_os = "linux")]
     posted_shared_checkpoint: Option<PostedSharedCheckpoint>,
+    #[cfg(target_os = "linux")]
+    host_plain_mapping: Option<Box<host_plain_unit::SelectedPlainMapping>>,
     /// Shared fail-closed gate consulted by public raw-store mutations.
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
@@ -5658,6 +5660,8 @@ impl Pool {
             canonical_root_selection_uncertain: false,
             #[cfg(target_os = "linux")]
             posted_shared_checkpoint: None,
+            #[cfg(target_os = "linux")]
+            host_plain_mapping: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6649,6 +6653,8 @@ impl Pool {
             canonical_root_selection_uncertain: false,
             #[cfg(target_os = "linux")]
             posted_shared_checkpoint: None,
+            #[cfg(target_os = "linux")]
+            host_plain_mapping: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),

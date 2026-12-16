@@ -174,3 +174,20 @@ End UnitBinding.
 
 Print Assumptions released_unit_has_exact_birth_and_ordinal.
 Print Assumptions unchanged_unit_result_needs_only_its_row.
+
+(* One owner-local verified mapping. The location check remains necessary
+   even if the root selector digest and object birth survive relocation. *)
+Definition pair_current (cached live : frame) (cached_body live_body : frame) :=
+  if frame_eq cached live then
+    if frame_eq cached_body live_body then true else false
+  else false.
+
+Theorem no_cached_binding_after_a_frame_moves cached live cached_body live_body :
+  pair_current cached live cached_body live_body = true ->
+  cached = live /\ cached_body = live_body.
+Proof.
+  unfold pair_current.
+  destruct (frame_eq cached live), (frame_eq cached_body live_body); intuition discriminate.
+Qed.
+
+Print Assumptions no_cached_binding_after_a_frame_moves.
