@@ -38,7 +38,7 @@ its snapshots. The reference profile must enforce the same degraded write
 refusal and final copy width; a baseline that accepts writes at width one is
 not a matched durability comparison.
 
-On installed `220dd99e4`, `live_device_rebuild_response` takes the engine's
+On installed `220dd99e4`, `live_device_rebuild` takes the engine's
 mutable owner through `complete_mounted_missing_member_rebuild`. That scope
 includes receipt discovery and reconstruction, candidate barriers, filesystem
 and snapshot root reconciliation, and final topology publication. Dividing
@@ -81,12 +81,15 @@ The first implementation slice must pass the candidate-sync hold with exact
 FUSE read progress, both existing blank/prefix cut rows, wrong-target refusal
 without extra media changes, and exact snapshot/live/first durable-write
 readback after cold reopen. Extend the hold to a fresh open and a read through
-reconciliation before claiming general foreground service. Model scoped
-mutation and read authority in `MissingRebuildStoreScope.v` and
-`MissingRebuildRead.v`; extend them for worker custody, published predecessor
-pins, rejection on identity change, and handover after crash. Existing proof
-of matching payload across a valid successor receipt is not a license to
-return data from an unselected candidate.
+reconciliation before claiming general foreground service.
+[`MissingRebuildStoreScope.v`](../../proofs/local-root/MissingRebuildStoreScope.v)
+keeps namespace writes outside the rebuild capability. The
+`DetachedCandidateBatch` model in
+[`MissingRebuildRead.v`](../../proofs/local-root/MissingRebuildRead.v) checks
+exact job rejoin, pin retirement and recovery after terminal custody. It
+assumes the byte verification, durable pair and roots checks, and durable
+selector recovery that the implementation must supply. It neither proves
+scheduling progress nor authorizes reading from an unselected candidate.
 
 On low-memory hosts, a bounded batch and foreground budget must fit even
 with one worker; at scale, measure shared survivor queue saturation and the

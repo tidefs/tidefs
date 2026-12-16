@@ -237,3 +237,112 @@ Proof. apply andb_true_iff. Qed.
 Print Assumptions refused_peer_preserves_shared_name.
 Print Assumptions prior_split_does_not_veto_peer.
 Print Assumptions shared_name_requires_ready_pair.
+
+(* One off-owner candidate batch. A binding represents the exact Pool,
+   predecessor selection, candidate, topology and reserved range. Its equality
+   abstracts the exact match, not a hash or generation alone. Bindings are
+   ordered by a non-reused in-process custody epoch. A sealed job has returned
+   worker custody after verifying the candidate barrier and bytes. Only the
+   publisher can change visible authority. A cut does not release an old
+   provider: recovery must establish terminal custody and select the roster
+   using the existing durable protocol before reusing a range. *)
+Module DetachedCandidateBatch.
+Inductive Job := Idle | Copying (binding : nat) | Sealed (binding : nat).
+Record Owner := owner {
+  current_binding : nat;
+  successor_selected : bool;
+  predecessor_pin : bool;
+  candidate_job : Job
+}.
+
+Inductive LocalStep : Owner -> Owner -> Prop :=
+| reserve binding pin :
+    LocalStep (owner binding false pin Idle) (owner binding false pin (Copying binding))
+| pin_predecessor binding job :
+    LocalStep (owner binding false false job) (owner binding false true job)
+| drop_pin binding selected job :
+    LocalStep (owner binding selected true job) (owner binding selected false job)
+| seal binding pin :
+    LocalStep (owner binding false pin (Copying binding)) (owner binding false pin (Sealed binding))
+| release_failed_copy binding pin :
+    LocalStep (owner binding false pin (Copying binding)) (owner binding false pin Idle)
+| retry binding fresh pin job :
+    binding < fresh -> job <> Copying binding ->
+    LocalStep (owner binding false pin job) (owner fresh false pin Idle).
+
+Definition rejoin (s : Owner) (exact_pair complete_roots : bool) : option Owner :=
+  match candidate_job s with
+  | Sealed job =>
+      if negb (successor_selected s) && (job =? current_binding s) &&
+         exact_pair && complete_roots then
+        Some (owner (current_binding s) true (predecessor_pin s) Idle)
+      else None
+  | _ => None
+  end.
+
+Definition retire_predecessor s := successor_selected s && negb (predecessor_pin s).
+Definition has_source (s : Owner) := negb (successor_selected s) || predecessor_pin s.
+Definition read_source s (strict_expected_receipt verified_payload : bool) :=
+  has_source s && strict_expected_receipt && verified_payload.
+
+Definition recover (old_custody_terminal durable_successor_selected : bool) binding :=
+  if old_custody_terminal then Some (owner binding durable_successor_selected false Idle) else None.
+
+Theorem local_step_does_not_select before after :
+  LocalStep before after -> successor_selected before = successor_selected after.
+Proof. now destruct 1. Qed.
+
+Theorem copying_excludes_rebind binding pin after :
+  LocalStep (owner binding false pin (Copying binding)) after -> current_binding after = binding.
+Proof. inversion 1; subst; simpl; congruence. Qed.
+
+Theorem rejoin_requires_exact_sealed_job s pair roots result :
+  rejoin s pair roots = Some result ->
+  candidate_job s = Sealed (current_binding s) /\ pair = true /\ roots = true /\
+  result = owner (current_binding s) true (predecessor_pin s) Idle.
+Proof.
+  destruct s as [binding selected pin [| job | job]], selected, pair, roots;
+    cbn [rejoin candidate_job successor_selected current_binding predecessor_pin];
+    try discriminate; rewrite ?andb_false_r; try discriminate.
+  destruct (job =? binding) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E; subst job. inversion 1; subst. auto.
+Qed.
+
+Theorem stale_completion_cannot_publish expected stale pin pair roots :
+  expected <> stale -> rejoin (owner expected false pin (Sealed stale)) pair roots = None.
+Proof.
+  intro H. cbn [rejoin candidate_job successor_selected current_binding predecessor_pin].
+  assert (Nat.eqb stale expected = false) as E by (apply Nat.eqb_neq; congruence).
+  now rewrite E.
+Qed.
+
+Theorem copying_is_not_read_authority binding pin checked_receipt checked_payload :
+  read_source (owner binding false pin (Copying binding)) checked_receipt checked_payload = true
+  <-> checked_receipt = true /\ checked_payload = true.
+Proof. simpl. apply andb_true_iff. Qed.
+
+Theorem held_predecessor_cannot_be_retired s :
+  predecessor_pin s = true -> retire_predecessor s = false.
+Proof. unfold retire_predecessor. intros H. now rewrite H, andb_false_r. Qed.
+
+Theorem publication_preserves_an_admitted_source binding :
+  let before := owner binding false true (Sealed binding) in
+  let after := owner binding true true Idle in
+  rejoin before true true = Some after /\ read_source after true true = true /\
+  retire_predecessor after = false.
+Proof. cbv -[Nat.eqb]. rewrite Nat.eqb_refl. auto. Qed.
+
+Theorem reset_cannot_join_a_volatile_completion terminal selected binding s pair roots :
+  recover terminal selected binding = Some s ->
+  terminal = true /\ successor_selected s = selected /\ rejoin s pair roots = None.
+Proof. destruct terminal; simpl; try discriminate. inversion 1; subst. auto. Qed.
+
+Print Assumptions local_step_does_not_select.
+Print Assumptions copying_excludes_rebind.
+Print Assumptions rejoin_requires_exact_sealed_job.
+Print Assumptions stale_completion_cannot_publish.
+Print Assumptions copying_is_not_read_authority.
+Print Assumptions held_predecessor_cannot_be_retired.
+Print Assumptions publication_preserves_an_admitted_source.
+Print Assumptions reset_cannot_join_a_volatile_completion.
+End DetachedCandidateBatch.
