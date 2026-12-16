@@ -222,3 +222,33 @@ load the native module. No writer emitted a grouped map.
 | Shared framing and native planner prototype | `0f999d201827a2bed564c29f01dfbebd9b193bdf` |
 | Focused Linux tests | `f46dc018b6aea11ec43abd24d6b76d29065134c4a5cae11f7adbb13c00010cca` |
 | Freestanding parser build | `ce650828d05850afc135d4a680d1e2299332aaf768490ed2a6f5696a0f577985` |
+
+
+### Check the selected page in the raw offline diagnostic
+
+The offline checker now uses the extent edges authenticated by the
+newest raw quorum candidate. It no longer reconstructs a standalone
+object key for each in-memory map. Normal raw recovery keeps its
+existing fallback policy; the offline checker does not use a successful
+fallback to pass a damaged newer candidate.
+
+The Linux fixture reopened a signed root containing two maps in one
+page and no standalone copies. The offline check passed and recovered
+both logical births. It then reopened a newer signed root that named a
+truncated page with no exact copy. Ordinary raw recovery restored the
+previous root. The offline check refused the newer root. An earlier
+fixture that appended a bad copy under an existing key instead found the
+original exact bytes in object history.
+
+Eight offline checker tests, 16 extent-map tests, and 51 recovery tests
+passed. These filters overlap. Rocq checked the no-fallback rule given
+an ordered quorum candidate list. No mounted writer, native mutation,
+or timing result follows from these checks.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline checker prototype | `ebd20aff5845a9e3d71643c0c0cec32affbec72c` |
+| Rocq check | `c19d05a374460aff813d8d23e570f5efa8f4ee99c1674619d5cf501476e2ed03` |
+| Offline and extent-map Linux tests | `b13dc6c1117e9b2abc4179abc6ba3ab568cde3f69ea8e486da1cb3911750ca43` |
+| Recovery Linux tests | `c108d93bb93142e4dc277275cb212fb7b480d3c541fea6ba0103c5809a64863a` |
+| Linux test binary | `433a0f9ff8d3add3ed35a68d086fbb0258bcc0631498e74ef9ecc0119efcb2ca` |
