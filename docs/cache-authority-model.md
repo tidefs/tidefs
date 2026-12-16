@@ -1489,6 +1489,31 @@ first-pass warm hits or cannot hit all the reused scan files immediately
 after the return pass. Check that the uniform case and byte charge are
 unchanged. Measure the saved refills separately from wall-clock latency.
 
+### Reuse one funded complete-file victim's buffer
+
+The scan return experiments show useful hits in both the original set
+and the scan tail. Keep the existing admission and victim order. Avoid
+an allocation when a complete-file fill replaces one equal-size
+complete copy under the same mounted budget. Require local funding,
+no replacement of the same inode, and no change to the table charge.
+
+Take the allocation from the ordinary clock victim after removing its
+identity. Reuse it only if that removal satisfies the full refill's
+space requirement. Copy the complete incoming bytes before publishing
+the new key and generation. Do not retain a spare allocation between
+requests or release and reacquire a charge. A mismatch or a nonlocal
+refill uses the existing allocation path. Failure before eviction must
+leave the victim and its bytes intact. This is a storage optimization,
+not new evidence of demand or a shortcut around read validation.
+
+Compare both post-scan targets on mounted FUSE against the same binary
+without recycling. Reject a difference in returned bytes, scan policy,
+charge, invalidation, or verified reopen. Check that the eligible
+replacement kept its original allocation and that distinct payloads
+replace all of its bytes. Measure allocation reuse and the two return
+latencies separately. Do not infer a warm hit or end-to-end speedup
+from the number of removed allocations.
+
 ### Remember different offsets in neighboring files
 
 At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots

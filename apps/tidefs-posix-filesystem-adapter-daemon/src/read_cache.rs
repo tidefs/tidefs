@@ -622,6 +622,7 @@ pub(crate) struct ReadCacheStats {
     hit_bytes: u64,
     fills: u64,
     fill_bytes: u64,
+    recycled_fills: u64,
     refused_fills: u64,
     scan_bypasses: u64,
     // Requester side of ordinary refills denied net growth. Count each
@@ -688,6 +689,7 @@ impl ReadCacheStats {
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
             fills: self.fills.saturating_add(other.fills),
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
+            recycled_fills: self.recycled_fills.saturating_add(other.recycled_fills),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
@@ -746,6 +748,7 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " fixed_reads_inline_pool_credit={} fixed_reads_inline_host_credit={} fixed_reads_inline_unconfigured={}",
             self.fixed_reads_inline_pool_credit, self.fixed_reads_inline_host_credit, self.fixed_reads_inline_unconfigured)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
+        write!(f, " recycled_fills={}", self.recycled_fills)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_refreshes={} window_refresh_bytes={}", self.window_refreshes, self.window_refresh_bytes)?;
         write!(f, " file_refreshes={} file_refresh_bytes={}", self.file_refreshes, self.file_refresh_bytes)?;
@@ -2323,7 +2326,7 @@ impl ReadCache {
         )?;
         let len = (ticket.size - overhead) as usize;
         self.recent_fills = 0;
-        self.install_copy(ino, FillShape::Forward(page), &data[..len], LIVE_HISTORY_TAG, Some(tables));
+        self.install_copy(ino, FillShape::Forward(page), data[..len].into(), LIVE_HISTORY_TAG, Some(tables));
         Some(len)
     }
 
@@ -2692,7 +2695,7 @@ impl ReadCache {
         if window.is_none() && self.can_expand_for(ino) {
             if let Some(tables) = self.fund_return(ino, entry_len) {
                 self.recent_fills = 0;
-                self.install_copy(ino, shape, data, generation, Some(tables));
+                self.install_copy(ino, shape, data.into(), generation, Some(tables));
                 self.stats.slot_expansions = self.stats.slot_expansions.saturating_add(1);
                 return Some(FillFunding::Local);
             }
@@ -2748,6 +2751,7 @@ impl ReadCache {
             }
         }
 
+        let replacing = self.data.contains_key(&ino);
         let mut removed = 0;
         if let Some(bytes) = self.discard(ino) {
             removed += bytes;
@@ -2759,12 +2763,25 @@ impl ReadCache {
                 && self.data.len() == limit && self.data[id].layout == CopyLayout::Complete
         });
         let mut rotated = None;
+        let reuse_victim = self.budget.is_some() && matches!(shape, FillShape::Complete)
+            && matches!(funding, FillFunding::Local) && !replacing
+            && table_bytes == old_tables && victims == entry_len;
+        let mut payload = None;
         // Existing byte headroom can pay part of the incoming width.
         // Never age extra survivors when the refill borrows sibling credit.
         let mut handoff = smaller_tail_return && matches!(funding, FillFunding::Local);
         let mut aged = 0;
         while self.data.len() >= limit || self.current_bytes > remaining {
-            let (bytes, passed) = self.evict();
+            let (victim, passed) = self.evict();
+            let bytes = victim.bytes.len();
+            if reuse_victim && rotated.is_none() && bytes == entry_len
+                && victim.layout == CopyLayout::Complete
+                && self.data.len() < limit && self.current_bytes <= remaining
+            {
+                payload = Some(victim.bytes);
+            } else {
+                drop(victim);
+            }
             if handoff {
                 // The qualifying refill passes the hot head only on
                 // its way to the first of the smaller cold victims.
@@ -2805,7 +2822,14 @@ impl ReadCache {
         if handoff && aged != 0 {
             self.finish_smaller_tail_handoff(aged, entry_len);
         }
-        self.install_copy(ino, shape, data, generation, tables);
+        let payload = if let Some(mut payload) = payload {
+            payload.copy_from_slice(data);
+            self.stats.recycled_fills = self.stats.recycled_fills.saturating_add(1);
+            payload
+        } else {
+            data.into()
+        };
+        self.install_copy(ino, shape, payload, generation, tables);
         self.release(before.saturating_sub(after));
         Some(funding)
     }
@@ -2814,7 +2838,7 @@ impl ReadCache {
         &mut self,
         ino: u64,
         shape: FillShape,
-        data: &[u8],
+        bytes: Box<[u8]>,
         generation: u64,
         tables: Option<TableRefill>,
     ) {
@@ -2830,16 +2854,17 @@ impl ReadCache {
             }
         }
 
+        let len = bytes.len();
         self.data.insert(
             ino,
             ReadCacheEntry {
-                bytes: data.into(),
                 page: shape.page().unwrap_or(0),
                 back_pages: if matches!(shape, FillShape::Forward(_)) {
-                    (1_u16 << (data.len() / PAGE_BYTES)) - 2
+                    (1_u16 << (bytes.len() / PAGE_BYTES)) - 2
                 } else {
                     0
                 },
+                bytes,
                 layout: match shape {
                     FillShape::Complete => CopyLayout::Complete,
                     FillShape::Window(_) | FillShape::Forward(_) => CopyLayout::Window,
@@ -2849,7 +2874,7 @@ impl ReadCache {
                 chances: 0,
             },
         );
-        self.current_bytes += data.len();
+        self.current_bytes += len;
         self.order.push_back(ino);
         self.hot_scan.reset();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
@@ -2929,8 +2954,8 @@ impl ReadCache {
         removed
     }
 
-    // Return the victim weight and the number of entries moved to the back.
-    fn evict(&mut self) -> (usize, usize) {
+    // Return the removed copy and the number of entries moved to the back.
+    fn evict(&mut self) -> (ReadCacheEntry, usize) {
         // Each pass spends one chance per survivor. Even a completely
         // hot queue has an evictable head after two passes.
         let limit = self.order.len() * usize::from(MAX_CHANCES);
@@ -2941,13 +2966,13 @@ impl ReadCache {
                 .get_mut(&oldest)
                 .expect("queue tracks resident entries");
             if entry.chances == 0 {
-                return (self.discard(oldest).expect("queue tracks resident entries"), passed);
+                return (self.remove_entry(oldest).expect("queue tracks resident entries"), passed);
             }
             entry.chances -= 1;
             self.order.push_back(oldest);
         }
         let oldest = self.order.pop_front().expect("occupied cache has a victim");
-        (self.discard(oldest).expect("queue tracks resident entries"), limit)
+        (self.remove_entry(oldest).expect("queue tracks resident entries"), limit)
     }
 
     pub(super) fn note_fixed_metadata_reply(&mut self, ino: u64, now: std::time::Instant) {
@@ -3083,6 +3108,10 @@ impl ReadCache {
     }
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
+        self.remove_entry(ino).map(|entry| entry.bytes.len())
+    }
+
+    fn remove_entry(&mut self, ino: u64) -> Option<ReadCacheEntry> {
         let removed = self.data.remove(&ino)?;
         self.recent_fills = 0;
         self.hot_scan.reset();
@@ -3093,10 +3122,8 @@ impl ReadCache {
                 hint.seen.fill(0);
             }
         }
-        let bytes = removed.bytes.len();
-        drop(removed);
-        self.current_bytes -= bytes;
-        Some(bytes)
+        self.current_bytes -= removed.bytes.len();
+        Some(removed)
     }
 
     /// Remove every derived read entry after a dataset generation
@@ -6375,12 +6402,50 @@ mod tests {
                 cache.order.retain(|&id| id != replace);
                 for limit in (0..=15).rev() {
                     while cache.data.len() >= cache.bound || cache.current_bytes > limit {
-                        removed += cache.evict().0;
+                        removed += cache.evict().0.bytes.len();
                     }
                     assert_eq!(planned[limit], removed, "{pattern} {replace} {limit}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn recycled_complete_fill_replaces_every_byte_and_preserves_charge() {
+        let (mut cache, governor) = hot_mounted_set();
+        let before = governor.total_used();
+        let victim = cache.data[&1].bytes.as_ptr();
+        for entry in cache.data.values_mut() {
+            entry.chances = 0;
+        }
+        cache.insert(5, b"new", 11);
+        assert_eq!(cache.stats.recycled_fills, 1);
+        assert_eq!(cache.order, [2, 3, 4, 5]);
+        assert_eq!(cache.data[&5].bytes.as_ptr(), victim);
+        assert_eq!(cache.data[&5].generation, 11);
+        assert_eq!(cache.data[&5].bytes.as_ref(), b"new");
+        assert_eq!(cache.data[&5].chances, 0);
+        assert_eq!(governor.total_used(), before);
+        cache.invalidate(5);
+        assert!(cache.get_range(5, 0, 3, 11).is_none());
+        cache.clear();
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
+    fn first_seen_and_unequal_refills_do_not_recycle() {
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(5, b"new", 7);
+        assert_eq!(cache.stats.recycled_fills, 0);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+
+        let (mut cache, _) = hot_mounted_set();
+        for entry in cache.data.values_mut() {
+            entry.chances = 0;
+        }
+        cache.insert(5, b"longer", 7);
+        assert_eq!(cache.data[&5].bytes.as_ref(), b"longer");
+        assert_eq!(cache.stats.recycled_fills, 0);
     }
 
     #[test]

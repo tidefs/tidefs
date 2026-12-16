@@ -2423,3 +2423,30 @@ Qed.
 
 Print Assumptions cache_only_missing_registry_or_ledger_refuses.
 Print Assumptions cache_only_reports_no_partial_mount_total.
+
+(* The wrapper selects a removed, private allocation only on a funded local
+   refill. Reusing the buffer must overwrite all of its old contents. *)
+Definition recycled_fill (funded same_table one_victim : bool)
+    (victim incoming : list nat) : option (list nat * nat) :=
+  if funded && same_table && one_victim && (length victim =? length incoming)
+  then Some (firstn (length victim) incoming, length victim)
+  else None.
+
+Theorem recycled_fill_preserves_fresh_copy_and_charge funded same_table one_victim
+    victim incoming stored charge :
+  recycled_fill funded same_table one_victim victim incoming = Some (stored, charge) ->
+  stored = incoming /\ charge = length incoming.
+Proof.
+  unfold recycled_fill.
+  destruct (funded && same_table && one_victim) eqn:Flags; simpl; [|discriminate].
+  destruct (length victim =? length incoming) eqn:Width; [|discriminate].
+  apply Nat.eqb_eq in Width. intros Installed. inversion Installed; subst.
+  rewrite Width, firstn_all. auto.
+Qed.
+
+Theorem refused_fill_cannot_recycle same_table one_victim victim incoming :
+  recycled_fill false same_table one_victim victim incoming = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions recycled_fill_preserves_fresh_copy_and_charge.
+Print Assumptions refused_fill_cannot_recycle.
