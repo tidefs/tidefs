@@ -33498,6 +33498,9 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
+**Taken — session 1550, skip the exclusive-open lock on ordinary opens.**
+Keep exclusive-create rejection, permission checks, and handle registration unchanged.
+
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)
 found one synchronous `OPEN` on each warm reopen, with occasional
