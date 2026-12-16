@@ -9,7 +9,8 @@ use std::{
 };
 use tidefs_local_filesystem::{
     native_checkpoint_probe::shared_write::encode_body, vfs_engine_impl::VfsLocalFileSystem,
-    LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+    LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy, RecoveryPolicy,
+    RootAuthenticationKey,
 };
 use tidefs_local_object_store::{
     pool::foreground_write_service_probe::serve_write_sessions, PoolRedundancyPolicy, StoreOptions,
@@ -36,7 +37,10 @@ fn cohort_provider() {
             output.extend_from_slice(&encode_body(codec, &bytes[WRITE_BYTES / 2..])?[2..]);
             assert_ne!(output, encode_body(codec, bytes)?);
             std::fs::write(root.join(format!("body-{:02x}", bytes[0])), &output[2..])?;
-            if std::env::var("TIDEFS_TEST_COHORT_TAIL").as_deref() == Ok("group-damage") {
+            if matches!(
+                std::env::var("TIDEFS_TEST_COHORT_TAIL").as_deref(),
+                Ok("group-damage" | "bad-pair-tail")
+            ) {
                 let head = std::env::var("TIDEFS_TEST_COHORT_FIRST")
                     .unwrap()
                     .parse::<usize>()
@@ -76,6 +80,9 @@ enum Tail {
     GroupDamage,
     GroupCut,
     LoneSeal,
+    HeldSeal,
+    PairSeal,
+    BadPairTail,
 }
 
 #[test]
@@ -96,12 +103,16 @@ fn cohort_mount() {
         Ok("group-damage") => Tail::GroupDamage,
         Ok("group-cut") => Tail::GroupCut,
         Ok("lone-seal") => Tail::LoneSeal,
+        Ok("held-seal") => Tail::HeldSeal,
+        Ok("pair-seal") => Tail::PairSeal,
+        Ok("bad-pair-tail") => Tail::BadPairTail,
         _ => panic!("unknown cohort tail case"),
     };
-    let grouped = matches!(
+    let seal_pair = matches!(
         tail,
-        Tail::Group | Tail::GroupDamage | Tail::GroupCut | Tail::LoneSeal
+        Tail::LoneSeal | Tail::HeldSeal | Tail::PairSeal | Tail::BadPairTail
     );
+    let grouped = seal_pair || matches!(tail, Tail::Group | Tail::GroupDamage | Tail::GroupCut);
     let member = root.join("member.img");
     File::create_new(&member)
         .unwrap()
@@ -110,8 +121,29 @@ fn cohort_mount() {
     let devices = std::slice::from_ref(&member);
     let auth = RootAuthenticationKey::demo_key();
     let options = StoreOptions::default();
-    let mut fs =
-        LocalFileSystem::open_with_block_devices(&root, devices, options.clone(), auth).unwrap();
+    let open = |recovery_policy| {
+        LocalFileSystem::open_named_pool_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            LocalFileSystemOpenConfig {
+                options: options.clone(),
+                allocator_policy: if seal_pair {
+                    LocalStorageAllocatorPolicy::pool_backed()
+                } else {
+                    LocalStorageAllocatorPolicy::default()
+                },
+                root_authentication_key: auth,
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy,
+                block_devices: Some(devices),
+            },
+        )
+        .unwrap()
+    };
+    let mut fs = open(RecoveryPolicy::default());
     fs.prepare_native_checkpoint_probe();
     let inodes = std::array::from_fn::<_, 2, _>(|i| {
         let name = format!("/{}", NAMES[i]);
@@ -154,7 +186,7 @@ fn cohort_mount() {
         events,
         grouped,
         timed: false,
-        seal_pair: tail == Tail::LoneSeal,
+        seal_pair,
         predecessor: None,
         tail_cut: if tail == Tail::GroupCut {
             MaterializationCut::After
@@ -182,16 +214,7 @@ fn cohort_mount() {
     });
     let peer = File::open(mount.join("peer")).unwrap();
     let check = |expected: [u8; 2], policy| {
-        let imported = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-            &root,
-            devices,
-            "tidefs",
-            PoolRedundancyPolicy::default(),
-            options.clone(),
-            auth,
-            policy,
-        )
-        .unwrap();
+        let imported = open(policy);
         for (i, name) in NAMES.into_iter().enumerate() {
             let bytes = imported.read_file(format!("/{name}")).unwrap();
             assert_eq!(
@@ -244,6 +267,31 @@ fn cohort_mount() {
     peer.read_exact_at(&mut bytes, 0).unwrap();
     assert_eq!(bytes, [0x59; 4096]);
     check(OLD, RecoveryPolicy::ReadOnly);
+    if tail == Tail::HeldSeal {
+        File::create_new(root.join(format!("release-{first}"))).unwrap();
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == first));
+        assert_eq!(first_reply.recv_timeout(WAIT).unwrap().unwrap(), WRITE_BYTES);
+        assert_eq!(check(OLD, RecoveryPolicy::ReadOnly), initial);
+        files[first].sync_all().unwrap();
+        let mut expected = OLD;
+        expected[first] = NEW[first];
+        let selected = check(expected, RecoveryPolicy::ReadOnly);
+        assert_ne!(selected, initial);
+        assert!(matches!(second_reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!root.join(format!("body-{:02x}", NEW[second])).exists());
+
+        File::create_new(root.join(format!("release-{second}"))).unwrap();
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == second));
+        assert_eq!(second_reply.recv_timeout(WAIT).unwrap().unwrap(), WRITE_BYTES);
+        assert_eq!(check(expected, RecoveryPolicy::ReadOnly), selected);
+        files[second].sync_all().unwrap();
+        let next = check(NEW, RecoveryPolicy::ReadOnly);
+        assert_ne!(next, selected);
+        drop((files, peer, first_writer.join().unwrap(), second_writer.join().unwrap()));
+        session.join().unwrap();
+        assert_eq!(check(NEW, RecoveryPolicy::RepairWriteback), next);
+        return;
+    }
     if tail != Tail::ServiceDeath {
         File::create_new(root.join(format!("release-{second}"))).unwrap();
         assert!(
@@ -289,7 +337,10 @@ fn cohort_mount() {
     if grouped {
         let result = second_reply.recv_timeout(WAIT).unwrap();
         let mut expected = OLD;
-        if tail == Tail::Group {
+        if matches!(tail, Tail::Group | Tail::PairSeal) {
+            if tail == Tail::PairSeal {
+                assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::SealedPair));
+            }
             assert_eq!(result.unwrap(), WRITE_BYTES);
             for i in [first, second] {
                 let mut live = vec![0; WRITE_BYTES];
@@ -306,7 +357,7 @@ fn cohort_mount() {
             expected = NEW;
         } else {
             assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
-            if tail == Tail::GroupDamage {
+            if matches!(tail, Tail::GroupDamage | Tail::BadPairTail) {
                 expected[first] = NEW[first];
             }
         }
@@ -400,7 +451,8 @@ fn cohort_mount() {
             peer.read_exact_at(&mut bytes, 0).unwrap();
             assert_eq!(bytes, [0x59; 4096]);
         }
-        Tail::Group | Tail::GroupDamage | Tail::GroupCut | Tail::LoneSeal => {
+        Tail::Group | Tail::GroupDamage | Tail::GroupCut | Tail::LoneSeal | Tail::HeldSeal
+        | Tail::PairSeal | Tail::BadPairTail => {
             unreachable!("handled above")
         }
     }
