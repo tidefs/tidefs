@@ -421,3 +421,65 @@ Proof.
   intro H. simpl. now apply Nat.ltb_ge.
 Qed.
 End CandidatePayloadFrontier.
+
+(* Proposed publication boundary, not a model of Linux scheduling or an
+   assertion that the current publisher provides these read grants. *)
+Module PredecessorPublicationView.
+Inductive View := Predecessor | Successor | Fenced.
+Inductive Cut := ReceiptPrefix | RootsPrepared | SelectionUncertain | VerifiedSuccessor.
+
+Definition recover (c : Cut) : View :=
+  match c with
+  | ReceiptPrefix | RootsPrepared => Predecessor
+  | SelectionUncertain => Fenced
+  | VerifiedSuccessor => Successor
+  end.
+
+Record Quote := {
+  root_id : nat;
+  member_id : nat;
+  payload_birth : nat;
+  receipt_birth : nat
+}.
+
+Definition same_quote (q r : Quote) : bool :=
+  Nat.eqb (root_id q) (root_id r) && Nat.eqb (member_id q) (member_id r)
+  && Nat.eqb (payload_birth q) (payload_birth r)
+  && Nat.eqb (receipt_birth q) (receipt_birth r).
+
+Definition admit (view : View) (authority observed : Quote) (verified pinned : bool) :=
+  match view with
+  | Predecessor => same_quote authority observed && verified && pinned
+  | Successor | Fenced => false
+  end.
+
+Definition can_reuse (view : View) (live_pins : nat) :=
+  match view with
+  | Successor => Nat.eqb live_pins 0
+  | Predecessor | Fenced => false
+  end.
+
+Theorem no_mixed_predecessor_admission c q r verified pinned :
+  admit (recover c) q r verified pinned = true ->
+  recover c = Predecessor /\ q = r /\ verified = true /\ pinned = true.
+Proof.
+  destruct c; simpl; try discriminate; unfold same_quote;
+    intros H; repeat rewrite andb_true_iff in H;
+    destruct H as [[[[[Hr Hm] Hp] Hb] Hv] Hl];
+    apply Nat.eqb_eq in Hr; apply Nat.eqb_eq in Hm;
+    apply Nat.eqb_eq in Hp; apply Nat.eqb_eq in Hb;
+    destruct q, r; simpl in *; subst; auto.
+Qed.
+
+Theorem receipt_prefix_and_prepared_roots_use_the_same_view q r verified pinned :
+  admit (recover ReceiptPrefix) q r verified pinned =
+  admit (recover RootsPrepared) q r verified pinned.
+Proof. reflexivity. Qed.
+
+Theorem reuse_requires_verified_successor_and_no_readers c pins :
+  can_reuse (recover c) pins = true -> c = VerifiedSuccessor /\ pins = 0.
+Proof.
+  destruct c; simpl; try discriminate. intro H.
+  apply Nat.eqb_eq in H. auto.
+Qed.
+End PredecessorPublicationView.

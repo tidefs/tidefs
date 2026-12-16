@@ -5,6 +5,7 @@ import argparse
 import errno
 import hashlib
 import json
+import mmap
 import os
 import random
 import secrets
@@ -24,22 +25,41 @@ p.add_argument('--hold-scan', action='store_true', help="hold the complete blank
 p.add_argument('--swap-candidate', action='store_true', help="substitute a different file while its candidate scan is held")
 p.add_argument('--private-copy-refusal', choices=('swap', 'sync-error'),
                help='refuse and resume a held private payload copy')
+p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root'),
+               help='hold a verified survivor fsync by its owner stack (requires ELF symbols)')
+p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
 p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
 a = p.parse_args()
-if a.hold_scan and a.hold:
+if sum(bool(arm) for arm in (a.hold, a.hold_scan, a.hold_authority)) > 1:
     p.error('choose exactly one held phase')
 if a.swap_candidate and not a.hold_scan:
     p.error('--swap-candidate requires --hold-scan')
-if a.require_progress and not (a.hold or a.hold_scan):
+if a.require_progress and not (a.hold or a.hold_scan or a.hold_authority):
     p.error('--require-progress requires a held phase')
 if a.private_copy_refusal and not a.hold:
     p.error('--private-copy-refusal requires --hold')
-a.hold = a.hold or a.hold_scan
+a.hold = a.hold or a.hold_scan or a.hold_authority is not None
 if not __debug__:
     p.error('run without -O: assertions perform and verify real I/O')
 cli = a.cli.resolve(strict=True)
 a.scratch = a.scratch.resolve(strict=True)
 assert a.log.is_dir() and not any(a.log.glob('*.ctl.log')), 'need a fresh evidence directory'
+phase_ranges = None
+if a.hold_authority:
+    functions = {
+        'receipts': ('Pool::copy_missing_replica', 'Pool::write_placement_receipt_with_durability'),
+        'live-root': ('PoolDatasetOwner>::reconcile_relocated_content_receipts',),
+        'fallback-root': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
+    }[a.hold_authority]
+    symbols = sp.check_output(['nm', '-S', '-C', '--defined-only', cli], text=True, timeout=30)
+    ranges = []
+    for func in functions:
+        hits = [line.split(maxsplit=3) for line in symbols.splitlines() if line.endswith(func)]
+        if len(hits) != 1 or len(hits[0]) != 4 or int(hits[0][1], 16) == 0:
+            p.error(f'{func}: exact ELF symbol required; use an unstripped development build')
+        start, length = (int(value, 16) for value in hits[0][:2])
+        ranges.append(f'{start:x}:{start+length:x}')
+    phase_ranges = ','.join(ranges if len(ranges) == 2 else ranges + ['0:0'])
 if a.hold:
     shim = (a.log / 'hold.so').resolve()
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
@@ -76,6 +96,7 @@ def measure(idx, loaded):
         stop = threading.Event()
         ready = threading.Event()
         reads, failure = [], []
+        fresh_read = []
         start_reads = threading.Event()
         scheduled_start = None
 
@@ -100,6 +121,10 @@ def measure(idx, loaded):
                 if a.hold and not retrying and '--rebuild-only' in flags:
                     env = dict(ENV, LD_PRELOAD=str(shim), TIDEFS_TEST_HOLD_FIFO=str(gate),
                                TIDEFS_TEST_HOLD_CANDIDATE=str(replacement))
+                    if phase_ranges is not None:
+                        env.update(TIDEFS_TEST_HOLD_PHASE_SURVIVOR=str(survivor),
+                                   TIDEFS_TEST_HOLD_PHASE_BINARY=str(cli),
+                                   TIDEFS_TEST_HOLD_PHASE_RANGES=phase_ranges)
                     if a.hold_scan:
                         env['TIDEFS_TEST_HOLD_SCAN'] = '1'
                     if a.private_copy_refusal == 'sync-error':
@@ -131,10 +156,26 @@ def measure(idx, loaded):
             finally:
                 os.close(fd)
 
+        read_flags = os.O_RDONLY | (os.O_DIRECT if a.direct_reads else 0)
+
+        def checked_read(fd, offset, aligned):
+            if aligned is None:
+                actual = os.pread(fd, 16384, offset)
+            else:
+                assert os.preadv(fd, [aligned], offset) == len(aligned)
+                actual = aligned[:]
+            assert actual == DATA[offset:offset+16384], offset
+
         def caller(entered_gate=None):
             rng = random.Random(9125)
             try:
-                fd = os.open(mnt / 'payload', os.O_RDONLY)
+                aligned = mmap.mmap(-1, 16384) if a.direct_reads else None
+                try:
+                    fd = os.open(mnt / 'payload', read_flags)
+                except BaseException:
+                    if aligned is not None:
+                        aligned.close()
+                    raise
                 try:
                     ready.set()
                     assert start_reads.wait(30), 'rebuild never reached the held candidate operation'
@@ -147,17 +188,22 @@ def measure(idx, loaded):
                             break
                         offset = rng.randrange(len(DATA) // 16384) * 16384
                         entered = now()
-                        if entered_gate:
+                        if entered_gate and not entered_gate.is_set():
                             entered_gate.set()
-                            with (mnt / 'payload').open('rb', buffering=0) as opened:
-                                assert opened.read(16384) == DATA[:16384]
-                        actual = os.pread(fd, 16384, offset)
+                            fresh_fd = os.open(mnt / 'payload', read_flags)
+                            try:
+                                checked_read(fresh_fd, 0, aligned)
+                                fresh_read.append(now())
+                            finally:
+                                os.close(fresh_fd)
+                        checked_read(fd, offset, aligned)
                         returned = now()
-                        assert actual == DATA[offset:offset+16384], offset
                         reads.append((scheduled, entered, returned))
                         scheduled += PERIOD
                 finally:
                     os.close(fd)
+                    if aligned is not None:
+                        aligned.close()
             except BaseException as e:
                 failure.append(e)
                 ready.set()
@@ -320,6 +366,8 @@ def measure(idx, loaded):
                          rebuild_done_ns=rebuilt, durable_write_ns=durable,
                          object_receipts=outcome['verified_receipt_count'], reads=reads,
                          hold_begin_ns=hold_begin, hold_release_ns=hold_released,
+                         held_authority_phase=a.hold_authority, fresh_read_ns=next(iter(fresh_read), None),
+                         direct_reads=a.direct_reads,
                          seed_live_bytes=len(DATA), seed_retained_bytes=len(OLD),
                          nominal_member_bytes=128 * 2**20,
                          live_sha256=hashlib.sha256(DATA).hexdigest(),
@@ -332,6 +380,8 @@ def measure(idx, loaded):
                 print('exact_reads_completed_while_held=', completed, flush=True)
                 if a.require_progress:
                     assert completed, 'foreground read did not complete while rebuild caller was held'
+                    assert fresh_read and hold_begin <= fresh_read[0] < hold_released, (
+                        'a fresh open and checked read did not complete in the held window')
         finally:
             stop.set()
             start_reads.set()

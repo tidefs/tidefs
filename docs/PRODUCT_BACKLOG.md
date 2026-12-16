@@ -36690,8 +36690,13 @@ fresh plain regular-file candidates. A swapped name or sync error does
 not publish a receipt; a fresh owner reuses the pending GUID. The
 [remaining owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
 must preserve reads during receipt publication and root reconciliation.
-Namespace writes stay refused until writable reimport. Raw block copy,
-near-full and matched-reference measurements remain open.
+The three phase-specific FUSE rows now reproduce zero direct reads during
+held receipt sync, live-root reconciliation and fallback rotation, versus
+125 during the payload-sync control. The publication experiment must keep
+the authenticated predecessor available to a fresh open without cloning the
+Pool or widening read authority. Namespace writes stay refused until
+writable reimport. Raw block copy, near-full and matched-reference
+measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

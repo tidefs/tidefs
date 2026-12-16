@@ -94,6 +94,34 @@ These are not packaged performance results. Receipt publication and root
 reconciliation still stall reads; the held payload row does not qualify
 those phases or the near-full gate.
 
+For the remaining owner stalls, run the three phase-specific holds separately
+using a fresh log directory each time:
+
+```sh
+python3 -I validation/missing-mirror-rebuild/foreground.py \
+  "$CLI" "$SCRATCH" "$LOG" --direct-reads --require-progress --hold-authority receipts
+# Repeat with live-root and fallback-root.
+```
+
+This diagnostic needs GNU `nm` and an unstripped Linux development build.
+The shim holds only a survivor `fsync` whose stack runs through the named
+publication phase; it does not guess from a global sync count. The direct
+profile uses aligned `O_DIRECT` reads to bypass FUSE page and payload caches,
+not the backing device's cache. The test requires an exact fresh open and
+read as well as a verified read on a pre-opened handle before release. It
+also checks the live and retained bytes after reimport even if the progress
+assertion fails.
+
+At `15c0d71e3`, neither ordinary nor direct reads finished during any of the
+three 252 ms holds. Direct reads finished correctly after release, and the
+payload-sync control still completed 125 verified direct reads in its held
+window. A separate stack trace of the unheld rebuild attributed a 775 ms
+read wait to the serialized turn covering receipt publication, live and
+snapshot reconciliation, fallback rotation and final evidence. The trace
+adds overhead and is not a performance result. See
+`rebuild-development.T0RES6/rebuild-authority-direct.checks.sha256`,
+SHA-256 `e351d92546bd7121c691d84de34d3b1d47110791da1c36e147d82e1324eba718`.
+
 On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
 completed in 0.810–0.819 s; the first successful durable write took
 1.020–1.024 s from rebuild invocation. In each loaded run, a single

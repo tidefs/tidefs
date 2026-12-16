@@ -147,6 +147,61 @@ join, or starves repair. Measure near-full and cold/warm runs with equal
 retention and degradation policy before claiming parity. There is no measured
 media or scheduler deadline for the cutover at this point.
 
+### Rebuild receipt and root publication
+
+Three phase-specific FUSE holds now distinguish the remaining failure:
+copy receipt sync, live-root reconciliation and fallback-root rotation.
+The [mounted fixture](../../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
+requires a fresh open and a pre-opened direct read to finish within each
+hold. All three are still red; the candidate payload hold is green.
+
+Do not drop and reacquire the mount lock between arbitrary receipt writes.
+A new receipt can disagree with the generation bound by an unchanged
+manifest, and the raw current-index view follows receipt overwrites rather
+than an authenticated predecessor. Nor is cloning the mount or reimporting
+the survivor a remedy: it duplicates inventory proportional to capacity,
+competes for exclusive media custody and cannot reserve the ranges it reads.
+A warmed page cache hides both problems.
+
+The next publication experiment should keep **one selected read view and
+one writer**. Bind the read view to the admitted root, survivor descriptor
+and predecessor births. Publish replacement work in funded, bounded batches
+through the existing Pool writer. Quote the predecessor before overwriting
+a current index entry and retain it until the cutover has verified the full
+successor closure. Use existing history and range pins; do not capture a
+second inventory or prewarm file bodies. Read admission must resolve the
+namespace and manifest from the *same* root as the quoted receipt and
+payload. A receipt generation mismatch is not itself a reason to trust
+current placement. Reuse, including near-full checkpointing, must either
+prove ranges disjoint or wait for the applicable pins, never for a timeout.
+
+Start with the exact receipt publication path on the existing admitted
+regular-file carrier, but exercise an actual fresh namespace open and
+read, not just reads on pre-granted handles. Keep both root rows red until
+the publisher can leave that same predecessor selected through live-root
+reconciliation and fallback rotation. A pre-selection crash must recover
+through the existing durable job, not through a volatile read view. A
+verified successor can switch admission only in one turn; a fenced or
+ambiguous selection closes admission rather than guessing. The unchanged
+read-only/write-refused mode and no-candidate-read rule apply throughout.
+
+The `PredecessorPublicationView` model in `MissingRebuildRead.v` specifies
+this boundary: a receipt prefix or prepared roots cannot change admission;
+root, member and both births must match; an ambiguous selection admits no
+new predecessor reads; and range reuse needs the verified successor and
+zero live pins. The model assumes correct quote formation and a correct
+mapping from on-media observations to the four cuts. An implementation must
+provide those separately.
+
+Reject the experiment if it grows per rebuilt object beyond the existing
+index/history, prevents existing near-full recovery, or cannot show both
+foreground progress and bounded publisher progress at equal guarantees.
+Measure cold and warm FUSE reads, first durable write after reimport,
+small-media rebuilds and the retained live/snapshot bytes after the two
+existing cuts. Add cuts on both sides of selection and an uncertain barrier
+before qualifying read continuity across that selection boundary. Keep the
+raw-device path and full production/release gate unqualified until tested.
+
 ## Stop, cancellation, and ownership return
 
 - **Mounted export.** `request_shutdown` holds the unmount/secondary inventory
