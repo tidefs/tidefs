@@ -32,6 +32,9 @@ pub use holder::{
     Access, BoundView, GateError, GrantOffer, GrantWatch, Holder, ReturnPermit, Scope, Use,
 };
 
+#[cfg(target_os = "linux")]
+pub use holder::{FuseWriterArm, StoppedFuseWriter};
+
 pub const ALPN: &[u8] = b"tidefs-return/1";
 pub const RECORD_BYTES: usize = 108;
 

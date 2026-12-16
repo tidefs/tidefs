@@ -29,8 +29,8 @@ fn mac_key(leaf: &CertificateDer<'_>, key: &PrivateKeyDer<'_>) -> hmac::Key {
         .into()
 }
 pub(super) struct Outbox {
-    dir: PathBuf,
-    key: hmac::Key,
+    pub(super) dir: PathBuf,
+    pub(super) key: hmac::Key,
 }
 impl Outbox {
     pub(super) fn new(dir: PathBuf, leaf: &CertificateDer<'_>, key: &PrivateKeyDer<'_>) -> Self {
@@ -39,7 +39,7 @@ impl Outbox {
             key: mac_key(leaf, key),
         }
     }
-    fn marker(&self, scope: Scope) -> io::Result<File> {
+    pub(super) fn marker(&self, scope: Scope) -> io::Result<File> {
         let path = self.dir.join(name(scope, "once"));
         let meta = std::fs::symlink_metadata(&path)?;
         if !meta.is_file() || meta.len() != 0 {
@@ -47,7 +47,7 @@ impl Outbox {
         }
         File::open(path)
     }
-    fn load(&self, scope: Scope) -> io::Result<Recall> {
+    pub(super) fn load(&self, scope: Scope) -> io::Result<Recall> {
         let path = self.dir.join(name(scope, "returned"));
         let meta = std::fs::symlink_metadata(&path)?;
         if !meta.is_file() || meta.len() != (RECORD_BYTES + 32) as u64 {
@@ -68,7 +68,7 @@ impl Outbox {
         }
         Ok(r)
     }
-    fn save(&self, r: &Recall, recovering: bool) -> io::Result<()> {
+    pub(super) fn save(&self, r: &Recall, recovering: bool) -> io::Result<()> {
         // The permanent marker serializes writers in live and recovery
         // processes. Only this slot is locked, never the holder gate.
         let marker = self.marker(r.scope)?;

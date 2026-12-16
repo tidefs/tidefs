@@ -1000,7 +1000,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "cluster filesystem-recover-return",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,
-        summary: "replay a checkpointed filesystem holder return without reopening admission",
+        summary: "recover an exact filesystem writer return without reopening admission",
     },
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     CommandSurface {

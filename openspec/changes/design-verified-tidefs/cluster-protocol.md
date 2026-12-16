@@ -148,6 +148,29 @@ holder. Timeout or process loss can leave a reservation behind or hide a
 committed return. A successful Linux `umount` alone says nothing about
 the outcome. Never replace the receipt with a timer or an absence check.
 
+Linux FUSE alone can recover without a drain checkpoint. Before
+attachment, the holder locks an unpublished state file, binds its
+scope, original seed, enrollment key/leaf and exact grant, then syncs
+the file and its name. It keeps the lock through FUSE channel closure
+and return. The scope's permanent marker prevents another activation.
+Recovery on the original node needs both that authenticated binding and
+exclusive lock custody. Do not infer this custody from the mount table
+or a PID. Trust the original private non-rollback holder directory,
+local filesystem lock and persistence semantics, single-process Linux
+FUSE channel ownership, and credentials that are not copied to another
+owner. No guest, native kernel, or card attachment creates this binding.
+
+Recovery never opens a holder gate. If there is no saved drain, request
+the authority's existing committed recall for that grant. Filesystem
+apply checks the authority at the edit's own journal position, even for
+a request admitted on the old leader. Thus the recall position preserves
+the committed prefix and excludes any later old-grant mutation. Only
+then may recovery checkpoint and submit the exact return. A later
+invocation replays the saved release or renews the same recall. There
+is one state-file and directory sync at attachment, none on each edit.
+A cut before the binding is durable may still strand an unused grant;
+a missing, torn, or foreign binding is never authority.
+
 Cut the leader immediately before unmount. Require a confirmed exit and
 exact readback by a different holder on the surviving pair, with no change
 to the synced edits. Reject a design that reports success on a lone voter,

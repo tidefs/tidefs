@@ -78,10 +78,28 @@ Do not delete or recreate the state, or copy it to a different holder.
 | `2` | The return is unconfirmed. Keep the checkpoint and retry with the same inputs after restoring quorum. |
 | `1` | Check the local error. If stdout could not deliver a confirmed receipt, retry with working stdout and the same checkpoint. |
 
-This command can replay a saved return and record a newer authenticated
-recall for the same grant. It cannot resolve a pending edit, start recall,
-acquire a grant, or mount. If there is no valid checkpoint, do not infer
-a return from a missing mount or dead process. An unresolved edit can
-leave the grant outstanding and block successors after all voters
-restart. Preserve the holder state and voter journals. See the
-[recovery tests](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return).
+Without `--stopped-fuse`, this command can only replay a saved drain and
+refresh an authenticated recall for the same grant. It cannot start recall,
+acquire a grant, or mount. See the
+[drained return tests](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return).
+
+## Recover a stopped Linux FUSE writer without a drain checkpoint
+
+On the original Linux node, with the original private holder state and
+credentials, add `--stopped-fuse` to the exact-grant command above. Only
+Linux FUSE writers that saved their recovery binding before attachment
+can use this path. It refuses a live holder, an invalid binding, or a
+binding for another grant or filesystem. Do not copy, replace, or roll
+back the holder directory, or reuse the credentials and incarnation on
+another node. Do not use shared or replicated storage for this directory.
+There is no equivalent recovery from a local process lock for a guest,
+card, or kernel attachment.
+
+Recovery commits recall before returning the grant. Earlier committed
+edits remain in the filesystem; a command ordered after recall cannot
+change it. Recovery does not resend unknown edits or turn an earlier
+`EIO` into a successful write. Exit `0` reports the exact release index;
+exit `2` means unconfirmed, so preserve the state and retry after quorum
+returns. Exit `1` reports a local error. This command never unmounts a
+path. Inspect and remove any disconnected mount separately, at its
+verified location.

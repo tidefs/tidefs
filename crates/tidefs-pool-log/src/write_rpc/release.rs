@@ -186,6 +186,22 @@ impl Client {
             RecallPoll::NoRecall => Err(bad()),
         }
     }
+    /// Fence a stopped Linux FUSE writer before turning its local custody into
+    /// a drained return. Earlier committed edits remain authoritative. Late
+    /// commands are checked again at apply against the closed reservation.
+    #[cfg(target_os = "linux")]
+    pub async fn recall_stopped_fuse(
+        &self,
+        id: u64,
+        stopped: &tidefs_delegation_rpc::StoppedFuseWriter,
+    ) -> io::Result<Recall> {
+        let (scope, seed, grant, leaf) = stopped.binding();
+        if !self.domain.filesystem || self.domain.root != seed || leaf != &self.leaf {
+            return Err(denied());
+        }
+        self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
+    }
+
     /// Pull only an existing authority recall. NoRecall is an observation;
     /// this path never calls offer or grants access, even after a delayed reply.
     pub async fn poll_recall(&self, id: u64, h: &Holder, grant: Nz) -> io::Result<RecallPoll> {

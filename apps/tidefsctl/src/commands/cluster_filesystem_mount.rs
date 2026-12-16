@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tidefs_delegation_rpc::{authority::WriterWait, Access, GrantOffer, Holder, ReturnPermit, Scope};
+use tidefs_delegation_rpc::{authority::WriterWait, Access, GrantOffer, Holder, ReturnPermit, Scope, StoppedFuseWriter};
 use tidefs_posix_filesystem_adapter_daemon::HandoffSignals;
 use tidefs_pool_log::{
     transport::Peer,
@@ -56,6 +56,9 @@ pub struct RecoverReturnArgs {
     /// Exact grant serial from the original holder. A missing row is not a receipt.
     #[arg(long)]
     grant: Nz,
+    /// Recover a stopped Linux FUSE writer from its original local state.
+    #[arg(long)]
+    stopped_fuse: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -177,11 +180,23 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         return Err(io::ErrorKind::Unsupported.into());
     }
+    let seed = args.cluster.identity().2;
     with_writer(
         args.cluster,
         start,
         |c, h, rt, slot, grant| {
             let serial = grant.serial;
+            let _arm = match h.arm_fuse_writer(grant, seed) {
+                Ok(arm) => arm,
+                Err(error) => {
+                    let outcome = rt.block_on(return_grant(c, h, grant, slot));
+                    let result = match outcome {
+                        Ok(index) => format!("unused grant {serial} returned at committed index {index}"),
+                        Err(e) => format!("unused grant {serial} return unconfirmed: {e}"),
+                    };
+                    return Err(io::Error::new(error.kind(), format!("cannot arm Linux FUSE writer: {error}; {result}")));
+                }
+            };
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
             let mut report = tidefs_posix_filesystem_adapter_daemon::QuorumMountReport::default();
             let served = (|| {
@@ -389,12 +404,42 @@ pub(super) fn status(args: StatusArgs) -> io::Result<bool> {
 pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
     let _local = crate::commands::authz::require_local_only("cluster filesystem-recover-return");
     let g = args.grant;
+    if args.stopped_fuse {
+        return recover_stopped_fuse(args.cluster, g);
+    }
     let (client, scope, permit) = args.cluster.saved_return(g)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(replay_return(&client, permit));
     report_return(scope, g, result)
+}
+
+fn recover_stopped_fuse(cfg: ClusterFilesystem, grant: Nz) -> io::Result<bool> {
+    if !cfg.state_dir.is_absolute() {
+        return Err(invalid("holder state must be an absolute owner-only directory"));
+    }
+    check_state_dir(&cfg.state_dir)?;
+    let seed = cfg.identity().2;
+    let FilesystemClient { client, scope, roots, chain, key } = load_client(cfg.service)?;
+    let stopped = StoppedFuseWriter::recover(&cfg.state_dir, scope, seed, grant, roots, chain, key)?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let permit = if let Some(permit) = stopped.saved_return()? {
+        permit
+    } else {
+        let recall = rt.block_on(route(&client, 1, async |id| {
+            client.recall_stopped_fuse(id, &stopped).await
+        }));
+        let (_, recall) = match recall {
+            Ok(recall) => recall,
+            Err(error) => {
+                cluster_message(format_args!("grant {grant}: recall unconfirmed: {error}; keep the Linux FUSE writer state"));
+                return Ok(false);
+            }
+        };
+        stopped.checkpoint_recall(recall)?
+    };
+    report_return(scope, grant, rt.block_on(replay_return(&client, permit)))
 }
 
 pub(super) enum WriterStart<'a> {

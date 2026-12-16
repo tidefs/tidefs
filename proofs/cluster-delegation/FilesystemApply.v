@@ -593,3 +593,38 @@ Example renewal_lag_and_stale_prefix :
   select prior 12 = Some (1, 42) /\ replay_spent 60 42 60 36 (6 :: 6 :: nil) = 42 /\
   select prior 5 = None /\ select (Stamp 1 1 99 7 7 :: tl prior) 24 = None.
 Proof. repeat split; reflexivity. Qed.
+
+(* The burned Linux FUSE scope cannot serve again. The local, non-rollback
+   arm binds the scope, seed, leaf and grant; its locked description covers
+   the live attachment. Kernel/guest ownership cannot create such an arm.
+   These are I/O premises, not consequences of the following predicates. *)
+Definition stopped_fuse_may_prepare exact_arm exclusive fuse_carrier :=
+  exact_arm && exclusive && fuse_carrier.
+Definition stopped_fuse_may_checkpoint exact_arm exclusive fuse_carrier exact_recall committed :=
+  stopped_fuse_may_prepare exact_arm exclusive fuse_carrier && exact_recall && committed.
+
+Theorem crash_return_needs_exact_stopped_fuse arm exclusive carrier recall committed :
+  stopped_fuse_may_checkpoint arm exclusive carrier recall committed = true ->
+  arm = true /\ exclusive = true /\ carrier = true /\ recall = true /\ committed = true.
+Proof.
+  unfold stopped_fuse_may_checkpoint, stopped_fuse_may_prepare.
+  repeat rewrite andb_true_iff. intuition.
+Qed.
+
+Theorem live_fuse_cannot_prepare_crash_return arm carrier :
+  stopped_fuse_may_prepare arm false carrier = false.
+Proof. unfold stopped_fuse_may_prepare. now rewrite andb_false_r. Qed.
+
+(* Raft assigns the recalled reservation and filesystem edit commands a
+   single application order. The root at recall already includes every
+   earlier successful edit. Even a command admitted before recall but
+   ordered after it cannot change that root. A duplicate may still yield
+   the exact earlier receipt, which cannot change the image either. *)
+Theorem recalled_filesystem_prefix_survives_late_edit book who grant pos digest base next image state result :
+  decide true (start_recall book who grant) who grant pos digest base next image = (state, Some result) ->
+  current state = current image.
+Proof.
+  unfold decide, apply_write. destruct (saved image) as [[saved_digest saved_reply]|];
+    simpl; [destruct (Nat.eqb digest saved_digest), (Nat.eqb saved_digest digest)|rewrite marked_closed];
+    intros H; inversion H; reflexivity.
+Qed.

@@ -129,7 +129,7 @@ pub enum ClusterCommand {
     #[cfg(target_os = "linux")]
     FilesystemStatus(filesystem_mount::StatusArgs),
 
-    /// Replay one checkpointed filesystem writer return without reopening the holder
+    /// Recover one exact filesystem writer return without reopening the holder
     #[cfg(target_os = "linux")]
     FilesystemRecoverReturn(filesystem_mount::RecoverReturnArgs),
 
