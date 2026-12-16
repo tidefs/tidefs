@@ -211,7 +211,11 @@ def run(area):
                         owner.kill()
                         owner.wait(timeout=10)
                     for fd in files:
-                        os.close(fd)
+                        try:
+                            os.close(fd)
+                        except OSError as error:
+                            assert owner.poll() is not None
+                            assert error.errno in (errno.ENOTCONN, errno.EIO), error
         text = log.read_text()
         after_slots = slots(member)
         at_cut = digest(member)
