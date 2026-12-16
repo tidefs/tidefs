@@ -64396,6 +64396,14 @@ or physical power-loss qualification is implied.
 | In-budget lower read error control | `5d3a5e7b5ad699a4369b3b35d2182f2b0c4d63a72efa23ae34bac8873cba314a` |
 | Rocq handoff model check | `1eaf0ff6e98711af794f80e4f3095934128161c8f86b118dbc0ae46a3812ad20` |
 
+**Taken — session three, repeat the ordinary ublk-to-native read-only handoff.**
+After the first retaining inventory, ordinary ublk can append more than
+native cold replay allows. Exercise a handback followed by more synced
+writes and a second offline preparation. Keep the same receipt and current
+locations, protect the predecessor's descriptor, inventory and active
+prefix through both selector writes, and check cold exact reads and a
+split selection. No native-write or automatic-detach changes.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
