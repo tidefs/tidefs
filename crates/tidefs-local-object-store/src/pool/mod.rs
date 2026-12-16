@@ -10746,6 +10746,9 @@ impl Pool {
         mut parent: Option<BatchParent<'_, '_>>,
         mut staging: Option<&mut ReplacementCommitCredit>,
     ) -> Result<Option<PreparedDependencyBatch>> {
+        use crate::qa_checkpoint_timing::Phase;
+        let mut plan = matches!(&parent, Some(BatchParent::SharedCheckpoint(_)))
+            .then(|| Phase::start("pool_plan"));
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -11113,6 +11116,9 @@ impl Pool {
                 } else {
                     None
                 };
+                let emit = plan.is_some();
+                drop(plan.take());
+                let append = emit.then(|| Phase::start("dependency_append"));
                 for &idx in &authority_indices {
                     self.devices[idx].begin_prepublication_append_batch();
                 }
@@ -11144,7 +11150,9 @@ impl Pool {
                     }
                 }
 
+                drop(append);
                 if let Some(shared) = shared {
+                    let _phase = Phase::start("root_prepare");
                     if let Some(error) = stage_error {
                         return Err(error);
                     }
@@ -11197,6 +11205,7 @@ impl Pool {
                 return Err(error);
             }
         }
+        let readback = shared_root.is_some().then(|| Phase::start("dependency_verify"));
         let readback_result = (|| {
             for (&key, &(payload, _payload_checksum)) in &expected_payloads {
                 if newly_staged.contains(&key) {
@@ -11272,7 +11281,9 @@ impl Pool {
             }
         }
         let placements = readback_result?;
+        drop(readback);
         if let Some(shared) = shared_root {
+            let _phase = Phase::start("select");
             self.select_shared_checkpoint(&authority_indices, shared)?;
         }
         Ok(Some(PreparedDependencyBatch {
@@ -11407,11 +11418,14 @@ impl Pool {
                 && shared.root.predecessor.as_ref()
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
+            let seal = crate::qa_checkpoint_timing::Phase::start("prepare_barrier");
             if witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
             } else {
                 store.sync_raw_checkpoint_prepare()?;
             }
+            drop(seal);
+            let _phase = crate::qa_checkpoint_timing::Phase::start("prefix_verify");
             store.verify_raw_checkpoint_prefix(first, end)?;
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {

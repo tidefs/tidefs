@@ -223,12 +223,16 @@ pub(crate) fn pending_checkpoint_overlay(
     edits: &[ReclaimQueueEntry],
     budget: usize,
 ) -> Result<Option<Option<PendingQueue>>> {
+    use tidefs_local_object_store::qa_checkpoint_timing::Phase;
     debug_assert!(edits.windows(2).all(|pair| pair[0].object_key < pair[1].object_key));
+    let check = Phase::start("reclaim_check");
     let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
     if current.is_none() {
         crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace)?;
     }
     let previous = checked_page_digests(runtime, keyspace, current.as_deref())?;
+    drop(check);
+    let _phase = Phase::start("reclaim_encode");
     let Some(budget) = budget.checked_sub(std::mem::size_of_val(edits)) else {
         return Ok(None);
     };

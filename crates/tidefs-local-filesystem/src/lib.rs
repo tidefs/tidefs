@@ -19752,6 +19752,8 @@ impl PoolDatasetOwner {
     /// content-object flush for just this inode's dirty data. If the
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        use tidefs_local_object_store::qa_checkpoint_timing::Phase;
+        let _inode_sync = Phase::start("inode_sync");
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         // A file handle can outlive a rollback that removed its inode from
         // the selected root. Clean state is not evidence that the handle's
@@ -19762,7 +19764,10 @@ impl PoolDatasetOwner {
             });
         }
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
-        self.flush_write_buffer(inode_id)?;
+        {
+            let _buffer = Phase::start("flush_buffer");
+            self.flush_write_buffer(inode_id)?;
+        }
         let started = Instant::now();
 
         // A prior committed-root barrier already covers a clean inode. Do not
@@ -19806,7 +19811,10 @@ impl PoolDatasetOwner {
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        let result = self.finish_inode_sync_barrier(prior);
+        let result = {
+            let _barrier = Phase::start("inode_barrier");
+            self.finish_inode_sync_barrier(prior)
+        };
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -20046,9 +20054,11 @@ impl PoolDatasetOwner {
     fn do_commit_with_purpose(&mut self, purpose: persistence::CheckpointPurpose) -> Result<()> {
         let mut attempt = self.begin_mounted_commit();
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
-        let result = self
-            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
+        let prepared = {
+            let _phase = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("commit_prepare");
+            self.prepare_mounted_commit(&mut attempt, protect_snapshot_append)
+        };
+        let result = prepared.and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
         self.settle_mounted_commit(attempt, result)
     }
 
@@ -20354,8 +20364,10 @@ impl PoolDatasetOwner {
                 purpose,
             );
             drop(staged);
+            let _phase = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("install_root");
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
+        let _phase = tidefs_local_object_store::qa_checkpoint_timing::Phase::start("commit_tail");
         self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
     }
 

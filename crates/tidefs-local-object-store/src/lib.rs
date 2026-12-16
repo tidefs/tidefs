@@ -937,6 +937,8 @@ pub use encrypt::{decrypt_object, encrypt_object, EncryptionConfig, StoreEncrypt
 pub use error::*;
 
 pub mod store;
+#[doc(hidden)]
+pub mod qa_checkpoint_timing;
 pub mod worker_budget;
 pub mod xattr;
 pub use scrub::{ScrubCursor, ScrubOutcome, ScrubReport, SegmentIntegrityScrubber};

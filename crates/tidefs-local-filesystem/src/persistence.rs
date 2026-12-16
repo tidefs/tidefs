@@ -764,8 +764,12 @@ fn stage_filesystem_checkpoint<'q>(
         && expected_snapshot_predecessors.is_empty()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    let (prior, mut obsolete) =
-        load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
+    use tidefs_local_object_store::qa_checkpoint_timing::Phase;
+    let (prior, mut obsolete) = {
+        let _phase = Phase::start("prior_manifest");
+        load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?
+    };
+    let draft = Phase::start("draft_metadata");
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -786,6 +790,7 @@ fn stage_filesystem_checkpoint<'q>(
         retain_reclaim_evidence,
         pack_extent_maps,
     )?;
+    drop(draft);
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -932,6 +937,7 @@ fn stage_filesystem_checkpoint<'q>(
                     candidate: CheckpointQueue::Additions(edits),
                     protected_rollback: false,
                 };
+                let _phase = Phase::start("publish");
                 return checkpoint.select(runtime, &mut queue, pending)
                     .map(FilesystemCheckpointOutcome::Published);
             }

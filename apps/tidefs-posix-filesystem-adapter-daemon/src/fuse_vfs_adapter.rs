@@ -10825,6 +10825,7 @@ impl Filesystem for FuseVfsAdapter {
             reply.reply_errno(errno);
             return;
         }
+        let _phase_trace = tidefs_local_object_store::qa_checkpoint_timing::Request::begin(ino);
         let _p5_02 =
             Self::classify_fuse_fsync(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         #[cfg(feature = "workload-telemetry")]
