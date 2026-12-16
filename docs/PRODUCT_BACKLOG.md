@@ -22102,6 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, account for bytes written by paired singleton sync.**
+Classify the exact appended records and bounds in the matched mounted
+workload. Separate payload replacement from placement receipts, metadata,
+and loop-device accounting. No selected-allocation or refill code changes.
+
 **Measured — protect host WRITE service for a prepared selector.**
 The [protected worker trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#protect-service-for-prepared-selectors)
 let a prepared selector finish while all prefix workers were held, within
