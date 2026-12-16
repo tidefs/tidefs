@@ -1404,3 +1404,31 @@ publication checks on the same source revision.
 The candidate and evidence are in `tidefs-b851-exact-m7.dOzr3d` in VM 102's
 QA scratch store. These results do not cover a physical NVMe power cut or
 on-board FPGA operation, and do not qualify an integrated release.
+
+On the same bundle, the FUSE and ublk owner-loss history, native block
+recovery and ordinary native VFS histories passed without applying any
+fixture patch. The blank and prefix mirror rebuild VM cuts recovered the
+same replacement GUID and retained bytes. The disposable loop-device
+lifecycle suite also passed. All seven guest histories passed: arm64
+virtiofs named write, in-flight reset and pinned-worker replacement; and
+x86-64 vhost-user-blk named write, in-flight reset, barrier failure and
+selector failure. Each guest test checked cold host readback. The guest
+runner used private temporary storage after its first install attempt ran
+out of space in the QA host's `/tmp` before boot.
+
+A separate test of the installed CLI on the QA host mounted a nearly full
+mirror through FUSE with either durable slot missing. In both runs the
+rebuild refused with `ENOSPC` before topology commit. The live file stayed
+readable, a fresh create returned `EROFS`, and cold survivor import recovered
+the live and retained bytes with the same pending replacement GUID. The
+fixture used two 8 MiB data versions on small file-backed members in ext4;
+this does not show that rebuild can complete at that capacity or that reads
+make progress during every rebuild phase.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Host owner loss, native block and native VFS | `84b877f9fdd5c6d657fc53dd146006d7ef20ef1e1619053cf3a4b8be18b7d0a2` |
+| Mirror rebuild cuts | `b4d53244c450ca74734ab38142e299c3936975839dc77c83c5741fd451243778` |
+| Loop-device lifecycle | `cce6a8c9fabf823cd1983e6774eb4e5b045e0ecd19724fb803ad1cb96e30c168` |
+| Virtiofs and vhost-user-blk | `6bfbdc84976afb854017326d350df4fd8bf61d8725be4360f0168d4d250c39be` |
+| Near-full FUSE refusal with either slot missing | `844af175f167e0777110274d24020128befeac20ff370263f815901e40b4cb77` |
