@@ -1447,3 +1447,30 @@ the independent-node fencing gate.
 | Clustered FUSE, virtiofs and vhost-user-blk | `7a48dea4201bf2fd440c93500ecf01325f31d08fca3046e68c735c6bcd3f0e0b` |
 | Clustered native VFS and block | `c4f14c531c49204badcf197fbb6405d049edb4fe4edaa5a9b09214d9fa248eb7` |
 | Virtiofs VM voter cold restart and lost reply | `39ac20164f09b0ef15346e03e9a1819e4ed2a5dce24b7c5a96f5bc2d35448114` |
+
+### Offline verified 1fe24b6b0
+
+The QA-signed package at `1fe24b6b03d8537da3217c3f689750dc115f1f33`
+(tree `b86a7125687dc10ad09e4b949b45e8c5c63fa3f6`) installed in a new
+store and database in a disconnected namespace. The receiver verified
+42 paths and the Linux 7.3.8 kernel and both matching modules. It refused
+an unsigned bundle and a signed bundle requested at a different revision
+before importing any path. This was not release signing.
+
+The installed CLI passed the [mirror capacity probe](../missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
+on VM102, host Linux `7.0.0-44-generic`. At 17,792 and 17,920 KiB on raw
+loop members, it returned `ENOSPC` before topology commit, kept reads
+exact and writes refused on the existing FUSE mount, and recovered the
+live and retained bytes and the same pending GUID on cold survivor
+import. The 17,920 KiB intact control and the 18,048 KiB rebuild both
+passed the 8 KiB durable write and exact cold readback. The regular-file
+refusal control also passed. These sizes describe this workload, not
+supported minima or a bound on all future writes.
+
+The private QA run is `tidefs-b851-exact-m7.eP53ac`. Verified SHA-256
+manifests: `bundle.sha256`
+`afbb41693bdcf883f1acc41a1a78af31e5d7231b59808fffea08f0ca8f807e75`,
+receiver `checks.sha256`
+`39878bb967df7a2967657d52fd92165622c87362b0c41cb3645c0e25fe213d9f`,
+and `loop-capacity-fixture/checks.sha256`
+`4ce92f66b7dd28e2db05e4a596d10a952f9b57d1b7832e6da15034465fecfd7d`.
