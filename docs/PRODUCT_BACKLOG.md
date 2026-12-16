@@ -21648,6 +21648,10 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, diagnose the Pool checkpoint quote.**
+Observe the exact Pool refusal in the measured wide mounted waves.
+This covers attribution, not a change to the append or receipt budget.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
