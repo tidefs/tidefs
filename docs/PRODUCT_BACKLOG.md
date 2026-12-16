@@ -33539,6 +33539,9 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
+**Taken — session 1550, compare fixed-root warm reopens against CephFS and OpenZFS.**
+Rotate the carriers, verify identical contents, and record cache-layer and scheduler evidence.
+
 **Measure warm opens and closes after the handle-table changes.**
 The [paired release-build comparison](../validation/owner-cache-scan/README.md#compare-the-open-and-release-handle-table-changes)
 verified 4,096 timed reads with no owner payload work. The candidate
