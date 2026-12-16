@@ -2055,6 +2055,12 @@ fn check_faulted_volume_rename(fault_env: &str, marker: &str, diagnostic: &str) 
     let error = String::from_utf8_lossy(&failure.stderr);
     assert!(error.contains(marker), "{error}");
     assert!(error.contains(diagnostic), "{error}");
+    let confirmed = format!("volume '{pool}/data' ({id}) to '{pool}/renamed': rename committed");
+    if fault_env == "TIDEFS_TEST_EXPORT_LABEL_MEMBER" {
+        assert!(error.contains(&confirmed), "{error}");
+    } else {
+        assert!(!error.contains("rename committed"), "{error}");
+    }
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
     assert!(matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),

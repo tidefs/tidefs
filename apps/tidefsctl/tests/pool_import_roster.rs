@@ -3051,6 +3051,7 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == source), "{catalog}");
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("rename committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains(&format!("volume '{source}' ({id}) to '{renamed}': rename committed")), "{error}");
     assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
 
     let output = fail_release(&["volume", "destroy", &renamed, "--json"]);
