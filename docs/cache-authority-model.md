@@ -940,6 +940,21 @@ The Pool reports the number of pending workers. Closing a handle waits
 for its own replies; unmount drains both slots. Writable buffered reads
 stay inline.
 
+### Fence the destination cache at FUSE range-copy publication
+
+A positive engine copy result invalidates the destination daemon read
+copy, its outstanding fill tickets, and local attributes before the
+adapter releases the engine lock. On a zero-byte or rejected copy,
+keep those caches. Follow the same rule for registered and fallback
+handles. Leave dirty-page reconciliation, kernel notifications, and
+the final reply unchanged. They do not determine whether the old
+daemon copy remains usable.
+
+Inject a dirty-mirror reopen error after the copy and check that the
+next read returns the copied bytes. Check that the old fill cannot
+reinstall and that the source remains cached. Use a mounted successful
+copy to compare live bytes and cache counters with the previous build.
+
 ### Fence the daemon cache at FUSE resize publication
 
 FUSE SETATTR can publish a file size, then fail while reconciling

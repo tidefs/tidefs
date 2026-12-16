@@ -9373,6 +9373,66 @@ impl FuseVfsAdapter {
         result
     }
 
+    fn dispatch_copy_file_range(
+        &self, ctx: &RequestCtx, request: &FuseCopyFileRangeRequest,
+    ) -> Result<u32, Errno> {
+        enum CopyDispatch {
+            Registered(VfsCopyFileRangeDispatch),
+            WritebackFallback(FuseCopyFileRangePlan),
+        }
+
+        let dispatch = {
+            let handles = self.file_handles.lock().unwrap();
+            match plan_vfs_copy_file_range_dispatch(
+                &handles,
+                request,
+                self.kernel_checks_copy_append(),
+            ) {
+                Ok(dispatch) => CopyDispatch::Registered(dispatch),
+                Err(Errno::EBADF) if self.writeback_cache_enabled => {
+                    CopyDispatch::WritebackFallback(plan_vfs_copy_file_range_writeback_fallback(&handles, request)?)
+                }
+                Err(errno) => return Err(errno),
+            }
+        };
+
+        let copy_dest = match &dispatch {
+            CopyDispatch::Registered(dispatch) => (dispatch.plan.ino_out, dispatch.plan.offset_out),
+            CopyDispatch::WritebackFallback(plan) => (plan.ino_out, plan.offset_out),
+        };
+        let engine = self.engine.lock().unwrap();
+        let result = match dispatch {
+            CopyDispatch::Registered(dispatch) => match validate_vfs_copy_file_range_engine_path(
+                &**engine,
+                ctx,
+                &dispatch.plan,
+                &dispatch.source_fh,
+                &dispatch.dest_fh,
+            ) {
+                Ok(()) => self.copy_file_range_with_engine(&**engine, ctx, dispatch),
+                Err(errno) => Err(errno),
+            },
+            CopyDispatch::WritebackFallback(plan) => {
+                self.copy_file_range_with_writeback_fallback(&**engine, ctx, plan)
+            }
+        };
+        if matches!(result, Ok(written) if written > 0) {
+            self.invalidate_read_cache_entry(copy_dest.0);
+            self.invalidate_inode_metadata_local(copy_dest.0);
+        }
+        drop(engine);
+        let written = result?;
+        if written > 0 {
+            self.reconcile_dirty_mirrors_after_engine_copy(
+                ctx, copy_dest.0, copy_dest.1, u64::from(written),
+            )?;
+            self.invalidate_write_pages(copy_dest.0, copy_dest.1, u64::from(written));
+            self.try_inval_inode_attrs(copy_dest.0);
+            self.try_inval_inode_range(copy_dest.0, copy_dest.1, u64::from(written));
+        }
+        Ok(written)
+    }
+
     fn validate_open_flags(open_flags: u32) -> Result<(), Errno> {
         let engine_open_flags = Self::engine_open_flags(open_flags);
         if engine_open_flags & LINUX_O_TMPFILE == LINUX_O_TMPFILE {
@@ -11480,75 +11540,9 @@ impl Filesystem for FuseVfsAdapter {
             len,
             flags,
         );
-        enum CopyDispatch {
-            Registered(VfsCopyFileRangeDispatch),
-            WritebackFallback(FuseCopyFileRangePlan),
-        }
-
-        let dispatch = {
-            let handles = self.file_handles.lock().unwrap();
-            match plan_vfs_copy_file_range_dispatch(
-                &handles,
-                &request,
-                self.kernel_checks_copy_append(),
-            ) {
-                Ok(dispatch) => CopyDispatch::Registered(dispatch),
-                Err(Errno::EBADF) if self.writeback_cache_enabled => {
-                    match plan_vfs_copy_file_range_writeback_fallback(&handles, &request) {
-                        Ok(plan) => CopyDispatch::WritebackFallback(plan),
-                        Err(errno) => {
-                            reply.reply_errno(errno);
-                            return;
-                        }
-                    }
-                }
-                Err(errno) => {
-                    reply.reply_errno(errno);
-                    return;
-                }
-            }
-        };
-
-        let ctx = Self::ctx_from_req(req);
-        let copy_dest = match &dispatch {
-            CopyDispatch::Registered(dispatch) => (dispatch.plan.ino_out, dispatch.plan.offset_out),
-            CopyDispatch::WritebackFallback(plan) => (plan.ino_out, plan.offset_out),
-        };
-        let engine = self.engine.lock().unwrap();
-        let result = match dispatch {
-            CopyDispatch::Registered(dispatch) => match validate_vfs_copy_file_range_engine_path(
-                &**engine,
-                &ctx,
-                &dispatch.plan,
-                &dispatch.source_fh,
-                &dispatch.dest_fh,
-            ) {
-                Ok(()) => self.copy_file_range_with_engine(&**engine, &ctx, dispatch),
-                Err(errno) => Err(errno),
-            },
-            CopyDispatch::WritebackFallback(plan) => {
-                self.copy_file_range_with_writeback_fallback(&**engine, &ctx, plan)
-            }
-        };
-        drop(engine);
+        let result = self.dispatch_copy_file_range(&Self::ctx_from_req(req), &request);
         match result {
             Ok(written) => {
-                if written > 0 {
-                    if let Err(errno) = self.reconcile_dirty_mirrors_after_engine_copy(
-                        &ctx,
-                        copy_dest.0,
-                        copy_dest.1,
-                        u64::from(written),
-                    ) {
-                        reply.reply_errno(errno);
-                        return;
-                    }
-                    self.invalidate_caches_after_engine_data_mutation(
-                        copy_dest.0,
-                        copy_dest.1,
-                        u64::from(written),
-                    );
-                }
                 if diagnostic {
                     eprintln!(
                         "tidefs-diagnostic: fuse copy_file_range end unique={} status=ok written={} elapsed_ms={}",
@@ -38891,6 +38885,7 @@ mod tests {
         attr: Result<InodeAttr, Errno>,
         attr_refusal: Option<(InodeId, Errno)>,
         resize_then_fail: Option<Arc<ResizeThenFail>>,
+        copy_then_fail: Option<(Result<u32, Errno>, Arc<AtomicU64>)>,
         attr_refusals_seen: Arc<AtomicU64>,
         dir_entries: Option<(Vec<DirEntry>, bool)>,
         lookup_result: Result<InodeAttr, Errno>,
@@ -38913,6 +38908,7 @@ mod tests {
                 attr: Err(Errno::ENOSYS),
                 attr_refusal: None,
                 resize_then_fail: None,
+                copy_then_fail: None,
                 attr_refusals_seen: Arc::new(AtomicU64::new(0)),
                 dir_entries: None,
                 lookup_result: Err(Errno::ENOSYS),
@@ -39215,6 +39211,9 @@ mod tests {
             flags: u32,
             ctx: &RequestCtx,
         ) -> Result<EngineFileHandle, Errno> {
+            if matches!(&self.copy_then_fail, Some((_, copied)) if copied.load(Ordering::Relaxed) != 0) {
+                return Err(Errno::EIO);
+            }
             self.open_result
         }
         fn release(&self, fh: &EngineFileHandle) -> Result<(), Errno> {
@@ -39227,12 +39226,29 @@ mod tests {
             size: u32,
             ctx: &RequestCtx,
         ) -> Result<Vec<u8>, Errno> {
+            if let Some((_, copied)) = &self.copy_then_fail {
+                let bytes: &[u8] = if copied.load(Ordering::Relaxed) == 0 { b"old!" } else { b"new!" };
+                return Ok(bytes.iter().skip(offset as usize).take(size as usize).copied().collect());
+            }
             if let Some(resize) = &self.resize_then_fail {
                 let mut body = b"old!".to_vec();
                 body.resize(resize.final_size.load(Ordering::Relaxed) as usize, 0);
                 return Ok(body.into_iter().skip(offset as usize).take(size as usize).collect());
             }
             Err(Errno::ENOSYS)
+        }
+        fn copy_file_range(
+            &self, src: &EngineFileHandle, off_in: u64, dest: &EngineFileHandle, off_out: u64,
+            length: u64, ctx: &RequestCtx,
+        ) -> Result<u32, Errno> {
+            let (result, copied) = self.copy_then_fail.as_ref().ok_or(Errno::ENOSYS)?;
+            assert_eq!(length, 4);
+            assert_eq!((off_in, off_out), (0, 0));
+            assert_eq!((src.inode_id, dest.inode_id), (InodeId::new(2), InodeId::new(1)));
+            if let Ok(written) = result {
+                copied.store(u64::from(*written), Ordering::Relaxed);
+            }
+            *result
         }
         fn write(
             &self,
@@ -43201,6 +43217,48 @@ mod tests {
             .dispatch_write(&ctx, inode.get(), open.adapter_fh, 0, &[], 0)
             .expect("zero-length write");
         assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn fuse_range_copy_fences_published_bytes_even_when_mirror_reopen_fails() {
+        let ctx = root_ctx();
+        for copy in [Ok(4), Ok(0), Err(Errno::ENOSPC)] {
+            let copied = Arc::new(AtomicU64::new(0));
+            let mut engine = AclMockEngine::new()
+                .with_root(1)
+                .with_attr(0, 0, libc::S_IFREG | 0o666)
+                .with_no_acl()
+                .with_open_ok();
+            engine.attr.as_mut().unwrap().posix.size = 4;
+            engine.copy_then_fail = Some((copy, Arc::clone(&copied)));
+            let adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+                .with_local_read_cache_retention(false)
+                .with_timestamp_policy(TimestampPolicy::NoAtime)
+                .with_writeback_cache_disabled();
+            let reader = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDONLY as u32).unwrap();
+            let writer = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDWR as u32).unwrap();
+            let source = adapter.dispatch_open_entry(&ctx, 2, libc::O_RDONLY as u32).unwrap();
+            adapter.page_cache.lock().unwrap().insert(1, b"old!", 0);
+            adapter.page_cache.lock().unwrap().insert(2, b"src!", 0);
+            let delayed = adapter.reserve_test_fill(1);
+            let source_fill = adapter.reserve_test_fill(2);
+            seed_worker_dirty_range(&adapter, 1, 0, 4);
+
+            let request = FuseCopyFileRangeRequest::new(700, 2, source.adapter_fh, 0,
+                1, writer.adapter_fh, 0, 4, 0);
+            let published = copy == Ok(4);
+            let result = adapter.dispatch_copy_file_range(&ctx, &request);
+            assert_eq!(result, if published { Err(Errno::EIO) } else { copy });
+            assert_eq!(copied.load(Ordering::Relaxed), if published { 4 } else { 0 });
+            let expected: &[u8] = if published { b"new!" } else { b"old!" };
+            assert_eq!(adapter.dispatch_read(&ctx, 1, reader.adapter_fh, 0, 16, None).unwrap(), expected,
+                "the cache must not answer with bytes before a published copy");
+            assert_eq!(delayed.is_live(), !published);
+            delayed.install(None, b"old!");
+            assert!(source_fill.is_live());
+            assert_eq!(adapter.page_cache.lock().unwrap().get_range(2, 0, 4, 0), Some(b"src!".to_vec()));
+            assert_eq!(adapter.dispatch_read(&ctx, 1, reader.adapter_fh, 0, 16, None).unwrap(), expected);
+        }
     }
 
     #[test]

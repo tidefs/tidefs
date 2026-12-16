@@ -2488,3 +2488,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions published_resize_rejects_resident_and_late_fill.
 Print Assumptions refused_resize_preserves_read_authority.
+
+(* The copied length witnesses publication. Failure while updating mirrors
+   can change the reply but cannot restore authority to the old copy. *)
+Definition copy_read_authority {A : Type} (copied : option nat)
+    (resident : option A) (pending : bool) :=
+  match copied with
+  | Some (S _) => (None, false)
+  | _ => (resident, pending)
+  end.
+
+Theorem positive_copy_retires_old_read_authority (n : nat)
+    (old : option (list nat)) pending :
+  copy_read_authority (Some (S n)) old pending = (None, false).
+Proof. reflexivity. Qed.
+
+Theorem empty_or_refused_copy_keeps_read_authority (copied : option nat)
+    (old : option (list nat)) pending :
+  copied = None \/ copied = Some 0 -> copy_read_authority copied old pending = (old, pending).
+Proof. intros [-> | ->]; reflexivity. Qed.
+
+Print Assumptions positive_copy_retires_old_read_authority.
+Print Assumptions empty_or_refused_copy_keeps_read_authority.

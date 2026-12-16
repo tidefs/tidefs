@@ -2416,6 +2416,25 @@ After the final close, allow up to three seconds for FUSE to deliver
 bytes. With the fix, `pool status` reported one invalidation and zero
 retained bytes. Both runs checked that the file stayed absent on reimport.
 
+### Reread after a range copy
+
+Run `range-copy-cache.py CLI SCRATCH` in a private runtime. The fixture
+opens a writable `noatime` mount, warms two files, and checks that Linux
+sends reads to the owner after dropping clean client pages. It copies
+4 KiB between the open files without a remount. The source must still
+hit, and the destination must miss and return the new bytes. The
+fixture checks both files again after read-only reimport.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@09d990e835` and the
+candidate both reported one invalidation, one source hit, and one
+destination miss after the copy. A separate adapter test injects an
+error reopening the copied destination for dirty-mirror reconciliation.
+The old code reads `old!` after publication; the fix reads `new!` and
+prevents a pending read from reinstalling `old!`. A zero-byte or
+rejected copy leaves the cached data alone. The broader adapter suite
+had 21 failures; rerunning those exact tests without the change
+reproduced all 21. This check does not measure throughput.
+
 ### Reread after overwrites
 
 After 1,024 overwrites, the owner spent less time per cache probe in
