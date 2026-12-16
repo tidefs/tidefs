@@ -7836,6 +7836,94 @@ fn mounted_commit_preserves_durable_intent_and_schedule_after_preselection_failu
     assert!(reopened.filesystem.intent_log.is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a disposable Linux root namespace for the private host socket"]
+fn posted_mounted_commit_installs_the_exact_filesystem_and_queue_once() {
+    use std::os::unix::fs::PermissionsExt;
+    for fault in [None, Some("queue changed"), Some("abandon")] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(512 << 20).unwrap();
+        let open = || LocalFileSystem::open_with_block_devices(
+            dir.path().join("metadata"), std::slice::from_ref(&member), StoreOptions::durable(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        let mut fs = open();
+        fs.stop_background_scheduler();
+        fs.set_auto_commit(false).unwrap();
+        fs.enable_idle_reclaim();
+        fs.create_file("/file", 0o640).unwrap();
+        fs.write_file("/file", 0, &[0x21; 4096]).unwrap();
+        fs.fsync_all().unwrap();
+        let root = fs.selected_committed_root_summary().unwrap();
+        let generation = fs.store.generation();
+        let keyspace = fs.object_keyspace();
+        let obsolete = fs.store.dataset_root(keyspace.dataset_id()).unwrap().object_key;
+        let durable = fs.durable_commit_group();
+        // Both candidate edits are kept by the exact ordinary commit.
+        let data = [0x73; 4096];
+        fs.write_file("/file", 0, &data).unwrap();
+        fs.write_file("/file", 4096, b"tail").unwrap();
+        let claim = tempfile::tempfile_in(dir.path()).unwrap();
+        let (release, worker) = tidefs_local_object_store::held_selector_test_listener(dir.path());
+        fs.store.pool_mut().configure_host_selector(dir.path().into(), claim).unwrap();
+        assert_eq!(fs.start_mounted_commit().unwrap(), MountedCommitStart::Posted);
+        assert!(fs.posted_mounted_commit_completion().is_some());
+        let previous_queue = fs.filesystem.reclaim_queue.lock().unwrap().clone();
+        assert!(!previous_queue.contains(&ReclaimObjectKey(*obsolete.as_bytes())));
+        assert!(!fs.try_finish_posted_mounted_commit().unwrap());
+        assert!(!fs.mutation_requires_reopen());
+        assert_eq!(fs.store.generation(), generation);
+        assert_eq!(fs.durable_commit_group(), durable);
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), root);
+        assert!(fs.write_file("/file", 0, b"other").is_err());
+        assert!(fs.start_mounted_commit().is_err());
+        assert_eq!(*fs.filesystem.reclaim_queue.lock().unwrap(), previous_queue);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        let unrelated = ReclaimObjectKey([0x19; 32]);
+        match fault {
+            None => {
+                assert!(fs.try_finish_posted_mounted_commit().unwrap());
+                assert_eq!(fs.store.generation(), generation + 1);
+                assert!(fs.durable_commit_group() > durable);
+                assert!(fs.filesystem.reclaim_queue.lock().unwrap().contains(&ReclaimObjectKey(*obsolete.as_bytes())));
+                fs.finish_mounted_sync().unwrap();
+            }
+            Some("queue changed") => {
+                fs.filesystem.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(
+                    unrelated, -1, ReclaimQueueFamily::Extent,
+                ));
+                assert!(matches!(fs.try_finish_posted_mounted_commit(), Err(FileSystemError::MutationRequiresReopen { .. })));
+                let queue = fs.filesystem.reclaim_queue.lock().unwrap();
+                assert!(queue.contains(&unrelated));
+                assert!(!queue.contains(&ReclaimObjectKey(*obsolete.as_bytes())));
+            }
+            Some("abandon") => fs.abandon_posted_mounted_commit(),
+            _ => unreachable!(),
+        }
+        assert!(fs.posted_mounted_commit_completion().is_none());
+        assert!(fs.try_finish_posted_mounted_commit().is_err());
+        if fault.is_some() {
+            assert!(fs.mutation_requires_reopen());
+            assert_eq!(fs.store.generation(), generation);
+            assert_eq!(fs.durable_commit_group(), durable);
+            assert!(fs.commit().is_err());
+        }
+        drop(fs);
+        let mut reopened = open();
+        assert_ne!(reopened.selected_committed_root_summary().unwrap(), root);
+        let mut expected = data.to_vec();
+        expected.extend_from_slice(b"tail");
+        assert_eq!(reopened.read_file("/file").unwrap(), expected);
+        let queue = reclaim_persistence::load(&reopened.store, keyspace).unwrap();
+        assert!(queue.contains(&ReclaimObjectKey(*obsolete.as_bytes())));
+        assert!(!queue.contains(&unrelated));
+    }
+}
+
 #[test]
 fn root_sync_failure_requires_reopen_before_further_mutation() {
     let root = tempfile::tempdir().unwrap();
