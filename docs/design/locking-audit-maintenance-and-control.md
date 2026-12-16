@@ -282,6 +282,19 @@ for the cutover-only and multi-phase observations are respectively
 `ccb7bcc0d9029472615a76fdb9fc4873c4f20eafde505e670160fd9fa3f043a2`
 and `27ca3d90e61a8c5e9ca439eb60df3ba4219728388a666217678bf630ced4c91a`.
 
+`4cfadbe1c` changed the immediate generation-marker quote to use the
+actual post-marker span geometry; deferred projections still use the
+worst-case gap. The strict marker costs 288 bytes with no seal due at
+this frontier. The focused build and FUSE loop test ran at `3f0b9db23`;
+only Markdown changed before integration. Both 17,952 KiB replacements
+now pass the durable cold write and readback. Both 17,936 KiB replacements
+still select a writable roster and fail the write; their intact controls
+pass. The remaining cutover guard must price ordinary successor work,
+not assume positive raw Data credit is a funded turn. See `InventorySealBudget.v`
+for the cursor arithmetic, and the archived `gate-final/checks.sha256`
+`064c2b7c104b1b1d04b9eeb00800693c473cd06d14da0e42a811b4135b1b63b6`
+for the carrier cases (including those two expected reproductions).
+
 The next implementation experiment should quote the actual successor
 closure under the existing exclusive rebuild permit. Inspect the selected
 live and retained roots, immutable metadata batches, reusable exact
