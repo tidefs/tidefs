@@ -11969,6 +11969,11 @@ impl Pool {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
+        let observe = retirement.is_none() && !allow_receipt_refill
+            && std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some();
+        let note = |reason: &str| {
+            if observe { eprintln!("QA checkpoint-gate pool_reason={reason} objects={count}"); }
+        };
         let bounded_combined = retirement.is_none();
         let refill = bounded_combined && allow_receipt_refill;
         let empty_retirement = retirement.is_some() && entries.is_empty();
@@ -11982,6 +11987,7 @@ impl Pool {
         {
             &[0]
         } else {
+            note("roster");
             return Ok(false);
         };
         if count > 128
@@ -11998,6 +12004,12 @@ impl Pool {
                             && last > self.reserved_placement_receipt_generation_through)
                 })
         {
+            if observe {
+                eprintln!("QA checkpoint-gate pool_reason=preflight objects={count} deletes={} label_current={} low_watermark={} next_receipt={} reserved_through={}",
+                    self.pending_deletions.len(), self.persisted_label_epoch == Some(self.placement_epoch),
+                    self.properties.low_watermark_bytes, self.next_placement_receipt_generation,
+                    self.reserved_placement_receipt_generation_through);
+            }
             return Ok(false);
         }
         self.ensure_writable("price combined raw checkpoint")?;
@@ -12018,10 +12030,10 @@ impl Pool {
         })();
         let remaining = match remaining {
             Ok(remaining) => remaining,
-            Err(StoreError::NoSpace) => return Ok(false),
+            Err(StoreError::NoSpace) => { note("root-append-reservation"); return Ok(false); }
             Err(error) => return Err(error),
         };
-        let Some(predecessor) = plan.predecessor.as_ref() else { return Ok(false); };
+        let Some(predecessor) = plan.predecessor.as_ref() else { note("pred-not-known"); return Ok(false); };
         let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
         let fits = roster.iter().all(|idx| {
             let member = &self.devices[*idx];
@@ -12032,9 +12044,13 @@ impl Pool {
             let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
                 sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
             });
-            if bodies.saturating_add(receipts)
-                .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
-            {
+            let framed = bodies.saturating_add(receipts)
+                .saturating_add(member.payload_append_cost(root_len as u64));
+            if observe {
+                eprintln!("QA checkpoint-gate framed_bytes={framed} body_bytes={bodies} receipt_bytes={receipts} framed_limit={MAX_FRAMED_BYTES} objects={count} member_free={free} protected_bytes={protected_data}");
+            }
+            if framed > MAX_FRAMED_BYTES {
+                note("framed-budget");
                 return false;
             }
             let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
@@ -12070,6 +12086,9 @@ impl Pool {
                 .and_then(|bytes| bytes.checked_add(protected_data))
                 .is_some_and(|total| total <= data_append_credit(capacity, free))
         });
+        if observe {
+            eprintln!("QA checkpoint-gate pool_quote={fits}");
+        }
         if fits && refill && roster == [0, 1] {
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
         }

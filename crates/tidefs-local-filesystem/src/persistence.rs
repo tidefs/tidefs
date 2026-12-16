@@ -581,8 +581,14 @@ impl CombinedFilesystemCheckpoint {
             // the complete roster. The default singleton's split fallback
             // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
-        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
-            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+        } else {
+            let combined = runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?;
+            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
+                eprintln!("QA checkpoint-gate pool_combined={combined}");
+            }
+            if !combined {
+                runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            }
         }
         *queue = self.candidate;
         Ok(self.publication)
@@ -742,7 +748,8 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && expected_snapshot_predecessors.is_empty()
         && crate::checkpoint_retirement_enabled(runtime.pool())
-        && runtime.can_protect_ordinary_root();
+        && runtime.can_protect_ordinary_root() && !(std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some()
+            && std::env::var_os("TIDEFS_QA_NO_SMALL_MAP_PACK").is_some());
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let (
@@ -765,6 +772,14 @@ fn stage_filesystem_checkpoint<'q>(
         retain_reclaim_evidence,
         pack_extent_maps,
     )?;
+    if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() && purpose == CheckpointPurpose::Ordinary {
+        let groups: Vec<_> = writes.extent_groups.iter().filter(|group| {
+            prior.manifest.entry(group.edge.object_key) != Some(&group.edge)
+        }).collect();
+        let packed_rows: usize = groups.iter().map(|group| group.members.len()).sum();
+        eprintln!("QA checkpoint-gate packed_pages={} packed_rows={packed_rows} new_maps={}",
+            groups.len(), writes.extent_maps.len());
+    }
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -888,7 +903,19 @@ fn stage_filesystem_checkpoint<'q>(
             // unless the new checkpoint was selected.
             const QUEUE_BYTES: usize = 64 * 1024;
             const NEW_ENTRIES: usize = 256;
-            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
+            let queue_bytes = queue.encoded_len();
+            let new_entries = obsolete.len();
+            let probe = std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some();
+            // QA-only counterfactual for ordinary root publication; leave
+            // protected rollback and all Pool append checks untouched.
+            let queue_limit = if probe && try_combined && purpose == CheckpointPurpose::Ordinary
+                && std::env::var_os("TIDEFS_QA_WIDE_QUEUE").is_some()
+            { 128 * 1024 } else { QUEUE_BYTES };
+            let fits = queue_bytes <= queue_limit && new_entries <= NEW_ENTRIES;
+            if probe {
+                eprintln!("QA checkpoint-gate queue_bytes={queue_bytes} new_entries={new_entries} queued_rows={} metadata_objects={} queue_limit={queue_limit} fits={fits}", queue.len(), entries.len());
+            }
+            if fits {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
                 let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
