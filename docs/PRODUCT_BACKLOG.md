@@ -36852,9 +36852,13 @@ refuse the first 8 KiB `write(2)` at 17,936 and 17,952 KiB. Cold recovery
 keeps the prior live and retained bytes. The matched intact mirrors at
 those sizes and both rebuilt mirrors at 17,984 KiB accept the write and
 recover it. See [the installed sweep](../validation/offline-transfer/README.md#offline-verified-1fe24b6b0).
-Trace the remaining admission cost against the ordinary writer on the
-same media; do not make those sizes a product threshold. Raw block
-copy progress and matched-reference performance remain open.
+The next-marker accounting and minimum cold admission fixes (`4cfadbe1c`,
+`1722adb97`) make both 17,952 KiB slots succeed, and both 17,936 KiB slots
+stay pending with the exact binding and readable predecessor. The larger
+rebuilt and intact controls still pass. This was the development CLI,
+not the integrated bundle. Earlier full-closure pricing, selected
+open-time work, raw block copy progress and matched-reference
+performance remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

@@ -295,6 +295,25 @@ for the cursor arithmetic, and the archived `gate-final/checks.sha256`
 `064c2b7c104b1b1d04b9eeb00800693c473cd06d14da0e42a811b4135b1b63b6`
 for the carrier cases (including those two expected reproductions).
 
+`1722adb97` requires enough warm and cold Data credit for the normal
+minimum buffered file claim, selected grants and existing holds before
+selecting a new raw roster. It prices the smallest nonempty write from
+the ordinary manifest, chunk and canonical-root costs, not a byte
+threshold fitted to the sweep. The strict FUSE loop test requires the
+same pending GUID and path on a cold survivor after refusal. Both slots
+refuse safely at 17,920, 17,928 and 17,936 KiB; both slots at 17,952 and
+17,984 KiB still pass the durable write, exact cold readback and scrub.
+The 17,936 and 17,952 KiB intact controls pass. The blank and durable
+receipt-prefix process cuts pass separately; a Pool test also resumes
+an already selected successor without requesting a fresh quote.
+These are development-carrier results, not an installed-package or
+physical power-cut result. The strict sweep and process-cut manifests
+are `b1cbe82e3c3fcbb83b99313715cdb03520ded400fa48d9a4f91d4f8fcde908d7`
+and `891142256e9ee85837cbd7e363c9cc4008ee5b1c240eb14ff5a27a6aee584c00`.
+The guard runs after the receipt/root closure. It does not replace an
+earlier quote for the entire closure, exact metadata publication or
+reclaim work performed by a writable open.
+
 The next implementation experiment should quote the actual successor
 closure under the existing exclusive rebuild permit. Inspect the selected
 live and retained roots, immutable metadata batches, reusable exact
