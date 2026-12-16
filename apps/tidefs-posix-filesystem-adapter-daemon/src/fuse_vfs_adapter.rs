@@ -7909,16 +7909,23 @@ impl FuseVfsAdapter {
         efh: &EngineFileHandle,
         datasync: bool,
     ) -> Result<(), Errno> {
+        let total = tidefs_local_filesystem::ordered_sync_probe::span("adapter-total");
         // Reject fsync on read-only mounts early (EROFS).
         if self.read_only {
             return Err(Errno::EROFS);
         }
         // Serialize the selected dirty boundary and its final cleanup with the
         // same-inode write path that publishes every adapter projection.
+        let capture = tidefs_local_filesystem::ordered_sync_probe::span("adapter-capture");
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
         let dirty = self.capture_file_sync_dirty(efh.inode_id);
+        drop(capture);
         let sync_result = (|| {
-            self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
+            {
+                let _span = tidefs_local_filesystem::ordered_sync_probe::span("adapter-preflush");
+                self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
+            }
+            let engine_wait = tidefs_local_filesystem::ordered_sync_probe::span("adapter-engine-wait");
 
             // The engine fsync/fdatasync is the final caller-visible durability
             // boundary. Its exact errno decides whether the snapshots below
@@ -7941,12 +7948,19 @@ impl FuseVfsAdapter {
                 }
             }
             let e = engine_guard.ok_or(Errno::EINTR)?;
+            drop(engine_wait);
+            let _span = tidefs_local_filesystem::ordered_sync_probe::span("adapter-engine");
             let _storage_timer =
                 crate::observability::LatencyTimer::new(&crate::observability::HIST_FSYNC_STORAGE);
             e.fsync(efh, datasync, ctx)
         })();
 
-        self.finish_file_sync_dirty(dirty, datasync, sync_result)
+        let result = {
+            let _span = tidefs_local_filesystem::ordered_sync_probe::span("adapter-reconcile");
+            self.finish_file_sync_dirty(dirty, datasync, sync_result)
+        };
+        drop(total);
+        result
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "fsync"))]

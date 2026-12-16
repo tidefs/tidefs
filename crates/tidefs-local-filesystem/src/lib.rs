@@ -313,6 +313,26 @@ mod inode_authority;
 mod inode_cache;
 pub use inode_cache::{InodeArcActivity, InodeArcBalance, InodeArcResidency};
 mod transaction_inodes;
+// Disposable QA only. No timing is part of any publication decision.
+#[doc(hidden)]
+pub mod ordered_sync_probe {
+    use std::{sync::LazyLock, time::Instant};
+
+    pub struct Span(&'static str, Instant);
+
+    impl Drop for Span {
+        fn drop(&mut self) {
+            eprintln!("QA ordered-sync {} {}", self.0, self.1.elapsed().as_nanos());
+        }
+    }
+
+    pub fn span(name: &'static str) -> Option<Span> {
+        static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+            std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some()
+        });
+        (*ENABLED).then(|| Span(name, Instant::now()))
+    }
+}
 mod intent_log;
 mod namespace;
 mod object_keys;
@@ -4178,7 +4198,9 @@ impl SharedPoolDatasetOwner {
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
+        let wait = ordered_sync_probe::span("owner-wait");
         let owner = self.lock_selected();
+        drop(wait);
         // The adapter's pre-flush and this final check run separately. A
         // write may have arrived in between, so inspect the live state again.
         let preserve_view = !owner.has_buffered_file_state(inode)
@@ -14025,6 +14047,7 @@ impl PoolDatasetOwner {
         }
 
         self.ensure_mutation_allowed("seal buffered file group")?;
+        let prepare = ordered_sync_probe::span("group-prepare");
         let mut old_layouts = Vec::with_capacity(selected);
         let mut files = Vec::with_capacity(selected);
         for &inode_id in &inodes[..selected] {
@@ -14050,6 +14073,8 @@ impl PoolDatasetOwner {
             )?);
             old_layouts.push(old);
         }
+        drop(prepare);
+        let seal = ordered_sync_probe::span("group-seal");
         let dataset_id = self.object_keyspace().dataset_id();
         let mut store =
             FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
@@ -14059,6 +14084,7 @@ impl PoolDatasetOwner {
             result => result?,
         };
 
+        drop(seal);
         let side_state: Vec<_> = files
             .iter()
             .zip(&old_layouts)
@@ -19800,8 +19826,14 @@ impl PoolDatasetOwner {
         // data survive a crash consistently.
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
-        self.do_commit()?;
-        let result = self.finish_inode_sync_barrier(prior);
+        {
+            let _span = crate::ordered_sync_probe::span("commit-total");
+            self.do_commit()?;
+        }
+        let result = {
+            let _span = crate::ordered_sync_probe::span("file-final-barrier");
+            self.finish_inode_sync_barrier(prior)
+        };
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -20174,7 +20206,11 @@ impl PoolDatasetOwner {
         // against the current commit cycle.
         self.filesystem.write_admission.advance_tick();
         let write_buffers_before = self.filesystem.write_buffers.len();
-        self.flush_all_write_buffers()?;
+        let prepare = ordered_sync_probe::span("commit-prepare");
+        {
+            let _span = crate::ordered_sync_probe::span("commit-drain");
+            self.flush_all_write_buffers()?;
+        }
         let flushed_write_buffers = self.filesystem.write_buffers.len() < write_buffers_before;
         // Per #863: clearing the intent log without a state commit is
         // silent data loss — acknowledged intents are dropped without
@@ -20295,6 +20331,7 @@ impl PoolDatasetOwner {
         } else {
             None
         };
+        drop(prepare);
         Ok(PreparedMountedCommit {
             checkpoint,
             had_intent_log_entries,
@@ -20336,6 +20373,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 |fold| persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
             );
+            let persist = ordered_sync_probe::span("root-persist-total");
             let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
@@ -20347,9 +20385,12 @@ impl PoolDatasetOwner {
                 retain_reclaim_evidence,
                 purpose,
             );
+            drop(persist);
             drop(staged);
+            let _span = ordered_sync_probe::span("root-install");
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
+        let _span = ordered_sync_probe::span("commit-tail");
         self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
     }
 
@@ -20533,7 +20574,10 @@ impl PoolDatasetOwner {
                 // to append. Keep the existing path near tail exhaustion.
                 credit > 16 * 1024 * 1024
             });
-        self.tick_background_services_with_reclaim(reclaim_limit, bounded)?;
+        {
+            let _span = crate::ordered_sync_probe::span("commit-tail-reclaim");
+            self.tick_background_services_with_reclaim(reclaim_limit, bounded)?;
+        }
 
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful

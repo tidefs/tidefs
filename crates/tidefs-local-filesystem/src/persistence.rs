@@ -687,17 +687,23 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
 ) -> Result<FilesystemStatePublication> {
-    match stage_filesystem_checkpoint(
+    let stage = crate::ordered_sync_probe::span("root-stage");
+    let result = stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
         mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
         #[cfg(all(test, target_os = "linux"))]
         false,
-    )? {
+    )?;
+    drop(stage);
+    match result {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
+            let plan = crate::ordered_sync_probe::span("root-reclaim-plan");
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
+            drop(plan);
+            let _span = crate::ordered_sync_probe::span("root-select");
             checkpoint.select(runtime, &mut queue, pending)
         }
     }
@@ -735,8 +741,11 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "a generic filesystem checkpoint cannot move a held raw intent base",
         });
     }
+    let load = crate::ordered_sync_probe::span("root-load-predecessor");
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
+    drop(load);
+    let graph = crate::ordered_sync_probe::span("root-encode-validate-graph");
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -756,6 +765,7 @@ fn stage_filesystem_checkpoint<'q>(
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
+    drop(graph);
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
