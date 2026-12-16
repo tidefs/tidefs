@@ -403,6 +403,35 @@ cases passed on the experimental revision. The FUSE caller still joins.
 | Mounted owner loss | `eb2b90e79b5a8a27c627dd649cfe44b757af2b8bd9b1efa68a32ae49645a70f0` |
 | Rocq compile and kernel check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
 
+#### PoolRuntime retains the selected root
+
+The runtime keeps its predecessor catalog, semantic root, and publication
+generation visible while an ordinary singleton checkpoint is pending.
+It holds the exact successor until the Pool verifies its receipt and
+barrier. It then runs the existing runtime publication tail before it
+installs the successor. Competing publication and new payload claims
+cannot grow into the pending attempt.
+
+A file-backed Linux test used the real selector socket and worker. Pending
+collection kept the predecessor bytes readable. Success advanced the
+runtime once. An injected error after Pool completion and abandonment of
+a successful worker result both left the live runtime at the predecessor
+and required reopen. Reopen found the exact successor and dependency.
+All four mounted cases passed again through the synchronous FUSE caller.
+The ordinary receiver does not yet dispatch past this wait.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `0f787830d86731d8c2f8305d2b41b03cfdb0fd4e` |
+| Linux CLI | `65a880a3e869d3eb074217e6960d874551c03fe22f421f1621431a1d954c18d7` |
+| Linux WRITE service | `42a503eea3a3c71777538411a90acb2d1370520c6484bcb6ba71932b8684ad71` |
+| Runtime suite and opt-in owner test | `d1ca14add3daa0d4519d92930df6a230dde93a6186ae2d236cac8530a52ced6e` |
+| Mounted release | `336493a2c1a216c6f2a10576a5b71bfb67911aff32a6198b99e3d1b29f70f46a` |
+| Mounted early worker loss | `2801d0092eb0e79227e7ce0df2a8b9ac83bdefe446367127a7f11389b6d7016a` |
+| Mounted late worker loss | `64d06629a2443843cdc20a208d29f04d6c0aac6b8cb9b230ae55c148ab121851` |
+| Mounted owner loss | `63d9bdc31a5d36a504295b31f65ecf19fbb2a1b60289ccfb21807d2dad3729b4` |
+| Rocq compile and kernel check | `68842fc80f589bb583cf4916a7401c359d1e235988e35f686ccf4605c8211ae0` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
