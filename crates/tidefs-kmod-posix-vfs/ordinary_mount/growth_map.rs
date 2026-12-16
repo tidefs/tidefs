@@ -185,6 +185,31 @@ impl<'a> Map<'a> {
     }
 }
 
+/// The edge digest and receipt have already been checked by the caller.
+/// Group members affect the locator frontier even when this edit touches
+/// another inode. A grouped target is not a standalone replacement edge.
+pub(super) fn visit_edge(
+    bytes: &[u8],
+    transaction: u64,
+    folded_ingest: bool,
+    mut visit: impl FnMut(Map<'_>, bool) -> Result<()>,
+) -> Result<()> {
+    use crate::extent_map_group_wire as group;
+    if !bytes.starts_with(group::MAGIC) {
+        return visit(Map::read_with(bytes, transaction, folded_ingest)?, false);
+    }
+    group::visit(bytes, dirty, |member| {
+        if member.birth > transaction {
+            return Err(dirty());
+        }
+        let map = Map::read_with(member.bytes, transaction, folded_ingest)?;
+        if map.inode != member.inode {
+            return Err(dirty());
+        }
+        visit(map, true)
+    })
+}
+
 pub(super) fn record(offset: u64, locator: u64, generation: u64, data: &[u8]) -> [u8; ENTRY] {
     let mut row = [0; ENTRY];
     set64(&mut row, 0, offset);

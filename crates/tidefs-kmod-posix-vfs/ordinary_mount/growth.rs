@@ -380,25 +380,33 @@ fn prepare(
                 if k != extent_key(o.id, &bytes) {
                     return Err(dirty());
                 }
-                let map = Map::read(&bytes, selected.transaction)?;
-                locator = locator.max(map.end);
-                if map.inode == r.inode {
-                    if initial || map_index.is_some() || map.count != o.file.len() {
-                        return Err(unsupported());
-                    }
-                    for (n, extent) in o.file.iter().enumerate() {
-                        let entry = map.entry(n);
-                        let data = extent.resident()?;
-                        if u64_at(entry, 0)? != extent.start
-                            || u64_at(entry, 8)? != data.len() as u64
-                            || (n == o.stable && entry[26..58] != *blake3::hash(data).as_bytes())
-                        {
+                let mut target = false;
+                let mut starts_after_target = true;
+                growth_map::visit_edge(&bytes, selected.transaction, false, |map, grouped| {
+                    locator = locator.max(map.end);
+                    starts_after_target &= map.inode > r.inode;
+                    if map.inode == r.inode {
+                        if grouped || initial || map_index.is_some() || map.count != o.file.len() {
                             return Err(unsupported());
                         }
+                        for (n, extent) in o.file.iter().enumerate() {
+                            let entry = map.entry(n);
+                            let data = extent.resident()?;
+                            if u64_at(entry, 0)? != extent.start
+                                || u64_at(entry, 8)? != data.len() as u64
+                                || (n == o.stable && entry[26..58] != *blake3::hash(data).as_bytes())
+                            {
+                                return Err(unsupported());
+                            }
+                        }
+                        target = true;
                     }
+                    Ok(())
+                })?;
+                if target {
                     map_index = Some(manifest.len());
                     old_map = Some(bytes);
-                } else if initial && map.inode > r.inode && map_index.is_none() {
+                } else if initial && starts_after_target && map_index.is_none() {
                     map_index = Some(manifest.len());
                     manifest.extend_from_slice(&[0; wire::MANIFEST_ROW_BYTES], GFP_KERNEL)?;
                 }

@@ -200,12 +200,21 @@ pub(super) fn content_edit(
                 if row[4..36] != extent_key(dataset, &bytes) {
                     return Err(dirty());
                 }
-                let map = Map::read_for_fold(&bytes, root.transaction)?;
-                locator = locator.max(map.end);
-                if map.inode == inode {
-                    if target_map.is_some() {
-                        return Err(dirty());
+                let mut target = false;
+                growth_map::visit_edge(&bytes, root.transaction, true, |map, grouped| {
+                    locator = locator.max(map.end);
+                    if map.inode == inode {
+                        if grouped {
+                            return Err(unsupported());
+                        }
+                        if target_map.is_some() {
+                            return Err(dirty());
+                        }
+                        target = true;
                     }
+                    Ok(())
+                })?;
+                if target {
                     target_map = Some((i, bytes));
                 }
             }

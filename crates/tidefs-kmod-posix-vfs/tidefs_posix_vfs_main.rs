@@ -53,6 +53,8 @@ mod ordinary_mount;
 mod ordinary;
 #[path = "../tidefs-local-filesystem/src/root_authentication_wire.rs"]
 mod root_authentication_wire;
+#[path = "../tidefs-local-filesystem/src/extent_map_group_wire.rs"]
+mod extent_map_group_wire;
 #[allow(dead_code)]
 #[path = "../tidefs-pool-runtime/src/volume_keys_wire.rs"]
 mod volume_keys_wire;

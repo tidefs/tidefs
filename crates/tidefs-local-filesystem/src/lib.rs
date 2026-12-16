@@ -302,6 +302,7 @@ mod error;
 pub mod export;
 #[cfg(feature = "data-policy")]
 mod extent_map_store_adapter;
+mod extent_map_group_wire;
 mod transaction_extent_map;
 mod fsck;
 pub mod fuse_fsync;
