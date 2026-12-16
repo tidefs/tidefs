@@ -805,6 +805,54 @@ root and its read-only replacement each still sent eight owner reads.
 The changed bytes matched after fresh read-only import. This validates
 request elimination and authority selection, not throughput.
 
+### Time warm reopens after read-only remount
+
+Run `python3 -B validation/owner-cache-scan/fixed_remount_timing.py PREVIOUS FIXED SCRATCH`
+in the [private mount namespace](#run-the-workload). Pass the previous
+and fixed TideFS CLI binaries. The fixture uses disposable file-backed
+pools on the same scratch filesystem. Each arm imports read-only,
+unmounts and remounts the dataset while keeping the pool imported,
+then warms 32 files of 128 KiB. It rotates arm order over six rounds so
+each arm runs twice in each position. The timed operation opens one
+file, reads it in full, and closes it. No arm drops pages between
+opens. Throughput includes checking the returned bytes; per-operation
+latency ends at close.
+
+The Linux `7.0.0-44-generic` run used the builds tested for
+`tidefs/tidefs@596efe42de` and `tidefs/tidefs@8e6545a9b7`, plus OpenZFS
+kernel module `2.4.1-1ubuntu5.1` and tools `2.2.2-0ubuntu9.5`. The OpenZFS
+pool used `ashift=12`, BLAKE3, no compression, and no atime updates. The
+fixture checked 2,304 timed reads and 96 files after a fresh read-only
+import. Before the fix, the TideFS owner recorded 768 misses and 768
+fills. With the fix, it received no timed reads. OpenZFS recorded 768
+ARC demand-data hits and no demand-data misses. Linux page cache and
+ARC are different layers; this is a comparison of the same application
+operations, not equal cache residency or limits.
+
+The table shows medians of the six rounds. CPU steal is guest-wide,
+not per-task, and is measured over each timed batch.
+
+| Carrier | Reopens/s | Reopen p95 (ms) | CPU steal |
+| --- | ---: | ---: | ---: |
+| TideFS before fix | 19.6 | 191.193 | 37.9% |
+| TideFS with fix | 136.3 | 33.315 | 37.5% |
+| OpenZFS | 2,969.2 | 0.412 | 9.5% |
+
+The per-round results are listed in round order, not execution order.
+
+| Carrier | Reopens/s | Reopen p95 (ms) |
+| --- | --- | --- |
+| TideFS before fix | 14.4, 21.0, 18.3, 14.4, 24.1, 28.4 | 242.447, 184.896, 197.490, 261.259, 146.038, 154.361 |
+| TideFS with fix | 392.5, 10.6, 20.0, 137.8, 134.8, 151.5 | 8.674, 371.527, 199.554, 33.444, 33.186, 15.759 |
+| OpenZFS | 2499.4, 68.4, 7722.2, 2775.1, 5730.7, 3163.3 | 0.451, 30.932, 0.166, 0.449, 0.228, 0.375 |
+
+The fixed build led the previous build in both metrics in four of six
+rounds. Its throughput ranged from 10.6 to 392.5 reopens/s, with
+24.3–43.3% guest CPU steal. OpenZFS led both TideFS builds in every
+round. The request counts verify the fix; the timing spread prevents
+using the median ratio as a qualified speedup. This workload does not
+meet the OpenZFS performance target and does not include CephFS.
+
 ### Retire a buffered manifest when the root carrier joins
 
 Run `python3 -B validation/owner-cache-scan/manifest_detach.py TIDEFSCTL SCRATCH`

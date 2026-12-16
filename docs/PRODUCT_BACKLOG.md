@@ -33474,8 +33474,11 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
-**Taken — session 1550, time warm reopens after a read-only root remount.**
-Compare the fixed and previous TideFS builds and OpenZFS with exact reads.
+**Measure warm reopens after a read-only root remount.**
+The [mounted benchmark](../validation/owner-cache-scan/README.md#time-warm-reopens-after-read-only-remount)
+checked 2,304 reads. The fix removed all 768 timed owner reads and
+refills, but OpenZFS led both TideFS builds in every round. Guest CPU
+steal and timing variation prevent a qualified speedup claim.
 
 **Preserve fixed read cache policy on managed root remount.**
 The replacement carrier now reuses the original read-only import decision
