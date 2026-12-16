@@ -186,41 +186,65 @@ fn take_request(socket: &OwnedFd) -> io::Result<(PreparedSelectorIo, File, File)
     Ok((PreparedSelectorIo { id, predecessor, next }, member, import))
 }
 
+fn serve_request(socket: &OwnedFd) {
+    if root_peer(socket).is_err()
+        || rustix::net::sockopt::set_socket_timeout(socket, rustix::net::sockopt::Timeout::Recv,
+            Some(REQUEST_TIMEOUT)).is_err()
+    {
+        return;
+    }
+    let outcome = take_request(socket).and_then(|(plan, member, import)| {
+        let result = plan.write_and_seal(&member, Path::new("delegated member"));
+        drop((member, import));
+        result.map_err(|error| io::Error::other(error.to_string()))
+    });
+    let status = outcome.map_or_else(|err| err.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), |()| 0);
+    let _ = send(socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
+}
+
 fn serve(listener: &OwnedFd) -> io::Result<()> {
     loop {
         let socket = match accept_with(listener, SocketFlags::CLOEXEC) {
             Err(rustix::io::Errno::INTR) => continue,
             outcome => outcome?,
         };
-        if root_peer(&socket).is_err()
-            || rustix::net::sockopt::set_socket_timeout(&socket, rustix::net::sockopt::Timeout::Recv,
-                Some(REQUEST_TIMEOUT)).is_err()
-        {
-            continue;
-        }
-        let outcome = take_request(&socket).and_then(|(plan, member, import)| {
-            let result = plan.write_and_seal(&member, Path::new("delegated member"));
-            drop((member, import));
-            result.map_err(|error| io::Error::other(error.to_string()))
-        });
-        let status = outcome.map_or_else(|err| err.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), |()| 0);
-        let _ = send(&socket, &status.to_le_bytes(), SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
+        serve_request(&socket);
     }
+}
+
+fn listen_private(directory: &Path) -> io::Result<OwnedFd> {
+    private_directory(directory)?;
+    let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let path = directory.join("write");
+    bind(&listener, &SocketAddrUnix::new(&path)?)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    listen(&listener, 8)?;
+    Ok(listener)
+}
+
+#[cfg(test)]
+pub(crate) fn held_selector_test_listener(directory: &Path) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let listener = listen_private(directory).unwrap();
+    let (release, held) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        if held.recv_timeout(Duration::from_secs(8)).is_ok() {
+            let socket = accept_with(&listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).unwrap();
+            // Client has already sent the whole seqpacket. It keeps the
+            // nonblocking completion fd until the owner consumes the result.
+            serve_request(&socket);
+        }
+    });
+    (release, worker)
 }
 
 /// Run the experimental prepared-selector WRITE service in a private root directory.
 /// It has one bounded host queue and no per-mount workers.
 #[doc(hidden)]
 pub fn run_host_selector(directory: &Path, workers: usize) -> io::Result<()> {
-    private_directory(directory)?;
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(invalid("prepared selector service needs root and 1 to 16 workers"));
     }
-    let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-    let path = directory.join("write");
-    bind(&listener, &SocketAddrUnix::new(&path)?)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    listen(&listener, 8)?;
+    let listener = listen_private(directory)?;
     let mut threads = Vec::with_capacity(workers);
     for id in 0..workers {
         let fd = listener.try_clone()?;
