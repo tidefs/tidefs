@@ -590,6 +590,27 @@ impl FeatureFlags {
             Err(FeatureFlagsError::NotEnabled { name: name.clone() })
         }
     }
+    /// Validate the complete candidate after a strategy edit. Checking each
+    /// removal separately would make a valid batch depend on argument order.
+    #[allow(clippy::result_large_err)]
+    pub fn validate_prerequisites(&self) -> Result<(), FeatureFlagsError> {
+        use tidefs_types_dataset_feature_flags_core::FEATURE_PREREQUISITES;
+
+        for &(name, prerequisites) in FEATURE_PREREQUISITES {
+            let name = FeatureName::from_str(name).expect("registered feature name");
+            if !self.is_enabled(&name) {
+                continue;
+            }
+            for prerequisite in prerequisites {
+                let prerequisite = FeatureName::from_str(prerequisite).expect("registered prerequisite name");
+                if !self.is_enabled(&prerequisite) {
+                    return Err(FeatureFlagsError::MissingPrerequisite { name, prerequisite });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Insert a feature directly into the B-tree for `class`, bypassing the
     /// `is_known_feature` check.  This is a test-only escape hatch for
     /// integration tests that must exercise the mount/upgrade gate with

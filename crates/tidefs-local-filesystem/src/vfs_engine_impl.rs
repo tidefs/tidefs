@@ -2271,6 +2271,9 @@ impl VfsLocalFileSystem {
         }
 
         if !out.is_empty() {
+            if let Err(err) = candidate.validate_prerequisites() {
+                return live_admin_error(1, format!("filesystem set-strategy: {err}"));
+            }
             if let Err(err) = fs.replace_live_feature_flags(candidate) {
                 let recovery = if fs.mutation_requires_reopen() {
                     "; reopen to establish the durable feature flags"

@@ -2440,6 +2440,7 @@ fn plan_filesystem_strategy(
             .map_err(|error| format!("failed to disable '{feature}': {error}"))?;
         output.push(format!("disabled feature '{feature}'"));
     }
+    flags.validate_prerequisites().map_err(|error| error.to_string())?;
     Ok((flags, output))
 }
 
