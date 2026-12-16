@@ -7325,6 +7325,17 @@ test failed when fresh births bypassed the owned path. Private commits
 wire adds 80 bytes per receipt; stock writer and format admission did not
 change. No reclaim or refill result is implied.
 
+**One marked label does not fence the old mounted importer.** Stock Linux
+FUSE `f3601c48c5` refused an owned-receipt image at receipt validation
+when neither label was marked. With a test incompatibility flag on both
+labels or on either sole surviving copy, it refused at feature admission
+without changing the member. With both copies valid but only the backup
+marked, the stock importer mounted a clean control read-only and writable.
+The writable run changed the member and left the mixed feature words in
+place. Marking only the primary refused both opens. A backup-only mark is
+not a committed format transition. No feature bit was allocated and no
+receipt writer was enabled.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.

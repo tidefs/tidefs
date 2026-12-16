@@ -2009,6 +2009,16 @@ include the additional 80 bytes per new receipt in append and recovery
 budgets. Do not copy the trial's narrow writer eligibility as proof that
 all ordinary data paths are covered.
 
+The Linux mounted admission test found that a valid unmarked primary can
+hide a marked backup from a stock importer. With both copies marked, or
+either marked copy as the sole survivor, the same importer refused before
+opening the filesystem. Do not emit owned receipts after marking only one
+copy. Before enabling the format, establish that every selectable label
+copy requires it, verify both copies before the first receipt, and test
+every interruption and single-copy loss on the mounted import path. A
+refusal from the receipt decoder is not evidence that the admission fence
+worked.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
