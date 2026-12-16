@@ -21907,7 +21907,10 @@ contents, and refused damage in an untouched selected page. Replacement
 groups for single-file edits, grouped replacement rename, and cuts
 within selector activation remain open. The [untraced comparison](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#compare-untraced-durable-waves-with-openzfs)
 showed higher median throughput through export but missed the OpenZFS
-first-file latency target. The overlay remains experimental.
+first-file latency target. The overlay remains experimental. A
+[phase trace](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#split-the-first-file-sync-into-phases)
+put the fresh queue check at about 10 ms. Split the adapter, buffer
+drain, and selector timings before attributing the untraced tail.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

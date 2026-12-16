@@ -4145,9 +4145,14 @@ selected page still made `fsync()` return `EIO`. The
 [untraced OpenZFS comparison](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#compare-untraced-durable-waves-with-openzfs)
 found higher median throughput through export, but much worse first-file
 sync tails. At 48 files the overlay also regressed all-file sync p95
-against its TideFS parent. Keep the prototype off `master`; distinguish
-the queue check from dependency preparation and selector latency before
-choosing the next optimization.
+against its TideFS parent. Keep the prototype off `master`. A
+[phase trace](../../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md#split-the-first-file-sync-into-phases)
+found a roughly 10 ms median reclaim check at both widths. The slowest
+traced calls instead spent time in commit preparation, outside the
+inode-sync call, or in selector completion. The trace did not reproduce
+the longer untraced tails. Separate the adapter barrier and all-inode
+buffer drain, and distinguish selector activation from the final barrier
+before choosing a fix.
 
 Reject the design if mounted files that pass the existing funding checks
 still exceed the Pool's object limit, or if page rewrites shift the cost

@@ -836,3 +836,48 @@ selector sync, and reply. Do not trade away the current `EIO` check.
 | Overlay executable | `51c494cac20f0857820e8d9178537e9c7a22a685582ff193dbb449d5cd500b41` |
 | Mounted loop runner | `9820e8b95388850da003638b775e897021ad1aac67fbd0810582c1872031629a` |
 | All 18 runs, including per-call timings | `838739a30cc109df40e3dbff95cd205791f70f2ab6a3571ab3a1a24d958b274b` |
+
+
+### Split the first-file sync into phases
+
+Fresh reclaim-page verification was not the main source of first-file
+latency in this diagnostic. The slowest 32-file wave spent 100.22 ms in
+commit preparation and 113.51 ms in the FUSE callback outside the
+inode-sync call. Its reclaim check took 9.33 ms. The slowest 48-file
+wave spent 90.91 ms in selector completion and 25.41 ms in the prepare
+barrier. Its reclaim check took 9.40 ms.
+
+The same experimental CLI ran eight waves per width with timings on and
+off on Linux 7.0.0-44. Sixteen first-file calls had a complete trace,
+matched by inode. All four arms reopened read-only with exact names and
+bytes. The trace collects elapsed wall time on the request thread and
+emits once after each qualifying FUSE callback sends its reply. It does
+not change the staging cap, write order, or verification.
+
+| Files per wave | Client first `fsync()` median, off / on (ms) | Commit preparation (ms) | Fresh reclaim check (ms) | Queue encoding (ms) | Pool publication (ms) | Outside inode sync, inside callback (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 66.29 / 114.63 | 33.20 | 9.57 | 0.34 | 26.39 | 24.23 |
+| 48 | 107.39 / 91.08 | 28.66 | 9.55 | 0.50 | 23.19 | 6.52 |
+
+Phase columns show medians from the traced arm. Inclusive timings and
+independent medians do not add up to the client median. The fresh check
+accounted for a median 9.5% and 10.5% of callback time at the two widths.
+The on/off wall times moved in opposite directions, and this run did
+not reproduce the much longer tails from the untraced OpenZFS
+comparison. It neither isolates tracing overhead nor attributes those
+longer tails.
+
+Before changing reclaim verification, separate the adapter's dirty
+buffer barrier from engine lock wait, and time the all-inode buffer
+drain in commit preparation. On the publication side, separate
+selector activation from the final barrier. A held-I/O trial can then
+show whether an independent request progresses while each measured
+boundary is blocked. Preserve fresh selected-page verification and the
+single Pool publisher throughout.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental phase instrumentation | `7d3be4e276bcce0975780765d7611cfa10e874d1` |
+| Linux CLI | `1caa5b5b90f7ec5918c05e454f26bafe2f4df04cb9b2257db0cdb47c96a6ae50` |
+| Mounted runner | `c78a8dd32e6ef62f1bb255620a7c59308365c626aa52fb86b1778b964fc1b0b9` |
+| Paired log with per-wave spans | `a089905d3fe61cea9ade10b72b9988213eb5cf6188d17c1303b231936812ec93` |
