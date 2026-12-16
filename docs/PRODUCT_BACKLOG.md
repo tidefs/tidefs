@@ -22102,6 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, reserve host WRITE worker service for a prepared selector.**
+Compare the same total WRITE budget with and without one protected host
+selector worker. Hold the remaining prefix workers and verify real
+mounted selector progress, exact recovery and the unchanged Pool owner.
+
 **Measured — reserve private host WRITE capacity before mounted staging.**
 The [mounted credit trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reserve-host-write-capacity-before-mounted-staging)
 proved that a refused sync can retry on the same descriptor while another
