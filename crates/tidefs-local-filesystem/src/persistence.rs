@@ -899,9 +899,15 @@ fn stage_filesystem_checkpoint<'q>(
             const NEW_ENTRIES: usize = 256;
             let queue_bytes = queue.encoded_len();
             let new_entries = obsolete.len();
-            let fits = queue_bytes <= QUEUE_BYTES && new_entries <= NEW_ENTRIES;
-            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
-                eprintln!("QA checkpoint-gate queue_bytes={queue_bytes} new_entries={new_entries} queued_rows={} metadata_objects={} fits={fits}", queue.len(), entries.len());
+            let probe = std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some();
+            // QA-only counterfactual for ordinary root publication; leave
+            // protected rollback and all Pool append checks untouched.
+            let queue_limit = if probe && try_combined && purpose == CheckpointPurpose::Ordinary
+                && std::env::var_os("TIDEFS_QA_WIDE_QUEUE").is_some()
+            { 128 * 1024 } else { QUEUE_BYTES };
+            let fits = queue_bytes <= queue_limit && new_entries <= NEW_ENTRIES;
+            if probe {
+                eprintln!("QA checkpoint-gate queue_bytes={queue_bytes} new_entries={new_entries} queued_rows={} metadata_objects={} queue_limit={queue_limit} fits={fits}", queue.len(), entries.len());
             }
             if fits {
                 let mut candidate = queue.clone();
