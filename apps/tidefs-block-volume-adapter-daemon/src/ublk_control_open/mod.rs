@@ -373,6 +373,7 @@ pub use data_queue_io_loop::{
     StandaloneExportRequest,
 };
 pub use data_queue_open::run_ublk_data_queue_open_boundary;
+pub use tidefs_block_volume_adapter_ublk_control_runtime::queue_wake::QueueWaker;
 pub use data_queue_worker::{
     DataQueueWorker, DataQueueWorkerError, DataQueueWorkerReport, DataQueueWorkerResultEntry,
     BLOCK_VOLUME_UBLK_DATA_QUEUE_WORKER_GATE_OW_301Z,

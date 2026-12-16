@@ -171,3 +171,32 @@ released, and verify exact successor bytes and bounded pin retirement after
 quiescence. Prove completion under explicit fair-service assumptions; no
 scheduler can guarantee a successful write to a failed member. No new carrier
 runs were made for this source pass.
+
+## Wake the attached ublk queue for close decisions
+
+A mounted owner can enqueue detach just after the ublk queue starts a 100 ms
+wait. When Linux completes `TRY_STOP_DEV` on a separate control ring, the last
+block tag may also retire before that result is available, leaving another
+empty wait. The Linux 7.0.0-44 withdrawal trace showed both waits in the same
+close; `TRY_STOP_DEV` itself returned in 12–15 ms in those repeats.
+
+Give each attachment one private Linux eventfd. The owner posts the detach
+request or sets the existing shutdown flag before ringing it. The safe-stop
+worker publishes completion before ringing it. The serving thread alone arms
+one level-triggered poll on its existing data ring and consumes the counter;
+a signal before poll arming or several signals at once still cause a recheck
+of the request and result. Keep the existing timeout as fallback, including
+when the eventfd or its poll cannot be used. Do not start a helper to poll the
+data ring or wake on ordinary writes.
+
+The doorbell is neither a block request nor a stop decision. Its completion
+must not retire a real FETCH or COMMIT_AND_FETCH tag, including in the final
+ring sweep. Continue serving Linux I/O while normal stop is undecided. Busy
+refusal preserves the disk incarnation and accepts further I/O. Only the
+successful kernel decision, the existing tag drain and final storage flush
+permit a clean detach reply. Standalone original disks retain their existing
+control path. The model `proofs/host-device/AttachedUblkWake.v` checks the
+separation under a private level-triggered counter; it does not verify Linux,
+Rust memory ordering, or media durability. Repeat the real busy, socket-loss,
+synced detach and exact reopen arms, and measure untraced withdrawal separately
+from serial `fsync` throughput.

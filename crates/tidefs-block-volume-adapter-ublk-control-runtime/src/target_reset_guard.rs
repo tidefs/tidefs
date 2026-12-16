@@ -153,11 +153,10 @@ impl<'a> TargetResetGuard<'a> {
             {
                 let mut cq = self.ring.completion();
                 for cqe in cq.by_ref() {
-                    // The CQE's user_data encodes (q_id, tag). We consume it
-                    // to prevent the kernel from writing into a deallocated slot.
-                    let _ = cqe.user_data();
-                    let _ = cqe.result();
-                    self.counter.decrement();
+                    // A control wake does not release a real ublk tag.
+                    if !crate::queue_wake::is_queue_wake(cqe.user_data()) {
+                        self.counter.decrement();
+                    }
                     consumed += 1;
                 }
                 // Sync CQ head so the kernel can reuse the slots.
@@ -174,9 +173,9 @@ impl<'a> TargetResetGuard<'a> {
                 let mut cq = self.ring.completion();
                 let mut final_consumed = 0u32;
                 for cqe in cq.by_ref() {
-                    let _ = cqe.user_data();
-                    let _ = cqe.result();
-                    self.counter.decrement();
+                    if !crate::queue_wake::is_queue_wake(cqe.user_data()) {
+                        self.counter.decrement();
+                    }
                     final_consumed += 1;
                 }
                 cq.sync();
@@ -201,9 +200,9 @@ impl<'a> TargetResetGuard<'a> {
                 // One more CQE sweep
                 let mut cq = self.ring.completion();
                 for cqe in cq.by_ref() {
-                    let _ = cqe.user_data();
-                    let _ = cqe.result();
-                    self.counter.decrement();
+                    if !crate::queue_wake::is_queue_wake(cqe.user_data()) {
+                        self.counter.decrement();
+                    }
                 }
                 cq.sync();
                 return;

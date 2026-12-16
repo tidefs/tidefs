@@ -32,7 +32,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
     validate_ublk_drain_deadline,
-    NamedUblkError, StandaloneExportRequest,
+    NamedUblkError, QueueWaker, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -2615,6 +2615,7 @@ struct BlockAttachment {
     shutdown: Arc<AtomicBool>,
     device: Option<u32>,
     stop: Option<std::sync::mpsc::Sender<StandaloneExportRequest>>,
+    close_waker: Option<QueueWaker>,
     detached: Option<std::sync::mpsc::Sender<Result<(), String>>>,
 }
 
@@ -2626,7 +2627,7 @@ impl BlockExportState {
             state: Mutex::new(BlockExportActivity {
                 active: active
                     .into_iter()
-                    .map(|export| (export.volume, BlockAttachment { shutdown: export.shutdown, device: None, stop: None, detached: None }))
+                    .map(|export| (export.volume, BlockAttachment { shutdown: export.shutdown, device: None, stop: None, close_waker: None, detached: None }))
                     .collect(),
                 closing: false,
                 first_error: None,
@@ -3220,6 +3221,9 @@ fn stop_active_block_exports(block_export: &SharedBlockExport) {
     state.closing = true;
     for attachment in state.active.values() {
         attachment.shutdown.store(true, Ordering::Release);
+        if let Some(waker) = &attachment.close_waker {
+            waker.notify();
+        }
     }
 }
 
@@ -3271,6 +3275,7 @@ fn reserve_block_export(
     volume: &str,
     export_shutdown: &Arc<AtomicBool>,
     stop: std::sync::mpsc::Sender<StandaloneExportRequest>,
+    close_waker: Option<QueueWaker>,
 ) -> Result<(), String> {
     let mut state = block_export
         .state
@@ -3284,7 +3289,7 @@ fn reserve_block_export(
     }
     require_original_serving(block_export, &state)?;
     state.active.insert(volume.to_owned(), BlockAttachment {
-        shutdown: Arc::clone(export_shutdown), device: None, stop: Some(stop), detached: None,
+        shutdown: Arc::clone(export_shutdown), device: None, stop: Some(stop), close_waker, detached: None,
     });
     Ok(())
 }
@@ -3374,6 +3379,9 @@ fn stop_named_attachment(exports: &BlockExportState, volume: &str) -> Result<(),
         }
         carrier.send(stop).map_err(|_| "block queue stopped before deciding detach")?;
         attachment.detached = Some(done);
+        if let Some(waker) = &attachment.close_waker {
+            waker.notify();
+        }
         attachment.shutdown.clone()
     };
     match stopped.recv() {
@@ -3427,6 +3435,7 @@ fn block_attach(
 
     let export_shutdown = Arc::new(AtomicBool::new(false));
     let (stop, stop_requests) = std::sync::mpsc::channel();
+    let close_waker = QueueWaker::new().ok();
     if let Err(message) = reserve_block_export(
         block_export,
         owner_shutdown,
@@ -3434,6 +3443,7 @@ fn block_attach(
         volume,
         &export_shutdown,
         stop,
+        close_waker.clone(),
     ) {
         return LivePoolAdminResponse::error(1, message);
     }
@@ -3469,6 +3479,7 @@ fn block_attach(
             reader,
             Arc::clone(&disconnect_stop),
             Arc::clone(&client_disconnected),
+            close_waker.clone(),
         );
         Some((stream, monitor))
     });
@@ -3478,6 +3489,7 @@ fn block_attach(
         Arc::clone(&export_shutdown),
         stop_requests,
         client_disconnected,
+        close_waker.as_ref(),
         shutdown_needs_safe_stop,
         nr_hw_queues,
         queue_depth,
@@ -3511,6 +3523,7 @@ fn monitor_client_disconnect(
     mut stream: UnixStream,
     stop: Arc<AtomicBool>,
     client_disconnected: Arc<AtomicBool>,
+    close_waker: Option<QueueWaker>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -3524,6 +3537,9 @@ fn monitor_client_disconnect(
                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
             {
                 client_disconnected.store(true, Ordering::Release);
+                if let Some(waker) = &close_waker {
+                    waker.notify();
+                }
                 break;
             }
         }
@@ -6444,8 +6460,8 @@ mod tests {
         let first = Arc::new(AtomicBool::new(false));
         let sibling = Arc::new(AtomicBool::new(false));
         let (stop, inbox) = channel();
-        reserve_block_export(&exports, &owner, "tank", "vol", &first, stop).unwrap();
-        reserve_block_export(&exports, &owner, "tank", "other", &sibling, channel().0).unwrap();
+        reserve_block_export(&exports, &owner, "tank", "vol", &first, stop, None).unwrap();
+        reserve_block_export(&exports, &owner, "tank", "other", &sibling, channel().0, None).unwrap();
         note_block_export_serving(&exports, "vol", &first, 7);
         note_block_export_serving(&exports, "other", &sibling, 8);
         let spawn_detach = || {
@@ -6484,7 +6500,7 @@ mod tests {
         let owner_shutdown = Arc::new(AtomicBool::new(false));
         let first = Arc::new(AtomicBool::new(false));
         let next = Arc::new(AtomicBool::new(false));
-        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0).unwrap();
+        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0, None).unwrap();
         let refused = shutdown_with_block_admission_closed(&exports, || panic!("would unmount"));
         assert!(refused.unwrap_err().contains("block attachment 'vol' is busy"));
         assert!(!first.load(Ordering::Acquire));
@@ -6494,10 +6510,10 @@ mod tests {
             shutdown_with_block_admission_closed(&exports, || Err("FUSE busy".into())),
             Err("FUSE busy".into()),
         );
-        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &next, std::sync::mpsc::channel().0).unwrap();
+        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &next, std::sync::mpsc::channel().0, None).unwrap();
         clear_block_export(&exports, "vol", &next, Some(Ok(())));
         shutdown_with_block_admission_closed(&exports, || Ok(())).unwrap();
-        assert!(reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0).is_err());
+        assert!(reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0, None).is_err());
     }
 
     #[cfg(feature = "block-volume")]
@@ -6510,11 +6526,11 @@ mod tests {
             shutdown: original.clone(),
         })));
         assert_eq!(
-            reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0),
+            reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0, None),
             Err("original standalone ublk disk is still starting".into()),
         );
         note_block_export_serving(&exports, "original", &original, 0);
-        reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0).unwrap();
+        reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0, None).unwrap();
         let error = shutdown_with_block_admission_closed(&exports, || panic!("would stop original"))
             .unwrap_err();
         assert!(error.contains("block attachment 'sibling' is busy"));
@@ -6525,7 +6541,7 @@ mod tests {
             shutdown_with_block_admission_closed(&exports, || Err("original busy".into())),
             Err("original busy".into()),
         );
-        reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0).unwrap();
+        reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0, None).unwrap();
         stop_active_block_exports(&exports);
         clear_block_export(&exports, "original", &original, None);
         assert!(exports.state.lock().unwrap().active.contains_key("sibling"));
@@ -6541,7 +6557,7 @@ mod tests {
         let export_shutdown = Arc::new(AtomicBool::new(false));
         let active = Arc::new(BlockExportState::new(None));
 
-        let error = reserve_block_export(&active, &owner_shutdown, "tank", "vol", &export_shutdown, std::sync::mpsc::channel().0)
+        let error = reserve_block_export(&active, &owner_shutdown, "tank", "vol", &export_shutdown, std::sync::mpsc::channel().0, None)
             .unwrap_err();
 
         assert_eq!(error, "live owner is shutting down");
@@ -6555,7 +6571,7 @@ mod tests {
         let owner = Arc::new(AtomicBool::new(false));
         let token = || Arc::new(AtomicBool::new(false));
         let (first, sibling, replacement) = (token(), token(), token());
-        let reserve = |name, flag| reserve_block_export(&exports, &owner, "tank", name, flag, std::sync::mpsc::channel().0);
+        let reserve = |name, flag| reserve_block_export(&exports, &owner, "tank", name, flag, std::sync::mpsc::channel().0, None);
         reserve("a", &first).unwrap();
         reserve("b", &sibling).unwrap();
         assert!(reserve("a", &replacement).is_err());
@@ -6618,7 +6634,7 @@ mod tests {
         let (server, client) = UnixStream::pair().expect("create client socket pair");
         let stop = Arc::new(AtomicBool::new(false));
         let client_disconnected = Arc::new(AtomicBool::new(false));
-        let monitor = monitor_client_disconnect(server, stop, Arc::clone(&client_disconnected));
+        let monitor = monitor_client_disconnect(server, stop, Arc::clone(&client_disconnected), None);
 
         drop(client);
         monitor.join().expect("join disconnect monitor");

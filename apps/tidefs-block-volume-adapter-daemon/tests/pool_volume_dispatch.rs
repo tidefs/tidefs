@@ -627,6 +627,7 @@ fn leased_linux_zeroout(backend: &mut PoolVolumeBackend, offset: u64, length: u6
                 Arc::clone(&shutdown),
                 stop,
                 Arc::new(AtomicBool::new(false)),
+                None,
                 false,
                 1,
                 8,

@@ -11,6 +11,9 @@ use tidefs_block_volume_adapter_ublk_control_runtime::{
 };
 use tidefs_ublk_abi::{UblkFeatureFlags, UblkSrvIoDesc};
 
+use super::QueueWaker;
+use tidefs_block_volume_adapter_ublk_control_runtime::queue_wake::QueueWakePoll;
+
 use crate::storage_backend::BlockVolumeStorageBackend;
 use crate::ublk_completion::{UblkCompletionOperationKind, UblkCompletionTrace};
 use crate::ublk_io_uring::UblkIoUringDispatcher;
@@ -46,6 +49,7 @@ struct UblkDataQueueIoLoopConfig<'a, 'attempt> {
     serving: Option<&'a mut dyn FnMut(u32)>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     stop_requested: Option<Arc<AtomicBool>>,
+    close_waker: Option<&'a QueueWaker>,
     shutdown_needs_safe_stop: bool,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
@@ -266,6 +270,7 @@ pub type StandaloneExportRequest = mpsc::Sender<io::Result<()>>;
 struct StandaloneStop {
     request: Option<StandaloneExportRequest>,
     worker: std::thread::JoinHandle<Result<UblkControlStopDevOutcome, UblkControlStopDevError>>,
+    ready: Option<Arc<AtomicBool>>,
 }
 
 impl StandaloneStop {
@@ -273,20 +278,32 @@ impl StandaloneStop {
         control: &std::fs::File,
         id: u32,
         request: Option<&StandaloneExportRequest>,
+        waker: Option<&QueueWaker>,
     ) -> io::Result<Self> {
         let control = control.try_clone()?;
+        let completion = waker.cloned().map(|waker| (waker, Arc::new(AtomicBool::new(false))));
+        let ready = completion.as_ref().map(|(_, ready)| Arc::clone(ready));
         let worker = std::thread::Builder::new()
             .name("tidefs-ublk-try-stop".into())
             .spawn(move || {
-                issue_try_stop_dev(
+                let result = issue_try_stop_dev(
                     control.as_fd(),
                     UblkControlStopDevInput::from_kernel_dev_id(id),
-                )
+                );
+                if let Some((waker, ready)) = completion {
+                    // The outcome is decided. The queue may now join even
+                    // if the thread has not exited when its poll wakes.
+                    ready.store(true, Ordering::Release);
+                    waker.notify();
+                }
+                result
             })?;
-        Ok(Self {
-            request: request.cloned(),
-            worker,
-        })
+        Ok(Self { request: request.cloned(), worker, ready })
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready.as_ref().is_some_and(|ready| ready.load(Ordering::Acquire))
+            || self.worker.is_finished()
     }
 
     fn complete(self) -> (Option<StandaloneExportRequest>, io::Result<()>) {
@@ -319,6 +336,7 @@ pub fn run_ublk_live_device(
         shutdown,
         None,
         None,
+        None,
         false,
         None,
         io_uring_enabled,
@@ -345,6 +363,7 @@ pub fn run_canonical_ublk_device(
         shutdown,
         None,
         None,
+        None,
         false,
         serving,
         false,
@@ -369,6 +388,7 @@ pub fn run_attached_ublk_device(
     shutdown: Arc<AtomicBool>,
     stop_requests: mpsc::Receiver<StandaloneExportRequest>,
     client_disconnected: Arc<AtomicBool>,
+    close_waker: Option<&QueueWaker>,
     shutdown_needs_safe_stop: bool,
     nr_hw_queues: u16,
     queue_depth: u16,
@@ -383,6 +403,7 @@ pub fn run_attached_ublk_device(
         shutdown,
         Some(stop_requests),
         Some(client_disconnected),
+        close_waker,
         shutdown_needs_safe_stop,
         Some(serving),
         false,
@@ -415,6 +436,7 @@ pub fn run_standalone_ublk_device<'a>(
         shutdown,
         Some(export_requests),
         Some(signal_requested),
+        None,
         true,
         Some(serving),
         false,
@@ -459,6 +481,7 @@ fn run_serving_ublk_device<'a>(
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     stop_requested: Option<Arc<AtomicBool>>,
+    close_waker: Option<&'a QueueWaker>,
     shutdown_needs_safe_stop: bool,
     serving: Option<&'a mut dyn FnMut(u32)>,
     io_uring_enabled: bool,
@@ -479,6 +502,7 @@ fn run_serving_ublk_device<'a>(
             serving,
             export_requests,
             stop_requested,
+            close_waker,
             shutdown_needs_safe_stop,
             publish_disk,
             require_no_openers: false,
@@ -514,6 +538,7 @@ pub(crate) fn run_delegated_ublk_device(
             serving: None,
             export_requests: None,
             stop_requested: None,
+            close_waker: None,
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: true,
@@ -590,6 +615,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 serving: None,
                 export_requests: None,
                 stop_requested: None,
+                close_waker: None,
                 shutdown_needs_safe_stop: false,
                 publish_disk: None,
                 require_no_openers: false,
@@ -632,6 +658,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             serving: None,
             export_requests: None,
             stop_requested: None,
+            close_waker: None,
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: false,
@@ -658,6 +685,7 @@ fn run_ublk_data_queue_io_loop_impl(
         mut serving,
         export_requests,
         stop_requested,
+        close_waker,
         shutdown_needs_safe_stop,
         mut publish_disk,
         require_no_openers,
@@ -1232,6 +1260,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                 let supports_safe_stop = feature_mask.is_some_and(|mask| {
                                                     mask & UblkFeatureFlags::SAFE_STOP_DEV.bits() != 0
                                                 });
+                                                let mut close_poll = close_waker.map(QueueWakePoll::new);
                                                 let mut standalone_stop: Option<StandaloneStop> = None;
                                                 let mut stop_retry_at = None;
                                                 'io_loop: while unpublished_removed.is_none() {
@@ -1247,7 +1276,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Some(error.to_string());
                                                         break 'io_loop;
                                                     }
-                                                    if standalone_stop.as_ref().is_some_and(|stop| stop.worker.is_finished()) {
+                                                    if standalone_stop.as_ref().is_some_and(StandaloneStop::is_ready) {
                                                         let (request, result) = standalone_stop.take().expect("finished stop").complete();
                                                         match result {
                                                             Err(error) => {
@@ -1312,7 +1341,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         } else if request.is_some() || async_stop {
                                                             // Linux may wait on partition I/O. Keep serving the
                                                             // queue while normal stop is still undecided.
-                                                            match StandaloneStop::start(&control_device, add_outcome.dev_info.dev_id, request.as_ref()) {
+                                                            match StandaloneStop::start(&control_device, add_outcome.dev_info.dev_id, request.as_ref(), close_waker) {
                                                                 Ok(stop) => standalone_stop = Some(stop),
                                                                 Err(error) => {
                                                                     if let Some(request) = request {
@@ -1337,6 +1366,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     if !poll_budget::take(&mut remaining) {
                                                         break 'io_loop;
                                                     }
+                                                    if let Some(poll) = &mut close_poll {
+                                                        poll.arm(&mut data_queue_runtime);
+                                                    }
                                                     match poll_data_queue(&mut data_queue_runtime) {
                                                         Ok(true) => {
                                                             io_loop_completed_iterations =
@@ -1351,6 +1383,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             break 'io_loop;
                                                         }
                                                     }
+                                                    let mut close_notified = false;
                                                     let mut pending_fetch_tags: Vec<(
                                                         u16,
                                                         u16,
@@ -1362,6 +1395,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         {
                                                             io_loop_cqes_processed += 1;
                                                             let user_data = cqe.user_data();
+                                                            if close_poll.as_mut().is_some_and(|poll| poll.handle(user_data, cqe.result())) {
+                                                                close_notified = true;
+                                                                continue;
+                                                            }
                                                             if is_fetch_req_user_data(user_data) {
                                                                 let (q_id, tag) =
                                                                     decode_fetch_req_user_data(
@@ -1405,7 +1442,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             }
                                                         }
                                                     }
-                                                    if standalone_stop.is_none()
+                                                    if !close_notified && standalone_stop.is_none()
                                                         && !shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
                                                         && !stop_requested.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
                                                     {

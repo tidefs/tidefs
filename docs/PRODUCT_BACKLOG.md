@@ -48061,12 +48061,13 @@ refusal, client-loss safe stop, and exact fresh attachment passed. This
 removes a teardown delay; it does not change write durability or qualify
 OpenZFS parity.
 
-**Taken — session three, remove avoidable wait from clean mounted ublk detach.**
-Use an ordinary FUSE-owned named volume and the existing withdrawal runner.
-Separate waiting for the queue, kernel safe stop, storage flush and Pool export.
-Preserve Linux opener refusal, accepted I/O, client-loss behavior and exact cold
-reopen. This concerns the time billed through withdrawal, not the latency of
-individual durable writes or the corrupt-read recovery path.
+**Delivered — wake the mounted ublk queue for detach and safe-stop completion.**
+In the [paired mounted withdrawal runs](../validation/standalone-zvol-read/README.md#wake-the-serving-queue),
+median detach after a synced overwrite fell from 219 to 39 ms in Strict and
+220 to 37 ms in Writeback. Busy refusal kept the same disk serving, loss of
+the attach client did not interrupt a Linux opener, and fresh attachment
+verified all 8 MiB. The final flush and tag drain still govern close. This
+removes two polling delays; durable 4 KiB write latency remains open.
 
 **Taken — session three, close the named ublk small durable-write gap.**
 Use the ordinary raw singleton shared FUSE/ublk owner and matched OpenZFS

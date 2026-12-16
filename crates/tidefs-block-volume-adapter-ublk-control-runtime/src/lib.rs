@@ -123,6 +123,8 @@ mod resize_command;
 
 pub mod boundary;
 pub mod queue;
+/// Private serving-queue notifications for attached block devices.
+pub mod queue_wake;
 pub mod backend_receipt;
 mod kernel_capacity;
 pub mod runtime_byte_span;

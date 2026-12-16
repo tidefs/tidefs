@@ -723,3 +723,38 @@ OpenZFS bracket, a cut, or a qualification of durable overwrite speed.
 CLI SHA-256 (stock): `e180a7dd969122fd20d1f31fc7321f482baa6d6d05ad98cd169cd82693bd8b9b`.
 CLI SHA-256 (candidate): `25dae2ee702cbf87b29dab43d75f21741c2ed96ef10a3a6f0b441da942ca76f2`.
 Paired log SHA-256: `95157da5b287ffb1533749da1ae522baf9a00f516bb7cf6d0c24862168a11358`.
+
+### Wake the serving queue
+
+On VM 104 (Linux `7.0.0-44-generic`), a trace of repeat detach after a
+synced overwrite showed two empty 100 ms queue waits: one before the queue
+noticed the detach request and one after it had reaped the last tag while
+`TRY_STOP_DEV` was returning. The separate control command completed in
+12–15 ms in those repeats. Neither timeout moved file data.
+
+Compare the optimized `a691cebeee` CLI with only the queue wake change.
+Use a fresh 256 MiB loop member, an ordinary FUSE owner and an 8 MiB named
+ublk volume per arm. In each profile run stock, candidate, candidate, stock,
+stock, candidate. On each member first verify busy refusal with an open
+Linux descriptor. Use three timed detaches after reopening, reading the
+whole volume, rewriting 4 KiB and syncing it. Separately kill the attach
+client with a descriptor held open, write and sync on the same disk
+sequence, close the descriptor and require automatic retirement. On
+reopen compare the whole volume, including holes, and the synced FUSE
+guard. All 12 arms passed. Timings below exclude `strace`.
+
+| Profile | Detach median, stock → wake | Detach through Pool export and owner exit, stock → wake |
+| --- | ---: | ---: |
+| Strict | 218.6 → 38.6 ms | 343.9 → 146.2 ms |
+| Writeback | 219.8 → 36.6 ms | 342.8 → 143.4 ms |
+
+Each median has nine repeat rows per build and profile. All 36 repeat rows
+issued five lower-member flushes through export. The change does not alter
+write acknowledgement, eliminate the final flush, or qualify durable
+write throughput or crash recovery.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stock CLI | `a7f90279456baa1c6459b0e1b2d9a339172195d94e318ec512859e35eef70cb0` |
+| Wake CLI | `3fd548f4c4ab1558a533bb7d206ec68f1d3f5a55f89623623f71eeb6ad7e77d8` |
+| Paired log | `70d55ffbfb4038ecb741914d887dbb5a414c00b085ba4b597122fa150ac17448` |
