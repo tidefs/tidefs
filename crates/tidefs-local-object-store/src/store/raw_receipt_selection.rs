@@ -165,6 +165,28 @@ fn seal_normal_writes(file: &File, path: &Path, bytes: &[u8; LEN]) -> Result<()>
     verify_all_slots(file, path, bytes)
 }
 
+#[cfg(target_os = "linux")]
+#[must_use]
+#[derive(Debug)]
+pub(super) struct PostedActivation {
+    activation: PreparedActivation,
+    pub(super) seal: super::host_selector::PendingSeal,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedActivation {
+    pub(super) fn try_accept(&self, selection: &mut Selection, path: &Path) -> Result<bool> {
+        match self.seal.try_finish().map_err(|source| io_error("receive hosted prepared selector seal", path, source))? {
+            Some(()) => {
+                let witness = &self.activation.0;
+                selection.accept(VerifiedActivation { predecessor: witness.predecessor, next: witness.next })?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
 impl WrittenNormals {
     fn seal(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
         seal_normal_writes(file, path, &self.bytes)?;
@@ -371,14 +393,14 @@ impl Selection {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn activate_prepared_host(
-        &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
+    pub(super) fn post_prepared_host(
+        &self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
         host: &super::host_selector::HostSelector,
-    ) -> Result<()> {
+    ) -> Result<PostedActivation> {
         activation.check_live(self, receipt)?;
-        host.seal(file, &activation.io())
-            .map_err(|source| io_error("receive hosted prepared selector seal", path, source))?;
-        self.accept(VerifiedActivation { predecessor: activation.0.predecessor, next: activation.0.next })
+        let seal = host.submit(file, &activation.io())
+            .map_err(|source| io_error("post hosted prepared selector seal", path, source))?;
+        Ok(PostedActivation { activation, seal })
     }
 
     fn accept(&mut self, verified: VerifiedActivation) -> Result<()> {
