@@ -232,6 +232,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             evidence = log.read_text()
             assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm == 'stable' else 0)
             assert evidence.count('TIDEFS_SMALL_MAP sealed leaf=') == (count if arm == 'stable' else 0)
+            assert evidence.count(' pair_barriers=1') == (count if arm == 'stable' else 0)
         remount(read_only=True)
         assert_exact(second)
         if zfs:

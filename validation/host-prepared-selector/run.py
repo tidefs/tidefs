@@ -284,6 +284,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if small_map_case:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_SMALL_MAP ')]
             assert len(evidence) == 2 and evidence[0].startswith('TIDEFS_SMALL_MAP funded=') and evidence[1].startswith('TIDEFS_SMALL_MAP sealed leaf='), evidence
+            assert evidence[1].endswith(' pair_barriers=1'), evidence
             print('\n'.join(evidence), flush=True)
         if claim_case:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_ADMISSION ')]
