@@ -33516,6 +33516,9 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
+**Taken — session 1550, combine handle and reference retirement on RELEASE.**
+Keep release flags, unknown writeback handles, and last-close invalidation unchanged.
+
 **Publish FUSE handles with their open references.**
 The adapter installs the handle, reply flags, and inode reference under
 one table lock. The [mounted unlink check](../validation/owner-cache-scan/README.md#check-open-references-across-unlink-and-name-reuse)
