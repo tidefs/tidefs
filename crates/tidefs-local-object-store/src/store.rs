@@ -334,6 +334,8 @@ mod host_selector;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use host_selector::run_host_selector;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_selector::held_selector_test_listener;
 use blake3;
 mod raw_receipt_wire;
 #[cfg(all(test, target_os = "linux"))]
@@ -10005,7 +10007,12 @@ impl LocalObjectStore {
         birth: Option<raw_receipt_selection::ReceiptBirth>,
         index: Option<ObjectLocation>,
     ) -> Result<()> {
-        self.ensure_writable("select raw receipt")?;
+        // A serial receipt append can reach this point under its own
+        // transition flag. It must finish that selection to lift the flag.
+        #[cfg(target_os = "linux")]
+        if self.posted_receipt_selection.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "prepared receipt selection still in flight" });
+        }
         #[cfg(target_os = "linux")]
         if self.host_selector.is_some() && self.prepared_receipt_activation.is_some() {
             self.post_raw_receipt_selection(birth, index)?;
@@ -10111,14 +10118,21 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn join_posted_receipt_selection(&mut self) -> Result<()> {
+    pub(crate) fn wait_posted_receipt_selection_ready(&mut self) -> Result<()> {
+        let (fd, deadline) = self.posted_receipt_completion().ok_or(StoreError::InvalidOptions {
+            reason: "no posted prepared selector",
+        })?;
+        if let Err(source) = host_selector::wait_ready(fd, deadline) {
+            self.abandon_posted_receipt_selection();
+            return Err(io_error("wait for hosted prepared selector", &self.root, source));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn join_posted_receipt_selection(&mut self) -> Result<()> {
         loop {
-            let (fd, deadline) = self.posted_receipt_completion().expect("posted receipt selector");
-            let wait = host_selector::wait_ready(fd, deadline);
-            if let Err(source) = wait {
-                self.abandon_posted_receipt_selection();
-                return Err(io_error("wait for hosted prepared selector", &self.root, source));
-            }
+            self.wait_posted_receipt_selection_ready()?;
             if self.try_finish_posted_receipt_selection()? {
                 return Ok(());
             }
