@@ -157,3 +157,29 @@ Proof.
 Qed.
 
 Print Assumptions installing_runtime_requires_verified_pool_and_unchanged_predecessor.
+
+(* The filesystem queues and acknowledges effects only for an exact live
+   candidate and after its own tail. Dropping the owner is not publication. *)
+Definition filesystem_installs runtime queue_exact abandoned :=
+  runtime && queue_exact && negb abandoned.
+
+Definition filesystem_acknowledges runtime queue_exact abandoned tail barrier :=
+  filesystem_installs runtime queue_exact abandoned && tail && barrier.
+
+Theorem no_queue_install_on_unsettled_runtime queue_exact abandoned :
+  filesystem_installs false queue_exact abandoned = false.
+Proof. reflexivity. Qed.
+
+Theorem abandoned_attempt_does_not_ack runtime queue_exact tail barrier :
+  filesystem_acknowledges runtime queue_exact true tail barrier = false.
+Proof. unfold filesystem_acknowledges, filesystem_installs. simpl. now rewrite andb_false_r. Qed.
+
+Theorem filesystem_ack_requires_installed_queue_and_finished_barrier runtime queue_exact abandoned tail barrier :
+  filesystem_acknowledges runtime queue_exact abandoned tail barrier = true ->
+  runtime = true /\ queue_exact = true /\ abandoned = false /\ tail = true /\ barrier = true.
+Proof.
+  unfold filesystem_acknowledges, filesystem_installs. repeat rewrite andb_true_iff.
+  intros [[[[R Q] A] T] B]. apply negb_true_iff in A. tauto.
+Qed.
+
+Print Assumptions filesystem_ack_requires_installed_queue_and_finished_barrier.

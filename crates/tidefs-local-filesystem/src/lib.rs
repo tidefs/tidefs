@@ -2389,10 +2389,13 @@ pub struct PoolDatasetOwner {
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
     worker_budget: WorkerBudget,
+    #[cfg(target_os = "linux")]
+    posted_mounted_commit: Option<PostedMountedCommit>,
 }
 
-// Lives in one exclusive owner turn. The preparation can change live state;
+// Lives under the exclusive publication admission. The preparation can change live state;
 // do not drop the undo on an early return or let another mutator run first.
+#[derive(Debug)]
 struct MountedCommitAttempt {
     prior_schedule: (
         CommitGroupPhase,
@@ -2403,6 +2406,26 @@ struct MountedCommitAttempt {
     replay_undo: Option<intent_log::LivePoolReplayUndo>,
     replayed_data_inodes: Vec<InodeId>,
     published: bool,
+}
+
+/// Result of starting an ordinary mounted filesystem commit. A parked commit
+/// is not a completed filesystem sync or authority to reply to FUSE.
+#[doc(hidden)]
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MountedCommitStart {
+    Complete,
+    #[cfg(target_os = "linux")]
+    Posted,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PostedMountedCommit {
+    attempt: MountedCommitAttempt,
+    selection: persistence::PendingFilesystemSelection,
+    previous_accounting: SpaceAccounting,
+    had_intent_log_entries: bool,
 }
 
 struct PreparedMountedCommit {
@@ -6828,7 +6851,7 @@ impl PoolDatasetOwner {
     pub fn close_mounted(&mut self) -> Result<()> {
         // A stopped receiver must not start another commit over its parked one.
         #[cfg(target_os = "linux")]
-        self.store.abandon_posted_filesystem_checkpoint();
+        self.abandon_posted_mounted_commit();
         let result = self.close_selected_filesystem(self.idle_reclaim);
         // The worker has separate custody through termination. Do not retain
         // the idle client's import description across the export admission.
@@ -7864,6 +7887,8 @@ impl PoolDatasetOwner {
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
+            #[cfg(target_os = "linux")]
+            posted_mounted_commit: None,
         };
         fs.apply_write_worker_policy();
 
@@ -20071,12 +20096,102 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_purpose(&mut self, purpose: persistence::CheckpointPurpose) -> Result<()> {
+        match self.start_mounted_commit_with_purpose(purpose)? {
+            MountedCommitStart::Complete => Ok(()),
+            #[cfg(target_os = "linux")]
+            MountedCommitStart::Posted => loop {
+                if let Err(error) = self.store.wait_posted_filesystem_checkpoint_ready() {
+                    return self.fail_posted_mounted_commit(error.into());
+                }
+                if self.try_finish_posted_mounted_commit()? {
+                    return Ok(());
+                }
+            },
+        }
+    }
+
+    /// Start an ordinary commit through the same admission and replay path as
+    /// the synchronous caller. The receiver still owes its final sync/reply.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn start_mounted_commit(&mut self) -> Result<MountedCommitStart> {
+        self.ensure_mutation_allowed("start mounted commit")?;
+        self.start_mounted_commit_with_purpose(persistence::CheckpointPurpose::Ordinary)
+    }
+
+    fn start_mounted_commit_with_purpose(&mut self, purpose: persistence::CheckpointPurpose) -> Result<MountedCommitStart> {
+        #[cfg(target_os = "linux")]
+        if self.posted_mounted_commit.is_some() {
+            return Err(tidefs_pool_runtime::PoolRuntimeError::PublicationInFlight.into());
+        }
         let mut attempt = self.begin_mounted_commit();
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
-        let result = self
-            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
-        self.settle_mounted_commit(attempt, result)
+        match self.prepare_mounted_commit(&mut attempt, protect_snapshot_append) {
+            Ok(prepared) => self.start_mounted_selection(attempt, prepared, purpose),
+            Err(error) => self.settle_mounted_commit(attempt, Err(error)).map(|()| MountedCommitStart::Complete),
+        }
+    }
+
+    /// Source and deadline of the original commit's member completion.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn posted_mounted_commit_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, Instant)> {
+        self.posted_mounted_commit.as_ref()?;
+        self.store.posted_filesystem_checkpoint_completion()
+    }
+
+    /// Resume the exact commit on this owner. An empty poll is not failure.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_posted_mounted_commit(&mut self) -> Result<bool> {
+        let Some(posted) = &self.posted_mounted_commit else {
+            return Err(FileSystemError::CorruptState { reason: "no posted mounted commit" });
+        };
+        let shared_queue = Arc::clone(&self.filesystem.reclaim_queue);
+        let mut queue = shared_queue.lock().unwrap();
+        if !posted.selection.matches_queue(&queue) || self.mutation_requires_reopen() {
+            self.store.abandon_posted_filesystem_checkpoint();
+            drop(queue);
+            return self.fail_posted_mounted_commit(FileSystemError::MutationRequiresReopen {
+                operation: "collect changed mounted checkpoint",
+            }).map(|()| true);
+        }
+        // Recreate the same scoped credit view for the runtime tail. Its
+        // borrowed guard is not stored; while posted, new credit is refused.
+        let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
+        let result = self.store.try_finish_posted_filesystem_checkpoint();
+        drop(staged);
+        if matches!(result, Ok(false)) {
+            return Ok(false);
+        }
+        let PostedMountedCommit { mut attempt, selection, previous_accounting, had_intent_log_entries } =
+            self.posted_mounted_commit.take().expect("posted mounted commit");
+        let publication = result.map(|_| selection.install(&mut queue)).map_err(Into::into);
+        drop(queue);
+        let result = self.complete_mounted_selection(&mut attempt, previous_accounting, publication)
+            .and_then(|()| self.finish_mounted_commit(had_intent_log_entries, false));
+        self.settle_mounted_commit(attempt, result).map(|()| true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fail_posted_mounted_commit(&mut self, error: FileSystemError) -> Result<()> {
+        let mut posted = self.posted_mounted_commit.take().expect("posted mounted commit");
+        self.arm_mutation_reopen_fence();
+        let result = self.complete_mounted_selection(&mut posted.attempt, posted.previous_accounting, Err(error));
+        self.settle_mounted_commit(posted.attempt, result)
+    }
+
+    /// Abandon the owner-side result on stop. Worker import custody outlives
+    /// this fence until the real I/O is terminal.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn abandon_posted_mounted_commit(&mut self) {
+        self.store.abandon_posted_filesystem_checkpoint();
+        if self.posted_mounted_commit.is_some() {
+            let _ = self.fail_posted_mounted_commit(FileSystemError::MutationRequiresReopen {
+                operation: "abandon posted mounted commit",
+            });
+        }
     }
 
     fn begin_mounted_commit(&self) -> MountedCommitAttempt {
@@ -20334,12 +20449,12 @@ impl PoolDatasetOwner {
         })
     }
 
-    fn complete_mounted_commit(
+    fn start_mounted_selection(
         &mut self,
-        attempt: &mut MountedCommitAttempt,
+        mut attempt: MountedCommitAttempt,
         prepared: PreparedMountedCommit,
         purpose: persistence::CheckpointPurpose,
-    ) -> Result<()> {
+    ) -> Result<MountedCommitStart> {
         let PreparedMountedCommit {
             checkpoint,
             had_intent_log_entries,
@@ -20368,7 +20483,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 |fold| persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
             );
-            let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            let result = persistence::start_filesystem_selection(
                 &mut self.store,
                 &self.filesystem.state,
                 identity,
@@ -20378,11 +20493,26 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 purpose,
+                purpose == persistence::CheckpointPurpose::Ordinary,
             );
             drop(staged);
-            self.complete_mounted_selection(attempt, previous_accounting, result)?;
+            let publication = match result {
+                Ok(persistence::FilesystemSelection::Complete(publication)) => Ok(publication),
+                #[cfg(target_os = "linux")]
+                Ok(persistence::FilesystemSelection::Posted(selection)) => {
+                    self.posted_mounted_commit = Some(PostedMountedCommit {
+                        attempt, selection, previous_accounting, had_intent_log_entries,
+                    });
+                    return Ok(MountedCommitStart::Posted);
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = self.complete_mounted_selection(&mut attempt, previous_accounting, publication) {
+                return self.settle_mounted_commit(attempt, Err(error)).map(|()| MountedCommitStart::Complete);
+            }
         }
-        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
+        let result = self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append);
+        self.settle_mounted_commit(attempt, result).map(|()| MountedCommitStart::Complete)
     }
 
     fn complete_mounted_selection(
@@ -20928,7 +21058,7 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }
         #[cfg(target_os = "linux")]
-        if self.store.filesystem_checkpoint_in_flight() {
+        if self.posted_mounted_commit.is_some() || self.store.filesystem_checkpoint_in_flight() {
             return Err(tidefs_pool_runtime::PoolRuntimeError::PublicationInFlight.into());
         }
         if self.filesystem.replicated_repair_retry_only
@@ -22160,6 +22290,8 @@ impl PoolDatasetOwner {
 }
 impl Drop for PoolDatasetOwner {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.abandon_posted_mounted_commit();
         let _released_locks = self.release_all_locks_for_mount();
 
         // Stop background services first so they release shared locks
