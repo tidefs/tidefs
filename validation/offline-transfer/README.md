@@ -1662,3 +1662,33 @@ unmount before detach](../local-read-progress/README.md#refuse-local-filesystem-
 | `failed-lifecycle-first-attempt.sha256` (verify from `lifecycle-retry-previous`) | `ae93473c772f8c6e7e793f9d6d37864639714286926e342835bf0fab1ce73c9e` |
 | `device-lifecycle/checks.sha256` | `30c22dea5ba37566d6b975aa4cc949ed8b5c1d7e40ac523600dbc7c602ef703c` |
 | `m4-guests/checks.sha256` | `010f1a1261d157ad11978bf149d989702184a52e293828e9ec6f6304ba0fcb30` |
+
+The corrected lifecycle fixture in `d90a950b3` also passed against the
+same installed CLI and kernel. All six individual rows and both full
+matrices passed; the adjacent replacement row received and retried a
+real typed `owner_busy` on the same mount.
+
+The installed clustered FUSE, virtiofs, guest block, native block and
+native VFS runs passed on this candidate. The separate mixed x86-64 and
+Arm64 virtiofs run passed both cold convergence and exact retry after the
+leader was killed before forwarding its protected edit reply. The three
+voters ran on one authorized QA host. These runs do not establish
+independent failure domains or standalone clustered ublk acceptance.
+
+| File | SHA-256 |
+| --- | --- |
+| `lifecycle-admission-fixture/checks.sha256` | `9fafb38d67cb276929c616307e64456c4d07bb0019dc6ddf89f552f7825d066b` |
+| `m5-userspace/results.sha256` | `145affdef26437bd6e9e12677d257237b1b6add7eb0e78014c337ce37b581054` |
+| `m5-native/results.sha256` | `f29775a18d71ddd624e024d7fc6ac16b485bd55b5ab8b6d165e45cb0d04230a3` |
+| `m5-virtiofs-voter-vms/checks.sha256` | `143ac60b995960c6bb4856a65592dd094cba434195ea13a8f5ae624165eb2b13` |
+
+Release is still blocked on foreground read continuity during rebuild.
+A separate unstripped development CLI built from the same source code
+confirmed that no direct read completes and no fresh open and checked
+read finishes while receipt publication, live-root reconciliation or
+fallback-root rotation is held. All three are still red; 125 checked
+reads completed during the payload-sync control. The development build
+is not the installed binary and does not qualify any installed row. See
+[the hold fixture](../missing-mirror-rebuild/README.md#foreground-reads-during-rebuild).
+Its evidence manifest (`rebuild-phase-baseline/checks.sha256`) hashes to
+`fe26036052c841364c19264a18c18de1aa77f3ee6cdb3284d51b5ca4c89eae07`.
