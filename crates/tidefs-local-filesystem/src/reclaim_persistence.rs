@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use std::collections::BTreeSet;
+
 use tidefs_pool_runtime::filesystem_reclaim_index::{
     MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, page_key, rows as index_rows,
 };
@@ -126,6 +128,7 @@ pub(crate) fn protect_pages(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PendingQueue {
     Inline(ObjectKey, Vec<u8>),
     Paged {
@@ -209,65 +212,133 @@ fn pending_queue(
     encode_paged(runtime, keyspace, queue, current.as_deref())
 }
 
-fn encode_paged(
+/// Prepare ordinary checkpoint additions without copying or editing the live
+/// tree. The caller holds its exclusion through the Pool selection and applies
+/// these same edits only after selection succeeds.
+/// Outer `None` means the exact staged encoding exceeded the work budget.
+pub(crate) fn pending_checkpoint_overlay(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
+    edits: &[ReclaimQueueEntry],
+    budget: usize,
+) -> Result<Option<Option<PendingQueue>>> {
+    debug_assert!(edits.windows(2).all(|pair| pair[0].object_key < pair[1].object_key));
+    let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
+    if current.is_none() {
+        crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace)?;
+    }
+    let previous = checked_page_digests(runtime, keyspace, current.as_deref())?;
+    let Some(budget) = budget.checked_sub(std::mem::size_of_val(edits)) else {
+        return Ok(None);
+    };
+    Ok(encode_paged_rows(keyspace, overlay_rows(queue, edits), current.as_deref(), previous, budget))
+}
+
+fn overlay_rows<'a>(
+    queue: &'a BPlusTreeReclaimQueue,
+    edits: &'a [ReclaimQueueEntry],
+) -> impl Iterator<Item = &'a ReclaimQueueEntry> {
+    let mut existing = queue.ordered_rows().peekable();
+    let mut edits = edits.iter().peekable();
+    std::iter::from_fn(move || {
+        match (existing.peek(), edits.peek()) {
+            (Some(old), Some(new)) if old.object_key < new.object_key => existing.next(),
+            (Some(old), Some(new)) if old.object_key == new.object_key => {
+                existing.next();
+                edits.next()
+            }
+            (_, Some(_)) => edits.next(),
+            (_, None) => existing.next(),
+        }
+    })
+}
+
+fn checked_page_digests(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
     current: Option<&[u8]>,
-) -> Result<Option<PendingQueue>> {
-    let current_rows = current.map(index_rows).transpose()?;
-    let mut previous = std::collections::BTreeSet::new();
-    if let Some(rows) = current_rows {
+) -> Result<BTreeSet<[u8; 32]>> {
+    let mut previous = BTreeSet::new();
+    if let Some(index) = current {
         // Missing or damaged predecessor authority must not be silently
         // replaced. A selected page can be reused only after strict readback.
-        for (count, digest) in rows {
+        for (count, digest) in index_rows(index)? {
             read_page(runtime, keyspace, count, digest)?;
             if !previous.insert(*digest) {
                 return Err(corrupt("duplicate page in selected mounted reclaim index"));
             }
         }
     }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+    Ok(previous)
 }
 
+fn encode_paged(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+    current: Option<&[u8]>,
+) -> Result<Option<PendingQueue>> {
+    let previous = checked_page_digests(runtime, keyspace, current)?;
+    Ok(encode_paged_rows(keyspace, queue.ordered_rows(), current, previous, usize::MAX)
+        .expect("an in-memory queue is smaller than the address space"))
+}
+
+#[cfg(test)]
 fn encode_paged_from_checked_index(
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
-    previous: std::collections::BTreeSet<[u8; 32]>,
+    previous: BTreeSet<[u8; 32]>,
 ) -> Option<PendingQueue> {
-    let mut index = Vec::new();
-    index.extend_from_slice(INDEX_MAGIC);
+    encode_paged_rows(keyspace, queue.ordered_rows(), current, previous, usize::MAX)
+        .expect("an in-memory queue is smaller than the address space")
+}
+
+fn encode_paged_rows<'a>(
+    keyspace: FilesystemObjectKeyspace,
+    rows: impl Iterator<Item = &'a ReclaimQueueEntry>,
+    current: Option<&[u8]>,
+    previous: BTreeSet<[u8; 32]>,
+    budget: usize,
+) -> Option<Option<PendingQueue>> {
+    let mut index = INDEX_MAGIC.to_vec();
+    let mut room = budget.checked_sub(index.len())?;
     let mut pages = Vec::new();
-    let mut page = Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES);
+    let mut page = Vec::new();
     let mut prefix = None;
     let mut finish = |page: &mut Vec<u8>| {
         if page.is_empty() {
-            return;
+            return Some(());
         }
         let digest = blake3::hash(page);
         let count = page.len() / ENTRY_BYTES;
+        let rewrite = !previous.contains(digest.as_bytes());
+        room = room.checked_sub(2 + digest.as_bytes().len())?;
+        if rewrite {
+            room = room.checked_sub(page.len())?;
+        }
         index.extend_from_slice(&(count as u16).to_le_bytes());
         index.extend_from_slice(digest.as_bytes());
-        if !previous.contains(digest.as_bytes()) {
-            let payload = std::mem::replace(page, Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES));
-            pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), payload));
+        if rewrite {
+            pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), std::mem::take(page)));
         } else {
             page.clear();
         }
+        Some(())
     };
-    queue.for_each_ordered(|entry| {
+    for entry in rows {
         // A change cannot shift page boundaries in the next key prefix. The
         // secondary count limit also applies to an arbitrarily skewed prefix.
         let next_prefix = entry.object_key.0[0];
         if prefix != Some(next_prefix) || page.len() == PAGE_ENTRIES * ENTRY_BYTES {
-            finish(&mut page);
+            finish(&mut page)?;
             prefix = Some(next_prefix);
         }
         page.extend_from_slice(&entry.encode());
-    });
-    finish(&mut page);
-    (current != Some(&index)).then_some(PendingQueue::Paged { index, pages })
+    }
+    finish(&mut page)?;
+    Some((current != Some(&index)).then_some(PendingQueue::Paged { index, pages }))
 }
 
 #[cfg(test)]

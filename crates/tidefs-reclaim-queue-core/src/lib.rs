@@ -311,6 +311,10 @@ impl BPlusTreeReclaimQueue {
         self.tree.is_empty()
     }
 
+    pub fn ordered_rows(&self) -> impl Iterator<Item = &ReclaimQueueEntry> {
+        self.tree.range_scan(..).map(|(_, entry)| entry)
+    }
+
     pub fn for_each_ordered(&self, mut visit: impl FnMut(&ReclaimQueueEntry)) {
         self.tree.for_each_ordered(|_, entry| visit(entry));
     }

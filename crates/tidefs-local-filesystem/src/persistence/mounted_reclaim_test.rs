@@ -304,7 +304,7 @@ impl ReclaimMount {
                     reason: "parked queue changed",
                 });
             }
-            let CheckedQueue::Current(reclaim) = wave.collect(&fs.store, &checkpoint.candidate)?
+            let CheckedQueue::Current(reclaim) = wave.collect(&fs.store, checkpoint.replacement_queue())?
             else {
                 return Err(FileSystemError::CorruptState {
                     reason: "parked reclaim check is stale",

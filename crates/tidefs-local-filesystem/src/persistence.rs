@@ -538,6 +538,11 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
+enum CheckpointQueue {
+    Replacement(BPlusTreeReclaimQueue),
+    Additions(Vec<crate::ReclaimQueueEntry>),
+}
+
 // Bytes and write effects belong to one candidate, not to the live queue.
 // This value carries no guard; the synchronous caller still holds both.
 struct CombinedFilesystemCheckpoint {
@@ -546,11 +551,19 @@ struct CombinedFilesystemCheckpoint {
     root_bytes: Vec<u8>,
     unwritten_bytes: u64,
     entries: Vec<(ObjectKey, Vec<u8>)>,
-    candidate: BPlusTreeReclaimQueue,
+    candidate: CheckpointQueue,
     protected_rollback: bool,
 }
 
 impl CombinedFilesystemCheckpoint {
+    #[cfg(all(test, target_os = "linux"))]
+    fn replacement_queue(&self) -> &BPlusTreeReclaimQueue {
+        let CheckpointQueue::Replacement(queue) = &self.candidate else {
+            unreachable!("parked fixtures retain a full candidate")
+        };
+        queue
+    }
+
     fn select(
         self,
         runtime: &mut PoolRuntime,
@@ -584,7 +597,14 @@ impl CombinedFilesystemCheckpoint {
         } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
         }
-        *queue = self.candidate;
+        match self.candidate {
+            CheckpointQueue::Replacement(candidate) => *queue = candidate,
+            CheckpointQueue::Additions(edits) => {
+                for entry in edits {
+                    queue.insert(entry);
+                }
+            }
+        }
         Ok(self.publication)
     }
 }
@@ -696,9 +716,10 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
-            let pending = crate::reclaim_persistence::pending_checkpoint(
-                runtime, checkpoint.keyspace, &checkpoint.candidate,
-            )?;
+            let CheckpointQueue::Replacement(candidate) = &checkpoint.candidate else {
+                unreachable!("ordinary overlays are selected under the original guard")
+            };
+            let pending = crate::reclaim_persistence::pending_checkpoint(runtime, checkpoint.keyspace, candidate)?;
             checkpoint.select(runtime, &mut queue, pending)
         }
     }
@@ -872,23 +893,54 @@ fn stage_filesystem_checkpoint<'q>(
             )?;
             obsolete.push(prior.object_key);
         }
+        let row = |key: &ObjectKey| crate::ReclaimQueueEntry::new(
+            crate::ReclaimObjectKey(*key.as_bytes()),
+            -1,
+            crate::ReclaimQueueFamily::FilesystemMetadata,
+        );
         let enqueue = |queue: &mut BPlusTreeReclaimQueue| {
             for key in &obsolete {
-                queue.insert(crate::ReclaimQueueEntry::new(
-                    crate::ReclaimObjectKey(*key.as_bytes()),
-                    -1,
-                    crate::ReclaimQueueFamily::FilesystemMetadata,
-                ));
+                queue.insert(row(key));
             }
         };
         let mut queue = queue.lock().unwrap();
+        const QUEUE_BYTES: usize = 64 * 1024;
+        const NEW_ENTRIES: usize = 256;
+        let ordinary_overlay = try_combined && purpose == CheckpointPurpose::Ordinary;
+        #[cfg(all(test, target_os = "linux"))]
+        let ordinary_overlay = ordinary_overlay && !capture_combined;
+        if ordinary_overlay && obsolete.len() <= NEW_ENTRIES {
+            let mut edits: Vec<_> = obsolete.iter().map(row).collect();
+            edits.sort_unstable_by_key(|entry| entry.object_key);
+            edits.dedup_by_key(|entry| entry.object_key);
+            if let Some(pending) = crate::reclaim_persistence::pending_checkpoint_overlay(
+                runtime, keyspace, &queue, &edits, QUEUE_BYTES,
+            )? {
+                let checkpoint = CombinedFilesystemCheckpoint {
+                    keyspace,
+                    publication: FilesystemStatePublication {
+                        root: signed,
+                        inode_writes: writes.inodes,
+                        directory_write_ids: writes.directories,
+                        extent_map_write_ids: writes.extent_maps,
+                        extent_groups: writes.extent_groups,
+                        sealed_metadata,
+                    },
+                    unwritten_bytes: updates[0].unwritten_bytes,
+                    root_bytes: bytes,
+                    entries,
+                    candidate: CheckpointQueue::Additions(edits),
+                    protected_rollback: false,
+                };
+                return checkpoint.select(runtime, &mut queue, pending)
+                    .map(FilesystemCheckpointOutcome::Published);
+            }
+        }
         if try_combined || try_protected_rollback {
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
-            const QUEUE_BYTES: usize = 64 * 1024;
-            const NEW_ENTRIES: usize = 256;
-            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
+            if !ordinary_overlay && queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
                 let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
@@ -919,7 +971,7 @@ fn stage_filesystem_checkpoint<'q>(
                         unwritten_bytes: updates[0].unwritten_bytes,
                         root_bytes: bytes,
                         entries,
-                        candidate: with_payload.unwrap_or(candidate),
+                        candidate: CheckpointQueue::Replacement(with_payload.unwrap_or(candidate)),
                         protected_rollback: try_protected_rollback,
                     };
                     return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
@@ -2282,7 +2334,7 @@ mod prior_manifest_tests {
             if cancelled || !Arc::ptr_eq(dirty, &pending.dirty) || queue.entries() != pending.queue {
                 return Ok(None);
             }
-            match wave.collect(runtime, &pending.checkpoint.candidate)? {
+            match wave.collect(runtime, pending.checkpoint.replacement_queue())? {
                 CheckedQueue::Stale => Ok(None),
                 CheckedQueue::Current(reclaim) => pending.checkpoint.select(runtime, queue, reclaim).map(Some),
             }
@@ -2355,7 +2407,7 @@ mod prior_manifest_tests {
                 },
                 unwritten_bytes: state.space_accounting.counters().reserved_bytes,
                 entries,
-                candidate,
+                candidate: CheckpointQueue::Replacement(candidate),
                 protected_rollback: false,
             }
         };
