@@ -77,6 +77,11 @@ impl Owner {
         self.recover_return(grant, enrolled)
     }
 
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    pub fn roster_seal(&self) -> [u8; 32] {
+        self.seal
+    }
+
     pub fn start(self) -> io::Result<(Client, Holder)> {
         Ok((
             self.client,
@@ -98,6 +103,17 @@ impl Owner {
         .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {grant}: {e}")))?;
         Ok((self.client, permit))
     }
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    pub fn recover_unused_ublk(
+        self,
+        grant: Nz,
+    ) -> io::Result<(Client, tidefs_delegation_rpc::UnusedUblkWriter)> {
+        let unused = tidefs_delegation_rpc::UnusedUblkWriter::recover(
+            &self.dir, self.scope, self.seal, grant, self.roots, self.chain, self.key,
+        )?;
+        Ok((self.client, unused))
+    }
+
     pub fn rdma_identity(&self) -> io::Result<tidefs_rdma_stage::peer::Identity> {
         tidefs_rdma_stage::peer::Identity::new(
             self.roots.clone(),

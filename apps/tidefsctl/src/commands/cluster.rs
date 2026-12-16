@@ -79,7 +79,7 @@ pub enum ClusterCommand {
     /// Report quorum-confirmed block reservations without taking a grant
     VolumeStatus(quorum::block_deployment::StatusArgs),
 
-    /// Replay one checkpointed block grant return without reopening the holder
+    /// Recover one exact block grant return without reopening the holder
     #[cfg(feature = "block-volume")]
     VolumeRecoverReturn(quorum::block_deployment::RecoverReturnArgs),
 

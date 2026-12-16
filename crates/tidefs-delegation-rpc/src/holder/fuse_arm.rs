@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use ring::hmac;
-use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
-use std::io::Read;
 
 const SUFFIX: &str = "linux-fuse-writer";
 const QUEUED: &[u8] = b":queue";
@@ -34,13 +31,7 @@ impl Holder {
         if queued {
             bytes.extend(QUEUED);
         }
-        let mut file = tempfile::NamedTempFile::new_in(&self.outbox.dir)?;
-        flock(file.as_file(), FlockOperation::NonBlockingLockExclusive)?;
-        file.write_all(&bytes)?;
-        file.write_all(hmac::sign(&self.outbox.key, &bytes).as_ref())?;
-        file.as_file().sync_all()?;
-        let file = file.persist_noclobber(self.outbox.dir.join(outbox::name(self.scope, SUFFIX)))?;
-        File::open(&self.outbox.dir)?.sync_all()?;
+        let file = self.outbox.arm(self.scope, SUFFIX, &bytes)?;
         Ok(FuseWriterArm { _holder: self, _file: file })
     }
 }
@@ -142,37 +133,24 @@ impl StoppedFuseWaiter {
 }
 
 fn lock_arm(outbox: &Outbox, scope: Scope, seed: [u8; 32], grant: Option<NonZeroU64>) -> io::Result<File> {
-    outbox.marker(scope)?;
-    let mut file = File::from(open(
-        outbox.dir.join(outbox::name(scope, SUFFIX)),
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?);
+    let file = outbox.open_arm(scope, SUFFIX)?;
     let mut expected = binding(scope, seed);
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Linux FUSE writer binding");
     let meta = file.metadata()?;
+    let len = meta.len();
     // Withdrawal requires a queue-specific arm. Grant recovery also
     // accepts earlier forms: a direct/unspecified arm or one with a serial.
-    if grant.is_none() || meta.len() == (expected.len() + QUEUED.len() + 32) as u64 {
+    if grant.is_none() || len == (expected.len() + QUEUED.len() + 32) as u64 {
         expected.extend(QUEUED);
     } else if let Some(grant) = grant {
-        if meta.len() == (expected.len() + 8 + 32) as u64 {
+        if len == (expected.len() + 8 + 32) as u64 {
             expected.extend(grant.get().to_le_bytes());
         }
     }
-    if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
-        return Err(invalid());
+    if !meta.is_file() || len != (expected.len() + 32) as u64 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Linux FUSE writer binding"));
     }
-    flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
-        io::Error::new(io::Error::from(e).kind(), format!("Linux FUSE writer recovery needs exclusive custody: {e}"))
-    })?;
-    let mut record = vec![0; expected.len()];
-    let mut tag = [0; 32];
-    file.read_exact(&mut record)?;
-    file.read_exact(&mut tag)?;
-    if record != expected || file.read(&mut [0])? != 0 {
-        return Err(invalid());
-    }
-    hmac::verify(&outbox.key, &record, &tag).map_err(|_| invalid())?;
+    Outbox::lock_arm(&file, "Linux FUSE")?;
+    outbox.verify_arm(&file, &expected)
+        .map_err(|error| io::Error::new(error.kind(), format!("invalid Linux FUSE writer binding: {error}")))?;
     Ok(file)
 }

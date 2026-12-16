@@ -202,6 +202,28 @@ impl Client {
         self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
     }
 
+    /// Recall only the exact writer bound to this unused managed ublk launch.
+    #[cfg(target_os = "linux")]
+    pub async fn recall_unused_ublk(
+        &self,
+        id: u64,
+        unused: &tidefs_delegation_rpc::UnusedUblkWriter,
+    ) -> io::Result<Recall> {
+        let (scope, roster, grant, leaf) = unused.binding();
+        if !self.domain.canonical_volume() || leaf != &self.leaf {
+            return Err(denied());
+        }
+        let view = self.volume_reservations(id, scope, roster).await?;
+        if !view.grants.blockers.iter().any(|row| row.holder == scope.holder
+            && row.incarnation == scope.incarnation && row.serial == grant
+            && row.mode == tidefs_delegation_rpc::Access::Write)
+        {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "no exact committed unused ublk writer grant"));
+        }
+        self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
+    }
+
     /// Pull only an existing authority recall. NoRecall is an observation;
     /// this path never calls offer or grants access, even after a delayed reply.
     pub async fn poll_recall(&self, id: u64, h: &Holder, grant: Nz) -> io::Result<RecallPoll> {

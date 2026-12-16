@@ -346,6 +346,10 @@ pub struct RecoverReturnArgs {
     /// Original absolute owner-only holder state directory
     #[arg(long)]
     state_dir: PathBuf,
+    /// Recover a managed Linux ublk grant that could not have admitted a device
+    #[cfg(target_os = "linux")]
+    #[arg(long, conflicts_with = "holder_certificate")]
+    unused_ublk: bool,
     /// Exact grant serial to replay; never inferred from a missing row
     #[arg(long)]
     grant: NonZeroU64,
@@ -1366,9 +1370,30 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     )?;
     let roster = deploy.block_roster()?.seal();
     let scope = id.scope;
-    let (client, permit) = deploy
-        .owner(id, args.state_dir)?
-        .recover_return(args.grant, enrollment.holder.leaf.clone())?;
+    let owner = deploy.owner(id, args.state_dir)?;
+    #[cfg(target_os = "linux")]
+    if args.unused_ublk {
+        let (client, unused) = owner.recover_unused_ublk(args.grant)?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(client.discover_block_service(scope, roster));
+        let permit = if let Some(permit) = unused.saved_return()? {
+            permit
+        } else {
+            let result = rt.block_on(crate::commands::quorum_holder::route(&client, 1, async |slot| {
+                client.recall_unused_ublk(slot, &unused).await
+            }));
+            let (_, recall) = match result {
+                Ok(recall) => recall,
+                Err(error) => {
+                    cluster_message(format_args!("grant {}: recall unconfirmed: {error}; keep the original writer state", args.grant));
+                    return Ok(false);
+                }
+            };
+            unused.checkpoint_recall(recall)?
+        };
+        return report_return(scope, args.grant, rt.block_on(replay_return(&client, permit)));
+    }
+    let (client, permit) = owner.recover_return(args.grant, enrollment.holder.leaf.clone())?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

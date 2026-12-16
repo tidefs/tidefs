@@ -39,6 +39,7 @@ pub(super) fn attach(writer: HolderArgs, handoff: Option<u64>) -> Result<(), Str
         writer,
         handoff,
         "cluster block attach",
+        true,
         |socket| {
             // A known host refusal must not activate a holder, order a grant,
             // or queue a recall. The serving loop still checks its own fd.
@@ -58,6 +59,7 @@ pub(super) fn attach_guest(writer: HolderArgs) -> Result<(), String> {
         writer,
         None,
         "cluster guest block",
+        false,
         |socket| tidefs_guest_block::ReservedBlockSocket::bind(&socket),
         |endpoint, client, holder, offer, id, shutdown| {
             super::clustered_guest::run(endpoint, client, holder, offer, id, shutdown)
@@ -70,6 +72,7 @@ fn launch_writer<S>(
     writer: HolderArgs,
     handoff: Option<u64>,
     log_prefix: &'static str,
+    managed_ublk: bool,
     prepare: impl FnOnce(PathBuf) -> io::Result<S>,
     serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> Result<(), ManagedStop>,
 ) -> Result<(), String> {
@@ -84,7 +87,9 @@ fn launch_writer<S>(
             .map_err(io::Error::other)?;
         let result = (|| {
             rt.block_on(owner.discover());
+            let roster = owner.roster_seal();
             let (client, holder) = owner.start()?;
+            let mut arm = managed_ublk.then(|| holder.arm_ublk_writer(roster)).transpose()?;
             let (id, offer) = match handoff {
                 None => rt
                     .block_on(acquire(&client, &holder, Access::Write, 1))
@@ -98,7 +103,12 @@ fn launch_writer<S>(
                     "no device attached",
                 ))?,
             };
-            let admission = match serve(endpoint, &client, &holder, offer, id, shutdown) {
+            // No device or write queue may see the offer before this is stable.
+            let spend = arm.as_mut().map_or(Ok(()), |arm| arm.spend());
+            let served = spend.map_err(ManagedStop::Unused).and_then(|()| {
+                serve(endpoint, &client, &holder, offer, id, shutdown)
+            });
+            let admission = match served {
                 Ok(()) => Ok(()),
                 Err(ManagedStop::Unused(error)) => {
                     cluster_message(format_args!("{log_prefix}: refused before ublk allocation: {error}"));

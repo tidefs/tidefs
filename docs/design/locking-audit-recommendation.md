@@ -152,6 +152,43 @@ that scheme. Start with a separate bounded control/completion path and safe
 read-check cohorts for clustered ublk; do not cache majority authority past
 its checked cohort or let a warm read pass on a known minority.
 
+### Recover a managed ublk writer that never admitted a device
+
+The managed `block attach-writer` launcher burns its holder incarnation
+before it asks for a direct grant or queues for handoff. If the launcher dies
+after the voter commits the grant but before the holder can save a return,
+`cluster volume-recover-return` has no proof of drain. Linux device absence or
+launcher death is not sufficient: the kernel or an opener can still own an
+admitted device.
+
+Before either acquisition request, persist an authenticated no-admission
+record under the existing private holder directory, bound to the exact
+incarnation and deployment roster. Hold its exclusive file lock through the
+launch. Before the managed device path can begin, append a durable one-way
+invalidation to that same file. Do not remove the file or restore the original
+bytes, even after a clean device return. A torn invalidation refuses recovery
+if any extra byte is visible; an error must prevent admission. This sacrifices
+recovery by this route even if admission later fails before creating a device.
+Do not add an I/O-path write or a second quorum command to ordinary I/O.
+
+`cluster volume-recover-return --unused-ublk --grant N` may use the original
+record only under the lock and only for the exact committed writer row, or
+replay the exact saved drain. It requests the existing committed recall,
+checkpoints the return, and waits for a verified committed receipt. It cannot
+reopen the holder or acquire a grant. A missing or changed record
+cannot be replaced by an operator assertion; the original non-rollback holder
+state and exclusive originating node are trusted. A certificate reissue can
+replay the existing saved return without this flag; it cannot start a recall.
+Guest, card and native carriers do not use this proof.
+
+On Linux, kill the real managed launcher with the committed acquisition reply
+withheld and recover after restarting all voters. Verify that a distinct
+managed writer can attach, read the exact earlier content, write and sync new
+bytes, and hand back. Also cut after invalidation, reject an active launcher,
+wrong binding, damaged state, and minority, and replay a lost return receipt.
+This changes the one-time attachment cost, not per-write durability; it does
+not replace the equal-durability OpenZFS gate.
+
 ### Native block on clustered backing
 
 **Opt-in first route, not a supported attachment.** Keep the native

@@ -47,6 +47,53 @@ impl Outbox {
         }
         File::open(path)
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn arm(&self, scope: Scope, suffix: &str, bytes: &[u8]) -> io::Result<File> {
+        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
+        flock(file.as_file(), FlockOperation::NonBlockingLockExclusive)?;
+        file.write_all(bytes)?;
+        file.write_all(hmac::sign(&self.key, bytes).as_ref())?;
+        file.as_file().sync_all()?;
+        let file = file.persist_noclobber(self.dir.join(name(scope, suffix)))?;
+        File::open(&self.dir)?.sync_all()?;
+        Ok(file)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn open_arm(&self, scope: Scope, suffix: &str) -> io::Result<File> {
+        use rustix::fs::{open, Mode, OFlags};
+        self.marker(scope)?;
+        Ok(File::from(open(
+            self.dir.join(name(scope, suffix)),
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn lock_arm(file: &File, carrier: &str) -> io::Result<()> {
+        flock(file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+            let error = io::Error::from(error);
+            io::Error::new(error.kind(), format!("{carrier} writer recovery needs exclusive custody: {error}"))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_arm(&self, mut file: &File, expected: &[u8]) -> io::Result<()> {
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
+            return Err(invalid());
+        }
+        let mut record = vec![0; expected.len()];
+        let mut tag = [0; 32];
+        file.read_exact(&mut record)?;
+        file.read_exact(&mut tag)?;
+        if record != expected || file.read(&mut [0])? != 0 {
+            return Err(invalid());
+        }
+        hmac::verify(&self.key, &record, &tag).map_err(|_| invalid())
+    }
+
     pub(super) fn load(&self, scope: Scope) -> io::Result<Recall> {
         let path = self.dir.join(name(scope, "returned"));
         let meta = std::fs::symlink_metadata(&path)?;

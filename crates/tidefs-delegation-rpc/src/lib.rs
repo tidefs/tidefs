@@ -33,7 +33,7 @@ pub use holder::{
 };
 
 #[cfg(target_os = "linux")]
-pub use holder::{FuseWriterArm, StoppedFuseWaiter, StoppedFuseWriter};
+pub use holder::{FuseWriterArm, StoppedFuseWaiter, StoppedFuseWriter, UblkWriterArm, UnusedUblkWriter};
 
 pub const ALPN: &[u8] = b"tidefs-return/1";
 pub const RECORD_BYTES: usize = 108;
