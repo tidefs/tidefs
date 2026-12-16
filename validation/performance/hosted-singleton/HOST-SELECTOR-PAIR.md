@@ -1258,6 +1258,61 @@ both the mounted TideFS control and OpenZFS before considering promotion.
 | Linux test executable | `08e0e82a76c34fac2c717858c66563bc0cfc861fda1eefa8d8b96606cba0203c` |
 | Bound, retry, stale predecessor, and process-cut log | `bbeea3e3160fcad29c9395a8a531c0d5a4a168c36d94ddd5f31751aa0dbd032c` |
 
+#### Keep the serial mounted stable root as a correctness control
+
+The mounted trial replaced the flat content object for a 256 KiB file
+with a single two-row root. Each row named an exact stable birth. The
+owner reserved 134,123 Pool append units before accepting the 4 KiB edit,
+then sealed the changed chunk and its root under that claim. The ordinary
+filesystem checkpoint made the new root reachable; the trial wrote no
+second layout for that file version. A separate experimental format
+version made the previous binary refuse the Pool without changing selectors.
+
+The first benchmark smoke refused the first stable seal after a fresh
+import despite the accepted claim. Reserving three receipt generations
+through the existing Pool path before the leaf seal resolved that refusal
+in the reruns. This experiment performs serial seals and may also need
+the receipt reservation barrier. It is not a suitable foreground design.
+
+All four mounted fault and release cases verified the exact live file,
+its neighbors and EOF, and the original snapshot. A witness-only cut kept
+the predecessor. With both normal copies visible, worker loss or owner
+loss recovered the successor. A replacement import still waited for the
+worker's delegated claim. The disjoint direct read completed while the
+selector was parked; this does not qualify detached reads of the new layout.
+
+Four rotated rounds compared one edit and `fsync()` on each of 12
+preseeded files, with exact current and snapshot bytes after reopen. Both
+TideFS controls used the experimental binary with the stable writer off;
+OpenZFS used the matched 128 KiB profile above. Cells are medians of
+per-run values. Each run has 12 sync samples, so its p95 is its maximum.
+
+| Arm | `fsync` median / p95 (ms) | Through export (s) | Loop writes through export (MiB) | Flushes before / through export |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS inline | 107.33 / 474.05 | 2.444 | 2.00 | 38.5 / 43 |
+| TideFS shared WRITE enabled | 109.87 / 269.56 | 2.091 | 1.99 | 38 / 42 |
+| TideFS serial stable root | 83.00 / 350.99 | 2.047 | 2.05 | 53 / 57 |
+| OpenZFS | 12.33 / 236.07 | 1.079 | 3.42 | 14 / 22 |
+
+Guest scheduling varied substantially. The stable arm beat shared WRITE
+on the median sync in two of four pairs and lost in the other two. It
+issued 57 flushes through export in every run, versus 42–43 for shared
+WRITE. The added flushes and worse sync tail do not justify promotion.
+Next try one funded dependency seal with exact births derived by the
+Pool's append plan, before its one ordered root selection. The mounted
+trial does not qualify larger mappings, grant conversion, other readers,
+reclaim under pressure, or power loss.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture branch | `e4f7cfa221737d510c0940e5b065f39d5c85be30` |
+| Mounted CLI | `b13120dcf86b06f098aeed7a15b6c9ec231151a82df0d92c849654307fb5965f` |
+| Sixteen matched arms | `5e58f2a468ad5d972ab178a7e397baf6a95bb96418eabdcfa78f7e28dbc93617` |
+| Clean release and old reader refusal | `9a8615af7f98a1e557a18468602d3320cf9bfa2ab19f3c8e4dff9aee4bf4dd1d` |
+| Witness-only cut | `e942200839e355164bbd807149be54a7e2e76f7e50c28aac06999f1794498a9b` |
+| Worker loss with both normal copies visible | `429404a1de3726f1b77ff8267711be1d9db2deb56b2f89a9d1dfa8fa0fa187f0` |
+| Owner loss with delegated claim | `d2377d9dec85edc27f1ab76cacee3b1d3293f51211ff358a9e6cc3e373c3fa17` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

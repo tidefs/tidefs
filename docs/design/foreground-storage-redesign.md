@@ -5107,6 +5107,14 @@ correctness control, not a reason to require those barriers on the
 mounted path. That path still needs one funded dependency plan and one
 filesystem selection, with no second writable layout.
 
+The [serial mounted trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#keep-the-serial-mounted-stable-root-as-a-correctness-control)
+connected the claim and selector for a two-row stable root. It recovered
+exact bytes but issued more flushes and had a worse sync tail than the
+shared-WRITE flat control. Keep the trial off the production path. Derive
+stable birth identities as part of the one member append plan and verify
+the batch before selection. Price receipt renewal separately so a fresh
+import can fund the same operation as a warm owner.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

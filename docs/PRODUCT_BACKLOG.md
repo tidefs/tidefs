@@ -22021,10 +22021,12 @@ found the old claim can underfund a stable path. A
 [mounted debit trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#debit-the-selected-mapping-budget-in-the-mounted-pool-ledger)
 confirmed refusal and reuse in the existing Pool ledger while still
 writing the flat layout. A [funded raw seal trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-stable-mapping-tiers-under-the-selected-raw-pool-owner)
-sealed actual mapping tiers with physical credit and exact recovery. Next
-join the mounted logical claim to a funded dependency plan in the same
-checkpoint. New-format performance, bounded large-file replay, grant
-conversion, and power-loss recovery remain open.
+sealed actual mapping tiers with physical credit and exact recovery. A
+[serial mounted trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#keep-the-serial-mounted-stable-root-as-a-correctness-control)
+selected a two-row stable root and recovered exact live and snapshot
+bytes. It stays off master: the added flushes and worse sync tail do not
+justify promotion. Next test a single funded dependency seal. Bounded
+large-file replay, grant conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
