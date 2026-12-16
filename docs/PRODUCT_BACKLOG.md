@@ -63838,6 +63838,12 @@ Comparison module, log and console archive SHA-256:
 `b10a9c5250a6b98d17c9c348e1d6b610a212e050bff7f9e33b5d701bd5719ea1`,
 `d0e1a84942e707c436da5852ce8f6a323fd9800198cbacc2eccd059c54594023`.
 
+**Taken — session three, exact-copy verification of clean native block reads.**
+Try comparing each fresh complete record against a bounded admission-time
+body rather than rehashing it. Never return the retained copy as the read
+result. Test both a fitting resident set and a cap miss with the unchanged
+late-damage refusal. Own read verification only; no writable or layout work.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
