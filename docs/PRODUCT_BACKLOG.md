@@ -22102,11 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, check saturation of the private host WRITE queue.**
-Use independently mounted singleton Pool owners on disposable media.
-Check a real pre-transfer refusal, host READ progress while WRITE is
-full, delegated import custody after an owner exits, and exact cold
-recovery. This does not claim stock scheduling or allocator changes.
+**Measured — queued WRITE work retains custody after owner death.**
+The [mounted saturation and owner-exit tests](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#fill-the-shared-write-queue-with-mounted-requests)
+showed independent READ progress and exact cold recovery. The private
+writer fenced even a request that could not enter the queue. Live retry
+and aggregate slot and byte admission remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

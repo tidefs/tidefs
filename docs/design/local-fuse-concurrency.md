@@ -729,6 +729,14 @@ Ceph. This design does not qualify supercomputer-scale scheduling.
 
 ### Reserve progress in a shared lane
 
+The [mounted WRITE saturation test](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#fill-the-shared-write-queue-with-mounted-requests)
+shows why socket backlog is not enough. The prototype prepares the prefix
+before it attempts to connect; a full queue then fences the live owner.
+Reserve the exact slot and byte charge before advancing tentative owner
+state, and preserve the dirty write if admission refuses before transfer.
+Once the owner sends the descriptors, keep the charge until terminal
+collection or discard. Owner exit and client timeout do not release it.
+
 Start with two Pool reservations and a separate control reservation. Back
 their sum with actual host capacity before admitting either Pool. Within
 each reservation, admit the descriptor and worst-case resident bytes in

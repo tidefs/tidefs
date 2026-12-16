@@ -1671,6 +1671,39 @@ and warmed direct-read paths, not arbitrary reads or queue saturation.
 Opening the probe before staging the edit did not qualify in exploratory
 runs: its read returned `EBUSY` during prepare without a host transfer.
 
+#### Fill the shared WRITE queue with mounted requests
+
+On the pinned Linux guest, hold the sole host WRITE worker after it writes a
+prepared prefix for Pool A. Each other mount has a distinct Pool owner, member,
+and snapshot. Nine more file syncs wait on the common socket with unchanged
+selectors. The eleventh sync returns `EIO` without posting a request or
+changing its selectors. The advertised listen backlog is eight; nine queued
+requests is a Linux observation, not a byte limit or a portable queue size.
+
+While WRITE is full, the separate host READ service returns the exact 4 KiB
+page from a disjoint file in a queued Pool. After release, the ten admitted
+syncs succeed. Retrying the refused sync on the same live owner still returns
+`EIO`: the current path has fenced that owner. Cold imports recover the ten
+successors and the refused Pool's predecessor. All eleven snapshots match.
+
+In a separate two-Pool cut, kill the first queued owner before the worker
+accepts its request. The queued descriptors hold the exact import record
+locked. Replacement import refuses while that claim remains held. After
+release, the worker finishes the dead owner's prepared prefix but writes no
+normal selector for it. The claim becomes available and cold import returns
+the exact predecessor and snapshot. This cut also reached the original held
+sync's deadline. A timeout does not drain delegated I/O.
+
+This is evidence for the private singleton path on process exit. It does not
+qualify power-loss recovery, bounded aggregate bytes, or retry on a live owner.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime | `5c474029d763ef0d3c1037c4c95c93e02e0d73bb` |
+| Mounted fixture | `86a97114445b541435c89db9d346724cb9e1fdec` |
+| Eleven-Pool saturation | `df1cab08a4ada89838a7ac21b3f3c52faaeaacca28628930c53b3f2496c37e96` |
+| Queued owner exit | `a11f6edc491189e2c2ea4b72e4d8227cb1f6423ad3ee39677e7aa9b15f50b9e9` |
+
 #### Compare parked prepare with OpenZFS
 
 Parked prepare passed the progress tests but missed the performance gate.
