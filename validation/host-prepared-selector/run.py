@@ -107,6 +107,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if not read_only and not recovery:
             if small_map_case:
                 env['TIDEFS_EXPERIMENT_SMALL_MAP'] = '1'
+                env['TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW'] = '1'
+                env['TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL'] = '1'
             if claim_case:
                 env['TIDEFS_EXPERIMENT_MAPPING_ADMISSION'] = f'{"flat" if claim_flat else "fixed"}:{claim_ceiling}'
             if quote:
@@ -285,7 +287,10 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_SMALL_MAP ')]
             assert len(evidence) == 2 and evidence[0].startswith('TIDEFS_SMALL_MAP funded=') and evidence[1].startswith('TIDEFS_SMALL_MAP sealed leaf='), evidence
             assert evidence[1].endswith(' pair_barriers=1'), evidence
+            marker = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
+            assert len(marker) == 1 and marker[0].startswith('TIDEFS_MAPPING_RENEWAL stable window=true marker_barriers='), marker
             print('\n'.join(evidence), flush=True)
+            print(marker[0], flush=True)
         if claim_case:
             evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_ADMISSION ')]
             shape = 'flat' if claim_flat else 'fixed'
