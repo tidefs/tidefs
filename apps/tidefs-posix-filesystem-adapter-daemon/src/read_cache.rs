@@ -622,6 +622,10 @@ pub(crate) struct ReadCacheStats {
     hit_bytes: u64,
     fills: u64,
     fill_bytes: u64,
+    diagnostic_fill_ns: u64,
+    diagnostic_plan_ns: u64,
+    diagnostic_plans: u64,
+    diagnostic_victim_searches: u64,
     refused_fills: u64,
     scan_bypasses: u64,
     // Requester side of ordinary refills denied net growth. Count each
@@ -688,6 +692,10 @@ impl ReadCacheStats {
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
             fills: self.fills.saturating_add(other.fills),
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
+            diagnostic_fill_ns: self.diagnostic_fill_ns.saturating_add(other.diagnostic_fill_ns),
+            diagnostic_plan_ns: self.diagnostic_plan_ns.saturating_add(other.diagnostic_plan_ns),
+            diagnostic_plans: self.diagnostic_plans.saturating_add(other.diagnostic_plans),
+            diagnostic_victim_searches: self.diagnostic_victim_searches.saturating_add(other.diagnostic_victim_searches),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
@@ -2276,6 +2284,7 @@ impl ReadCache {
     }
 
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
+        let fill_started = std::time::Instant::now();
         let window = shape.page();
         if let Some(funding) = self.try_insert(ino, shape, data, generation) {
             self.record_fill(ino, shape, data.len(), funding);
@@ -2285,6 +2294,8 @@ impl ReadCache {
                 self.stats.window_refused_fills = self.stats.window_refused_fills.saturating_add(1);
             }
         }
+        self.stats.diagnostic_fill_ns = self.stats.diagnostic_fill_ns.saturating_add(
+            u64::try_from(fill_started.elapsed().as_nanos()).unwrap_or(u64::MAX));
     }
 
     fn record_fill(&mut self, ino: u64, shape: FillShape, len: usize, funding: FillFunding) {
@@ -2731,7 +2742,11 @@ impl ReadCache {
         if self.current_bytes > remaining && self.data.len() < limit && !self.data.contains_key(&ino) {
             self.trim_clock_head(entry_len, table_bytes.saturating_sub(old_tables));
         }
+        let started = std::time::Instant::now();
         let victims = self.refill_victim_bytes(ino, remaining);
+        self.stats.diagnostic_plan_ns = self.stats.diagnostic_plan_ns.saturating_add(
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        self.stats.diagnostic_plans = self.stats.diagnostic_plans.saturating_add(1);
         let after = self.current_bytes - victims + entry_len + table_bytes;
         let growth = after.saturating_sub(before);
         let mut funding = FillFunding::Local;
@@ -2896,7 +2911,7 @@ impl ReadCache {
         self.stats.window_trim_bytes = self.stats.window_trim_bytes.saturating_add(saved as u64);
     }
 
-    fn refill_victim_bytes(&self, ino: u64, remaining: usize) -> usize {
+    fn refill_victim_bytes(&mut self, ino: u64, remaining: usize) -> usize {
         let replaced = self.data.get(&ino);
         let mut removed = replaced.map_or(0, |entry| entry.bytes.len());
         let mut count = self.data.len() - usize::from(replaced.is_some());
@@ -2907,15 +2922,17 @@ impl ReadCache {
         if !need_victim(count, removed) {
             return removed;
         }
+        self.stats.diagnostic_victim_searches = self.stats.diagnostic_victim_searches.saturating_add(1);
         // A complete pass removes the zero-chance entries and ages the
         // rest by one. Price those passes without mutating an unfunded
         // queue. Ignore the entry being replaced on every pass.
+        let (order, data) = (&self.order, &self.data);
         let entries = (0..=MAX_CHANCES).flat_map(|chances| {
-            self.order.iter().filter_map(move |id| {
+            order.iter().filter_map(move |id| {
                 if *id == ino {
                     return None;
                 }
-                let entry = &self.data[id];
+                let entry = &data[id];
                 (entry.chances == chances).then_some(entry)
             })
         });
