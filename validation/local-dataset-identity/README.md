@@ -542,6 +542,18 @@ and the control remained intact. The fresh, unmodified control still
 retired exactly the three chunks. Neither run mounted FUSE or measured
 refill.
 
+The private queued-unlink trial at `54af8a4c5a` used the ordinary named
+filesystem write, sync, and unlink paths. The selected queue nominated the
+adjacent signed predecessor; the final manifest no longer named its three
+chunks. With the trial disabled, both original pairs and a byte-identical
+reissue stayed present. With it enabled, three cold runs retired the two
+unchanged pairs and preserved the newer receipt even though it was the
+only indexed version. Each run refused its first capture after ordinary
+maintenance changed a witness, then selected a fresh two-subject plan.
+Final reopen preserved the selected index, both roots, the historical
+descriptor, and the control. This is a bounded test of one predecessor,
+not evidence of queue completion or of reusable space.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched

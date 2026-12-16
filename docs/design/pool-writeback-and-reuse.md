@@ -1992,6 +1992,15 @@ and frontier made one such receipt pending again on cold reopen. Retiring
 that exact receipt before selecting the same removal left no pending birth.
 The same-named replacement stayed exact in both cases.
 
+A private queue trial recovered two chunks from an earlier unlink without
+treating the queue key as a birth. The selected queue nominated an older
+root in the immediately preceding semantic generation. Its signed
+manifest and descriptor bound the exact receipt generation of each
+chunk; the current signed manifest did not name the chunks. A sole
+byte-identical replacement with a newer receipt survived. Keep the queue
+and both envelopes: this bounded trial does not account for arbitrary
+predecessors, untagged writes outside the queue, or retained metadata.
+
 Keep the detached row and frontier until the worker can account for the
 graph and queue and establish that no live receipt depends on that frontier.
 Do not scan the whole member under the Pool owner to prove this. A bounded
