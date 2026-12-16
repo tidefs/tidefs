@@ -2017,6 +2017,17 @@ still present. Cold destroy found no eligible pairs. The edge proves one
 transition, not the lifetime of the debt. Keep exact birth evidence with
 outstanding work rather than infer it from the most recent predecessor.
 
+A bounded private alternative stores a certificate for each witnessed
+direct chunk in the selected queue index. The filesystem issues it only
+when a signed predecessor descriptor names the receipt generation, the
+successor drops the chunk, and the queue records its decrement. Later
+queue writes carry the certificate unchanged while the decrement remains.
+The detached worker still checks the current signed graph, queue, and
+exact payload and receipt. It does not need to walk old roots. This trial
+adds 108 bytes per certified row, plus a two-byte count, and caps the
+number of certificates at 128. It does not authorize reclaim for an
+uncertified key or let the worker drop the retained queue or root.
+
 Keep the detached row and frontier until the worker can account for the
 graph and queue and establish that no live receipt depends on that frontier.
 Do not scan the whole member under the Pool owner to prove this. A bounded

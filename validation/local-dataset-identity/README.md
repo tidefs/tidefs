@@ -592,6 +592,15 @@ immediate-destroy control still retired two original pairs and preserved
 the byte-identical newer receipt. A single edge is not sufficient coverage
 for queued debt that survives later checkpoints.
 
+At private revision `1e85ff043f`, that later checkpoint carried three
+exact chunk certificates unchanged in the selected queue index. After
+destroy and cold reopen, the worker retired the two unchanged pairs
+without reading a historical root. It preserved the third pair, which
+had been reissued with identical bytes and a newer receipt. Seven
+retirement tests and nine queue persistence tests passed with the trial
+disabled. The trial does not qualify the new index format for older
+writers or measure mounted refill.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
