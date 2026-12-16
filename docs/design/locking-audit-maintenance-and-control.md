@@ -257,6 +257,19 @@ selected volume reclaim cursor, must be charged separately if present.
 Private diagnostic manifest `loop-capacity-positive-credit/checks.sha256`:
 `2e9a42aed6bc9a53e57a4a81f454feec5ecf73519816c1b77c0e64b34331a27e`.
 
+An observation-only build of the same revision ran the existing Data
+append-credit calculation at cutover with the cold receipt cursor. In
+both slots at 17,936, 17,952 and 17,984 KiB, its result matched the raw
+credit of the cold Pool and of the returned runtime. The two 17,936 KiB
+quotes were zero; the 17,952 KiB quotes were 8,719 and 10,123 bytes; the
+17,984 KiB controls retained 40,463 and 40,343 bytes. There was no pending
+volume reclaim in these histories. This checks the marker charge at those
+append heads, not the cost of the full closure or of later open-time work.
+The diagnostic and Coq reserve arithmetic checks are separate from the
+installed archive, in `diagnostic-rebuild-cold-quote-1fe24b6b03d8537da3217c3f689750dc115f1f33`
+on the same archive volume. SHA-256 of `run-and-proof.sha256`:
+`9e33fc459e317ec28114fa2f57344ff1bd7b544f14d6d1b767abda58d92888b1`.
+
 The next implementation experiment should quote the actual successor
 closure under the existing exclusive rebuild permit. Inspect the selected
 live and retained roots, immutable metadata batches, reusable exact
