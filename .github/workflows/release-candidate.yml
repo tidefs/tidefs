@@ -69,18 +69,47 @@ jobs:
     needs: rust-smoke
     runs-on: [self-hosted, linux, x64, tidefs, nix]
     timeout-minutes: 180
+    outputs:
+      offline_artifact: ${{ steps.scratch.outputs.artifact }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Build core packages
+      - name: Build standalone userspace packages
         run: |
-          nix build -L \
-            .#packages.x86_64-linux.default \
+          nix build -L --no-link --no-update-lock-file \
             .#packages.x86_64-linux.tidefsFuseRuntime \
-            .#packages.x86_64-linux.tidefsUblkRuntime \
-            .#packages.x86_64-linux.tidefsPosixVfsKmod
+            .#packages.x86_64-linux.tidefsUblkRuntime
+
+      - name: Allocate offline bundle scratch
+        id: scratch
+        run: |
+          dir=$(mktemp -d "$RUNNER_TEMP/tidefs-offline.XXXXXXXX")
+          printf 'dir=%s\nartifact=release-candidate-offline-unsigned-%s\n' \
+            "$dir" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Build and export unsigned offline bundle
+        env:
+          BUNDLE_ROOT: ${{ steps.scratch.outputs.dir }}
+        run: bash validation/offline-transfer/prepare.sh "$BUNDLE_ROOT/bundle" "$GITHUB_SHA"
+
+      - name: Upload unsigned offline bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.scratch.outputs.artifact }}
+          path: ${{ steps.scratch.outputs.dir }}/bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Clean offline bundle scratch
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
+        env:
+          BUNDLE_ROOT: ${{ steps.scratch.outputs.dir }}
+        run: rm -rf -- "$BUNDLE_ROOT"
 
   qemu:
     name: ${{ matrix.name }}
@@ -214,6 +243,7 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           RUST_SMOKE_RESULT: ${{ needs['rust-smoke'].result }}
           NIX_RESULT: ${{ needs.nix.result }}
+          NIX_BUNDLE_ARTIFACT: ${{ needs.nix.outputs.offline_artifact }}
           QEMU_RESULT: ${{ needs.qemu.result }}
           XFSTESTS_RESULT: ${{ needs.xfstests.result }}
           RDMA_RESULT: ${{ needs.rdma.result }}
@@ -226,6 +256,7 @@ jobs:
             --arg profile "$PROFILE" \
             --arg rust_smoke_result "$RUST_SMOKE_RESULT" \
             --arg nix_result "$NIX_RESULT" \
+            --arg nix_bundle_artifact "$NIX_BUNDLE_ARTIFACT" \
             --arg qemu_result "$QEMU_RESULT" \
             --arg xfstests_result "$XFSTESTS_RESULT" \
             --arg rdma_result "$RDMA_RESULT" \
@@ -362,11 +393,17 @@ jobs:
                   profiles: ["smoke", "full"],
                   github_needs_result: $nix_result,
                   status: lane_status($nix_result; ["smoke", "full"]),
-                  artifacts: [],
-                  expected_artifact_path_patterns: [],
+                  artifacts: [
+                    artifact(
+                      (if $nix_bundle_artifact == "" then
+                         "release-candidate-offline-unsigned-" + $run_attempt
+                       else $nix_bundle_artifact end);
+                      ["manifest", "output-paths.txt", "closure.json", "transfer.nix-export.zst"]
+                    )
+                  ],
                   lane_local_manifest: lane_manifest(
                     null;
-                    "Nix release-candidate job result"
+                    "Unsigned offline candidate and Nix job result"
                   )
                 },
                 {

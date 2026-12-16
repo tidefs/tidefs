@@ -259,7 +259,10 @@ may use non-secret repository variables for scheduling gates, such as
   `evidence-manifest.json` records with explicit outcomes.
 - `Release Candidate` is a manual-only self-hosted workflow. The `smoke`
   profile runs Rust, Nix, and QEMU smoke lanes; the `full` profile also runs
-  xfstests and RDMA. Each run uploads a top-level
+  xfstests and RDMA. The Nix lane exports `default`, both native modules,
+  and their pinned kernel as `release-candidate-offline-unsigned-<attempt>`. The
+  workflow does not sign, publish, or perform a disconnected install of the
+  bundle. Each run uploads a top-level
   `release-candidate-evidence-index` JSON artifact that records the selected
   profile, source SHA, lane job results, expected lane artifact names and path
   patterns, and absent lane-local manifests without making a product-readiness
@@ -280,7 +283,9 @@ self-hosted linux x64 tidefs nix kvm fuse ublk rdma kernel xfstests
 ```
 
 The runners need Nix, KVM, FUSE, ublk, loop devices, QEMU, RDMA userspace
-tools, and enough local scratch space for Nix builds and VM disks.
+tools, and enough local scratch space for Nix builds and VM disks. The Nix
+release-candidate lane also needs Bash, Python 3 and `zstd` to export the
+offline bundle.
 Individual workflows select narrower subsets of that label set: Rust, Nix,
 Secret Policy, dependency, and actionlint lanes use the `nix` subset; QEMU and
 kernel validation lanes add `kvm`; xfstests adds `xfstests`; and RDMA adds

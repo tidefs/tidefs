@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Write canonical closure metadata from a local store, not from the producer.
 set -euo pipefail
-export LC_ALL=C NIX_REMOTE=local
+export LC_ALL=C
 nix --extra-experimental-features 'nix-command flakes' --option substituters '' \
     path-info --offline --recursive --json "$@" | python3 -c '
 import json, sys

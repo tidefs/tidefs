@@ -60,12 +60,20 @@ Always runs for both profiles. Depends on `rust-smoke`.
 |---|---|
 | Runner labels | `self-hosted, linux, x64, tidefs, nix` |
 | Timeout | 180 min |
-| Commands | `nix build -L .#packages.x86_64-linux.default` |
-|  | `nix build -L .#packages.x86_64-linux.tidefsFuseRuntime` |
-|  | `nix build -L .#packages.x86_64-linux.tidefsUblkRuntime` |
-|  | `nix build -L .#packages.x86_64-linux.tidefsPosixVfsKmod` |
-| Uploaded artifact | *none* (evidence is pass/fail by exit code) |
-| Lane-local manifest | `not_applicable` (the Nix job result itself is the evidence) |
+| Standalone builds | `tidefsFuseRuntime`, `tidefsUblkRuntime` |
+| Offline producer | `validation/offline-transfer/prepare.sh` with `GITHUB_SHA` |
+| Offline roots | `default`, `tidefsPosixVfsKmod`, `tidefsBlockKmod`, `linuxKernelStable` |
+| Uploaded artifact | `release-candidate-offline-unsigned-<attempt>` |
+| Artifact paths | `manifest`, `output-paths.txt`, `closure.json`, `transfer.nix-export.zst` |
+| Lane-local manifest | `not_applicable` (the bundle manifest describes bytes, not a lane outcome) |
+
+A successful Nix job builds the roots, verifies the Nix-store content hashes
+and exports the unsigned bundle. The artifact name includes the run attempt,
+and the index uses the producing job's artifact name when a partial rerun
+reuses that job. The workflow never holds a signing key and
+does not run the disconnected installer. The receiver still needs a detached
+signature from a trusted publisher and the independently selected full Git
+revision. See [offline transfer](../validation/offline-transfer/README.md).
 
 ### qemu
 
@@ -326,7 +334,8 @@ issues for absent lane-local manifests, and the index records
 `current_owner_issue: null` for those absent inputs.
 
 The `nix` lane has no associated lane-local manifest and is recorded as
-`not_applicable`: its job exit code is the evidence.
+`not_applicable`: its unsigned package manifest is not a lane-local
+validation result.
 
 When auditing a candidate run, treat an `absent` manifest as unreviewed scope
 that a separate claims-gate or lane-local validation workflow must cover before
@@ -420,15 +429,15 @@ workflows. Key differences:
 | Aspect | Standalone | Release Candidate |
 |---|---|---|
 | **Rust Fast** (`rust-fast.yml`) | Uploads `rust-fast-summary` (7 day retention). PR-triggered; path-filtered to skip `docs/**`. | Uploads `release-candidate-rust-summary` (14 day retention). Same crates and transport test. Manual only. |
-| **Nix Checks** (`nix-checks.yml`) | Builds `tidefsBlockKmod` in addition to the core packages. PR-triggered; path-filtered. | Does **not** build `tidefsBlockKmod`. Manual only. |
+| **Nix Checks** (`nix-checks.yml`) | Builds core packages and both native modules. PR-triggered; path-filtered. | Builds both native modules and explicitly exports the matching kernel and default package with them. Manual only; unsigned output. |
 | **QEMU Smoke** (`qemu-smoke.yml`) | 7 matrix targets including `kernel-teardown-validation`, `kernel-no-daemon-teardown-validation`, `kernel-fsync-validation`, `kernel-mmap-validation`, `fuse-vm-test`, `qemu-ublk-smoke`. | 1 target: `kmod-xfstests-smoke`. |
 | **xfstests** (`xfstests.yml`) | 3 targets (same). Manual dispatch. 7 day retention. | 3 targets (same). Manual only, as part of `full` profile. 14 day retention. |
 | **RDMA** (`rdma.yml`) | 2 targets (same). Manual dispatch. 7 day retention. | 2 targets (same). Manual only, as part of `full` profile. 14 day retention. |
 
-The RC workflow intentionally runs a narrower QEMU smoke surface than the
-standalone workflow and omits `tidefsBlockKmod` from the Nix build. These are
-profile design decisions, not oversights: the RC gate is a broad composition
-check, not a replacement for focused lane validation.
+The RC workflow runs a narrower QEMU smoke surface than the standalone
+workflow. Building and exporting the native block module is not a claim that
+the QEMU job tests it. The RC gate does not replace focused carrier or
+release acceptance tests.
 
 ---
 
@@ -437,14 +446,7 @@ check, not a replacement for focused lane validation.
 These observations are recorded as documentation follow-ups. No workflow,
 source, or behavior changes are made by this contract.
 
-1. **`docs/GITHUB_CI.md` description of RC nix job**: The prose says the RC
-   runs "Nix ... lanes" without listing the exact derivations. The actual YAML
-   builds four core packages (`default`, `tidefsFuseRuntime`, `tidefsUblkRuntime`,
-   `tidefsPosixVfsKmod`). The standalone `nix-checks.yml` also builds
-   `tidefsBlockKmod`, which the RC omits. A reader relying only on
-   `docs/GITHUB_CI.md` might assume parity between the two nix jobs.
-
-2. **QEMU smoke scope mismatch**: `docs/GITHUB_CI.md` describes the QEMU
+1. **QEMU smoke scope mismatch**: `docs/GITHUB_CI.md` describes the QEMU
    Smoke workflow as having seven targets (including kernel-teardown and
    kernel-no-daemon-teardown), but the RC only runs `kmod-xfstests-smoke`.
    The RC QEMU job artifact name (`release-candidate-qemu-${{ matrix.name }}`)
@@ -453,7 +455,7 @@ source, or behavior changes are made by this contract.
    The live release-candidate workflow matrix keeps this to one target:
    `kmod-xfstests-smoke`.
 
-3. **Artifact retention asymmetry**: All RC artifacts have 14-day retention
+2. **Artifact retention asymmetry**: All RC artifacts have 14-day retention
    while standalone lane artifacts have 7-day retention. This is intentional
    (RC runs are fewer and gating), but it means a stale RC run may have
    downloadable artifacts after the corresponding standalone lane artifacts

@@ -56,50 +56,30 @@ the empty-store or recovery tests. Use only a signing key authorized for this
 pilot. Keep the key outside the checkout and bundle.
 
 From a clean checkout of the intended revision, set `bundle_dir` to a new
-absolute path outside the checkout and `signing_key` to the key's path. Run
-this block in Bash:
+absolute path outside the checkout with an existing parent directory. Take
+`expected_revision` from the revision you intend to sign, not from an
+untrusted bundle. Set `signing_key` to the authorized key outside the checkout.
 
 ```bash
-(
-    set -euo pipefail
-    export LC_ALL=C NIX_REMOTE=local
-    umask 077
-    status=$(git status --porcelain)
-    if [ -n "$status" ]; then
-        printf 'Use a clean checkout to prepare a pilot bundle.\n' >&2
-        exit 1
-    fi
-    revision=$(git rev-parse --verify HEAD)
-    source="git+file://$PWD?shallow=1&rev=$revision"
-    mkdir -- "$bundle_dir"
-    links=$(mktemp -d)
-    trap 'rm -rf -- "$links"' EXIT
-
-    roots=()
-    : > "$bundle_dir/output-paths.txt"
-    for output in default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable; do
-        nix --extra-experimental-features 'nix-command flakes' build \
-            --no-update-lock-file --out-link "$links/$output" "$source#$output"
-        path=$(readlink -e -- "$links/$output")
-        roots+=("$path")
-        printf '%s %s\n' "$output" "$path" >> "$bundle_dir/output-paths.txt"
-    done
-
-    bash validation/offline-transfer/closure.sh "${roots[@]}" > "$bundle_dir/closure.json"
-    paths=$(nix-store --query --requisites "${roots[@]}" | sort -u)
-    mapfile -t closure <<< "$paths"
-    nix-store --export "${closure[@]}" |
-        zstd -q -T1 -3 -o "$bundle_dir/transfer.nix-export.zst"
-    bash validation/offline-transfer/manifest.sh "$bundle_dir" "$revision" > "$bundle_dir/manifest"
-    ssh-keygen -Y sign -f "$signing_key" -n tidefs-offline-v1 "$bundle_dir/manifest"
-    printf 'Pilot bundle revision: %s\n' "$revision"
-)
+bash validation/offline-transfer/prepare.sh "$bundle_dir" "$expected_revision"
+ssh-keygen -Y sign -f "$signing_key" -n tidefs-offline-v1 "$bundle_dir/manifest"
 ```
 
-Transfer the bundle directory only after the block succeeds. If it fails, do
-not use its partial output; retry with a new directory. Give the receiver the
-full revision and the signer's public key through a trusted channel independent
-of the bundle. This is pilot preparation, not official release signing.
+The manual Release Candidate workflow runs the same producer and uploads its
+four files as `release-candidate-offline-unsigned-<attempt>`. It does not have a signing
+key. If reviewing an artifact instead of building locally, independently
+identify the repository and full revision, check the selected run and its Nix
+job outcome, and check the candidate output bytes before signing. Compare the
+manifest regenerated with the independently selected revision and compare the
+package to an independently reproduced build; a matching manifest alone does
+not establish that the package was built from that revision. Sign only files
+under the signer's exclusive control after verifying them. The installer will
+reject the unsigned artifact as delivered by CI.
+
+Transfer the bundle directory only after signing succeeds. Give the receiver
+the full revision and the signer's public key through a trusted channel
+independent of the bundle. This is pilot preparation, not official release
+signing or acceptance.
 
 ## Run the empty-store recovery gate
 
