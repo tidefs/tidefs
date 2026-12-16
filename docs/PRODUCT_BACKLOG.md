@@ -36942,6 +36942,26 @@ keep the refusal and the post-selection cases distinct. The exact
 baseline evidence is in `grant-comparison/exact-baseline.sha256`
 (SHA-256 `1696bebf370274ecc3e69bce31773c576104e71afaee1499b9f26277a6e6bc48`).
 
+**Taken — session b851, grant-backed raw mirror rebuild on a tight survivor.**
+The observation-only `6bc06a9b3` build replayed two frozen survivor images.
+With both 96 MiB and 128 MiB replacements, the funded image had 10,141,428
+bytes of cold Data credit against 10,015,670 required, spent both grants,
+and passed the second cold readback. The refusing image verified all 1,708
+receipts on both replacement sizes but had only 6,755,841 bytes of cold Data
+credit, and did not publish the successor topology. The survivor limited
+both rows; 32 MiB more space on the new member did not help. This isolates
+one cutover refusal, not every failure seen after successor selection.
+
+Use the frozen refusing image to check whether the existing retaining
+inventory planner can safely grow the short survivor's append window.
+Keep the cold grant guard in force. If retaining all necessary history
+cannot fit, prove which pre-selection records can safely be retired before
+changing the planner. The QA archive `rebuilt-grant-quote-6bc06a9b3` contains
+both histories: `frozen-results/results.sha256` SHA-256
+`cc3db916a958c6a4570fc83827bd0e3dbcb27dec8bb568ed14bb5bbccab337a6` and
+`frozen-refusal/refusal.sha256` SHA-256
+`03a556d5f4cad747e8704457666bd7c3357228b19b8f79037deef0be57c423c2`.
+
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix
 cut. It refused the wrong target, resumed the same replacement and
