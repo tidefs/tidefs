@@ -2913,6 +2913,42 @@ implementation boundaries.
 | Candidate CLI | `6be32d401cb699f8b4e56cbae37a92e31291972f7943798caa1962df148c218f` |
 | Linux matrix | `550a53ad28ce0317a070214bc0d1e2b943e92f5cd83b2af12cf9b8490ae91a5b` |
 
+#### Recover when the holder never received its grant
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --stop-during-acquire kill
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI OTHER_NEW_WORK_DIR --mounted --issue-cut kill
+```
+
+The direct case holds the committed acquisition reply, stops all three
+voters, and sends `SIGKILL` before the holder can attach. After restart, a
+wrong serial must not create a return checkpoint. The original state must
+return the exact grant and replay the same receipt. The queued case holds
+the offer after ticket activation and kills the waiter before attachment.
+Both cases check the actual voter journals and unchanged members, then
+mount a successor and verify the seeded bytes. Neither treats a queued
+ticket or an absent status row as a grant.
+
+On VM 104 (Linux `7.0.0-44-generic`), the predecessor failed the direct
+case because the stopped holder had no record. The candidate returned that
+grant at index 7 and the activated grant at index 9. Seven candidate
+matrix runs passed, including no majority, normal handoff, and recovery
+of a killed mounted writer with a committed edit. The queued kill and
+recovery of an actual predecessor arm passed separately. The Rocq model
+checks acquisition ordering, no reattachment from stopped custody, and
+the exact writer-row requirement. The process cuts test the real
+implementation; they do not prove power-loss behavior.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `08c21f225d2acf6574e09feaae6ecc917b602b2634b94e25ac3c8a1a87e450e0` |
+| Direct baseline refusal | `3c7246c8ba2faf137b61e0f77982d32edc33f0b2724cbdf394b2dfc0b45c0f6a` |
+| Candidate matrix | `0e8269d0e59b9e830b31ea16cdb91dbdd34256ca557eba1cc211e0046219f7ee` |
+| Queued kill | `0aeffbe34aa4a6a9504ba2a513ac962c6a0597d3bfbd31b5e3b0fdd261adacab` |
+| Predecessor record recovery | `aa7b45499dd48cc17290c9dfe064d3fe3df67a581af01634c2290955a682e4dd` |
+
 #### Stop a moved mount with an unresolved overwrite
 
 In a private Linux mount and network namespace, run:

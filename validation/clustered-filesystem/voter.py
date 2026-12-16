@@ -210,13 +210,13 @@ def main():
                    help='lose all direct writer replies and check the reservation with a second holder')
     p.add_argument('--recover-lost-grant', action='store_true',
                    help='lose direct grant replies but allow the still-unused holder to return')
-    p.add_argument('--stop-during-acquire', choices=('return', 'unconfirmed'),
+    p.add_argument('--stop-during-acquire', choices=('return', 'unconfirmed', 'kill'),
                    help='stop a direct writer while its original grant reply is held')
     p.add_argument('--lost-ticket', action='store_true',
                    help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
                    help='stop voters immediately before interrupting the queued writer')
-    p.add_argument('--issue-cut', choices=('signal', 'timeout'),
+    p.add_argument('--issue-cut', choices=('signal', 'timeout', 'kill'),
                    help='stop a queued FUSE writer after activation but before its offer arrives')
     p.add_argument('--waiter-pipe', choices=('ready', 'full', 'timeout'),
                    help='queue with stderr piped; timeout keeps a full pipe until withdrawal')
@@ -1077,6 +1077,30 @@ def main():
                 and issued[0][1] == ticket and issued[2][2][48:] == struct.pack('<Q', ticket)
                 and issued[1][2][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
                 'the held reply did not follow release and activation of the queued ticket')
+        if args.issue_cut == 'kill':
+            waiting.kill()
+            require(waiting.wait(timeout=10) == -signal.SIGKILL and not target.is_mount(),
+                    'waiter did not die before receiving the grant')
+            hold.resume.set()
+            state = args.work / 'holder-2'
+            require(not list(state.glob('*.returned')), 'unattached waiter saved a drain')
+            recover = ['cluster', 'filesystem-recover-return', '--stopped-fuse', *holder_options(2)]
+            result = lab.run(*recover, '--grant', '2')
+            returned = re.fullmatch(rb'return confirmed: holder [a-f0-9]+ incarnation 1 grant 2 '
+                                    rb'committed at index ([0-9]+) \(voter [123]\)\n', result.stdout)
+            require(returned is not None, f'missing exact handoff receipt: {result.stdout!r}')
+            release = int(returned[1])
+            wait_for(lambda: all(boundary(s)['committed']['index'] >= release for s in SLOTS),
+                     'queued recovery release did not settle')
+            owner = bytes.fromhex('bb' * 16) + struct.pack('<QQ', 1, 2)
+            for s in SLOTS:
+                rows = history(s)
+                require(rows[:-2] == issued and rows[-1][1] == release
+                        and [p[5] for _, _, p in rows[-2:]] == [5, 6]
+                        and all(p[48:80] == owner for _, _, p in rows[-2:]),
+                        'queued recovery changed the history or returned another grant')
+            print(f'killed waiter after ticket {ticket} activated; grant 2 returned at {release}', flush=True)
+            return
         voters = SLOTS
         if args.waiter_election:
             kill(leader)
@@ -2407,19 +2431,27 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                     require(any(cmd.startswith(b'TDLG\x01\x08') and cmd[48:64] == bytes.fromhex('aa' * 16)
                                 for _, _, cmd in journal_commands(journal(slot), committed_only=True)),
                             'no committed acquisition behind the held reply')
-                    if args.stop_during_acquire == 'unconfirmed':
+                    if args.stop_during_acquire in ('unconfirmed', 'kill'):
                         stop()
-                    proc.terminate()
+                    killed = args.stop_during_acquire == 'kill'
+                    if killed:
+                        proc.kill()
+                    else:
+                        proc.terminate()
                     try:
                         status = proc.wait(timeout=3)
                     except sp.TimeoutExpired:
                         raise RuntimeError('holder kept waiting for the acquisition after SIGTERM') from None
                     report = log.read_bytes()
-                    require(b'filesystem writer acquisition interrupted; ' in report and not marker.exists()
-                            and target.is_dir(), f'wrong direct stop result: {report!r}')
+                    require(not marker.exists() and target.is_dir(), 'mount attempted before receiving the grant')
+                    if killed:
+                        require(status == -signal.SIGKILL, f'holder did not die by SIGKILL: {status}')
+                    else:
+                        require(b'filesystem writer acquisition interrupted; ' in report,
+                                f'wrong direct stop result: {report!r}')
                 finally:
                     hold.resume.set()
-                if args.stop_during_acquire == 'unconfirmed':
+                if args.stop_during_acquire in ('unconfirmed', 'kill'):
                     for i in SLOTS:
                         start('restore', i)
                     wait_for(lambda: ready(0), 'voters did not recover after the direct stop')
@@ -2428,12 +2460,31 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                 status, report = failed.returncode, failed.stderr
                 require(not dropped.empty(), 'no protected acquisition reply was lost')
             cutting.clear()
-            require(status == 1 and not target.is_mount(), 'unconfirmed writer mounted')
+            killed = args.stop_during_acquire == 'kill'
+            require(status == (-signal.SIGKILL if killed else 1) and not target.is_mount(),
+                    'unconfirmed writer mounted or produced the wrong exit')
             print(f'direct writer: {report.decode(errors="replace").strip()}', flush=True)
-            if args.recover_lost_grant or args.stop_during_acquire == 'return':
-                prefix = b'unused filesystem writer grant 1 returned at committed index '
-                require(prefix in report, 'the unused writer did not return its exact grant')
-                index = int(report.split(prefix, 1)[1].split(b';', 1)[0])
+            if args.recover_lost_grant or args.stop_during_acquire == 'return' or killed:
+                if killed:
+                    state = args.work / 'holder-1'
+                    require(not list(state.glob('*.returned')), 'unattached process saved a drain')
+                    recover = ['cluster', 'filesystem-recover-return', '--stopped-fuse', *holder_options(1)]
+                    wrong = lab.run(*recover, '--grant', '2', check=False)
+                    require(wrong.returncode != 0 and not wrong.stdout and not list(state.glob('*.returned')),
+                            f'wrong serial advanced recovery: {wrong!r}')
+                    result = lab.run(*recover, '--grant', '1', check=False)
+                    match = re.fullmatch(rb'return confirmed: holder [a-f0-9]+ incarnation 1 grant 1 '
+                                         rb'committed at index ([0-9]+) \(voter [123]\)\n', result.stdout)
+                    require(result.returncode == 0 and match is not None,
+                            f'could not recover grant without an acquisition reply: {result.stderr!r}')
+                    index = int(match[1])
+                    recovered = lab.run(*recover, '--grant', '1')
+                    require(f'committed at index {index} '.encode() in recovered.stdout,
+                            'return replay changed its receipt')
+                else:
+                    prefix = b'unused filesystem writer grant 1 returned at committed index '
+                    require(prefix in report, 'the unused writer did not return its exact grant')
+                    index = int(report.split(prefix, 1)[1].split(b';', 1)[0])
                 wait_for(lambda: all(boundary(i)['committed']['index'] >= index for i in SLOTS),
                          'the voters did not settle on the unused release')
                 for i in SLOTS:
@@ -4262,7 +4313,7 @@ sys.exit(libc.statx(int(sys.argv[1]), b'', 0x3000, 0x7ff, buf) != 0)
                             1, b'no valid checkpoint for grant 1')
                     wrong_grant = recover.copy()
                     wrong_grant[wrong_grant.index('--grant') + 1] = '2'
-                    refusal(wrong_grant, 1, b'invalid Linux FUSE writer binding')
+                    refusal(wrong_grant, 2, b'no exact committed Linux FUSE writer grant')
                     wrong_seed = recover.copy()
                     wrong_seed[wrong_seed.index('--root') + 1] = '01' * 32
                     refusal(wrong_seed, 1, b'invalid Linux FUSE writer binding')

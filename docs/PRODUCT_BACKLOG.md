@@ -60110,11 +60110,13 @@ without another edit or member rewrite; successors read exact bytes after
 all three voters restarted. If the confirmation reply is also lost, the
 successor remains fenced. This does not recover an edit after holder death.
 
-**Taken — session three, close the clustered Linux FUSE acquisition cut.**
-Persist local FUSE custody before acquisition so a stopped process can
-recover the exact quorum-reported grant even when its reply never arrived.
-Do not infer a grant from timeout or recover a live, guest, card, or native
-kernel holder. Preserve the existing recall and release receipt protocols.
+**Fixed — recover a clustered Linux FUSE grant whose reply never arrived.**
+The holder records local custody before direct acquisition or queueing.
+On [VM 104](../validation/clustered-filesystem/README.md#recover-when-the-holder-never-received-its-grant),
+the stopped-holder command returned the direct grant after voter restart
+and the queued grant after activation. Both successors mounted and read
+exact bytes. It does not withdraw a ticket that has not activated, infer
+a grant from timeout, or recover guest, card, or native kernel holders.
 
 **Fixed — recover a killed clustered Linux FUSE writer.**
 `filesystem-recover-return --stopped-fuse` uses the original holder's
@@ -60122,9 +60124,9 @@ locked recovery record and committed recall. On the [mounted VM
 fixture](../validation/clustered-filesystem/README.md#recover-a-killed-linux-fuse-writer),
 it released the exact grant and let a successor read the committed edit
 after all three voters restarted. It refused a live owner, unavailable
-quorum, or a wrong or damaged binding. No edit was replayed. A cut before
-the record becomes durable can still strand an unused grant. This does
-not recover guest, card, or native kernel attachments.
+quorum, or a wrong or damaged binding. No edit was replayed. In that
+build, death before the record became durable could still strand an unused
+grant. It did not recover guest, card, or native kernel attachments.
 
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.
