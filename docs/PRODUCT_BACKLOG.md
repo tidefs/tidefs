@@ -9454,6 +9454,14 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
+**Taken — session three, recover a stopped managed ublk writer after its enrollment expires.**
+Use a same-key, same-role recovery leaf without changing the sealed
+roster. Bind the original Linux unused or rebooted writer record to the
+exact grant and allow only recall and return; never attach, read, write,
+or treat expiry as evidence of drain. Test with an expired original leaf,
+wrong credentials, a minority, and exact successor data on Linux ublk.
+This does not claim endpoint or consensus renewal or FUSE recovery.
+
 **Fixed — recover an admitted managed ublk writer after its node reboots.**
 `volume-recover-return --rebooted-ublk` uses the original holder's
 stable admission record and a fresh exact quorum recall. A killed
