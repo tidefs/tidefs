@@ -32724,6 +32724,10 @@ and zero after unmount. Activity survived both closes and reset on
 reimport. Incomplete samples still withhold the totals. Host admission
 and governor charges remain separate.
 
+**Taken — session 1550, keep returning scan fills through the next pass.**
+Test whether a verified return after exhausting the smaller-tail
+allowance can age the old set without increasing its charge.
+
 **Protect a warm head ahead of smaller cold files.**
 The [matched mounted check](../validation/owner-cache-scan/README.md#check-the-byte-based-bypass-allowance)
 turned 448 warm return misses into hits at unchanged charge. The scan
