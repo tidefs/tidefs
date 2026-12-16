@@ -9454,6 +9454,14 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
+**Taken — session three, recover a managed ublk writer killed before device admission.**
+Use the exact original block holder and quorum grant; require durable local
+proof that the grant could not have reached device admission. Reopen after
+a committed but lost acquisition reply and verify the next writer on Linux
+ublk after all voters restart. Refuse once admission could have begun; do
+not treat a dead process as device teardown. Guest, card, native block and
+reader custody, pending ticket cancellation, and saved returns are unchanged.
+
 **Fixed — return an unused managed ublk writer grant after preflight.**
 On Linux `7.0.0-44-generic`, masking the writer's control device after a
 committed grant left that grant behind in the previous build. The installed
