@@ -37413,6 +37413,13 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
+**Taken — session b851, local guest reset and handback on the new host package.**
+After the installed host-carrier gate, run the seven local virtiofs and
+vhost-user-blk rows from the same QA-signed `d265928c6` package. Check
+that file and volume sync survive reset and fenced detach, and that held
+writes cannot complete into the next guest attachment. This does not
+cover clustered guest ownership or performance.
+
 **Ordinary named virtiofs reset.** On the same installed signed
 `tidefs/tidefs@67e854024`, the second write was held at the member after
 an acknowledged file and directory sync. QMP reset requested queue disable
