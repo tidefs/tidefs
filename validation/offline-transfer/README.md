@@ -1809,8 +1809,13 @@ triggered SIGKILL of the whole QEMU process. On cold retry the prior live
 bytes and pending replacement GUID survived, the wrong target was refused
 without changes, the same GUID completed the rebuild, and a fresh reopen
 verified the live and retained contents. These are separate from the
-raw-inventory grant cuts and the host process cuts; neither a second cut
-during repair nor a physical NVMe power cut is covered.
+raw-inventory grant cuts and the host process cuts. A separate two-cut
+run on this package repeated the first durable normal-selector cut,
+then killed the whole VM after the first selector sync inside
+`resume_missing_member_reconciled_root`. The pending GUID survived both
+cuts; a third boot completed that same replacement and a fresh reopen
+verified the live and retained contents. This run used one absence
+slot. It was not a physical NVMe power cut.
 
 | Guest artifact | SHA-256 |
 | --- | --- |
@@ -1820,3 +1825,4 @@ during repair nor a physical NVMe power cut is covered.
 | `device-lifecycle/checks.sha256` | `2cb754fade8e4a1281115df31c03d47cd9add829be172b975dbaef23f241235b` |
 | `m4-guests/checks.sha256` | `0062ec10987e1a57a12eff6af4a5ff53bdbb1e9308e980c71c670fc8eb84b9c6` |
 | `canonical-selector-vm-retry/checks.sha256` | `b59b833e060e30f847963a533ba2d8a4b3ef1024edbe730a45768bfd7921c26d` |
+| `canonical-repair-vm/checks.sha256` | `ad2584fa4e2d609b3b01d4d07dfb81366f5c7820b661f695bb09b0b5e86a7449` |
