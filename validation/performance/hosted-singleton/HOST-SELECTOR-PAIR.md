@@ -464,6 +464,43 @@ None of these cases establishes independent FUSE read progress.
 | Mounted owner loss | `a2521f80a5b1f94326fe46473f2ee6e1e32a4ac1be27d3e8e3c2fff8958dcc87` |
 | Rocq compile and kernel check | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
 
+#### The native receiver parks a file-sync reply
+
+On the opt-in raw singleton carrier, the native receiver retains the
+original `fsync()` or `fdatasync()` reply while the WRITE worker runs.
+Neither the Pool owner nor the engine lock spans the poll. The receiver
+collects the original result on socket readiness or at its deadline.
+Success still requires the filesystem commit, final file barrier, and
+adapter dirty-state settlement. The receiver defers close bookkeeping in
+a bounded queue. Unqualified foreground requests return `EBUSY`.
+
+On disposable Linux, a separate `statfs()` received `EBUSY` on the same
+mount before the WRITE worker was released. With parking disabled in the
+same binary, that request did not return during the hold. Release and
+`fdatasync()` completed and recovered exact bytes. Both worker-loss cuts
+and owner loss retained the expected root and import-authority behavior.
+The deadline returned an error without another kernel request or worker
+exit. A real FUSE interrupt returned `EINTR` before release, and retrying
+the same descriptor returned `EIO`. The failure cases verified cold
+recovery. This tests receiver progress; it does not qualify a data read,
+cross-Pool capacity, or matched OpenZFS performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `5801a096cf72903fa0e97b306d9d23b600f2f199` |
+| Mounted fixture | `c00b0d6b3f092e34302403875569ae0025aa5c90` |
+| Linux CLI | `5a0ee4f74e4032aa93e599626f4650d9ff21314df09ef4d54695848d0d79a8fa` |
+| Linux WRITE service | `92f264ffe891196c6c1fd94b8acb9e187486b39ddd2c0092cd0f33b39640d892` |
+| Same-binary synchronous control | `46250d9646f295cda770bb9f115bc4ff7060a7d617360e62c6b6319aaf32139a` |
+| Parked `fsync()` | `d1e4eaf482d06e3bb4039845a824df6143d1adc743c6e4cf3050bac0511adb5b` |
+| Parked `fdatasync()` | `88c098f85520772caa1bda569af2872d08039c93bb2b54af7e2218bcad39b2c2` |
+| Early worker loss | `7db9831022a8396a39125b46080ee08e8d895f1f5ae954364faf2586499a61ae` |
+| Late worker loss | `51ddef000cc1829b4150b3ec6405764a960374992af4531cfa8e60b307360012` |
+| Owner loss | `0d78358d135b9bfb0b2db9c1e5c02753a0200e834ce6444e390c3bf2eed8466a` |
+| Deadline | `beb2b2c75c3d8b0560bc4e02382f9119fbbbee5e4a6d4970359d2507c525c457` |
+| Kernel interrupt | `cb7afd9c3beb747215ce83b7129f80088bbba1854e51b8258ab89b7950b5d521` |
+| Rocq compile and kernel check | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
