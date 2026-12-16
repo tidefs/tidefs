@@ -36814,10 +36814,28 @@ QA-signed candidate. Require exact journals and a fresh FUSE readback; use
 only separate Linux kernels on the existing Proxmox guest, not physical
 independence or fencing evidence.
 
-**Taken — session b851, clustered native carriers on `1e5f9d063`.**
-After the userspace runs, test the exact installed kernel and its native VFS
-and block modules for lost replies, minority fences and stable handback.
-This does not claim standalone clustered ublk or physical independence.
+**Fifteen clustered native rows passed on `1e5f9d063`.** Both carriers
+used the exact QA-signed kernel and modules from an empty disconnected
+install. Native VFS checked mounted access, owner loss, minority refusal
+on a held `getdents64` cursor, and suppression of a staged rename during
+STOP. Recall drained an ordinary handle, retained custody with a live
+handle, and admitted the FUSE successor after a faulted handle closed.
+Reopened members agreed on the committed rename. Native block checked
+handoff and reverse origin, minority read and write `EIO`, holder death,
+and a lost leader reply without a second data submission. An authenticated
+recall rejected a staged read and left its destination buffer unchanged.
+
+The first block wrapper stopped before install because its evidence
+subdirectory already existed. The retry fixed only scratch setup and ran
+all seven rows. The eight VFS rows passed without a retry. The checked
+manifests under `m7-b851-offline-producer.KnyERm/m5-native` are:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `vfs/checks.sha256` | `424d1d0a70a7e59fa4daabad7443816271cfda0f0ad5b5595ce717b69b9bca10` |
+| `block-retry/checks.sha256` | `24f6f96c43dc9e4ad5780ded083793256b834d6ae78f137fd4ca4d95c51a31ab` |
+
+This does not qualify standalone clustered ublk, physical fencing or performance.
 
 **Eight clustered userspace rows passed on `1e5f9d063`.** Each carrier
 used the QA-signed bundle from an empty disconnected store. Mounted FUSE
