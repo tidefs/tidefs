@@ -49144,6 +49144,16 @@ not cover the whole prepared filesystem checkpoint. No six-copy, retained
 snapshot, native-reader, or power-cut qualification follows from this.
 Capture: `linux-runtime-placement-mounted-selected-discharge.tar.gz`.
 
+**Taken — session three, remove final-page padding in committed B-tree extent maps.**
+Try shortening the final serialized leaf to its authenticated row count on
+the shipped filesystem path. Keep fixed pages for their block-page consumers
+and the same allocator rows, digest checks, signed manifest, and recovery
+reserve. Cut over userspace and native ordinary FUSE-handoff read/write
+consumers together, without a format revision or a fallback decoder. This
+is not grouped small-map storage or another mounted retry. Measure the
+matched uncapped first fill and refill; also require exact grow/fold and
+cold reads, with damaged leaf refusal, before shipping the layout.
+
 **December 12: compact extent maps help; selecting space still runs out.**
 The raw singleton trace confirmed that truncate released all large frames
 from the first replaced file. The initial fill selected 61 live 5,055-byte

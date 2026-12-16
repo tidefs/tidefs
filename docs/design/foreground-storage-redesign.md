@@ -213,6 +213,28 @@ knowledge of placement order. Bound this work to the existing small exact
 named fallback. Measure the selected alternative and the refusal at both
 layouts separately from file progress and ordinary write latency.
 
+#### Store the populated bytes of the final extent-map leaf
+
+The immutable B-tree stream sizes its last leaf as if it were an
+addressable block page. A typical 32-row file map occupies 5,055 bytes
+including tracking; the last 1,194 bytes of its leaf are zeros. The
+outer Pool receipt and manifest already bind the exact immutable object.
+Keep the checked leaf header, rows and BLAKE3 digest. Full intermediate
+leaves keep the fixed stride. Derive the final leaf length from its row
+count and reject trailing bytes, short rows, bad digests or empty
+intermediate leaves; never infer a format after failed validation.
+Fixed-page readers keep their own format. Do not change the in-memory
+allocator, manifest accounting or selector. Native editing must emit the
+same bytes as userspace for the same rows.
+
+Compare current durable `cp` and repeated FUSE/ublk copies against the
+cutover on fresh Linux members. Check sparse/retained reads, a native
+mutation across the inline/B-tree and final-leaf boundaries, and a cold
+userspace open of the native successor. Reject the slice if it costs
+capacity or durability, or does not yield useful mounted capacity or
+write savings. Removing padding cannot by itself fund an arbitrary
+future commit or establish OpenZFS throughput.
+
 #### Repack the selected placement tree during an existing truncate turn
 
 A whole-sector census of the private mapped singleton on VM 104 verified
