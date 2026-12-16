@@ -90,3 +90,14 @@ Definition offline_check (newest_first : list bool) : bool :=
 Theorem offline_never_passes_a_damaged_head older :
   offline_check (false :: older) = false.
 Proof. reflexivity. Qed.
+
+(* Receive has already validated the selected edge bodies. Its destination
+   may rebind the outer key and signature but cannot recreate the row groups
+   from the flattened in-memory maps without losing selected page identity. *)
+Definition page := list (inode * row).
+Definition rebind (destination : page -> nat) (selected : list page) :=
+  map (fun p => (destination p, p)) selected.
+
+Theorem receive_retains_exact_selected_pages destination selected :
+  map snd (rebind destination selected) = selected.
+Proof. induction selected; simpl; congruence. Qed.

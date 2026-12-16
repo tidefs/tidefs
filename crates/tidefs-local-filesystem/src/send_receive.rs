@@ -1048,6 +1048,10 @@ pub(crate) fn prepare_changed_record_root(
         source_root: root.source_root.clone(),
         state,
         records,
+        extent_edges: manifest.entries.iter()
+            .filter(|entry| entry.role == TransactionManifestObjectRole::TransactionExtentMap)
+            .map(|entry| entry.object_key)
+            .collect(),
     })
 }
 
@@ -1881,10 +1885,19 @@ fn publish_received_roots(
         let identity = RootIdentity::from_summary(&incoming.source_root);
         let mut state = incoming.state;
         rewrite_snapshot_roots_for_import(&mut state, &imported, identity == current)?;
+        let extent_records = incoming.extent_edges.iter().map(|&key| {
+            let record = incoming.records.get(&key)
+                .filter(|record| record.role == ChangedRecordObjectRole::TransactionExtentMap)
+                .ok_or(FileSystemError::CorruptState {
+                    reason: "validated receive extent edge is missing its record",
+                })?;
+            Ok((key, record.payload.as_slice()))
+        }).collect::<Result<Vec<_>>>()?;
         let unsigned = persist_received_transaction_objects(
             runtime.pool_mut(),
             &state,
             &incoming.source_root,
+            &extent_records,
         )?;
         let signed = sign_root_commit(&unsigned, auth)?;
         // Resolve every staged graph through the same receipt and root checks

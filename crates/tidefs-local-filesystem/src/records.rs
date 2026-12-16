@@ -238,4 +238,5 @@ pub(crate) struct PreparedChangedRecordRoot {
     pub(crate) source_root: CommittedRootSummary,
     pub(crate) state: FileSystemState,
     pub(crate) records: BTreeMap<ObjectKey, ChangedObjectRecord>,
+    pub(crate) extent_edges: Vec<ObjectKey>,
 }
