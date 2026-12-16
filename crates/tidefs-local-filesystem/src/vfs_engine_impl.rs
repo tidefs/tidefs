@@ -389,17 +389,21 @@ impl VfsLocalFileSystem {
     /// This is the preferred entry point for FUSE GETATTR dispatch when
     /// the caller already has an inode number.
     pub fn getattr_by_ino(&self, ino: u64) -> std::result::Result<InodeAttr, Errno> {
+        let ordinary = |fs: crate::SharedPoolOwnerGuard<'_>| {
+            let probe = self.inode_refill_probe(InodeRefillProbe::Stat);
+            let attr = fuse_getattr::engine_getattr_for(&fs, ino, probe).map_err(|error| error.to_errno())?;
+            Ok(fs.with_allocated_blocks(attr))
+        };
         if self.read_only && self.dataset_root_path.is_none() {
-            if let Some(view) = self.fs.active_missing_member_reads() {
-                if let Some(Some(attr)) = view.raw.try_project(|| view.attr(InodeId(ino))) {
-                    return Ok(attr);
-                }
-            }
+            // Linux can submit GETATTR before LOOKUP/READ. Parking this
+            // request on the owner would block the whole FUSE dispatch lane.
+            let result = self.fs.read_through_missing_member_turn(
+                |view| Ok(view.raw.try_project(|| view.attr(InodeId(ino))).flatten()),
+                ordinary,
+            )?;
+            if let Some(attr) = result { return Ok(attr); }
         }
-        let fs = self.fs.borrow();
-        let probe = self.inode_refill_probe(InodeRefillProbe::Stat);
-        let attr = fuse_getattr::engine_getattr_for(&fs, ino, probe).map_err(|error| error.to_errno())?;
-        Ok(fs.with_allocated_blocks(attr))
+        ordinary(self.fs.borrow())
     }
 
     /// Direct inode-ID-based attribute mutation (bypasses path resolution).
@@ -4838,6 +4842,20 @@ impl SharedPoolDatasetOwner {
             // The retained descriptor and bounded payload are the only media
             // authority outside the mounted owner.
             let mut candidate = candidate.open()?;
+            // Publish before private copying, and let readers that missed
+            // admission take the owner before the final joined write turn.
+            let reading = {
+                let fs = self.borrow();
+                self.missing_member_receipt_view(&fs, &root_authority.mounted_root, &candidate)?
+                    .map(|view| {
+                        self.missing_member_wake.set_scope(Some(self.dataset));
+                        *self.missing_member_reads.write().unwrap() = Some(Arc::clone(&view));
+                        self.missing_member_wake.signal();
+                        WithdrawMissingMemberReads {
+                            slot: &self.missing_member_reads, wake: &self.missing_member_wake, predecessor: view,
+                        }
+                    })
+            };
             if candidate.can_prepare_payloads() {
                 let mut cursor = None;
                 loop {
@@ -4855,11 +4873,9 @@ impl SharedPoolDatasetOwner {
                 }
             }
             let mut fs = self.borrow_mut();
-            let readers = self.missing_member_receipt_view(&fs, &root_authority.mounted_root, &candidate)?;
-            let reading = readers.map(|view| {
-                *self.missing_member_reads.write().unwrap() = Some(Arc::clone(&view));
-                WithdrawMissingMemberReads { slot: &self.missing_member_reads, predecessor: view }
-            });
+            if let Some(admitted) = &reading {
+                admitted.verify_before_join(&fs)?;
+            }
             fs.complete_mounted_missing_member_rebuild(missing_device_guid, root_authority, reading.as_ref(), |pool| {
                 match reading.as_ref() {
                     Some(admitted) => pool.join_missing_member_copy_with_reads(candidate, &admitted.predecessor.raw),
@@ -5171,6 +5187,7 @@ impl MountedMissingMemberReads {
 
 struct WithdrawMissingMemberReads<'a> {
     slot: &'a std::sync::RwLock<Option<Arc<MountedMissingMemberReads>>>,
+    wake: &'a crate::MissingMemberReadWake,
     predecessor: Arc<MountedMissingMemberReads>,
 }
 
@@ -5179,6 +5196,32 @@ impl WithdrawMissingMemberReads<'_> {
         // Never hold the front-end slot lock while draining a read.
         let old = self.slot.write().unwrap().take();
         if let Some(old) = old { old.raw.close(); }
+        self.wake.signal();
+    }
+
+    fn verify_before_join(&self, fs: &PoolDatasetOwner) -> crate::Result<()> {
+        let check = (|| {
+            fs.ensure_mounted_fence("rejoin missing-member read view")?;
+            let view = &self.predecessor;
+            let ns = &view.namespace;
+            let dataset = DatasetId::from_bytes(view.dataset);
+            let selected = fs.store.verify_missing_member_dataset_root(dataset)?;
+            if fs.mounted_mutation_quiescence_failure().is_some()
+                || !fs.store.pool().is_read_only()
+                || !Arc::ptr_eq(&ns.inodes, &fs.state.inodes)
+                || !Arc::ptr_eq(&ns.directories, &fs.state.directories)
+                || !Arc::ptr_eq(&ns.allocator, &fs.filesystem.extent_allocator)
+                || selected.is_none_or(|reference| reference.digest != view.root)
+            {
+                return Err(FileSystemError::CorruptState {
+                    reason: "mounted predecessor changed before mirror rebuild join",
+                });
+            }
+            fs.store.pool().verify_live_canonical_receipt_selectors()?;
+            Ok(())
+        })();
+        if check.is_err() { self.withdraw(); }
+        check
     }
 
     fn rearm_selected(&self, fs: &mut PoolDatasetOwner) -> crate::Result<()> {
@@ -5218,12 +5261,16 @@ impl WithdrawMissingMemberReads<'_> {
             dataset, root, raw, namespace,
             close_locks: Arc::clone(&fs.filesystem.lock_tracker), mount_id: fs.filesystem.dataset_mount_id,
         }));
+        self.wake.signal();
         Ok(())
     }
 }
 
 impl Drop for WithdrawMissingMemberReads<'_> {
-    fn drop(&mut self) { self.withdraw(); }
+    fn drop(&mut self) {
+        self.withdraw();
+        self.wake.set_scope(None);
+    }
 }
 
 struct DeviceLifecycleRootAuthority {
@@ -5280,7 +5327,7 @@ impl SharedPoolDatasetOwner {
         })))
     }
 
-    fn active_missing_member_reads(&self) -> Option<Arc<MountedMissingMemberReads>> {
+    pub(super) fn active_missing_member_reads(&self) -> Option<Arc<MountedMissingMemberReads>> {
         let view = self.missing_member_reads.try_read().ok()?;
         view.as_ref().filter(|view| view.dataset == self.dataset).cloned()
     }
@@ -7474,12 +7521,23 @@ impl VfsLocalFileSystem {
         }
         let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
         if self.read_only && self.dataset_root_path.is_none() {
-            if let Some(view) = self.fs.active_missing_member_reads() {
-                if let Some((data, file_size)) = view.read_file(fh.inode_id, offset, size as usize)
-                    .map_err(|error| map_errno(&error))? {
-                    return Ok((data, (!direct).then_some(file_size)));
-                }
-            }
+            let result = self.fs.read_through_missing_member_turn(
+                |view| view.read_file(fh.inode_id, offset, size as usize)
+                    .map(|r| r.map(|(data, file_size)| (data, (!direct).then_some(file_size))))
+                    .map_err(|error| map_errno(&error)),
+                |owner| {
+                    let result = if direct || !self.retain_buffered_manifest {
+                        owner.read_file_range_by_inode_with_size(fh.inode_id, offset, size as usize)
+                    } else {
+                        owner.read_buffered_with_retained_manifest(
+                            &self.fs.read_cache_budget, fh.inode_id, offset, size as usize,
+                        )
+                    };
+                    result.map(|(data, file_size)| (data, (!direct).then_some(file_size)))
+                        .map_err(|error| map_errno(&error))
+                },
+            )?;
+            if let Some(result) = result { return Ok(result); }
         }
         if direct && self.timestamp_policy == TimestampPolicy::Noatime {
             if let Some(bytes) = self.fs.read_open_range(
@@ -8532,7 +8590,7 @@ impl VfsEngine for VfsLocalFileSystem {
         // The singleton fixed-read probe borrows the writer when its host
         // worker is configured. Do not wait there ahead of the admitted
         // predecessor route in read_impl (the ordinary FUSE fallback).
-        if self.read_only && self.fs.active_missing_member_reads().is_some() {
+        if self.read_only && self.fs.missing_member_wake.version(self.fs.dataset).is_some() {
             return Err(FixedReadRefusal::Unavailable);
         }
         if self.timestamp_policy != TimestampPolicy::Noatime

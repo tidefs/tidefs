@@ -367,7 +367,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Condvar, Mutex, MutexGuard, RwLock};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -2958,11 +2958,44 @@ struct PublishedDatasetSpace {
     space: Vec<(DatasetId, (u64, u64))>,
 }
 
-struct WakeAfterUnlock<'a>(&'a MountedReadWake);
+/// Notification only; membership in a rebuild scope confers no read authority.
+#[derive(Default)]
+struct MissingMemberReadWake {
+    active: AtomicBool,
+    turn: Mutex<(Option<[u8; 16]>, u64)>,
+    changed: Condvar,
+}
+
+impl MissingMemberReadWake {
+    fn set_scope(&self, dataset: Option<[u8; 16]>) {
+        let mut turn = self.turn.lock().unwrap();
+        turn.0 = dataset;
+        turn.1 = turn.1.wrapping_add(1);
+        self.active.store(dataset.is_some(), Ordering::Release);
+        self.changed.notify_all();
+    }
+
+    fn signal(&self) {
+        if self.active.load(Ordering::Acquire) {
+            let mut turn = self.turn.lock().unwrap();
+            turn.1 = turn.1.wrapping_add(1);
+            self.changed.notify_all();
+        }
+    }
+
+    fn version(&self, dataset: [u8; 16]) -> Option<u64> {
+        if !self.active.load(Ordering::Acquire) { return None; }
+        let turn = self.turn.lock().unwrap();
+        (turn.0 == Some(dataset)).then_some(turn.1)
+    }
+}
+
+struct WakeAfterUnlock<'a>(&'a MountedReadWake, &'a MissingMemberReadWake);
 
 impl Drop for WakeAfterUnlock<'_> {
     fn drop(&mut self) {
         self.0.owner_released();
+        self.1.signal();
     }
 }
 
@@ -3430,6 +3463,7 @@ pub struct SharedPoolDatasetOwner {
     read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     missing_member_reads: Arc<RwLock<Option<Arc<vfs_engine_impl::MountedMissingMemberReads>>>>,
+    missing_member_wake: Arc<MissingMemberReadWake>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -3481,6 +3515,7 @@ impl SharedPoolDatasetOwner {
             worker_budget: owner.worker_budget.clone(),
             published_dataset_space,
             missing_member_reads: Arc::default(),
+            missing_member_wake: Arc::default(),
             read_wake: owner.store.mounted_read_wake(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
@@ -3518,7 +3553,7 @@ impl SharedPoolDatasetOwner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
-        PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake), published: &self.published_dataset_space, changed: false }
+        PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake, &self.missing_member_wake), published: &self.published_dataset_space, changed: false }
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -4668,8 +4703,37 @@ impl SharedPoolDatasetOwner {
             std::sync::TryLockError::Poisoned(_) => Errno::EIO,
         })?;
         owner.select_attached_filesystem(self.dataset);
-        let owner = PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake), published: &self.published_dataset_space, changed: false };
+        let owner = PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake, &self.missing_member_wake), published: &self.published_dataset_space, changed: false };
         Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
+    }
+
+    /// During a scoped rebuild a missed view is not a request to wait for
+    /// the entire writer turn. Retry on re-arm or use the ordinary owner.
+    fn read_through_missing_member_turn<T>(
+        &self, mut project: impl FnMut(&vfs_engine_impl::MountedMissingMemberReads)
+            -> std::result::Result<Option<T>, tidefs_types_vfs_core::Errno>,
+        ordinary: impl FnOnce(SharedPoolOwnerGuard<'_>) -> std::result::Result<T, tidefs_types_vfs_core::Errno>,
+    ) -> std::result::Result<Option<T>, tidefs_types_vfs_core::Errno> {
+        use tidefs_types_vfs_core::Errno;
+        let wake = &self.missing_member_wake;
+        let mut scoped = false;
+        loop {
+            let Some(version) = wake.version(self.dataset) else {
+                return if scoped { ordinary(self.borrow()).map(Some) } else { Ok(None) };
+            };
+            scoped = true;
+            if let Some(view) = self.active_missing_member_reads() {
+                if let Some(result) = project(&view)? { return Ok(Some(result)); }
+            }
+            let turn = wake.turn.lock().unwrap();
+            if turn.1 != version { continue; }
+            match self.try_borrow_checked() {
+                Ok(owner) => { drop(turn); return ordinary(owner).map(Some); }
+                Err(Errno::EBUSY) => (),
+                Err(error) => return Err(error),
+            }
+            drop(wake.changed.wait_while(turn, |turn| turn.1 == version).unwrap());
+        }
     }
 
     pub fn borrow_mut(&self) -> SharedPoolOwnerGuard<'_> {
@@ -4718,6 +4782,7 @@ impl SharedPoolDatasetOwner {
             read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
             missing_member_reads: Arc::clone(&self.missing_member_reads),
+            missing_member_wake: Arc::clone(&self.missing_member_wake),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),

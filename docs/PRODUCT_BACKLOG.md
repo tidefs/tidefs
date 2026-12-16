@@ -37039,9 +37039,11 @@ on both sides of that selector barrier with either member missing. See
 [the matched holds and selector cuts](../validation/missing-mirror-rebuild/README.md#root-preparation-and-fallback-selector-cuts).
 The [offline install and matched FUSE runs](../validation/offline-transfer/README.md#offline-verified-d485cb1ea)
 confirm the holds, cuts and raw capacity sweep, but paced reads regress.
-Fix the read that queues behind the owner just before the view is armed,
-and avoid reloading the entire namespace for each unchanged fallback
-rotation. Keep selector exclusion; add cuts during repair itself. Raw
+Read and GETATTR now retry admission after a selector change instead of
+waiting for rebuild completion. The matched FUSE test verifies both the
+pre-opened read and the fresh open across two holds. Rerun the exact
+installed package; repeated fallback namespace loads and repair cuts
+still need work. Raw
 media still uses the serialized path for recovery reads. Namespace writes stay refused until writable
 reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`

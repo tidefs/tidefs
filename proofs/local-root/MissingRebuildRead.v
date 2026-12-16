@@ -657,3 +657,30 @@ Print Assumptions completed_retry_keeps_mounted_authority.
 Print Assumptions unrelated_choice_never_authorizes_repair.
 Print Assumptions repeat_after_candidate_repair.
 End ColdFallbackRetry.
+
+(* An admitted handoff forms the view in an earlier owner turn. Opening
+   private media is not permission to change what the reader may return. *)
+Module EarlyReadHandoff.
+Inductive Turn := Constructing | PrivateCopy (exact : nat) | Joining (exact : nat) | Closed.
+Definition admitted t := match t with
+  | PrivateCopy exact | Joining exact => Some exact
+  | _ => None
+  end.
+Definition begin_join t observed := match t with
+  | PrivateCopy exact => if Nat.eqb observed exact then Joining exact else Closed
+  | _ => Closed
+  end.
+Definition fail (_ : Turn) := Closed.
+
+Theorem joining_can_only_inherit_prior_view t observed exact :
+  admitted (begin_join t observed) = Some exact -> admitted t = Some exact.
+Proof. destruct t as [|before|prior|]; simpl; try discriminate. destruct (Nat.eqb observed before); simpl; congruence. Qed.
+Theorem matching_private_copy_stays_admitted exact :
+  admitted (begin_join (PrivateCopy exact) exact) = Some exact.
+Proof. simpl; now rewrite Nat.eqb_refl. Qed.
+Theorem copy_refusal_retires_view t : admitted (fail t) = None.
+Proof. reflexivity. Qed.
+Print Assumptions joining_can_only_inherit_prior_view.
+Print Assumptions matching_private_copy_stays_admitted.
+Print Assumptions copy_refusal_retires_view.
+End EarlyReadHandoff.

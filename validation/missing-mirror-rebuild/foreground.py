@@ -26,7 +26,7 @@ p.add_argument('--hold-scan', action='store_true', help="hold the complete blank
 p.add_argument('--swap-candidate', action='store_true', help="substitute a different file while its candidate scan is held")
 p.add_argument('--private-copy-refusal', choices=('swap', 'sync-error'),
                help='refuse and resume a held private payload copy')
-p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root', 'selector'),
+p.add_argument('--hold-authority', choices=('receipts', 'live-root', 'fallback-root', 'selector', 'selector-rearm'),
                help='hold a verified survivor fsync by its owner stack (requires ELF symbols)')
 p.add_argument('--direct-reads', action='store_true', help='bypass the FUSE page and payload caches')
 p.add_argument('--near-full', action='store_true',
@@ -63,23 +63,28 @@ if not __debug__:
 cli = a.cli.resolve(strict=True)
 a.scratch = a.scratch.resolve(strict=True)
 assert a.log.is_dir() and not any(a.log.glob('*.ctl.log')), 'need a fresh evidence directory'
-phase_ranges = None
+phase_ranges = next_ranges = None
 if a.hold_authority:
     functions = {
         'receipts': ('Pool::copy_missing_replica', 'Pool::write_placement_receipt_with_durability'),
         'live-root': ('PoolDatasetOwner>::reconcile_relocated_content_receipts',),
         'fallback-root': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
         'selector': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
+        'selector-rearm': ('PoolDatasetOwner::republish_filesystem_root_for_device_reconciliation',),
     }[a.hold_authority]
     symbols = sp.check_output(['nm', '-S', '-C', '--defined-only', cli], text=True, timeout=30)
-    ranges = []
-    for func in functions:
-        hits = [line.split(maxsplit=3) for line in symbols.splitlines() if line.endswith(func)]
-        if len(hits) != 1 or len(hits[0]) != 4 or int(hits[0][1], 16) == 0:
-            p.error(f'{func}: exact ELF symbol required; use an unstripped development build')
-        start, length = (int(value, 16) for value in hits[0][:2])
-        ranges.append(f'{start:x}:{start+length:x}')
-    phase_ranges = ','.join(ranges if len(ranges) == 2 else ranges + ['0:0'])
+    def symbol_ranges(names):
+        ranges = []
+        for func in names:
+            hits = [line.split(maxsplit=3) for line in symbols.splitlines() if line.endswith(func)]
+            if len(hits) != 1 or len(hits[0]) != 4 or int(hits[0][1], 16) == 0:
+                p.error(f'{func}: exact ELF symbol required')
+            start, length = (int(value, 16) for value in hits[0][:2])
+            ranges.append(f'{start:x}:{start+length:x}')
+        return ','.join(ranges if len(ranges) == 2 else ranges + ['0:0'])
+    phase_ranges = symbol_ranges(functions)
+    if a.hold_authority == 'selector-rearm':
+        next_ranges = symbol_ranges((*functions, 'Pool::finish_canonical_root_dependencies'))
 if a.hold:
     shim = (a.log / 'hold.so').resolve()
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
@@ -123,6 +128,9 @@ def measure(idx, loaded):
         rebuild = None
         retrying = False
         gate = row / 'release.fifo'
+        next_gate = row / 'next.fifo'
+        if next_ranges:
+            os.mkfifo(next_gate, 0o600)
         if a.hold:
             os.mkfifo(gate, 0o600)
         stop = threading.Event()
@@ -158,8 +166,11 @@ def measure(idx, loaded):
                         env.update(TIDEFS_TEST_HOLD_PHASE_SURVIVOR=str(survivor),
                                    TIDEFS_TEST_HOLD_PHASE_BINARY=str(cli),
                                    TIDEFS_TEST_HOLD_PHASE_RANGES=phase_ranges)
-                    if a.hold_authority == 'selector':
+                    if a.hold_authority in ('selector', 'selector-rearm'):
                         env['TIDEFS_TEST_HOLD_SELECTOR'] = '1'
+                    if next_ranges:
+                        env.update(TIDEFS_TEST_HOLD_NEXT_FIFO=str(next_gate),
+                                   TIDEFS_TEST_HOLD_NEXT_RANGES=next_ranges)
                     if a.hold_scan:
                         env['TIDEFS_TEST_HOLD_SCAN'] = '1'
                     if a.private_copy_refusal == 'sync-error':
@@ -341,7 +352,7 @@ def measure(idx, loaded):
                 before = [media_digest(survivor), media_digest(replacement)]
                 displaced = row / 'displaced'
             begin = now()
-            hold_begin = hold_released = None
+            hold_begin = hold_released = next_begin = next_released = None
             rebuild = sp.Popen(request, env=ENV, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
             if a.hold:
                 # Nonblocking FIFO open succeeds only after the actual candidate caller
@@ -378,6 +389,23 @@ def measure(idx, loaded):
                                 f.truncate(MEMBER_BYTES)
                     finally:
                         hold_released = now()
+                        assert release_file.write(b'R') == 1
+            if next_ranges:
+                deadline = time.monotonic() + 8
+                while True:
+                    assert rebuild.poll() is None and owner.poll() is None
+                    try:
+                        release_fd = os.open(next_gate, os.O_WRONLY | os.O_NONBLOCK)
+                        break
+                    except OSError as e:
+                        assert e.errno == errno.ENXIO and time.monotonic() < deadline, e
+                        time.sleep(.002)
+                with os.fdopen(release_fd, 'wb', buffering=0) as release_file:
+                    next_begin = now()
+                    try:
+                        time.sleep(.25)
+                    finally:
+                        next_released = now()
                         assert release_file.write(b'R') == 1
             stdout, stderr = rebuild.communicate(timeout=120)
             rebuilt = now()
@@ -519,6 +547,7 @@ def measure(idx, loaded):
                          object_receipts=outcome['verified_receipt_count'], reads=reads,
                          hold_begin_ns=hold_begin, hold_release_ns=hold_released,
                          held_authority_phase=a.hold_authority,
+                         next_hold_begin_ns=next_begin, next_hold_release_ns=next_released,
                          fresh_enter_ns=fresh_read[0][0] if fresh_read else None,
                          fresh_read_ns=fresh_read[0][1] if fresh_read else None,
                          direct_reads=a.direct_reads,
@@ -535,9 +564,19 @@ def measure(idx, loaded):
                                        <= fresh_read[0][1] < hold_released)
                 print('exact_reads_completed_while_held=', completed,
                       'fresh_open_and_read_completed_while_held=', fresh_completed, flush=True)
-                if a.hold_authority == 'selector':
+                if a.hold_authority in ('selector', 'selector-rearm'):
                     assert not completed and not fresh_completed, (completed, fresh_completed)
                     assert fresh_read and any(t >= hold_released for _, _, t in reads)
+                    if next_ranges:
+                        completed_before_next_release = sum(
+                            hold_begin <= start < hold_released <= end < next_released
+                            for _, start, end in reads)
+                        print('selector_entries_completed_before_next_release=',
+                              completed_before_next_release, flush=True)
+                        assert completed_before_next_release, (
+                            'no read entered at the selector and completed before the next hold released')
+                        assert hold_begin <= fresh_read[0][0] < hold_released <= fresh_read[0][1] < next_released, (
+                            'the lookup/open/read did not cross the selector before the next hold released')
                 elif a.require_progress:
                     assert completed and fresh_completed, (
                         f'held read progress: pre-opened={completed}, fresh={fresh_completed}')

@@ -373,3 +373,36 @@ not the kernel or physical drives.
 | Blank-candidate cut | `5f8dfb80421d6b8817c6ad57999b5821464a28db2f5dc5c58fb4a77d6bc37848` |
 | Receipt-prefix cut | `8c4f69555345b468e791143d2df9bd126332d0638a8e1b22bd28affbbae5026d` |
 | Rocq log | `b53f5e9a5fae4875584d1a750dd926c27fd1a79d64d5bff209c400018fc0676e` |
+
+
+### Reader handoff across fallback selection
+
+`--hold-authority selector-rearm --direct-reads` parks the writer at the
+fallback selector witness, starts a pre-opened direct read and a fresh
+lookup/open/read, then holds the next fallback dependency barrier. Neither
+reader may complete until selector release; both must return checked bytes
+before the second hold is released, while the rebuild still owns the Pool.
+The baseline failed this boundary. In the revised engine, the early view
+and versioned wake let a read or GETATTR retry against freshly authenticated
+authority without holding a pin while asleep. FUSE can dispatch GETATTR
+before the pending READ, so updating only the data path fails this test.
+
+The unoptimized integrated build on base `11609473a` passed the two holds
+and all nine paced/held/refusal rows. Longest loaded reads were 745–750 ms
+on the previous development build and 53–181 ms on the revised one;
+first new durable writes were about 1751–1754 ms and 1804 ms respectively.
+These are development comparisons, not latency parity or release evidence.
+The same code also passed 22 raw and file-backed near-full rows and all
+four owner cuts around the fallback selector, with either slot missing.
+The hold does not qualify machine or device power loss. Full-namespace
+reauthentication during fallback re-arm and queued unsupported operations
+remain outside this focused fix; raw recovery reads still serialize.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Integrated development build `build.sha256` | `e8fcb5480576579214cf97bcbd5ca56217912f1dc802a2a571813ac67fb63c81` |
+| `handoff4-crossing-both/checks.sha256` | `a6ebdacaaa8296198614f0d7af8ad42bbb424a18a4deb79556f03121ba174aaa` |
+| `handoff4-foreground/checks.sha256` | `2767c6c84ff9600e548bd31ff9b5416117617a32ccff67d6923378669ecc43eb` |
+| `handoff3-floor/checks.sha256` | `142432ee6b6a82d384f197c5f0865dfc30d03e19e99c9fe51b8d41d663219e0c` |
+| `handoff3-selector-fix8/checks.sha256` | `650a5122e2676f332180a78c487277e26207741b16e5fa6f43e5230bd6a59c9a` |
+| `handoff3-selector-second8/checks.sha256` | `e69e68584a8993547e4d012e76eb14e4a40defb614b1ced827bb046470d0f6d9` |

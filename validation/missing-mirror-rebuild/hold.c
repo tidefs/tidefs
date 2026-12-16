@@ -35,8 +35,8 @@ static int is_member(int fd, const char *path) {
 
 /* Trace only the two members, using ranges resolved from the exact debug
    binary. A sync count does not identify a publication phase. */
-static int phase_matches(void) {
-    const char *wire = getenv("TIDEFS_TEST_HOLD_PHASE_RANGES");
+static int phase_matches(const char *variable) {
+    const char *wire = getenv(variable);
     const char *binary = getenv("TIDEFS_TEST_HOLD_PHASE_BINARY");
     if (!wire || !binary) return 0;
     unsigned long long low[2], high[2];
@@ -55,6 +55,8 @@ static int phase_matches(void) {
     return matched == 3;
 }
 
+static _Atomic unsigned int selector_released;
+
 /* Stop just the exact fallback-root publication caller before the
    witness write. The ordinary dependency-fsync hold is disabled here. */
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
@@ -66,9 +68,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
     if (getenv("TIDEFS_TEST_HOLD_SELECTOR") && count == 216 && offset == 290816
         && path && survivor && gate && (is_member(fd, path) || is_member(fd, survivor))
-        && !atomic_load(&held) && phase_matches() && !atomic_exchange(&held, 1)) {
+        && !atomic_load(&held) && phase_matches("TIDEFS_TEST_HOLD_PHASE_RANGES") && !atomic_exchange(&held, 1)) {
         dprintf(STDERR_FILENO, "held before fallback receipt selector witness\n");
         hold_caller(gate);
+        atomic_store(&selector_released, 1);
     }
     return real_write(fd, buf, count, offset);
 }
@@ -78,13 +81,25 @@ int fsync(int fd) {
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real_sync) _exit(191);
     int result = real_sync(fd);
-    if (result || getenv("TIDEFS_TEST_HOLD_SELECTOR")) return result;
+    if (result) return result;
     const char *path = getenv("TIDEFS_TEST_HOLD_CANDIDATE");
     const char *gate = getenv("TIDEFS_TEST_HOLD_FIFO");
     const char *survivor = getenv("TIDEFS_TEST_HOLD_PHASE_SURVIVOR");
+    if (getenv("TIDEFS_TEST_HOLD_SELECTOR")) {
+        static _Atomic unsigned int following_held;
+        const char *next = getenv("TIDEFS_TEST_HOLD_NEXT_FIFO");
+        if (next && survivor && atomic_load(&selector_released) && !atomic_load(&following_held)
+            && is_member(fd, survivor) && phase_matches("TIDEFS_TEST_HOLD_NEXT_RANGES")
+            && !atomic_exchange(&following_held, 1)) {
+            dprintf(STDERR_FILENO, "held next fallback dependencies after selector release\n");
+            hold_caller(next);
+        }
+        return result;
+    }
     if (survivor) {
         static _Atomic unsigned int phase_held;
-        if (gate && is_member(fd, survivor) && !atomic_load(&phase_held) && phase_matches()
+        if (gate && is_member(fd, survivor) && !atomic_load(&phase_held)
+            && phase_matches("TIDEFS_TEST_HOLD_PHASE_RANGES")
             && !atomic_exchange(&phase_held, 1))
             hold_caller(gate);
         return result;

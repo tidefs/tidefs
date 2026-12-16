@@ -205,6 +205,54 @@ existing cuts. Add cuts on both sides of selection and an uncertain barrier
 before qualifying read continuity across that selection boundary. Keep the
 raw-device path and full production/release gate unqualified until tested.
 
+#### Publish the read view before the final owner turn
+
+A read that misses the view and starts waiting on the owner mutex cannot
+use a view published later. Build and publish the predecessor view before
+copying the candidate payloads, then release the mounted owner. A reader
+that arrived during view construction can take the owner during private
+copy, rather than queue behind receipt rebuild and root rotation. Readers
+arriving at the later join see the already admitted view. If the view
+cannot be formed, retain the serialized path. Recheck the exact selected
+dataset reference and the mounted namespace under the owner before join;
+if they no longer match, close the view and refuse the job. The view owns
+no candidate descriptor; a copy refusal drops the read scope and retains
+only the existing durable retry evidence. Selector exclusion is unchanged.
+
+This changes the handoff order, not the allowed bytes or selection rules.
+It does not promise a scheduling deadline or remove stalls across later
+selector and re-arm turns. The paced read, exact hold and cold-cut results
+must distinguish those paths. The current trace also identifies repeated
+full namespace load at fallback re-arm; address that separately by
+proving which freshly authenticated references are unchanged rather than
+reusing a namespace solely because the filesystem generation matches.
+
+In matched unoptimized FUSE runs, early publication moved two of three
+longest reads from 738–746 ms to 460–464 ms; the third still took 713 ms.
+The preparation, selector-exclusion and candidate-refusal holds passed.
+A separate traced run showed all three longest reads enter immediately
+after receipt preparation closes the view. They still wait for final
+owner release, missing the later re-arms. Early publication alone is not
+a fix for paced continuity.
+
+The next reader experiment must distinguish “no scoped read view” from
+“the scoped view is closed until the next publication”. When a rebuild
+holds the owner, a supported foreground operation must be able to retry
+on a new admission or take the owner on release, not enqueue irrevocably
+on the owner mutex. The wait carries no namespace or media authority.
+Use one versioned notification for arm, withdrawal/end and owner unlock;
+check the version after subscribing, and retry admission with a fresh
+view. Never wait while holding a raw range pin, the owner, or the view
+lock. A bounded scope or unsupported request must still reach the ordinary
+owner path; stale or fenced authority must never convert into success.
+Test a read entering during a selector hold and completing during the
+*next* preparation hold while the final owner is still locked. In the
+same test, start a fresh path lookup during the selector hold. FUSE
+can dispatch its GETATTR before the pre-opened READ; parking GETATTR
+on the owner can block both, even if the READ would retry correctly.
+Keep both operations on the same admission rule. The following mount
+and cut tests remain independent requirements.
+
 #### Cold retry after root reconciliation starts
 
 Fresh rebuild, partial receipt rebuild, and root reconciliation are not
