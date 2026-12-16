@@ -264,6 +264,13 @@ impl PoolDatasetOwner {
             converted
         };
         if first && converted == 0 && end.checked_sub(offset) == Some(4096) {
+            if layout.is_some_and(|layout| self.uses_small_map(base.size, size, offset, layout)) {
+                let (leaf, map, root) = self.small_mapping_price()?;
+                let next = leaf.checked_add(map).and_then(|n| n.checked_add(root)).ok_or(StoreError::NoSpace)?;
+                self.change_buffered_claim(id, next, chunk_size, credit)?;
+                eprintln!("TIDEFS_SMALL_MAP funded={next}");
+                return Ok(());
+            }
             if let Some((charge, ceiling, shape)) = self.fixed_admission(
                 base.size, size, offset, layout, next,
             )? {
@@ -400,6 +407,23 @@ fn mapping_quote_chunk(eof: u64, next: u64, offset: u64) -> Option<u64> {
 }
 
 impl PoolDatasetOwner {
+    pub(super) fn uses_small_map(&self, eof: u64, next: u64, offset: u64, layout: &ContentLayout) -> bool {
+        std::env::var_os("TIDEFS_EXPERIMENT_SMALL_MAP").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID && !self.filesystem.dedup_enabled
+            && self.filesystem.content_compression_policy.algorithm == ContentCompressionAlgorithm::None
+            && self.store.pool().has_single_raw_checkpoint_inventory()
+            && eof == 2 * MAPPING_QUOTE_CHUNK
+            && mapping_quote_chunk(eof, next, offset).is_some()
+            && matches!(layout, ContentLayout::Chunked(m) if u64::from(m.chunk_size) == MAPPING_QUOTE_CHUNK
+                && m.chunks.len() == 2 && m.chunks.iter().all(|r| !r.is_hole() && r.placement_receipt_generation > 0))
+    }
+
+    pub(super) fn small_mapping_price(&self) -> Result<(u64, u64, u64)> {
+        let pool = self.store.pool();
+        Ok((pool.data_object_append_cost(encoding::chunk_wire_len(MAPPING_QUOTE_CHUNK))?,
+            pool.data_object_append_cost(encoding::SMALL_MAP_WIRE_BYTES)?, self.store.canonical_root_append_cost()))
+    }
+
     // Price one qualified first buffer before dirty admission. This trial
     // changes the actual Pool hold, but the writer still emits a flat layout.
     fn fixed_admission(

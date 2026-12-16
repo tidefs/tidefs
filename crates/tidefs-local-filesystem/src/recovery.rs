@@ -7514,7 +7514,7 @@ mod receipt_validation_tests {
             data_version: inode.data_version,
             len,
             checksum: checksum64(&encoded),
-            placement_receipt_generation,
+            placement_receipt_generation, small_map_birth: None,
         }
     }
 

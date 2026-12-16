@@ -4305,6 +4305,40 @@ impl PoolRuntime {
                 || self.pool.has_complete_raw_protection_mirror())
     }
 
+    /// Reprice one funded foreground stage without releasing the caller's
+    /// debit. Preserve the residual hold and every other Pool claim.
+    #[doc(hidden)]
+    pub fn stage_mounted_mapping_object(
+        &mut self, claim: &PayloadClaim, selected: RawCanonicalSelection,
+        key: ObjectKey, payload: &[u8], spent: u64, remaining: u64,
+        credit: &mut ReplacementCommitCredit,
+    ) -> Result<Option<tidefs_local_object_store::pool::SealedRawDependency>> {
+        claim.check_owner(self, ROOT_DATASET_ID)?;
+        let Some(held) = self.protected_ordinary_root_bytes()? else { return Ok(None); };
+        let price = self.pool.data_object_append_cost(payload.len() as u64)?;
+        let funded = spent.checked_add(price).and_then(|n| n.checked_add(remaining))
+            .ok_or(StoreError::NoSpace)?;
+        if funded > claim.reserved_bytes() || self.pending_metadata.is_some()
+            || self.pool.raw_canonical_selection() != Some(selected)
+        {
+            return Ok(None);
+        }
+        if spent == 0 {
+            let mut marker_credit = ReplacementCommitCredit {
+                read: tidefs_local_object_store::pool::ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+                writes: 1, write_bytes: 4096, data_barriers: 1,
+            };
+            if !self.pool.reserve_cold_replacement_receipts(selected, 3, funded,
+                held.checked_sub(funded).ok_or(StoreError::NoSpace)?, &mut marker_credit)?
+            {
+                eprintln!("TIDEFS_SMALL_MAP refused=receipt-reserve");
+                return Ok(None);
+            }
+        }
+        let protected = held.checked_sub(spent + price).ok_or(StoreError::NoSpace)?;
+        Ok(self.pool.stage_canonical_mapping_dependency(selected, (key, payload), protected, credit)?)
+    }
+
     /// Singleton admission for split administrative root staging. Keep
     /// credit for pending writes, selected file promises and the raw reserve.
     fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {

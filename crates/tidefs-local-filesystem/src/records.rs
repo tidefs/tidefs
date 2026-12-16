@@ -139,6 +139,16 @@ pub(crate) struct ContentObject {
     pub(crate) bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SmallMapBirth {
+    pub pool: [u8; 16],
+    pub member: [u8; 16],
+    pub topology: u64,
+    pub payload_sequence: u64,
+    pub receipt_sequence: u64,
+    pub digest: [u8; 32],
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ContentChunkRef {
     pub(crate) chunk_index: u64,
@@ -152,6 +162,7 @@ pub(crate) struct ContentChunkRef {
     /// (object_key, generation) pair uniquely identifies the pool
     /// placement receipt that locates this extent.
     pub(crate) placement_receipt_generation: u64,
+    pub(crate) small_map_birth: Option<SmallMapBirth>,
 }
 
 impl ContentChunkRef {
@@ -169,6 +180,7 @@ impl ContentChunkRef {
             len,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         }
     }
 

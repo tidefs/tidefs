@@ -1266,6 +1266,7 @@ mod tests {
                 len: payload.len() as u32,
                 checksum,
                 placement_receipt_generation: embedded_generation,
+                small_map_birth: None,
             }],
         };
         let manifest_key = keyspace.content(record.inode_id, record.data_version);
@@ -1568,6 +1569,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: receipt.generation.saturating_add(1),
+            small_map_birth: None,
         };
 
         let scrubbed = scrub_content_chunk_with_pool(
@@ -1623,6 +1625,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: 1,
+            small_map_birth: None,
         };
 
         let scrubbed = scrub_content_chunk_with_pool(
@@ -1817,6 +1820,7 @@ mod tests {
             len: 100,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
         let record = test_file_record(999, 1, 100);
         let outcome = fs.scrub_content_chunk_for_test(&record, &chunk_ref);

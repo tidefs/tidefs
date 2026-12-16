@@ -902,6 +902,12 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+impl RawReceiptIdentity {
+    pub fn stable_coordinates(&self) -> ([u8; 16], u64, u64, u64) {
+        (self.member, self.topology, self.payload.sequence, self.receipt.sequence)
+    }
+}
+
 /// Live-process identity of the selected canonical pair, not a durable
 /// receipt. Capture is local; staging must freshly check the selector and
 /// exact member frames before using the pair.

@@ -13762,6 +13762,11 @@ impl PoolDatasetOwner {
             // Retry only an immutable preflight conflict; a read or barrier error
             // is not evidence that another version may safely be used.
             let mut content_write = loop {
+                if uses_pending_version {
+                    if let Some(result) = self.try_write_small_mapping(&old_record, &record, old_layout, patches)? {
+                        break result;
+                    }
+                }
                 let mut dedup = self.filesystem.dedup_index.borrow_mut();
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
@@ -13869,6 +13874,62 @@ impl PoolDatasetOwner {
                 .record_live_entries(&committed, &entries);
         }
         Ok(committed)
+    }
+
+    fn try_write_small_mapping(
+        &mut self, old: &InodeRecord, next: &InodeRecord, layout: &ContentLayout, patches: &[ContentOverlayPatch<'_>],
+    ) -> Result<Option<content::ContentWriteOutcome>> {
+        use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
+        let [patch] = patches else { return Ok(None); };
+        if patch.bytes.len() != 4096 || !self.uses_small_map(old.size, next.size, patch.offset, layout) {
+            return Ok(None);
+        }
+        let ContentLayout::Chunked(base) = layout else { unreachable!("qualified small mapping"); };
+        let index = (patch.offset / u64::from(base.chunk_size)) as usize;
+        let start = (patch.offset % u64::from(base.chunk_size)) as usize;
+        let reader = self.mounted_content_reader();
+        let mut bytes = reader.read_chunk(old.inode_id, &base.chunks[index])?.bytes;
+        bytes[start..start + patch.bytes.len()].copy_from_slice(patch.bytes);
+        let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index])?;
+        let (leaf_price, map_price, root_price) = self.small_mapping_price()?;
+        let held = self.filesystem.buffered_space.get(&old.inode_id).ok_or(StoreError::NoSpace)?;
+        let Some(selected) = self.store.pool().raw_canonical_selection() else {
+            eprintln!("TIDEFS_SMALL_MAP refused=no-settled-predecessor");
+            return Err(StoreError::NoSpace.into());
+        };
+        let keyspace = self.object_keyspace();
+        let leaf_key = keyspace.content_chunk(next.inode_id, next.data_version, index as u64);
+        let map_key = keyspace.content(next.inode_id, next.data_version);
+        let pool_guid = self.store.pool().pool_guid();
+        let leaf = encoding::encode_content_chunk(next, index as u64, &bytes, &self.filesystem.content_compression_policy)?;
+        let grant = |price| ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 512 << 10 },
+            writes: 1, write_bytes: price + 96, data_barriers: 1,
+        };
+        let Some(sealed) = self.store.stage_mounted_mapping_object(&held.claim, selected, leaf_key, &leaf,
+            0, map_price + root_price, &mut grant(leaf_price))? else {
+            eprintln!("TIDEFS_SMALL_MAP refused=leaf-stage");
+            return Err(StoreError::NoSpace.into());
+        };
+        let mut manifest = base.clone();
+        manifest.data_version = next.data_version;
+        manifest.chunks[1 - index].small_map_birth = Some(retained);
+        manifest.chunks[index] = ContentChunkRef {
+            chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,
+            checksum: sealed.payload_checksum, placement_receipt_generation: sealed.receipt_generation,
+            small_map_birth: Some(records::SmallMapBirth {
+                pool: pool_guid, member: sealed.member, topology: sealed.topology, payload_sequence: sealed.payload_sequence,
+                receipt_sequence: sealed.receipt_sequence, digest: sealed.payload_digest,
+            }),
+        };
+        let wire = encoding::encode_content_manifest_sparse(&manifest);
+        if wire.len() as u64 != encoding::SMALL_MAP_WIRE_BYTES {
+            return Err(FileSystemError::CorruptState { reason: "small mapping price differs from encoded layout" });
+        }
+        let map = self.store.stage_mounted_mapping_object(&held.claim, selected, map_key, &wire,
+            leaf_price, root_price, &mut grant(map_price))?.ok_or(StoreError::NoSpace)?;
+        eprintln!("TIDEFS_SMALL_MAP sealed leaf={} root={}", sealed.payload_sequence, map.payload_sequence);
+        Ok(Some(content::ContentWriteOutcome::chunked_with_generation(manifest, map.receipt_generation)))
     }
 
     fn allows_detached_file_encoding(&self) -> bool {

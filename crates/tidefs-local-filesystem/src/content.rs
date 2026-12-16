@@ -136,7 +136,11 @@ pub(crate) struct ContentWriteOutcome {
 
 impl ContentWriteOutcome {
     fn chunked(manifest: ContentManifestObject, manifest_receipt: PlacementReceipt) -> Self {
-        let has_persisted_receipt_authority = manifest_receipt.generation > 0
+        Self::chunked_with_generation(manifest, manifest_receipt.generation)
+    }
+
+    pub(super) fn chunked_with_generation(manifest: ContentManifestObject, generation: u64) -> Self {
+        let has_persisted_receipt_authority = generation > 0
             && manifest
                 .chunks
                 .iter()
@@ -1809,6 +1813,20 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
+    pub(super) fn small_map_birth(
+        &self, inode: InodeId, row: &ContentChunkRef,
+    ) -> Result<crate::records::SmallMapBirth> {
+        let key = self.keyspace.content_chunk(inode, row.data_version, row.chunk_index);
+        let (_, receipt, _) = self.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, key)?
+            .ok_or(FileSystemError::CorruptState { reason: "small mapping missing existing chunk" })?;
+        self.read_chunk(inode, row)?;
+        let (member, topology, payload_sequence, receipt_sequence) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)
+            .ok_or(FileSystemError::CorruptState { reason: "small mapping missing current raw pair" })?.stable_coordinates();
+        Ok(crate::records::SmallMapBirth {
+            pool: self.pool.pool_guid(), member, topology, payload_sequence, receipt_sequence, digest: receipt.payload_digest,
+        })
+    }
+
     pub(crate) fn read_chunk(
         &self,
         inode_id: InodeId,
@@ -1829,7 +1847,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             }
             Ok(())
         };
-        if manifest.file_size < 8 * 1024 * 1024 {
+        if manifest.file_size < 8 * 1024 * 1024 || manifest.chunks.iter().any(|row| row.small_map_birth.is_some()) {
             return manifest.chunks.iter().try_for_each(check);
         }
         let Some((workers, _permit)) = workers.admit() else {
@@ -1946,6 +1964,16 @@ impl<'a> MountedContentReadAuthority<'a> {
                     object_key: key,
                     expected_generation,
                 })?;
+        if let Some(birth) = chunk_ref.small_map_birth {
+            let coordinates = self.pool.raw_receipt_identity(DeviceIoClass::Data, self.keyspace.scope(key))
+                .map(|pair| pair.stable_coordinates());
+            if self.pool.pool_guid() != birth.pool || receipt.generation != expected_generation
+                || receipt.payload_digest != birth.digest
+                || coordinates != Some((birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence))
+            {
+                return Err(FileSystemError::CorruptState { reason: "small mapping birth changed" });
+            }
+        }
         if receipt.generation != expected_generation
             && !self
                 .pool
@@ -1995,7 +2023,7 @@ impl PostedOpenRead {
         (4096..=128 * 1024).contains(&manifest.chunk_size)
             && manifest.chunk_size.is_power_of_two()
             && file.size.div_ceil(u64::from(manifest.chunk_size)) == manifest.chunks.len() as u64
-            && manifest.chunks.iter().all(|row| !row.is_hole() && row.placement_receipt_generation != 0)
+            && manifest.chunks.iter().all(|row| !row.is_hole() && row.placement_receipt_generation != 0 && row.small_map_birth.is_none())
             && validate_manifest(file, &manifest).is_ok()
     }
 
@@ -2660,6 +2688,7 @@ fn decode_detached_manifest_window(
     let mut previous = None;
     for _ in 0..count {
         let chunk = decode_manifest_row(&mut decoder)?;
+        if chunk.small_map_birth.is_some() { return Ok(None); }
         validate_manifest_row(&manifest, expected, previous, &chunk)?;
         previous = Some(chunk.chunk_index);
         if bounded && (first..=last).contains(&chunk.chunk_index) {
@@ -3258,6 +3287,7 @@ pub(crate) fn write_short_symlink_content(
                 len: target.len() as u32,
                 checksum: leaf.checksum,
                 placement_receipt_generation: leaf.generation,
+                small_map_birth: None,
             }],
         })
     })?;
@@ -3313,6 +3343,7 @@ pub(crate) fn write_chunked_content_with_outcome<S: ContentWriteStore>(
             len: chunk_bytes.len() as u32,
             checksum,
             placement_receipt_generation: chunk_receipt.generation,
+            small_map_birth: None,
         });
     }
     let manifest = ContentManifestObject {
@@ -3434,6 +3465,7 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
                 len: chunk_bytes.len() as u32,
                 checksum,
                 placement_receipt_generation: chunk_receipt.generation,
+                small_map_birth: None,
             },
         );
     }
@@ -4265,6 +4297,7 @@ fn sparse_manifest_with_placement(
                 len: chunk.len,
                 checksum: leaf.checksum,
                 placement_receipt_generation: leaf.generation,
+                small_map_birth: None,
             },
         );
     }
@@ -4495,6 +4528,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
             len: expected_len,
             checksum,
             placement_receipt_generation: chunk_receipt.generation,
+            small_map_birth: None,
         });
     }
 
@@ -4600,6 +4634,7 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
                 len: chunk_bytes.len() as u32,
                 checksum,
                 placement_receipt_generation: chunk_receipt.generation,
+                small_map_birth: None,
             },
         );
     }
@@ -4667,6 +4702,7 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
                     len: chunk_bytes.len() as u32,
                     checksum,
                     placement_receipt_generation: chunk_receipt.generation,
+                    small_map_birth: None,
                 },
             );
         }
@@ -4865,6 +4901,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
             len: chunk_bytes.len() as u32,
             checksum,
             placement_receipt_generation: chunk_receipt.generation,
+            small_map_birth: None,
         });
     }
     let manifest = ContentManifestObject {
@@ -5469,6 +5506,7 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
             len: bytes.len() as u32,
             checksum,
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         })
     };
     let mut chunks = Vec::new();
@@ -6002,6 +6040,7 @@ pub(crate) fn try_seal_mirrored_clone(
             len: reference.len,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         });
         leaves[index] = encoded;
         index += 1;
@@ -6093,6 +6132,7 @@ pub(crate) fn reflink_chunked_content<S: ContentWriteStore>(
                         len: src_chunk_ref.len,
                         checksum: checksum64(&dest_encoded),
                         placement_receipt_generation: chunk_receipt.generation,
+                        small_map_birth: None,
                     });
                 }
                 let dest_manifest = ContentManifestObject {
@@ -6180,6 +6220,7 @@ pub(crate) fn reflink_chunked_content<S: ContentWriteStore>(
                     len: src_chunk_ref.len,
                     checksum: checksum64(&redirect),
                     placement_receipt_generation: chunk_receipt.generation,
+                    small_map_birth: None,
                 });
             }
 
@@ -6435,6 +6476,7 @@ mod tests {
                 len: 13,
                 checksum: checksum64(b"some old data"),
                 placement_receipt_generation: 1,
+                small_map_birth: None,
             }],
         };
         let layout = ContentLayout::Chunked(prior.clone());
@@ -6652,6 +6694,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: checksum64(&redirect),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
 
         let err = read_content_chunk_from_write_store(&store, record.inode_id, &chunk_ref)
@@ -6704,6 +6747,7 @@ mod tests {
             len: bytes.len() as u32,
             checksum: checksum64(&encoded),
             placement_receipt_generation: place(&mut pool, key, &encoded),
+            small_map_birth: None,
         };
         let mut evidence = PublicationChunkEvidence::default();
         let verify = |pool: &Pool, evidence: &mut PublicationChunkEvidence, reference: &ContentChunkRef, retained| {
@@ -6823,6 +6867,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: checksum64(&encoded),
             placement_receipt_generation: original_receipt.generation,
+            small_map_birth: None,
         };
         let store = pool.primary_store_mut();
 
@@ -6866,6 +6911,7 @@ mod tests {
                 len: payload.len() as u32,
                 checksum: checksum64(&source_chunk),
                 placement_receipt_generation: original_receipt.generation,
+                small_map_birth: None,
             }],
         };
         pool.put_with_receipt(
@@ -6990,6 +7036,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: verified,
             placement_receipt_generation: 1,
+            small_map_birth: None,
         };
         let read = |row: &ContentChunkRef| decode_plain_member_chunk(record.inode_id, row, &encoded, verified);
         let plain = read(&row).unwrap();
@@ -7036,6 +7083,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
 
         let read = read_mounted_content_scrub_block(
@@ -7093,6 +7141,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
 
         let read = read_mounted_content_scrub_block(
@@ -7168,6 +7217,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: redirect_receipt.generation,
+            small_map_birth: None,
         };
 
         let read = read_mounted_content_scrub_block(
@@ -7222,6 +7272,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
         let manifest = ContentManifestObject {
             inode_id: current_record.inode_id,
@@ -7267,6 +7318,7 @@ mod tests {
             len: payload.len() as u32,
             checksum,
             placement_receipt_generation: expected_generation,
+            small_map_birth: None,
         };
 
         let error = read_mounted_content_scrub_block(
@@ -7298,6 +7350,7 @@ mod tests {
             len: 512,
             checksum: IntegrityDigest64(1),
             placement_receipt_generation: 1,
+            small_map_birth: None,
         };
         let manifest = ContentManifestObject {
             inode_id: inode,
@@ -7375,6 +7428,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: checksum64(&encoded),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
         let manifest = ContentManifestObject {
             inode_id: old_record.inode_id,
@@ -7507,6 +7561,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
 
         let result = read_chunk_bytes_with_receipt(&store, None, &chunk_ref, key)
@@ -7621,6 +7676,7 @@ mod receipt_readback_authority_tests {
             len: payload.len() as u32,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
 
         let result =
@@ -7647,6 +7703,7 @@ mod receipt_readback_authority_tests {
             len: payload.len() as u32,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         };
 
         let result = read_chunk_bytes_with_receipt(&raw_store, Some(&pool), &chunk_ref, key)
@@ -7674,6 +7731,7 @@ mod receipt_readback_authority_tests {
             len: payload.len() as u32,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 42,
+            small_map_birth: None,
         };
 
         let result =
@@ -7709,6 +7767,7 @@ mod receipt_readback_authority_tests {
             len: 11,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: receipt1.generation,
+            small_map_birth: None,
         };
 
         let result =
@@ -8082,6 +8141,7 @@ mod rewrite_extent_trimming_tests {
             len,
             checksum: checksum64(&encoded),
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
         (key, chunk_ref)
     }
@@ -8335,6 +8395,7 @@ mod rewrite_extent_trimming_tests {
             len: TEST_CHUNK_SIZE,
             checksum: checksum64(b"retained"),
             placement_receipt_generation: 11,
+            small_map_birth: None,
         };
         let old_chunk1 = ContentChunkRef {
             chunk_index: 1,
@@ -8342,6 +8403,7 @@ mod rewrite_extent_trimming_tests {
             len: TEST_CHUNK_SIZE,
             checksum: checksum64(b"replaced"),
             placement_receipt_generation: 12,
+            small_map_birth: None,
         };
         let old_chunk2 = ContentChunkRef {
             chunk_index: 2,
@@ -8349,6 +8411,7 @@ mod rewrite_extent_trimming_tests {
             len: TEST_CHUNK_SIZE,
             checksum: checksum64(b"removed"),
             placement_receipt_generation: 13,
+            small_map_birth: None,
         };
         let new_chunk1 = ContentChunkRef {
             chunk_index: 1,
@@ -8356,6 +8419,7 @@ mod rewrite_extent_trimming_tests {
             len: TEST_CHUNK_SIZE,
             checksum: checksum64(b"replacement"),
             placement_receipt_generation: 14,
+            small_map_birth: None,
         };
         let old_layout = ContentLayout::Chunked(ContentManifestObject {
             inode_id,

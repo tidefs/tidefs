@@ -1356,6 +1356,9 @@ pub(super) fn manifest_wire_len(entries: u64) -> Option<u64> {
         .checked_add(8 + 2 * 2 + 4 * 8 + 2 * 4)
 }
 
+const SMALL_MAP_BIRTH_BYTES: usize = 88;
+pub(super) const SMALL_MAP_WIRE_BYTES: u64 = 52 + 2 * (MANIFEST_ENTRY_WIRE_BYTES + SMALL_MAP_BIRTH_BYTES as u64);
+
 fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) -> Vec<u8> {
     let mut out = Vec::new();
     if sparse {
@@ -1364,7 +1367,8 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
         out.extend_from_slice(&CONTENT_MANIFEST_MAGIC);
     }
     push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, if sparse { 1 } else { 0 });
+    let stable = manifest.chunks.iter().any(|row| row.small_map_birth.is_some());
+    push_u16(&mut out, u16::from(sparse) | (u16::from(stable) << 1));
     push_u64(&mut out, manifest.inode_id.get());
     push_u64(&mut out, manifest.data_version);
     push_u64(&mut out, manifest.file_size);
@@ -1380,6 +1384,18 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
         push_u32(&mut out, 0);
         push_u64(&mut out, chunk.checksum.get());
         push_u64(&mut out, chunk.placement_receipt_generation);
+        if stable {
+            if let Some(birth) = chunk.small_map_birth {
+                out.extend_from_slice(&birth.pool);
+                out.extend_from_slice(&birth.member);
+                push_u64(&mut out, birth.topology);
+                push_u64(&mut out, birth.payload_sequence);
+                push_u64(&mut out, birth.receipt_sequence);
+                out.extend_from_slice(&birth.digest);
+            } else {
+                out.extend_from_slice(&[0; SMALL_MAP_BIRTH_BYTES]);
+            }
+        }
     }
     out
 }
@@ -1402,8 +1418,8 @@ pub(crate) fn decode_manifest_header(
             reason: "unsupported format version",
         });
     }
-    let _sparse_flag = decoder.read_u16()?;
-    if !sparse && _sparse_flag != 0 {
+    let flags = decoder.read_u16()?;
+    if flags & !2 != u16::from(sparse) {
         return Err(FileSystemError::Decode {
             object: "local filesystem content manifest",
             reason: "reserved field is non-zero",
@@ -1422,7 +1438,9 @@ pub(crate) fn decode_manifest_header(
     // A row always contains its receipt field, including an explicit zero
     // for a hole. Check the entire frame before allocating or projecting it.
     let count = decoder.read_count()?;
-    if count.checked_mul(MANIFEST_ENTRY_WIRE_BYTES as usize) != Some(decoder.remaining()) {
+    decoder.stable_rows = flags & 2 != 0;
+    let stride = MANIFEST_ENTRY_WIRE_BYTES as usize + if decoder.stable_rows { SMALL_MAP_BIRTH_BYTES } else { 0 };
+    if count.checked_mul(stride) != Some(decoder.remaining()) {
         return Err(FileSystemError::Decode {
             object: "local filesystem content manifest",
             reason: "chunk count does not match manifest row bytes",
@@ -1456,12 +1474,36 @@ pub(crate) fn decode_manifest_row(decoder: &mut Decoder<'_>) -> Result<ContentCh
     }
     let checksum = IntegrityDigest64(decoder.read_u64()?);
     let placement_receipt_generation = decoder.read_u64()?;
+    let mut small_map_birth = None;
+    if decoder.stable_rows {
+        let bytes = decoder.read_bytes(SMALL_MAP_BIRTH_BYTES)?;
+        if bytes.iter().any(|&byte| byte != 0) {
+            let mut fields = Decoder::new("small mapping birth", bytes);
+            let birth = crate::records::SmallMapBirth {
+                pool: fields.read_bytes(16)?.try_into().unwrap(),
+                member: fields.read_bytes(16)?.try_into().unwrap(),
+                topology: fields.read_u64()?,
+                payload_sequence: fields.read_u64()?,
+                receipt_sequence: fields.read_u64()?,
+                digest: fields.read_bytes(32)?.try_into().unwrap(),
+            };
+            if chunk_data_version == 0 || placement_receipt_generation == 0
+                || birth.payload_sequence == 0 || birth.receipt_sequence == 0
+            {
+                return Err(FileSystemError::Decode {
+                    object: "small mapping birth", reason: "empty birth for a materialized row",
+                });
+            }
+            small_map_birth = Some(birth);
+        }
+    }
     Ok(ContentChunkRef {
         chunk_index,
         data_version: chunk_data_version,
         len,
         checksum,
         placement_receipt_generation,
+        small_map_birth,
     })
 }
 
@@ -1707,6 +1749,7 @@ pub(crate) struct Decoder<'a> {
     pub(crate) object: &'static str,
     pub(crate) bytes: &'a [u8],
     pub(crate) offset: usize,
+    stable_rows: bool,
 }
 
 impl<'a> Decoder<'a> {
@@ -1715,6 +1758,7 @@ impl<'a> Decoder<'a> {
             object,
             bytes,
             offset: 0,
+            stable_rows: false,
         }
     }
 

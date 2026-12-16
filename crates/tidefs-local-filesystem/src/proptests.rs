@@ -433,6 +433,7 @@ fn arb_chunk_ref() -> impl Strategy<Value = ContentChunkRef> {
             len,
             checksum: IntegrityDigest64(1),
             placement_receipt_generation: 0,
+            small_map_birth: None,
         })
 }
 

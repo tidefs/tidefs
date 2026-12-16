@@ -2383,6 +2383,7 @@ fn replay_entry_in_keyspace(
                     len: chunk_len,
                     checksum,
                     placement_receipt_generation: 0,
+                    small_map_birth: None,
                 });
             }
 
@@ -2938,6 +2939,7 @@ impl ReplayBatcher {
                     len: chunk_len,
                     checksum,
                     placement_receipt_generation: 0,
+                    small_map_birth: None,
                 });
             }
 

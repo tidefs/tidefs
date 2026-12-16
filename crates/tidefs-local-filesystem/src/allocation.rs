@@ -1636,6 +1636,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: checksum64(&encoded),
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
         (key, encoded, chunk_ref)
     }
@@ -1693,6 +1694,7 @@ mod tests {
             len: 5,
             checksum: checksum64(&encoded),
             placement_receipt_generation: 1,
+            small_map_birth: None,
         };
         assert!(!chunk_receipt_is_durable(
             &pool,
@@ -1719,6 +1721,7 @@ mod tests {
             len: 5,
             checksum: checksum64(&wrong_encoded),
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
         assert!(!chunk_receipt_is_durable(
             &pool,
@@ -1766,6 +1769,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: checksum64(&redirect),
             placement_receipt_generation: receipt.generation,
+            small_map_birth: None,
         };
         assert!(chunk_receipt_is_durable(&pool, &chunk_ref, logical_key));
 

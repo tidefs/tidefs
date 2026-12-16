@@ -10,7 +10,8 @@ pub(crate) const TRANSCRIPT_BYTES: usize = DOMAIN.len() + 174;
 pub(crate) const AUTHENTICATED_COMMIT_BYTES: usize = 224;
 const DOMAIN: &[u8] = b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
 
-pub const FILESYSTEM_FORMAT_VERSION: u16 = 6;
+// Private media experiment: do not write this format with a release binary.
+pub const FILESYSTEM_FORMAT_VERSION: u16 = 0x7f01;
 pub const FILESYSTEM_ROOT_SLOT_COUNT: u64 = 4;
 pub const ROOT_AUTHENTICATION_RECORD_VERSION: u16 = 1;
 pub const ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID: u16 = 1;
