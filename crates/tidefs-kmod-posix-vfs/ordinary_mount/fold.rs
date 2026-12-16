@@ -2,7 +2,7 @@
 //! Select a native whole-file checkpoint in the existing singleton Pool.
 use super::{
     envelope::{self, metadata_key, u64_at},
-    growth_map::{self, Map},
+    growth_map,
     namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
     wire, write,
 };
@@ -201,12 +201,9 @@ pub(super) fn content_edit(
                     return Err(dirty());
                 }
                 let mut target = false;
-                growth_map::visit_edge(&bytes, root.transaction, true, |map, grouped| {
+                growth_map::visit_edge(&bytes, root.transaction, true, |map, _| {
                     locator = locator.max(map.end);
                     if map.inode == inode {
-                        if grouped {
-                            return Err(unsupported());
-                        }
                         if target_map.is_some() {
                             return Err(dirty());
                         }
@@ -227,8 +224,9 @@ pub(super) fn content_edit(
     // Keep every other row byte-for-byte, and allocate after all admitted
     // extent locators. The exact same graph shape is used for quote and fold.
     let (i, before) = target_map.ok_or_else(unsupported)?;
-    let map = Map::read_for_fold(&before, root.transaction)?;
-    let bytes = map.replace_dense(tx, locator, generation, data)?;
+    let bytes = growth_map::replace_folded_edge(
+        &before, root.transaction, inode, tx, locator, generation, data,
+    )?;
     let key = extent_key(dataset, &bytes);
     let at = i * wire::MANIFEST_ROW_BYTES;
     replace_edge(&mut rows[at..at + wire::MANIFEST_ROW_BYTES], key, &bytes);
