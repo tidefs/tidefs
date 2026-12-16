@@ -9446,17 +9446,23 @@ impl PoolDatasetOwner {
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
         self.filesystem.idle_reclaim_turn_owed = false;
-        let batch = self.peek_reclaim_batch(max_items, true);
-        if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
-            && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
+        let before_volume_write = matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite);
+        let (batch, visited) = if before_volume_write {
+            self.peek_bounded_volume_reclaim_batch(max_items)
+        } else {
+            let batch = self.peek_reclaim_batch(max_items, true);
+            let visited = batch.last().map(|(key, _)| *key);
+            (batch, visited)
+        };
+        if before_volume_write && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
         {
             // No file handoff is possible in this turn. Advance to
             // the next batch without changing either reclaim queue.
-            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+            self.filesystem.mounted_reclaim_cursor = visited;
             return Ok(IdleReclaimSlice::default());
         }
         before_mutation();
-        match self.drain_idle_queue(batch, &keys) {
+        match self.drain_idle_queue(batch, visited, &keys) {
             Ok(stats) => Ok(IdleReclaimSlice { entries_drained: stats.entries_drained, ..IdleReclaimSlice::default() }),
             Err(error) => {
                 eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
@@ -9711,12 +9717,16 @@ impl PoolDatasetOwner {
         }
 
         let batch = self.peek_reclaim_batch(limit, rotate);
+        if rotate {
+            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+        }
         self.drain_persisted_reclaim_queue(batch, rotate, idle_protection, close_batch)
     }
 
     fn drain_idle_queue(
         &mut self,
         batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
+        visited: Option<ReclaimObjectKey>,
         keys: &HashSet<ObjectKey>,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain mounted reclaim queue")?;
@@ -9732,6 +9742,7 @@ impl PoolDatasetOwner {
             }
         }
         self.store.pool_mut().sync_all()?;
+        self.filesystem.mounted_reclaim_cursor = visited;
         self.drain_persisted_reclaim_queue(batch, true, Some(keys), false)
     }
 
@@ -9747,6 +9758,25 @@ impl PoolDatasetOwner {
         batch
     }
 
+    // This turn runs before accepting a new volume write. Spend its credit
+    // on all inspected rows, not just those the ordinary drain can retire.
+    fn peek_bounded_volume_reclaim_batch(
+        &self,
+        limit: usize,
+    ) -> (Vec<(ReclaimObjectKey, ReclaimQueueEntry)>, Option<ReclaimObjectKey>) {
+        let queue = self.filesystem.reclaim_queue.lock().unwrap();
+        let limit = limit.min(LOCAL_RECLAIM_BATCH);
+        let max_visits = (limit * 4).min(LOCAL_RECLAIM_BATCH);
+        let after = self.filesystem.mounted_reclaim_cursor;
+        let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
+        let (batch, visited) = queue.scan_batch_matching(after, max_visits, limit, ordinary);
+        if after.is_some() && visited.is_none() && limit != 0 {
+            // No rows were visited, so wrap without spending another budget.
+            return queue.scan_batch_matching(None, max_visits, limit, ordinary);
+        }
+        (batch, visited)
+    }
+
     fn drain_persisted_reclaim_queue(
         &mut self,
         batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
@@ -9754,11 +9784,6 @@ impl PoolDatasetOwner {
         idle_protection: Option<&HashSet<ObjectKey>>,
         close_batch: bool,
     ) -> Result<ReclaimDrainStats> {
-        if rotate {
-            // Mounted slices share a cursor so protected keys near the head
-            // cannot indefinitely hide eligible keys later in the queue.
-            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
-        }
         if batch.is_empty() {
             // Durable metadata-only debt is handled by checkpoint retirement.
             // The ordinary drain cannot retire it, regardless of protection.
@@ -25082,13 +25107,21 @@ mod orphan_index_integration_tests {
             let keys = prepared_idle_reclaim_keys(&mut fs);
             let protected = ReclaimObjectKey(*keys.iter().min().expect("retained file keys").as_bytes());
             let absent = ReclaimObjectKey([0xff; 32]);
-            assert!(protected < absent && !keys.contains(&ObjectKey::from_bytes(absent.0)));
+            let metadata: Vec<_> = (240..=244).map(|last| {
+                let mut key = [0xff; 32];
+                key[31] = last;
+                ReclaimObjectKey(key)
+            }).collect();
+            assert!(protected < metadata[0] && !keys.contains(&ObjectKey::from_bytes(absent.0)));
             let queue = Arc::clone(&fs.filesystem.reclaim_queue);
             let exact = {
                 let mut queue = queue.lock().unwrap();
                 queue.clear();
                 for key in [protected, absent] {
                     queue.insert(ReclaimQueueEntry::new(key, -1, QueueFamily::Extent));
+                }
+                for &key in &metadata {
+                    queue.insert(ReclaimQueueEntry::new(key, -1, QueueFamily::FilesystemMetadata));
                 }
                 reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue)
                     .unwrap().unwrap().persist(&mut fs.store, keyspace).unwrap();
@@ -25126,6 +25159,20 @@ mod orphan_index_integration_tests {
             assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
             assert_eq!(queue.lock().unwrap().entries(), exact);
             assert_eq!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().as_ref(), Some(&index));
+            // With a one-row handoff, this turn can examine only four
+            // metadata rows. It must not reach or publish the absent row.
+            fs.filesystem.idle_reclaim_turn_owed = true;
+            let result = fs.idle_reclaim_slice_with_barrier(
+                1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
+                || withdrawals += 1,
+            ).unwrap();
+            assert_eq!(result.entries_drained, 0);
+            assert_eq!(withdrawals, 0);
+            assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(metadata[3]));
+            assert_eq!(fs.store.generation(), generation);
+            assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+            assert_eq!(queue.lock().unwrap().entries(), exact);
+
             fs.filesystem.idle_reclaim_turn_owed = true;
             let result = fs.idle_reclaim_slice_with_barrier(
                 1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
@@ -25139,13 +25186,13 @@ mod orphan_index_integration_tests {
                 })));
                 assert_eq!(fs.store.generation(), generation);
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
-                assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(protected));
+                assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(metadata[3]));
                 assert_eq!(queue.lock().unwrap().entries(), exact);
                 fs.recovery_policy = RecoveryPolicy::ReadOnly;
             } else {
                 assert_eq!(result.unwrap().entries_drained, 1);
-                assert_eq!(queue.lock().unwrap().entries(), exact[..1]);
-                let expected = exact[..1].to_vec();
+                assert_eq!(queue.lock().unwrap().entries(), exact[..exact.len() - 1]);
+                let expected = exact[..exact.len() - 1].to_vec();
                 fs.recovery_policy = RecoveryPolicy::ReadOnly;
                 drop(fs);
                 let cold = open(RecoveryPolicy::ReadOnly);

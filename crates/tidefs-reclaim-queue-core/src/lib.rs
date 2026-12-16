@@ -384,6 +384,33 @@ impl BPlusTreeReclaimQueue {
             .collect()
     }
 
+    /// Return matches and the last visited key. Rejected rows still spend
+    /// visit credit and advance the caller's cursor, even for an empty batch.
+    pub fn scan_batch_matching(
+        &self,
+        start_after: Option<ObjectKey>,
+        max_visits: usize,
+        max_matches: usize,
+        mut matches: impl FnMut(&ReclaimQueueEntry) -> bool,
+    ) -> (Vec<(ObjectKey, ReclaimQueueEntry)>, Option<ObjectKey>) {
+        let mut batch = Vec::new();
+        let mut visited = None;
+        if max_matches == 0 {
+            return (batch, visited);
+        }
+        let start = start_after.map_or(Bound::Unbounded, Bound::Excluded);
+        for (key, entry) in self.tree.range_scan((start, Bound::Unbounded)).take(max_visits) {
+            visited = Some(*key);
+            if matches(entry) {
+                batch.push((*key, *entry));
+                if batch.len() == max_matches {
+                    break;
+                }
+            }
+        }
+        (batch, visited)
+    }
+
     #[must_use]
     pub fn plan_bounded_drain(&self, limit: usize) -> ReclaimQueueDrainPlan {
         self.plan_bounded_drain_after(None, limit)
