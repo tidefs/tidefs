@@ -554,6 +554,15 @@ Final reopen preserved the selected index, both roots, the historical
 descriptor, and the control. This is a bounded test of one predecessor,
 not evidence of queue completion or of reusable space.
 
+At private revision `a9a9d07f9e`, renewing a selected queue page with
+identical bytes after discovery refused plan selection without advancing
+the append frontier beyond the fixture rewrite. Cold reopen preserved the
+queue index, the renewed page and receipt, all three chunk pairs, and the
+control. A separate run dropped the owner without writable teardown after
+the first selected retirement step. Cold reopen resumed at offset one,
+retired only the second exact pair, and preserved the newer same-byte
+receipt. Neither cut released the retained queue or envelopes.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
