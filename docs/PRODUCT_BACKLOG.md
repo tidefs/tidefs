@@ -45810,6 +45810,28 @@ Matched VM 104 fills pinned the first-fill drop to `69bc0885f2`:
 253,231,104 (60 files). Both refused the first named overwrite and
 recovered the exact file tree and named volume after owner loss.
 
+The pinned `generic/077` tree independently reproduces that boundary on VM
+104 in both profiles. The parent accepted 257,357,566 bytes (194 complete
+files) on first fill; the cutover and `3b5a806ff8` accepted 243,807,017
+bytes (173 complete files; 22 paths short). All three versions recovered
+exact bytes and metadata on 231 paths after owner loss and fresh loop
+import. The parent already failed refill, so restoring first fill cannot
+qualify reuse. Parent Strict/Writeback log SHA-256:
+`7ab31e061b62c436a041c8cd01b66fd3d16be333b164d8e2dc123357604d4230`,
+`335fff2709015c4ff65aac7c9567b8b9f23990def9468398d7b38b7639741dbc`;
+cutover: `03f2155e6e6e42710c82cf0c119908c4d093774f7ecd1403d312dade9deb1b17`,
+`7977b5bab8a8e2d095979ba24e7674cea3468587b45da1872e6fb401885d8858`.
+
+**Taken — session three, preserve a complete Pool ancestry turn on mounted raw singletons.**
+Check whether the faster succession of selected roots overruns the bounded
+named-history scan before the raw byte trigger. If it does, reuse the
+existing birth-triggered inventory mechanism where the mounted singleton
+already runs the same complete scan. This owns Pool ancestry turnover,
+not filesystem intent, close or flush scheduling, manifest size, or dirty
+admission. Reject the trigger as a refill fix if the stock channel never
+hits the bound, the admitted first-fill roster shrinks, or the unchanged
+mixed refill and exact cold recovery do not improve together.
+
 Later Writeback trials restored first fill and accepted the first 128 KiB
 write after truncate, but regressed the fourth mixed copy: 133,431,296
 bytes on stock `3d9f702a9c`, 110,886,912 with create batching only, and
