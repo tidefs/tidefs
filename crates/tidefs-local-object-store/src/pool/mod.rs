@@ -14,6 +14,8 @@
 //! - `IoClass::ReadCache` → `DeviceClass::ReadCache`, fallback `Data`, then
 //!   pool-wide redundancy placement
 
+#[cfg(all(test, target_os = "linux"))]
+mod fixed_mapping_cow_test;
 pub mod commit_group;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
