@@ -784,6 +784,62 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a disposable Linux root namespace for the private host socket"]
+    fn mapping_pair_reclaim_quote_checks_unchanged_pages_before_staging() {
+        use std::{fs::OpenOptions, os::unix::fs::{FileExt, PermissionsExt}};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("member.img");
+        std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), std::slice::from_ref(&path), StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let entry = |prefix| {
+            ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent)
+        };
+        let mut old = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 2, 3] { old.insert(entry(prefix)); }
+        let selected = encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap();
+        selected.persist(&mut fs.store, keyspace).unwrap();
+        let mut candidate = old.clone();
+        candidate.insert(entry(4));
+        let (release, worker) = tidefs_local_object_store::held_selector_test_listener(dir.path());
+        fs.store.pool_mut().configure_host_selector(dir.path().into(), tempfile::tempfile_in(dir.path()).unwrap()).unwrap();
+        let pool = fs.store.pool();
+        assert!(pool.can_plan_shared_mapping_pair());
+        let PendingQueue::Paged { index, pages } = selected else { panic!("expected a paged queue") };
+        let frontier = pool.raw_member_next_records();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let checked = checked_raw_pages(&fs.store, keyspace, &index).unwrap().expect("fully admitted roster");
+        let Some(PendingQueue::Paged { index: want, pages: want_pages }) = pending_checkpoint(&fs.store, keyspace, &candidate).unwrap()
+        else { panic!("strict successor") };
+        let Some(PendingQueue::Paged { index: got, pages: got_pages }) =
+            encode_paged_from_checked_index(keyspace, &candidate, Some(&index), checked)
+        else { panic!("quoted successor") };
+        assert_eq!((got, got_pages), (want, want_pages));
+
+        let unchanged = pages[1].0;
+        let offset = pool.raw_primary_store().location_of(unchanged).unwrap().payload_offset;
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut byte = [0];
+        disk.read_exact_at(&mut byte, offset).unwrap();
+        disk.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+        disk.sync_data().unwrap();
+        assert!(checked_raw_pages(&fs.store, keyspace, &index).is_err());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        disk.write_all_at(&byte, offset).unwrap();
+        disk.sync_data().unwrap();
+        assert_eq!(load(&fs.store, keyspace).unwrap(), old);
+        drop(release);
+        worker.join().unwrap();
+    }
+
     #[test]
     fn detached_reclaim_page_wave_stops_at_the_first_damaged_record() {
         use std::{fs::OpenOptions, os::unix::fs::FileExt};

@@ -13,6 +13,9 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
+exact_reclaim = arm == 'pair-exact'
+if exact_reclaim:
+    arm = 'pair'
 assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
 two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
 trace_pair = sys.argv[6:] == ['two-ready-phases']
@@ -148,6 +151,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PREPARE'] = '1'
                 if arm == 'pair':
                     child_env['TIDEFS_EXPERIMENT_HOST_MAPPING_PAIR'] = '1'
+                    if exact_reclaim:
+                        child_env['TIDEFS_EXPERIMENT_RECLAIM_EXACT_READ'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -268,8 +273,17 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         fused_appends = []
         mapping_phases = {}
         phase_samples = {}
+        reclaim_rows = []
         if not zfs:
             evidence = log.read_text()
+            reclaim_rows = [dict(field.split('=') for field in row.split()[1:])
+                            for row in evidence.splitlines() if row.startswith('TIDEFS_MAPPING_RECLAIM ')]
+            if exact_reclaim:
+                assert len(reclaim_rows) == count // 2, reclaim_rows
+                assert any(row['exact'] == 'true' for row in reclaim_rows), reclaim_rows
+                assert all(row['exact'] in ('true', 'false') for row in reclaim_rows), reclaim_rows
+            else:
+                assert not reclaim_rows
             markers = [int(x.rsplit('=', 1)[1]) for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
             ordinary = [x for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL ordinary ')]
             assert len(markers) == (count if arm in ('stable', 'window') or (two_ready and arm == 'posted') else 0)
@@ -312,6 +326,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                         'worker_prefix_validate', 'worker_prefix_write', 'worker_prefix_barrier',
                         'worker_selector_write', 'worker_selector_barrier_and_readback'), commits))
                     wanted['verify_mapping_for_signer'] = count
+                    wanted.update(dict.fromkeys(('reclaim_read_index', 'reclaim_verify_selected_pages',
+                                                 'reclaim_encode_candidate'), commits))
                 else:
                     wanted['owner_serial_mapping_seal'] = count
                 for phase_name, expected_count in wanted.items():
@@ -367,12 +383,12 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
-        print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+        print(json.dumps(dict(arm='pair-exact' if exact_reclaim else arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
                               write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs), sync_by_position_ns=sync_by_position,
-                              phase_samples_ns=phase_samples)), flush=True)
+                              phase_samples_ns=phase_samples, reclaim_rows=reclaim_rows)), flush=True)
     except BaseException:
         if log.exists():
             print(log.read_text(), file=sys.stderr)
